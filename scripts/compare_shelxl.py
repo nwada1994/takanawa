@@ -1,7 +1,7 @@
 """Refine with shelxl and with takanawa and compare (development tool, spec §2).
 
-    env/bin/python scripts/compare_shelxl.py tests/data/2333601.cif --drop-restraints
-    env/bin/python scripts/compare_shelxl.py path/to/name [--cycles 10]
+    env/bin/python scripts/compare_shelxl.py tests/data/cod/2243923.cif --cycles 10
+    env/bin/python scripts/compare_shelxl.py path/to/name [--cycles 10] [--drop-restraints]
 
 A CIF gives its embedded .res/.hkl; a name gives name.ins (or name.res) and
 name.hkl.  Work files go to --workdir (default out/compare/<name>).

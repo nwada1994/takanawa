@@ -35,7 +35,7 @@ SHELXL 互換の小分子の精密化プログラム（計算は cctbx/smtbx）�
 ```sh
 env/bin/python -m pytest                 # 単体 + 回帰（tests/data があれば）+ shelxl との比べ合わせ（shelxl があれば）
 env/bin/python -m pytest -m slow         # 遅い回帰
-env/bin/python scripts/compare_shelxl.py tests/data/2333601.cif --drop-restraints   # shelxl と比べる
+env/bin/python scripts/compare_shelxl.py tests/data/cod/2243923.cif --cycles 10   # shelxl と比べる（tests/shelxl/test_cod.py と同じ形）
 scripts/build_binary.sh                  # bin/takanawa_applesilicon/takanawa（フォルダの形。Mac で）
 env/bin/gh workflow run build.yml        # Linux x86_64・arm64、Windows x86_64 の実行ファイル（手で起こす。README の手順で bin/ に取り、artifact を消す）
 env/bin/gh run list --limit 3            # GitHub Actions（push のたびに Linux と Windows の単体テスト）

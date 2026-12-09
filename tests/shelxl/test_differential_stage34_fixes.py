@@ -24,6 +24,29 @@ AGREE = [('a1', 100), ('a2', 100), ('b2', 100), ('b3', 0), ('b3', 100), ('b1', 0
          ('bu1', 100), ('bu2', 100), ('cu1', 100)]
 
 
+def saved_inputs_missing(seed, *names):
+    """Why a case is skipped, or None: the cases on a registered seed (below 96) read its saved input from
+    out/diff29 of the main checkout (fixes.SAVED; not in git, and gone when out/ is cleaned)."""
+    directory = fixes.SAVED / 'inputs' / ('%03d' % seed)
+    missing = [str(directory / name) for name in names if not (directory / name).exists()]
+    return 'the saved input of step 29 is not here: ' + ', '.join(missing) if missing else None
+
+
+def registered_seed_missing(name):
+    seed = fixes.CASES[name]['seed']
+    return saved_inputs_missing(seed, 't.hkl', 'true.ins') if seed in fixes.d34.PLAN and seed < 96 else None
+
+
+def skip_without_saved(reason):
+    return pytest.mark.skipif(reason is not None, reason=reason or '')
+
+
+AGREE_PARAMS = [pytest.param(name, cycles, id='%s-%d' % (name, cycles),
+                             marks=skip_without_saved(registered_seed_missing(name)))
+                for name, cycles in AGREE]
+SEED_8_MISSING = saved_inputs_missing(8, 'start-100.ins', 't.hkl')
+
+
 @pytest.fixture
 def work(tmp_path, monkeypatch):
     monkeypatch.setattr(fixes, 'OUT', tmp_path)
@@ -31,7 +54,7 @@ def work(tmp_path, monkeypatch):
     return tmp_path
 
 
-@pytest.mark.parametrize('name, cycles', AGREE, ids=['%s-%d' % case for case in AGREE])
+@pytest.mark.parametrize('name, cycles', AGREE_PARAMS)
 def test_the_fixed_inputs_agree_with_shelxl(work, name, cycles):
     result = fixes.run(name, cycles, work / 'runs')
     assert not result['failures'], result['failures']
@@ -48,6 +71,7 @@ def test_the_fixed_inputs_agree_with_shelxl(work, name, cycles):
                                        if line.startswith(' *  ')]
 
 
+@skip_without_saved(registered_seed_missing('b1'))
 def test_a_mirror_dfix_in_a_polar_group_differs_only_by_the_polar_origin(work):
     """b1 is seed 49 (Pm) with `DFIX 1.5 .02 C2 C3`: the failures are the coordinates along x and z,
     their su, and one common shift, the polar origin (I-9), as for seed 49 without the DFIX."""
@@ -75,6 +99,7 @@ def test_the_simu_of_a_mixed_site_has_shelxls_sigma_and_differs_only_in_su(work)
 
 
 @pytest.mark.parametrize('form', ['ii', 'iii'])
+@skip_without_saved(SEED_8_MISSING)
 def test_the_pair_on_one_site_is_not_bonded_as_in_shelxl(work, form):
     """Without EXYZ (ii, PART 0) and in different PARTs (iii) SHELXL has no bond between the two
     atoms on one site, and takanawa's ISOR end rule counts C5 as an end, sigma 0.04.  The row of C3
