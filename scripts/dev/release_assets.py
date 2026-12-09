@@ -3,8 +3,8 @@
     release_assets.py begin    --tag v0.1.0 --target SHA --name TITLE --body-file FILE
     release_assets.py upload   RELEASE_ID FILE...
     release_assets.py download RELEASE_ID DIR
-    release_assets.py body     RELEASE_ID FILE
-    release_assets.py verify   RELEASE_ID NAME...
+    release_assets.py body     RELEASE_ID FILE [--tag TAG --target SHA --name TITLE]
+    release_assets.py verify   RELEASE_ID [--tag TAG] NAME...
 
 The token is `GH_TOKEN` (or `GITHUB_TOKEN`) and the repository `GITHUB_REPOSITORY` (owner/name); `GITHUB_API_URL`
 changes the API (default https://api.github.com).  Only the standard library is used, so it runs with any python
@@ -17,8 +17,12 @@ begin     makes the draft release for TAG.  It stops when a published release wi
 upload    puts each FILE in the release as an asset of its own name (an asset of the same name is replaced; an
           upload is tried 3 times).
 download  writes every asset of the release into DIR and checks the size of each against the one GitHub states.
-body      sets the text of the release to the content of FILE.
-verify    stops unless the release is a draft whose assets are exactly NAME... (each uploaded and not empty).
+body      sets the text of the release to the content of FILE.  GitHub turns the tag of a draft whose tag does
+          not exist yet into `untagged-<hash>` when the draft is edited without a tag, so give --tag (and
+          --target, --name): they are sent again with the text, and the tag is read back (it stops when the tag
+          is not TAG after a second try).
+verify    stops unless the release is a draft whose assets are exactly NAME... (each uploaded and not empty),
+          and, with --tag, whose tag is TAG.
 """
 
 from __future__ import annotations
@@ -171,13 +175,32 @@ class Client:
                 raise Stop("%s: %d bytes downloaded, GitHub states %d" % (asset["name"], target.stat().st_size, asset["size"]))
             print("downloaded %s (%d bytes)" % (asset["name"], asset["size"]), flush=True)
 
-    def set_body(self, release_id, text):
-        self.call("PATCH", "releases/%d" % release_id, {"body": text})
+    def set_body(self, release_id, text, tag=None, target=None, name=None):
+        payload = {"body": text, "draft": True}
+        for key, value in (("tag_name", tag), ("target_commitish", target), ("name", name)):
+            if value:
+                payload[key] = value
+        self.call("PATCH", "releases/%d" % release_id, payload)
+        if not tag:
+            return
+        release = self.call("GET", "releases/%d" % release_id)
+        if release["tag_name"] != tag:
+            print("::warning::the tag of the draft is %s after the edit, not %s: setting it again"
+                  % (release["tag_name"], tag), flush=True)
+            again = {"tag_name": tag, "draft": True}
+            if target:
+                again["target_commitish"] = target
+            self.call("PATCH", "releases/%d" % release_id, again)
+            release = self.call("GET", "releases/%d" % release_id)
+            if release["tag_name"] != tag:
+                raise Stop("the tag of the draft is %s, not %s, and could not be set" % (release["tag_name"], tag))
 
-    def verify(self, release_id, expected):
+    def verify(self, release_id, expected, tag=None):
         release = self.call("GET", "releases/%d" % release_id)
         if not release["draft"]:
             raise Stop("the release %s is not a draft" % release["tag_name"])
+        if tag and release["tag_name"] != tag:
+            raise Stop("the tag of the draft release is %s, not %s" % (release["tag_name"], tag))
         assets = {a["name"]: a for a in self.assets(release_id)}
         problems = ["missing: %s" % name for name in expected if name not in assets]
         problems += ["not expected: %s" % name for name in assets if name not in expected]
@@ -207,8 +230,12 @@ def main(argv=None):
     body = commands.add_parser("body")
     body.add_argument("release_id", type=int)
     body.add_argument("file")
+    body.add_argument("--tag")
+    body.add_argument("--target")
+    body.add_argument("--name")
     verify = commands.add_parser("verify")
     verify.add_argument("release_id", type=int)
+    verify.add_argument("--tag")
     verify.add_argument("names", nargs="+")
     args = parser.parse_args(argv)
     try:
@@ -222,9 +249,10 @@ def main(argv=None):
         elif args.command == "download":
             client.download(args.release_id, args.directory)
         elif args.command == "body":
-            client.set_body(args.release_id, Path(args.file).read_text(encoding="utf-8"))
+            client.set_body(args.release_id, Path(args.file).read_text(encoding="utf-8"),
+                            args.tag, args.target, args.name)
         elif args.command == "verify":
-            client.verify(args.release_id, args.names)
+            client.verify(args.release_id, args.names, args.tag)
     except Stop as error:
         print("::error::release_assets.py: %s" % error, file=sys.stderr)
         return 1

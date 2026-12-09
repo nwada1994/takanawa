@@ -368,7 +368,7 @@ jobs:
       - name: Upload SHA256SUMS.txt and check the files of the draft
         run: |
           python3 scripts/dev/release_assets.py upload "$RELEASE_ID" out/release/SHA256SUMS.txt
-          python3 scripts/dev/release_assets.py verify "$RELEASE_ID" $(python3 scripts/dev/release_notes.py assets "$VERSION")
+          python3 scripts/dev/release_assets.py verify "$RELEASE_ID" --tag "v$VERSION" $(python3 scripts/dev/release_notes.py assets "$VERSION")
       - name: Write the text of the release
         env:
           MAC: ${{ steps.floors.outputs.mac }}
@@ -378,5 +378,9 @@ jobs:
           python3 scripts/dev/release_notes.py notes "$VERSION" --floor "applesilicon=$MAC" \
             --floor "linux_x86_64=$GLIBC_X86_64" --floor "linux_arm64=$GLIBC_ARM64" --output out/notes.md
           cat out/notes.md
-          python3 scripts/dev/release_assets.py body "$RELEASE_ID" out/notes.md
+          # GitHub makes the tag of a draft `untagged-<hash>` when the draft is edited without a tag (the first
+          # run of this workflow showed it), so the tag, the commit and the title are sent again with the text
+          python3 scripts/dev/release_assets.py body "$RELEASE_ID" out/notes.md --tag "v$VERSION" \
+            --target "$GITHUB_SHA" --name "takanawa $VERSION"
+          python3 scripts/dev/release_assets.py verify "$RELEASE_ID" --tag "v$VERSION" $(python3 scripts/dev/release_notes.py assets "$VERSION")
           cat out/release/SHA256SUMS.txt

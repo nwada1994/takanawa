@@ -167,7 +167,13 @@ class FakeGitHub(BaseHTTPRequestHandler):
                 state["assets"] = [a for a in state["assets"] if a["release"] != release["id"]]
                 return self.reply(204)
             if method == "PATCH":
-                release.update(json.loads(self.body()))
+                payload = json.loads(self.body())
+                release.update(payload)
+                # what GitHub does: a draft edited without a tag gets the tag `untagged-<hash>`; "untag_patches"
+                # makes the next edits do that even with a tag
+                if release["draft"] and ("tag_name" not in payload or state["untag_patches"] > 0):
+                    state["untag_patches"] = max(state["untag_patches"] - 1, 0)
+                    release["tag_name"] = "untagged-0123456789abcdef"
                 return self.reply(200, self.release_json(release))
         m = re.fullmatch(r"releases/(\d+)/assets", rest)
         if m and method == "GET":
@@ -202,7 +208,8 @@ class FakeGitHub(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def github(monkeypatch):
-    state = {"releases": [], "assets": [], "next_id": 100, "tags": [], "fail_uploads": 0, "authorisations": []}
+    state = {"releases": [], "assets": [], "next_id": 100, "tags": [], "fail_uploads": 0, "authorisations": [],
+             "untag_patches": 0}
     FakeGitHub.state = state
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHub)
     state["base"] = "http://127.0.0.1:%d" % server.server_address[1]
@@ -303,8 +310,47 @@ def test_download_writes_every_asset_and_checks_the_size(github, tmp_path):
 
 def test_the_body_is_set_on_the_release(github):
     release_id = release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
-    release_assets.Client().set_body(release_id, "the final text\n")
-    assert github["releases"][0]["body"] == "the final text\n"
+    release_assets.Client().set_body(release_id, "the final text\n", "v0.1.0", "abc123", "takanawa 0.1.0")
+    (release,) = github["releases"]
+    assert release["body"] == "the final text\n"
+    assert (release["tag_name"], release["target_commitish"], release["name"], release["draft"]) == (
+        "v0.1.0", "abc123", "takanawa 0.1.0", True)
+
+
+def test_a_body_edit_without_the_tag_loses_the_tag_of_a_draft_as_on_github(github):
+    release_id = release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    release_assets.Client().set_body(release_id, "text\n")
+    assert github["releases"][0]["tag_name"].startswith("untagged-")
+    with pytest.raises(release_assets.Stop, match="not v0.1.0"):
+        release_assets.Client().verify(release_id, [], "v0.1.0")
+
+
+def test_the_tag_is_set_again_when_the_first_edit_loses_it(github, capsys):
+    release_id = release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    github["untag_patches"] = 1
+    release_assets.Client().set_body(release_id, "text\n", "v0.1.0", "abc123")
+    assert github["releases"][0]["tag_name"] == "v0.1.0"
+    assert "::warning::the tag of the draft is untagged-" in capsys.readouterr().out
+
+
+def test_the_body_stops_when_the_tag_cannot_be_kept(github):
+    release_id = release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    github["untag_patches"] = 5
+    with pytest.raises(release_assets.Stop, match="could not be set"):
+        release_assets.Client().set_body(release_id, "text\n", "v0.1.0", "abc123")
+
+
+def test_the_body_and_verify_commands_take_the_tag(github, tmp_path, capsys):
+    release_id = release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    (tmp_path / "one").write_bytes(b"data")
+    release_assets.Client().upload(release_id, tmp_path / "one")
+    text = tmp_path / "text.md"
+    text.write_text("final\n", encoding="utf-8")
+    assert release_assets.main(["body", str(release_id), str(text), "--tag", "v0.1.0", "--target", "abc123",
+                                "--name", "takanawa 0.1.0"]) == 0
+    assert release_assets.main(["verify", str(release_id), "--tag", "v0.1.0", "one"]) == 0
+    assert release_assets.main(["verify", str(release_id), "--tag", "v9.9.9", "one"]) == 1
+    assert "the tag of the draft release is v0.1.0, not v9.9.9" in capsys.readouterr().err
 
 
 def test_verify_wants_exactly_the_named_assets_of_a_draft(github, tmp_path, capsys):
