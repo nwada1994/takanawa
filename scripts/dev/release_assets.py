@@ -11,23 +11,34 @@ changes the API (default https://api.github.com).  Only the standard library is 
 of the runners.  Nothing here goes through GitHub's artifacts: a release's assets do not count against the storage
 of a private repository on the Free plan, which the four folders (more than 500 MB together) would exceed.
 
-begin     makes the draft release for TAG.  It stops when a published release with that tag exists, deletes the
-          draft releases with that tag (the leftovers of an earlier run), and creates a new draft at commit TARGET.
-          It prints `release_id=<id>` (the line that a workflow appends to $GITHUB_OUTPUT).
+begin     makes the draft release for TAG.  It stops when a published release with that tag exists, and when the
+          git tag exists (publishing would then use that tag, not the commit of this run).  It deletes the draft
+          releases that are the leftovers of an earlier run: a draft with that tag, and a draft with the title
+          TITLE (also one whose tag is `untagged-<hash>`: GitHub does that to a draft that was edited without its
+          tag).  Only drafts are deleted.  It then creates a new draft at commit TARGET (the creation is not
+          simply tried again after a 5xx answer or a lost answer: the release may have been made; the list of
+          drafts is looked at first) and prints `release_id=<id>` (the line that a workflow appends to
+          $GITHUB_OUTPUT).
 upload    puts each FILE in the release as an asset of its own name (an asset of the same name is replaced; an
-          upload is tried 3 times).
-download  writes every asset of the release into DIR and checks the size of each against the one GitHub states.
-body      sets the text of the release to the content of FILE.  GitHub turns the tag of a draft whose tag does
-          not exist yet into `untagged-<hash>` when the draft is edited without a tag, so give --tag (and
-          --target, --name): they are sent again with the text, and the tag is read back (it stops when the tag
-          is not TAG after a second try).
+          upload is tried 3 times).  It stops first unless the release is a draft.
+download  writes every asset of the release into DIR and checks the size of each against the one GitHub states
+          (each is tried 3 times).
+body      sets the text of the release to the content of FILE.  It stops first unless the release is a draft (the
+          edit sends `draft: true`, which would turn a published release back into a draft).  GitHub turns the
+          tag of a draft whose tag does not exist yet into `untagged-<hash>` when the draft is edited without a
+          tag, so give --tag (and --target, --name): they are sent again with the text, and the tag is read back
+          (it stops when the tag is not TAG after a second try).
 verify    stops unless the release is a draft whose assets are exactly NAME... (each uploaded and not empty),
           and, with --tag, whose tag is TAG.
+
+Nothing here can change a published release: every operation that writes to a release looks at it first and
+stops unless it is a draft, so that running an old workflow run again cannot touch what the owner published.
 """
 
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -38,6 +49,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+TRANSIENT = (OSError, http.client.HTTPException)      # a lost connection, a timeout, a cut answer
 USER_AGENT = "takanawa-release-build (+https://github.com/nwada1994/takanawa)"
 API_VERSION = "2022-11-28"
 
@@ -88,7 +100,7 @@ class Client:
         for attempt in range(attempts):
             try:
                 status, body = self.request(method, url, data, headers, timeout=120)
-            except OSError as error:
+            except TRANSIENT as error:
                 status, body = 0, str(error).encode()
             if status in expect:
                 return json.loads(body) if body.strip() else None
@@ -108,21 +120,59 @@ class Client:
             page += 1
 
     # -- the operations
+    def draft(self, release_id):
+        """The release `release_id`, which must be a draft: what is written to a release goes through this."""
+        release = self.call("GET", "releases/%d" % release_id)
+        if not release["draft"]:
+            raise Stop("the release %s (id %s) is published, not a draft: it is not changed (%s)"
+                       % (release["tag_name"], release_id, release.get("html_url")))
+        return release
+
     def begin(self, tag, target, name, body):
-        releases = [r for r in self.pages("releases") if r["tag_name"] == tag]
-        published = [r for r in releases if not r["draft"]]
+        releases = self.pages("releases")
+        published = [r for r in releases if r["tag_name"] == tag and not r["draft"]]
         if published:
             raise Stop("a published release %s exists (%s): it is not replaced" % (tag, published[0].get("html_url")))
-        for release in releases:
-            print("deleting the draft release %s (id %s) left by an earlier run" % (tag, release["id"]), flush=True)
-            self.call("DELETE", "releases/%d" % release["id"], expect=(204,))
         refs = self.call("GET", "git/matching-refs/tags/" + urllib.parse.quote(tag)) or []
         if any(ref["ref"] == "refs/tags/" + tag for ref in refs):
-            print("::warning::the git tag %s exists already: publishing the release will use it, not %s" % (tag, target),
-                  flush=True)
-        made = self.call("POST", "releases", {"tag_name": tag, "target_commitish": target, "name": name, "body": body,
-                                              "draft": True, "prerelease": False}, expect=(201,))
-        return made["id"]
+            raise Stop("the git tag %s exists already: publishing the release would use it, not the commit %s; "
+                       "delete the tag (or use another version) first" % (tag, target))
+        # the leftovers of an earlier run: drafts with the tag, and drafts with the title (GitHub gives a draft
+        # that was edited without its tag the tag `untagged-<hash>`, so the tag does not find those)
+        for release in releases:
+            if release["draft"] and (release["tag_name"] == tag or release.get("name") == name):
+                print("deleting the draft release %s '%s' (id %s) left by an earlier run"
+                      % (release["tag_name"], release.get("name"), release["id"]), flush=True)
+                self.call("DELETE", "releases/%d" % release["id"], expect=(204,))
+        return self.create_draft(tag, target, name, body)
+
+    def create_draft(self, tag, target, name, body, attempts=3):
+        """Make the draft and return its id.  A POST that failed with a 5xx answer or a lost connection may have
+        made the release all the same, so it is not sent again before the list of releases has been looked at."""
+        url = "%s/repos/%s/releases" % (self.api, self.repository)
+        payload = json.dumps({"tag_name": tag, "target_commitish": target, "name": name, "body": body,
+                              "draft": True, "prerelease": False}).encode()
+        last = None
+        for attempt in range(attempts):
+            try:
+                status, answer = self.request("POST", url, payload, {"Content-Type": "application/json"}, timeout=120)
+            except TRANSIENT as error:
+                status, answer = 0, str(error).encode()
+            if status == 201:
+                return json.loads(answer)["id"]
+            last = "%s %s" % (status, answer.decode("utf-8", "replace")[:300])
+            if status and status < 500 and status != 429:
+                break                                              # GitHub refused it: sending it again would not help
+            made = [r for r in self.pages("releases") if r["draft"] and r["tag_name"] == tag]
+            if made:
+                if len(made) == 1 and made[0].get("target_commitish") == target:
+                    print("::warning::the draft release %s was made although the answer was %s; using it (id %s)"
+                          % (tag, status or "lost", made[0]["id"]), flush=True)
+                    return made[0]["id"]
+                raise Stop("POST releases answered %s and then %d draft(s) with the tag %s exist (ids %s): "
+                           "look at them" % (status, len(made), tag, ", ".join(str(r["id"]) for r in made)))
+            time.sleep(5 * (attempt + 1))
+        raise Stop("POST %s answered %s" % (url, last))
 
     def assets(self, release_id):
         return self.pages("releases/%d/assets" % release_id)
@@ -130,7 +180,7 @@ class Client:
     def upload(self, release_id, path, attempts=3):
         path = Path(path)
         name, size = path.name, path.stat().st_size
-        release = self.call("GET", "releases/%d" % release_id)
+        release = self.draft(release_id)
         base = re.sub(r"\{.*\}$", "", release["upload_url"])
         url = "%s?name=%s" % (base, urllib.parse.quote(name))
         last = None
@@ -143,7 +193,7 @@ class Client:
                 with open(path, "rb") as handle:
                     status, body = self.request("POST", url, handle, {"Content-Type": "application/octet-stream"},
                                                 length=size, timeout=900)
-            except OSError as error:
+            except TRANSIENT as error:
                 status, body = 0, str(error).encode()
             if status == 201:
                 made = json.loads(body)
@@ -156,26 +206,40 @@ class Client:
             time.sleep(10 * (attempt + 1))
         raise Stop("could not upload %s: %s" % (name, last))
 
-    def download(self, release_id, directory):
+    def download(self, release_id, directory, attempts=3):
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         for asset in self.assets(release_id):
             url = "%s/repos/%s/releases/assets/%d" % (self.api, self.repository, asset["id"])
-            request = urllib.request.Request(url, headers={
-                "Authorization": "Bearer " + self.token, "Accept": "application/octet-stream",
-                "X-GitHub-Api-Version": API_VERSION, "User-Agent": USER_AGENT})
             target = directory / asset["name"]
-            try:
-                with self.opener.open(request, timeout=300) as response, open(target, "wb") as out:
-                    for block in iter(lambda: response.read(1 << 20), b""):
-                        out.write(block)
-            except urllib.error.HTTPError as error:
-                raise Stop("download of %s answered %s" % (asset["name"], error.code))
-            if target.stat().st_size != asset["size"]:
-                raise Stop("%s: %d bytes downloaded, GitHub states %d" % (asset["name"], target.stat().st_size, asset["size"]))
+            last = None
+            for attempt in range(attempts):
+                request = urllib.request.Request(url, headers={
+                    "Authorization": "Bearer " + self.token, "Accept": "application/octet-stream",
+                    "X-GitHub-Api-Version": API_VERSION, "User-Agent": USER_AGENT})
+                try:
+                    with self.opener.open(request, timeout=300) as response, open(target, "wb") as out:
+                        for block in iter(lambda: response.read(1 << 20), b""):
+                            out.write(block)
+                except urllib.error.HTTPError as error:
+                    last = "answered %s" % error.code
+                    if error.code < 500 and error.code != 429:
+                        break                                      # a refusal: it would be the same again
+                except TRANSIENT as error:
+                    last = "failed (%s)" % error
+                else:
+                    if target.stat().st_size == asset["size"]:
+                        last = None
+                        break
+                    last = "%d bytes downloaded, GitHub states %d" % (target.stat().st_size, asset["size"])
+                print("download of %s %s" % (asset["name"], last), flush=True)
+                time.sleep(5 * (attempt + 1))
+            if last is not None:
+                raise Stop("%s: %s" % (asset["name"], last))
             print("downloaded %s (%d bytes)" % (asset["name"], asset["size"]), flush=True)
 
     def set_body(self, release_id, text, tag=None, target=None, name=None):
+        self.draft(release_id)                  # the edit sends `draft: true`: never on a published release
         payload = {"body": text, "draft": True}
         for key, value in (("tag_name", tag), ("target_commitish", target), ("name", name)):
             if value:
@@ -187,6 +251,7 @@ class Client:
         if release["tag_name"] != tag:
             print("::warning::the tag of the draft is %s after the edit, not %s: setting it again"
                   % (release["tag_name"], tag), flush=True)
+            self.draft(release_id)
             again = {"tag_name": tag, "draft": True}
             if target:
                 again["target_commitish"] = target

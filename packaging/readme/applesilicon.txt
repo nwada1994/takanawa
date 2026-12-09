@@ -22,10 +22,12 @@ with Apple Silicon only (M1 or later), not on Intel Macs.
 Put this folder (@FOLDER@) as a whole wherever you like.
 Example: /Applications/@FOLDER@
 
-The oldest macOS that this folder runs on is macOS @MACOS@: when it was built,
-the macOS versions that the executable and the libraries in it declare were
-read, and @MACOS@ is the highest of them. Python, cctbx and the rest are inside
-the folder, so nothing else needs to be installed.
+The oldest macOS that the files in this folder declare is macOS @MACOS@: when
+it was built, the macOS versions that the executable and the libraries in it
+declare were read, and @MACOS@ is the highest of them. It was tried only on the
+macOS 15 of the build runner, so on an older macOS it may still not start.
+Python, cctbx and the rest are inside the folder, so nothing else needs to be
+installed.
 
 The executable is @FOLDER@/takanawa. It needs the _internal folder next to
 it, so do not take takanawa out on its own: move the whole folder.

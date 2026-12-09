@@ -81,14 +81,14 @@ takanawa @VERSION@ is a refinement program for small-molecule crystal structures
 
 @TABLE@
 
-Unpack the whole archive and keep the folder together: the program (`takanawa`, `takanawa.exe` on Windows) needs the `_internal` folder beside it. `README.txt` in the folder says how to call it from ShelXle. `SHA256SUMS.txt` has the checksum of each file.
+@TESTED@Unpack the whole archive and keep the folder together: the program (`takanawa`, `takanawa.exe` on Windows) needs the `_internal` folder beside it. `README.txt` in the folder says how to call it from ShelXle. `SHA256SUMS.txt` has the checksum of each file.
 
 ### Before the first run
 
 The folders are not signed.
 
 - macOS: a downloaded copy needs `xattr -dr com.apple.quarantine <folder>` once.
-- Windows: SmartScreen asks once ("More info", then "Run"). Install the latest Microsoft Visual C++ Redistributable (x64) if the program does not start; the folder does not contain it.
+- Windows: SmartScreen asks once ("More info", then "Run"). @VCREDIST@
 
 ### License
 
@@ -103,6 +103,17 @@ takanawa @VERSION@: this draft is being built by the `build` workflow and is not
 
 FLOOR_NAME = {"applesilicon": "macOS", "linux_x86_64": "glibc", "linux_arm64": "glibc"}
 
+# The same sentence is in README.md (Download), and packaging/readme/windows_x86_64.txt says the same in its own words.
+VCREDIST = ("The Windows zip does not contain Microsoft's Visual C++ run-time: install the latest Microsoft "
+            "Visual C++ Redistributable (x64) before the first run, even if an older one is installed.")
+
+# What the oldest macOS and glibc of the table are.  The Mac folder is built and run on a macOS 15 runner
+# (scripts/dev/ci_matrix.py: macos-15) and the Linux folders on Ubuntu 22.04 runners; nothing older was tried.
+TESTED = ("The oldest macOS and glibc in the table are what the program files in each folder declare (read from "
+          "the files when the folder was built). Each folder has been tried only on the system it was built on "
+          "(macOS 15 for Apple Silicon, Ubuntu 22.04 for Linux), not on the oldest one, so on an older "
+          "system it may still not start.")
+
 
 def table(version, floors):
     rows = ["| System | File |", "|---|---|"]
@@ -116,7 +127,9 @@ def table(version, floors):
 
 def notes(version, floors=None, building=False):
     text = BUILDING if building else NOTES
-    return text.replace("@TABLE@", table(version, floors or {})).replace("@VERSION@", version)
+    tested = TESTED + "\n\n" if floors else ""
+    return (text.replace("@TABLE@", table(version, floors or {})).replace("@TESTED@", tested)
+            .replace("@VCREDIST@", VCREDIST).replace("@VERSION@", version))
 
 
 def main(argv=None):

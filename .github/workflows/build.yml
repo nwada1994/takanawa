@@ -4,10 +4,16 @@
 # its own runner.  Start it by hand, from the default branch or from another branch with
 # `-r <branch>` (the workflow file has to exist on the default branch too):
 #
-#     env/bin/gh workflow run build.yml [-f retention_days=14]          # artifacts, kept for some days
-#     env/bin/gh workflow run build.yml -f draft_release=true           # a draft GitHub release
+#     env/bin/gh workflow run build.yml -f draft_release=true           # a draft GitHub release: all four folders
+#     env/bin/gh workflow run build.yml [-f retention_days=14]          # artifacts: Linux and Windows only
+#     env/bin/gh workflow run build.yml -f applesilicon=true            # artifacts: the Apple Silicon folder too
 #     env/bin/gh run watch                                              # then the files:
 #     env/bin/gh run download <run id>                                  # (artifacts: one folder per artifact)
+#
+# Which platforms are built is decided by the `plan` job (scripts/dev/ci_matrix.py).  A draft release
+# needs the four folders, so it builds all of them.  Without it the archives are artifacts, and a private
+# repository on the Free plan has 500 MB for them (the four archives are more than that) and a macOS
+# runner minute counts ten times: the Apple Silicon folder is built only with applesilicon=true.
 #
 # Per platform: the env from environment.yml, the unit tests, the folder
 # (scripts/build_binary.sh, with README.txt and licenses/THIRD_PARTY_LICENSES.txt in it), the executable against the
@@ -43,7 +49,11 @@ on:
   workflow_dispatch:
     inputs:
       draft_release:
-        description: Make a draft GitHub release (v<version of pyproject.toml>) with the four archives, the LGPL sources and SHA256SUMS.txt, instead of artifacts
+        description: Make a draft GitHub release (v<version of pyproject.toml>) with the four archives (the Apple Silicon one too), the LGPL sources and SHA256SUMS.txt, instead of artifacts
+        type: boolean
+        default: false
+      applesilicon:
+        description: Without draft_release, also build the Apple Silicon folder (the artifacts of four folders are more than 500 MB, and a macOS runner is expensive). A draft release always has it
         type: boolean
         default: false
       retention_days:
@@ -58,13 +68,35 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: The platforms to build
+        id: matrix
+        env:
+          DRAFT: ${{ (inputs.draft_release == true || inputs.draft_release == 'true') && 'true' || 'false' }}
+          APPLESILICON: ${{ (inputs.applesilicon == true || inputs.applesilicon == 'true') && 'true' || 'false' }}
+        run: python3 scripts/dev/ci_matrix.py --draft "$DRAFT" --applesilicon "$APPLESILICON"
+
   prepare:
     name: draft release
     if: ${{ inputs.draft_release == true || inputs.draft_release == 'true' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     permissions:
-      contents: write          # makes the draft release
+      contents: write          # makes the draft release (the token goes to that step only)
     defaults:
       run:
         shell: bash
@@ -73,6 +105,8 @@ jobs:
       release_id: ${{ steps.draft.outputs.release_id }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Make the draft release
         id: draft
         env:
@@ -96,40 +130,20 @@ jobs:
 
   build:
     name: ${{ matrix.platform }}
-    needs: prepare
+    needs: [plan, prepare]
     # prepare is skipped without draft_release; a failed prepare (a published release with the tag) stops the build
-    if: ${{ !cancelled() && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped') }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: applesilicon
-            os: macos-15           # arm64 (the standard arm64 macOS runner; macos-14 was refused: "configuration macos-14-arm64-us-xl is not supported")
-            arch: arm64
-            archive: tar.gz
-            lgpl: libgcc           # libquadmath.0.dylib, from the conda package libgcc
-          - platform: linux_x86_64
-            os: ubuntu-22.04
-            arch: x86_64
-            archive: tar.gz
-            lgpl: libgcc           # libquadmath.so.0
-          - platform: linux_arm64
-            os: ubuntu-22.04-arm
-            arch: aarch64
-            archive: tar.gz
-            lgpl: none             # the libgcc package of linux-aarch64 has no libquadmath
-          - platform: windows_x86_64
-            os: windows-latest
-            arch: x86_64
-            archive: zip
-            lgpl: libiconv         # iconv.dll and charset.dll
-            # environment.yml gives win-64 Intel MKL.  OpenBLAS (libblas=*=*openblas in create-args)
-            # makes a folder 5 times smaller (140 MB), but python then crashed (access violation in
-            # numpy's A.T @ A) on the runners with an AMD EPYC 9V45; see docs/findings/ci-build.md.
+      # platform, os, arch, archive, lgpl of each platform: scripts/dev/ci_matrix.py (the `plan` job)
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     permissions:
-      contents: write          # puts the archives in the draft release (draft_release only)
+      # The upload to the draft release needs write.  A `permissions` block cannot depend on an input, so the
+      # artifact mode has it too; the token (GH_TOKEN) is given to the upload step only, and the checkout
+      # does not keep it in the clone (persist-credentials: false).
+      contents: write
     defaults:
       run:
         shell: bash -el {0}
@@ -148,6 +162,8 @@ jobs:
             *) echo "::error::retention_days must be an integer from 1 to 90, not '$RETENTION_DAYS'"; exit 1 ;;
           esac
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: mamba-org/setup-micromamba@v3
         with:
           environment-file: environment.yml
@@ -335,17 +351,20 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     permissions:
-      contents: write          # SHA256SUMS.txt and the text of the draft release
+      contents: write          # SHA256SUMS.txt and the text of the draft release (the token goes to the steps that call the release API only)
     defaults:
       run:
         shell: bash
     env:
-      GH_TOKEN: ${{ github.token }}
       RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Download the files of the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: python3 scripts/dev/release_assets.py download "$RELEASE_ID" out/release
       - name: SHA256SUMS.txt
         run: |
@@ -366,11 +385,14 @@ jobs:
           echo "glibc_x86_64=$glibc_x86_64" >> "$GITHUB_OUTPUT"
           echo "glibc_arm64=$glibc_arm64" >> "$GITHUB_OUTPUT"
       - name: Upload SHA256SUMS.txt and check the files of the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 scripts/dev/release_assets.py upload "$RELEASE_ID" out/release/SHA256SUMS.txt
           python3 scripts/dev/release_assets.py verify "$RELEASE_ID" --tag "v$VERSION" $(python3 scripts/dev/release_notes.py assets "$VERSION")
       - name: Write the text of the release
         env:
+          GH_TOKEN: ${{ github.token }}
           MAC: ${{ steps.floors.outputs.mac }}
           GLIBC_X86_64: ${{ steps.floors.outputs.glibc_x86_64 }}
           GLIBC_ARM64: ${{ steps.floors.outputs.glibc_arm64 }}

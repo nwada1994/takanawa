@@ -31,11 +31,15 @@ repository, one file per system:
 Unpack the archive and keep the folder together (the executable needs the `_internal/` folder beside
 it); `README.txt` in it says how to call it from ShelXle. The folders are not signed: on macOS a
 downloaded copy needs `xattr -dr com.apple.quarantine <folder>` once, and on Windows SmartScreen asks
-once ("More info", then "Run"; the Microsoft Visual C++ Redistributable has to be installed). The
-release also has `SHA256SUMS.txt` and, for the folders that contain an LGPL library (libquadmath on
-macOS and Linux x86_64, libiconv on Windows), its complete source as
-`takanawa-<version>-<platform>-lgpl-sources.tar.gz`. The oldest macOS and glibc that each folder runs
-on are in the text of the release.
+once ("More info", then "Run"). The Windows zip does not contain Microsoft's Visual C++ run-time:
+install the latest Microsoft Visual C++ Redistributable (x64) before the first run, even if an older
+one is installed. The release also has `SHA256SUMS.txt` and, for the folders that contain an LGPL
+library (libquadmath on macOS and Linux x86_64, libiconv on Windows), its complete source as
+`takanawa-<version>-<platform>-lgpl-sources.tar.gz`.
+
+The oldest macOS and glibc are the versions that the program files in each folder declare (macOS 11.0
+and glibc 2.17 for 0.1.0; the text of the release has them). Each folder has been tried only on the
+system it was built on (macOS 15 for Apple Silicon, Ubuntu 22.04 for Linux), not on the oldest one.
 
 ## Setup (from source)
 
@@ -76,11 +80,15 @@ workflow that is started by hand (`.github/workflows/build.yml`: the unit tests,
 and the executable against the env version on COD inputs; any difference fails
 the job). `-f draft_release=true` makes a draft release `v<version>` (the version of
 `pyproject.toml`, which `src/takanawa/__init__.py` has too) with the four archives, the LGPL sources
-and `SHA256SUMS.txt`, to be looked at and published by hand; without it the archives are artifacts:
+and `SHA256SUMS.txt`, to be looked at and published by hand. Without it the archives are artifacts
+(a private repository on the Free plan has 500 MB for them, which four folders exceed, and a macOS
+runner minute counts ten times), so only the Linux and Windows folders are built, and the Apple Silicon
+one with `-f applesilicon=true` as well:
 
 ```sh
 env/bin/gh workflow run build.yml -f draft_release=true    # a draft release (the archives are not artifacts)
-env/bin/gh workflow run build.yml [-f retention_days=7]    # artifacts, kept 1 day by default
+env/bin/gh workflow run build.yml [-f retention_days=7]    # artifacts of Linux and Windows, kept 1 day by default
+env/bin/gh workflow run build.yml -f applesilicon=true     # artifacts, the Apple Silicon folder too
 env/bin/gh run list --workflow build.yml --limit 1         # the run id
 env/bin/gh run watch <run id>
 env/bin/gh run download <run id> -n takanawa_<platform>-<YYYYMMDD>   # artifacts: the .tar.gz or .zip (also results-*, licenses-*)

@@ -151,9 +151,17 @@ class FakeGitHub(BaseHTTPRequestHandler):
             return self.reply(200, items[(page - 1) * 100: page * 100])
         if rest == "releases" and method == "POST":
             made = json.loads(self.body())
+            state["create_posts"] += 1
+            mode = state["create_failures"].pop(0) if state["create_failures"] else None
+            if mode == "reject":                       # a 5xx answer, and nothing made
+                return self.reply(502, {"message": "bad gateway"})
+            if mode == "refuse":
+                return self.reply(422, {"message": "validation failed"})
             release = dict(made, id=state["next_id"], html_url="https://example.invalid/r/%d" % state["next_id"])
             state["next_id"] += 1
             state["releases"].append(release)
+            if mode == "lose":                         # made, and the answer is a 5xx
+                return self.reply(502, {"message": "bad gateway"})
             return self.reply(201, self.release_json(release))
         m = re.fullmatch(r"releases/(\d+)", rest)
         if m:
@@ -168,6 +176,7 @@ class FakeGitHub(BaseHTTPRequestHandler):
                 return self.reply(204)
             if method == "PATCH":
                 payload = json.loads(self.body())
+                state["patches"] += 1
                 release.update(payload)
                 # what GitHub does: a draft edited without a tag gets the tag `untagged-<hash>`; "untag_patches"
                 # makes the next edits do that even with a tag
@@ -188,6 +197,9 @@ class FakeGitHub(BaseHTTPRequestHandler):
                 state["assets"].remove(asset)
                 return self.reply(204)
             if method == "GET" and "octet-stream" in self.headers.get("Accept", ""):
+                if state["fail_downloads"] > 0:
+                    state["fail_downloads"] -= 1
+                    return self.reply(502, {"message": "bad gateway"})
                 return self.reply(200, raw=asset["data"])
         if rest.startswith("git/matching-refs/tags/") and method == "GET":
             return self.reply(200, [{"ref": "refs/tags/" + t} for t in state["tags"]])
@@ -209,7 +221,7 @@ class FakeGitHub(BaseHTTPRequestHandler):
 @pytest.fixture
 def github(monkeypatch):
     state = {"releases": [], "assets": [], "next_id": 100, "tags": [], "fail_uploads": 0, "authorisations": [],
-             "untag_patches": 0}
+             "untag_patches": 0, "create_failures": [], "create_posts": 0, "fail_downloads": 0, "patches": 0}
     FakeGitHub.state = state
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHub)
     state["base"] = "http://127.0.0.1:%d" % server.server_address[1]
@@ -224,8 +236,9 @@ def github(monkeypatch):
     server.server_close()
 
 
-def existing(tag, draft, release_id):
-    return {"id": release_id, "tag_name": tag, "draft": draft, "html_url": "https://example.invalid/%d" % release_id}
+def existing(tag, draft, release_id, name=None):
+    return {"id": release_id, "tag_name": tag, "draft": draft, "name": name or "",
+            "html_url": "https://example.invalid/%d" % release_id}
 
 
 def test_begin_makes_a_draft_at_the_commit(github, capsys):
@@ -254,10 +267,38 @@ def test_begin_stops_for_a_published_release_and_changes_nothing(github):
     assert sorted(r["id"] for r in github["releases"]) == [5, 6]
 
 
-def test_begin_warns_about_an_existing_git_tag(github, capsys):
-    github["tags"] = ["v0.1.0", "v0.1.0-rc1"]
+def test_begin_stops_for_an_existing_git_tag_and_changes_nothing(github):
+    github["tags"] = ["v0.1.0"]
+    github["releases"].append(existing("v0.1.0", True, 5, "takanawa 0.1.0"))
+    with pytest.raises(release_assets.Stop, match="the git tag v0.1.0 exists"):
+        release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    assert [r["id"] for r in github["releases"]] == [5] and github["create_posts"] == 0
+
+
+def test_begin_goes_on_when_only_a_longer_tag_exists(github):
+    github["tags"] = ["v0.1.0-rc1", "v0.1.01"]
     release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
-    assert "::warning::the git tag v0.1.0 exists" in capsys.readouterr().out
+    assert [r["tag_name"] for r in github["releases"]] == ["v0.1.0"]
+
+
+def test_begin_deletes_the_drafts_with_the_title_also_when_they_lost_the_tag(github, capsys):
+    github["releases"] += [
+        existing("untagged-b8dc1b9eb8b52393bb5b", True, 5, "takanawa 0.1.0"),   # the leftover of a run whose edit untagged it
+        existing("v0.1.0", True, 6, "takanawa 0.1.0"),
+        existing("v0.1.0", True, 7, "another title"),                          # the tag is the same: ours
+        existing("untagged-0123456789abcdef", True, 8, "something else"),      # another person's draft
+        existing("v0.0.9", False, 9, "takanawa 0.1.0"),                        # published, another tag: not touched
+        existing("v0.1.1", True, 10, "takanawa 0.1.1")]
+    release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    assert sorted(r["id"] for r in github["releases"] if r["id"] < 100) == [8, 9, 10]
+    out = capsys.readouterr().out
+    assert out.count("deleting the draft release") == 3 and "untagged-b8dc1b9eb8b52393bb5b" in out
+
+
+def test_begin_never_deletes_a_published_release(github):
+    github["releases"] += [existing("v0.0.9", False, 5, "takanawa 0.1.0"), existing("v0.0.8", False, 6, "")]
+    release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    assert sorted(r["id"] for r in github["releases"] if r["id"] < 100) == [5, 6]
 
 
 def test_begin_reads_every_page_of_releases(github):
@@ -265,6 +306,57 @@ def test_begin_reads_every_page_of_releases(github):
     github["releases"].append(existing("v0.1.0", True, 5))
     release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
     assert 5 not in [r["id"] for r in github["releases"]] and len(github["releases"]) == 131
+
+
+def test_the_creation_is_not_sent_again_when_the_answer_was_lost_but_the_draft_was_made(github, capsys):
+    github["create_failures"] = ["lose"]
+    release_id = release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    (made,) = github["releases"]
+    assert made["id"] == release_id and github["create_posts"] == 1
+    assert "::warning::the draft release v0.1.0 was made although the answer was 502" in capsys.readouterr().out
+
+
+def test_the_creation_is_sent_again_after_a_5xx_when_nothing_was_made(github):
+    github["create_failures"] = ["reject", "reject"]
+    release_id = release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    assert [r["id"] for r in github["releases"]] == [release_id] and github["create_posts"] == 3
+    github["releases"].clear()
+    github["create_posts"] = 0
+    github["create_failures"] = ["reject"] * 5
+    with pytest.raises(release_assets.Stop, match="POST .* answered 502"):
+        release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    assert github["releases"] == [] and github["create_posts"] == 3
+
+
+def test_the_creation_is_not_sent_again_after_a_refusal(github):
+    github["create_failures"] = ["refuse"]
+    with pytest.raises(release_assets.Stop, match="answered 422"):
+        release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    assert github["create_posts"] == 1 and github["releases"] == []
+
+
+def test_the_creation_stops_when_the_drafts_it_finds_are_not_its_own(github):
+    github["create_failures"] = ["reject"]
+    github["releases"].append(existing("v0.1.0", True, 5, "someone's"))      # appears while the POST failed
+    github["releases"][0]["target_commitish"] = "other-commit"
+    client = release_assets.Client()
+    with pytest.raises(release_assets.Stop, match="draft\\(s\\) with the tag v0.1.0 exist"):
+        client.create_draft("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    assert github["create_posts"] == 1
+
+
+def test_an_upload_or_a_body_edit_never_touches_a_published_release(github, tmp_path):
+    release_id = release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    github["releases"][0]["draft"] = False                   # the owner pressed Publish
+    path = tmp_path / "one"
+    path.write_bytes(b"data")
+    with pytest.raises(release_assets.Stop, match="published, not a draft"):
+        release_assets.Client().upload(release_id, path)
+    with pytest.raises(release_assets.Stop, match="published, not a draft"):
+        release_assets.Client().set_body(release_id, "text\n", "v0.1.0", "abc123", "takanawa 0.1.0")
+    assert github["assets"] == [] and github["patches"] == 0
+    assert github["releases"][0]["draft"] is False and github["releases"][0]["body"] == "interim"
+    assert release_assets.main(["body", str(release_id), str(path), "--tag", "v0.1.0"]) == 1
 
 
 def test_an_upload_puts_the_file_in_and_replaces_one_of_the_same_name(github, tmp_path):
@@ -305,6 +397,19 @@ def test_download_writes_every_asset_and_checks_the_size(github, tmp_path):
     assert {p.name: p.read_bytes() for p in target.iterdir()} == files
     github["assets"][0]["size"] += 1                     # GitHub states another size than it sends
     with pytest.raises(release_assets.Stop, match="bytes downloaded"):
+        release_assets.Client().download(release_id, tmp_path / "again")
+
+
+def test_download_is_tried_again_after_a_server_error(github, tmp_path, capsys):
+    release_id = release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    (tmp_path / "a.bin").write_bytes(b"alpha")
+    release_assets.Client().upload(release_id, tmp_path / "a.bin")
+    github["fail_downloads"] = 2
+    release_assets.Client().download(release_id, tmp_path / "got")
+    assert (tmp_path / "got" / "a.bin").read_bytes() == b"alpha"
+    assert capsys.readouterr().out.count("download of a.bin answered 502") == 2
+    github["fail_downloads"] = 5
+    with pytest.raises(release_assets.Stop, match="a.bin: answered 502"):
         release_assets.Client().download(release_id, tmp_path / "again")
 
 
@@ -388,3 +493,31 @@ def test_main_prints_the_release_id_in_the_form_of_github_output(github, tmp_pat
     github["releases"][0]["draft"] = False
     assert release_assets.main(["begin", "--tag", "v0.1.0", "--target", "abc", "--name", "t", "--body-file", str(body)]) == 1
     assert "::error::release_assets.py: a published release v0.1.0 exists" in capsys.readouterr().err
+
+
+# ---- the wording that README.md, the text of the release and the folder READMEs share -------------
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def squeezed(text):
+    return " ".join(text.split())
+
+
+def test_the_release_text_and_the_readmes_say_the_same_about_the_redistributable_and_the_oldest_systems():
+    notes = squeezed(release_notes.notes(VERSION, {"applesilicon": "11.0", "linux_x86_64": "2.17",
+                                                    "linux_arm64": "2.17"}))
+    readme = squeezed((ROOT / "README.md").read_text(encoding="utf-8"))
+    assert release_notes.VCREDIST in notes and release_notes.VCREDIST in readme
+    # the Windows folder README says it in its own words
+    folder = squeezed((ROOT / "packaging/readme/windows_x86_64.txt").read_text(encoding="utf-8"))
+    assert "does not contain Microsoft's Visual C++ run-time" in folder
+    assert "Install the latest version even when an older one is installed" in folder
+    # the oldest macOS is what the files declare, and the folder was tried on macOS 15 only
+    assert "what the program files in each folder declare" in notes and "macOS 15 for Apple Silicon" in notes
+    assert "macOS 11.0 or later" in notes
+    assert "declare" in readme and "macOS 15 for Apple Silicon" in readme
+    mac = squeezed((ROOT / "packaging/readme/applesilicon.txt").read_text(encoding="utf-8"))
+    assert "declare is macOS @MACOS@" in mac and "tried only on the macOS 15 of the build runner" in mac
+    # the notes without the floors (the text while building) do not say it
+    assert "declare" not in release_notes.notes(VERSION)
