@@ -1,0 +1,163 @@
+# Build the takanawa executables (PyInstaller folders) on GitHub's runners, for
+# Linux x86_64, Linux arm64 and Windows x86_64 (spec §1.4, §11, D-139; the Mac
+# one is built by hand with scripts/build_binary.sh).  PyInstaller builds for the
+# OS it runs on, so each platform has its own runner.  Start it by hand:
+#
+#     env/bin/gh workflow run build.yml [-f retention_days=14]
+#     env/bin/gh run watch                     # then the files:
+#     env/bin/gh run download <run id>         # one folder per artifact
+#
+# Per platform: the env from environment.yml, the unit tests, the folder
+# (scripts/build_binary.sh, with README.txt and licenses/THIRD_PARTY_LICENSES.txt in it), the executable against the
+# env version on the COD inputs of scripts/dev/ci_inputs.txt (any difference
+# fails the job), the libraries and their licenses, and then
+#   takanawa_<platform>-<YYYYMMDD>              the folder, as a .tar.gz (.zip on Windows) in it:
+#                                               the file to hand out
+#   results-<platform>                          the env version's .res/.lst/.fcf and
+#                                               output on those inputs, for the
+#                                               comparison with other machines
+#                                               (scripts/dev/compare_platforms.py)
+#   licenses-<platform>                         what bundle_licenses.py found
+name: build
+
+on:
+  workflow_dispatch:
+    inputs:
+      retention_days:
+        description: Days to keep the artifacts (1 to 90; a private repository on the Free plan has 500 MB for all of them)
+        default: '1'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux_x86_64
+            os: ubuntu-22.04
+            archive: tar.gz
+          - platform: linux_arm64
+            os: ubuntu-22.04-arm
+            archive: tar.gz
+          - platform: windows_x86_64
+            os: windows-latest
+            archive: zip
+            # environment.yml gives win-64 Intel MKL.  OpenBLAS (libblas=*=*openblas in create-args)
+            # makes a folder 5 times smaller (140 MB), but python then crashed (access violation in
+            # numpy's A.T @ A) on the runners with an AMD EPYC 9V45; see docs/findings/ci-build.md.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash -el {0}
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      FOLDER: takanawa_${{ matrix.platform }}
+      RETENTION_DAYS: ${{ inputs.retention_days || '1' }}
+    steps:
+      - name: Check retention_days (an integer from 1 to 90)
+        run: |
+          case "$RETENTION_DAYS" in
+            [1-9]|[1-8][0-9]|90) ;;
+            *) echo "::error::retention_days must be an integer from 1 to 90, not '$RETENTION_DAYS'"; exit 1 ;;
+          esac
+      - uses: actions/checkout@v7
+      - uses: mamba-org/setup-micromamba@v3
+        with:
+          environment-file: environment.yml
+          environment-name: takanawa
+          # The environment is not cached (run 48053713914: the environment came from its cache,
+          # the package cache missed, and the environment's packages were gone, so no license text
+          # was found). The package cache is kept: its extracted packages hold the license texts
+          # that scripts/build_binary.sh writes into THIRD_PARTY_LICENSES.txt.
+          cache-environment: false
+          cache-downloads: true
+      - run: python -m pip install --no-deps --no-build-isolation -e .
+      - name: Environment
+        run: |
+          python -VV
+          uname -a
+          micromamba list | head -200
+      - name: Unit tests
+        run: python -m pytest -q
+      - name: Build the folder
+        run: |
+          PYTHON=python scripts/build_binary.sh
+          ls -la "bin/$FOLDER"
+      - name: PyInstaller warnings
+        if: always()
+        run: |
+          for f in out/pyinstaller/*/warn-*.txt; do echo "== $f"; grep -v "^\(missing module named\|excluded module named\)" "$f" | head -60 || true; done
+      - name: glibc that the folder needs (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          python scripts/dev/glibc_floor.py "bin/$FOLDER" --top 12
+          # the same, read by objdump, for the files that ask for the most
+          for f in $(python scripts/dev/glibc_floor.py "bin/$FOLDER" --top 3 | grep GLIBC_ | awk '{print $2}'); do
+            echo "== $f"; objdump -p "bin/$FOLDER/$f" | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -3
+          done
+          ldd --version | head -1
+      - name: The executable against the env version on the COD inputs
+        run: |
+          EXE="bin/$FOLDER/takanawa"
+          if [ "$RUNNER_OS" = Windows ]; then EXE="$EXE.exe"; fi
+          "$EXE"
+          python scripts/dev/compare_binary.py "$EXE" --list scripts/dev/ci_inputs.txt --work out/compare
+          # -t2 on 2023082 (7772 reflections, 571 parameters) meets the condition for the fork of the
+          # reflection blocks on Linux (spec D-128). The output does not show whether the fork was taken,
+          # so this step checks only that the -t2 result equals the env version's (docs/findings/ci-build.md, 8).
+          # On Windows the blocks stay serial.
+          python scripts/dev/compare_binary.py "$EXE" tests/data/cod/extra/2023082.cif -t 2 --work out/compare-t2
+      - name: Libraries and their licenses
+        if: always()
+        run: python scripts/dev/bundle_licenses.py "bin/$FOLDER" --markdown "out/licenses/$PLATFORM.md"
+      - name: Pack the folder
+        id: pack
+        run: |
+          stamp=$(date -u +%Y%m%d)
+          name="takanawa_$PLATFORM-$stamp"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          if [ "${{ matrix.archive }}" = zip ]; then
+            python -c "import shutil, sys; shutil.make_archive(sys.argv[1], 'zip', 'bin', sys.argv[2])" "$name" "$FOLDER"
+          else
+            tar -C bin -czf "$name.tar.gz" "$FOLDER"
+          fi
+          ls -l "$name.${{ matrix.archive }}"
+          sha256sum "$name.${{ matrix.archive }}"
+          echo "file=$name.${{ matrix.archive }}" >> "$GITHUB_OUTPUT"
+      - name: Upload the folder
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: ${{ steps.pack.outputs.file }}
+          # the artifact is a zip with the .tar.gz or .zip in it (`gh run download` cannot take
+          # an artifact that is not a zip: `archive: false` does not work with it), and the file
+          # is compressed already
+          compression-level: 0
+          retention-days: ${{ env.RETENTION_DAYS }}
+          if-no-files-found: error
+      - name: Upload the results of the env version
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: results-${{ matrix.platform }}
+          path: |
+            out/compare/*/ref/*.ins
+            out/compare/*/ref/*.res
+            out/compare/*/ref/*.lst
+            out/compare/*/ref/*.fcf
+            out/compare/*/ref/stdout.txt
+          retention-days: ${{ env.RETENTION_DAYS }}
+          if-no-files-found: warn
+      - name: Upload the license list
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: licenses-${{ matrix.platform }}
+          path: out/licenses/${{ matrix.platform }}.md
+          retention-days: ${{ env.RETENTION_DAYS }}
+          if-no-files-found: warn

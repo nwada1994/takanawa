@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "takanawa"
+version = "0.0.1"
+description = "SHELXL-compatible small-molecule refinement built on cctbx/smtbx"
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
+authors = [{ name = "Naoki Wada" }]
+requires-python = ">=3.12"
+# cctbx-base is provided by conda-forge (environment.yml), not by pip.
+dependencies = []
+
+[project.scripts]
+takanawa = "takanawa.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "regression: uses the deposited structures found in tests/data",
+  "slow: takes minutes (run with -m slow)",
+  "shelxl: runs shelxl (skipped where it is not installed)",
+]
+addopts = "-m 'not slow'"
+# pytest sets "always" for DeprecationWarning, which puts back the warning of os.fork() in a process with threads that
+# takanawa.fork_blocks filters out (the workers take no lock of those threads)
+filterwarnings = ['ignore:.*use of fork\(\) may lead to deadlocks:DeprecationWarning:takanawa\.fork_blocks']

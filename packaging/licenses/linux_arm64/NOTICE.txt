@@ -1,0 +1,16 @@
+NOTICE: takanawa for Linux arm64 (takanawa_linux_arm64)
+
+This licenses/ folder holds the license text for the GCC runtime libraries of this
+folder. The other parts (Python, cctbx, smtbx, numpy, scipy and their libraries) are
+under the permissive licenses listed in README.txt, section 5. This folder has no
+LGPL part: libquadmath is not in the arm64 build. The versions and builds of the parts
+are in THIRD_PARTY_LICENSES.txt in this folder; they are not written here, so that they
+do not go stale.
+
+1. GCC runtime libraries (GPL-3.0-only with the GCC Runtime Library Exception, version 3.1)
+   The GCC runtime libraries in this folder (libgcc_s, libatomic, libitm, libgfortran,
+   libgomp and libstdc++) carry the GCC Runtime Library Exception. Its text is
+   RUNTIME.LIBRARY.EXCEPTION in this folder. The GPL-3.0 text is at
+   https://www.gnu.org/licenses/gpl-3.0.txt.
+   Source: https://gcc.gnu.org/ ; conda-forge feedstock, https://github.com/conda-forge/gcc-feedstock
+   The conda-forge package used is libgcc for linux-aarch64 (see packaging/licenses/README.md).

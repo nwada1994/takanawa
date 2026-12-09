@@ -1,0 +1,30 @@
+# Unit tests on Linux and Windows (x86_64), to keep takanawa portable
+# (spec §1.4). macOS is tested on the development Mac. Tests that need shelxl
+# or the CCDC data in tests/data skip themselves here.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash -el {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: mamba-org/setup-micromamba@v3
+        with:
+          environment-file: environment.yml
+          environment-name: takanawa
+          cache-environment: true
+      - run: python -m pip install --no-deps --no-build-isolation -e .
+      - run: python -m pytest -q

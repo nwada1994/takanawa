@@ -1,0 +1,203 @@
+"""smtbx constraints adapted to SHELXL's definitions."""
+
+from __future__ import annotations
+
+import weakref
+
+import smtbx.refinement.constraints as smtbx_constraints
+import smtbx.refinement.constraints.geometrical.all as smtbx_geometrical
+import smtbx.refinement.constraints.geometrical.hydrogens as smtbx_hydrogens
+from smtbx.refinement.constraints.rigid import rigid_pivoted_rotatable_group, rigid_rotatable_expandable_group
+
+
+# the independent scalars that the groups below added in their last `add_to`, by constraint (kept out of the
+# constraint's attributes, which describe the model)
+# a weak key: an entry goes when its constraint is released (a run that still holds its model keeps its entries)
+_LISTED = weakref.WeakKeyDictionary()     # constraint -> the parameters
+
+
+def _keep_listed(constraint, parameters):
+    _LISTED[constraint] = parameters
+
+
+def listed_parameters(constraint):
+    """{name in SHELXL's table of the parameters: the independent scalar} of a group that turns or sizes itself
+    (rigid_rotatable_expandable_group_listed: size, rotX, rotY, rotZ; rigid_pivoted_rotatable_group_with_symmetry:
+    tors, dist), or None."""
+    try:
+        return _LISTED.get(constraint)
+    except TypeError:       # a constraint that is not hashable or not weakly referenceable has no entry
+        return None
+
+
+def bonded_atoms(connectivity, pivot, excluded):
+    """(j, op) for every atom op*x_j bonded to the pivot, as smtbx's riding
+    hydrogens see them."""
+    table = connectivity.pair_asu_table.extract_pair_sym_table(
+        skip_j_seq_less_than_i_seq=False, all_interactions_from_inside_asu=True)
+    return [(j, op) for j, ops in table[pivot].items() if j not in excluded
+            for op in ops]
+
+
+class rigid_rotatable_expandable_group_listed(rigid_rotatable_expandable_group):
+    """AFIX n=6/9 with m=0 or a fitted m: smtbx's rigid group (the first atom is the centre, the other atoms ride
+    on it, rotate by three small angles and expand by the size), which keeps the independent scalars it adds
+    (`listed_parameters`: size, rotX, rotY, rotZ), so that the listing can name them
+    (docs/findings/listing-atoms.md, section 2.4)."""
+
+    def add_to(self, reparametrisation):
+        _ = smtbx_constraints
+        scatterers = reparametrisation.structure.scatterers()
+        pivot_sp = reparametrisation.add_new_site_parameter(self.pivot)
+        size = reparametrisation.add(_.independent_scalar_parameter, value=1, variable=self.sizeable)
+        alpha = reparametrisation.add(_.independent_scalar_parameter, value=0, variable=self.rotatable)
+        beta = reparametrisation.add(_.independent_scalar_parameter, value=0, variable=self.rotatable)
+        gamma = reparametrisation.add(_.independent_scalar_parameter, value=0, variable=self.rotatable)
+        group = tuple(scatterers[i] for i in self.indices)
+        param = reparametrisation.add(
+            _.rigid_rotatable_expandable_group, pivot=pivot_sp, size=size, alpha=alpha, beta=beta, gamma=gamma,
+            scatterers=group)
+        for i, j in enumerate(self.indices):
+            reparametrisation.add_new_site_proxy_parameter(param, i, j)
+            reparametrisation.asu_scatterer_parameters[j].site = param
+        _keep_listed(self, {"size": size, "rotX": alpha, "rotY": beta, "rotZ": gamma})
+
+
+class rigid_pivoted_rotatable_group_with_symmetry(rigid_pivoted_rotatable_group):
+    """AFIX n=7/8 with m=0: ride on X, rotate about the Y-X bond.
+
+    Same as smtbx's rigid_pivoted_rotatable_group except that Y may be a
+    symmetry equivalent of an atom in the asymmetric unit.
+    """
+
+    def __init__(self, pivot, pivot_neighbour, pivot_neighbour_op,
+                 ind_sequence, sizeable, rotatable):
+        super().__init__(pivot, pivot_neighbour, ind_sequence, sizeable, rotatable)
+        self.pivot_neighbour_op = pivot_neighbour_op
+
+    def add_to(self, reparametrisation):
+        _ = smtbx_constraints
+        scatterers = reparametrisation.structure.scatterers()
+        pivot_sp = reparametrisation.add_new_site_parameter(self.pivot)
+        pivot_n_sp = reparametrisation.add_new_site_parameter(
+            self.pivot_neighbour, self.pivot_neighbour_op)
+        azimuth = reparametrisation.add(_.independent_scalar_parameter,
+                                        value=0, variable=self.rotatable)
+        size = reparametrisation.add(_.independent_scalar_parameter,
+                                     value=1, variable=self.sizeable)
+        group = tuple(scatterers[i] for i in self.indices)
+        param = reparametrisation.add(
+            _.rigid_pivoted_rotatable_group,
+            pivot=pivot_sp, pivot_neighbour=pivot_n_sp,
+            azimuth=azimuth, size=size, scatterers=group)
+        for i, j in enumerate(self.indices):
+            reparametrisation.add_new_site_proxy_parameter(param, i, j)
+            reparametrisation.asu_scatterer_parameters[j].site = param
+        _keep_listed(self, {"tors": azimuth, "dist": size})
+
+
+class terminal_planar_xh2_sites_nearest_substituent(
+        smtbx_hydrogens.terminal_planar_xh2_sites):
+    """AFIX 93: =CH2 hydrogens in the plane of the *nearest* substituent Z of
+    the atom X bonded to C (SHELXL manual, AFIX m=9).
+
+    smtbx takes the first substituent it comes across, and ignores the
+    symmetry operator of X when Z is reached through it
+    (docs/findings/riding-hydrogens.md).
+    """
+
+    need_pivot_neighbour_substituents = False
+
+    def add_hydrogen_to(self, reparametrisation, bond_length,
+                        pivot_site, pivot_neighbour_sites,
+                        pivot_site_param, pivot_neighbour_site_params,
+                        hydrogens, **kwds):
+        if len(pivot_neighbour_site_params) != 1:
+            raise smtbx_constraints.InvalidConstraint(
+                smtbx_constraints.bad_connectivity_msg % (
+                    self.__class__.__name__, pivot_site_param.scatterers[0].label))
+        xs = reparametrisation.structure
+        uc = xs.unit_cell()
+        scatterers = xs.scatterers()
+        table = reparametrisation.pair_sym_table
+        x_site = pivot_neighbour_sites[0]
+        (j, op_j), = [
+            (j, op) for j, ops in table[self.pivot].items() for op in ops
+            if j not in self.constrained_site_indices
+            and uc.distance(op * scatterers[j].site, x_site) < 1e-6]
+        best = None
+        for k, ops in table[j].items():
+            if scatterers[k].scattering_type in ("H", "D"):
+                continue
+            for op_k in ops:
+                op = op_j.multiply(op_k)
+                if k == self.pivot and op.is_unit_mx():
+                    continue
+                d = uc.distance(op * scatterers[k].site, x_site)
+                if best is None or d < best[0]:
+                    best = (d, k, op)
+        if best is None:
+            raise smtbx_constraints.InvalidConstraint(
+                smtbx_constraints.bad_connectivity_msg % (
+                    self.__class__.__name__, pivot_site_param.scatterers[0].label))
+        _, k, op = best
+        substituent = reparametrisation.add_new_site_parameter(k, op)
+        return reparametrisation.add(
+            smtbx_constraints.terminal_planar_xh2_sites,
+            pivot=pivot_site_param,
+            pivot_neighbour=pivot_neighbour_site_params[0],
+            pivot_neighbour_substituent=substituent,
+            length=bond_length,
+            hydrogen_0=hydrogens[0],
+            hydrogen_1=hydrogens[1])
+
+
+class tertiary_xh_site(smtbx_hydrogens.tertiary_xh_site):
+    """AFIX m=1.  SHELXL 2025/1 puts a tertiary N-H at 0.98 A, like a C-H (smtbx 0.91):
+    2243994 (published) and HFIX on four N atoms (docs/findings/hfix.md §5)."""
+
+    room_temperature_bond_length = dict(
+        smtbx_hydrogens.tertiary_xh_site.room_temperature_bond_length, N=0.98)
+
+
+class secondary_xh2_sites(smtbx_hydrogens.secondary_xh2_sites):
+    """AFIX m=2.  SHELXL 2025/1 puts an N-H2 at 0.89 A (smtbx 0.90): 2244034 (published)
+    and HFIX (docs/findings/hfix.md §5)."""
+
+    room_temperature_bond_length = dict(
+        smtbx_hydrogens.secondary_xh2_sites.room_temperature_bond_length, N=0.89)
+
+
+class _sulfur_without_temperature:
+    """AFIX m=8: SHELXL 2025/1 puts an S-H at 1.20 A at any temperature, while the O-H
+    grows with the cooling like the others (0.82, 0.83 below -20, 0.84 below -70;
+    docs/findings/hfix.md §5)."""
+
+    def ideal_bond_length(self, pivot, temperature):
+        if pivot.scattering_type == "S":
+            return self.room_temperature_bond_length["S"]
+        return super().ideal_bond_length(pivot, temperature)
+
+
+class terminal_tetrahedral_xh_site(_sulfur_without_temperature,
+                                   smtbx_hydrogens.terminal_tetrahedral_xh_site):
+    pass
+
+
+class staggered_terminal_tetrahedral_xh_site(
+        _sulfur_without_temperature, smtbx_hydrogens.staggered_terminal_tetrahedral_xh_site):
+    pass
+
+
+_REPLACEMENTS = {
+    "terminal_planar_xh2_sites": terminal_planar_xh2_sites_nearest_substituent,
+    "tertiary_xh_site": tertiary_xh_site,
+    "secondary_xh2_sites": secondary_xh2_sites,
+    "terminal_tetrahedral_xh_site": terminal_tetrahedral_xh_site,
+    "staggered_terminal_tetrahedral_xh_site": staggered_terminal_tetrahedral_xh_site,
+}
+
+
+def riding_hydrogen_type(name):
+    """smtbx geometrical constraint class by name, with takanawa's replacements."""
+    return _REPLACEMENTS.get(name) or getattr(smtbx_geometrical, name)

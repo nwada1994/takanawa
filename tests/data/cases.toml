@@ -1,0 +1,14 @@
+# Regression cases. The CIFs themselves are not in git; sha256 identifies the
+# exact file used.
+
+[ccdc2333601]
+file = "2333601.cif"
+sha256 = "7c99d78f38e3aedfd97313459d9c59bad1a73d467e4d2108a35e6537890715e4"
+space_group = "C2"
+note = "Zn MOF, Cu Ka; 456 restraints incl. SAME; 7 free variables; 13 OMIT h k l; no DISP"
+
+[ccdc2506278]
+file = "2506278.cif"
+sha256 = "a6e5d86712781077637f8f02413a10c1734a8c09abe9c3f2cd3a5bc4f7d0a733"
+space_group = "P2(1)"
+note = "Co MOF with guest; 511 restraints; AFIX 6 and AFIX 7 waters; RESI class-first"

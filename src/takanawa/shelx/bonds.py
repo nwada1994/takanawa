@@ -1,0 +1,128 @@
+"""Which bonds of an atom count when SHELXL places hydrogen atoms on it
+(docs/findings/hfix.md §3).
+
+The connectivity table has every pair of non-hydrogen atoms closer than r1 + r2 + 0.5 A.
+SHELXL looks at the bonds of the parent atom of a hydrogen group differently for each group:
+
+- a CH (m = 1) needs three bonds, a CH2 (m = 2) and an aromatic CH or NH (m = 4) two, an
+  acetylenic CH (m = 16) one.  It takes the nearest ones, and a further bond of the parent
+  makes the group a bad one only if it is less than 0.3 A longer than the last bond needed.
+  A cyclopentadienyl carbon bonded to iron has the ring bonds of 1.4 A and the iron at
+  2.05 A, and AFIX 43 is fine.
+- a =CH2 (m = 9) goes with the atom X it is bonded to that has a substituent; other bonds of
+  the parent do not matter.
+- a CH3 or OH (m = 3, 8, 12, 13, 14) must have exactly one bond: every further bond is an
+  error, however long.
+
+smtbx counts every bond in its table, hydrogen atoms of other groups included (an H···C
+contact below 1.57 A is a bond for it), and raises an error when the number is wrong.
+`prune` takes out of the table what SHELXL does not count.
+"""
+
+from __future__ import annotations
+
+# bonds to the parent that SHELXL needs, by AFIX m, where further bonds that are long enough
+# are ignored
+NEEDED = {1: 3, 2: 2, 4: 2, 16: 1}
+# a bond further than the last one needed by this much is not counted
+EXTRA = 0.30
+# groups for which only the bond to X counts (X: a neighbour with a substituent)
+TERMINAL_PLANAR = 9
+# m = 15, the BH group of a polyhedron, takes four or five bonds and is left as it is
+HANDLED = frozenset(NEEDED) | {TERMINAL_PLANAR}
+
+
+def counted(bonds, m, others=None):
+    """The bonds SHELXL counts for a group with AFIX m on the parent.  `bonds`: a list of
+    tuples whose first item is the distance; `others(bond)`: the number of non-hydrogen atoms
+    other than the parent that the bonded atom is bonded to (needed for m = 9).  Sorted by
+    distance."""
+    bonds = sorted(bonds, key=lambda b: b[0])
+    if m == TERMINAL_PLANAR and others is not None:
+        with_substituent = [b for b in bonds if others(b) > 0]
+        return with_substituent[:1] or bonds
+    needed = NEEDED.get(m)
+    if needed is None or len(bonds) <= needed:
+        return bonds
+    limit = bonds[needed - 1][0] + EXTRA
+    return bonds[:needed] + [b for b in bonds[needed:] if b[0] < limit]
+
+
+def indices_for_riding(model):
+    """Use signed source PARTs to build a riding table without losing same-part bonds."""
+    if model.ins is None or not any(a.part < 0 for a in model.ins.atoms):
+        return model.conformer_indices, model.sym_excl_indices
+    from cctbx.array_family import flex
+    return (flex.size_t(abs(a.part) for a in model.ins.atoms),
+            flex.size_t(len(model.ins.atoms), 0))
+
+
+def exclude_negative_symmetry(connectivity, parts):
+    """Remove symmetry-related contacts involving a negative PART."""
+    if not any(p < 0 for p in parts):
+        return
+    table = connectivity.pair_asu_table.extract_pair_sym_table(
+        skip_j_seq_less_than_i_seq=True, all_interactions_from_inside_asu=True)
+    remove = []
+    for i, row in enumerate(table):
+        for j, ops in row.items():
+            if parts[i] < 0 or parts[j] < 0:
+                remove.extend((i, j, op) for op in ops if not op.is_unit_mx())
+    for i, j, op in remove:
+        connectivity.remove_bond(i, j, op)
+
+
+def prune(afix_groups, connectivity):
+    """Remove from an smtbx connectivity table the bonds of the parent atoms of riding
+    hydrogen groups that SHELXL does not count: those to hydrogen atoms outside the group,
+    and the further bonds (`counted`).  `afix_groups`: the model's AfixGroup list.  Returns
+    the number of bonds removed."""
+    structure = connectivity.structure
+    scatterers = structure.scatterers()
+    uc = structure.unit_cell()
+    table = connectivity.pair_asu_table.extract_pair_sym_table(
+        skip_j_seq_less_than_i_seq=False, all_interactions_from_inside_asu=True)
+
+    def is_hydrogen(j):
+        return scatterers[j].scattering_type in ("H", "D")
+
+    def others(i):
+        def count(bond):
+            _, j, op = bond
+            n = 0
+            for k, ops_k in table[j].items():
+                if is_hydrogen(k):
+                    continue
+                for op_k in ops_k:
+                    if k == i and op.multiply(op_k).is_unit_mx():
+                        continue
+                    n += 1
+            return n
+        return count
+
+    removed = 0
+    for g in afix_groups:
+        if (g.kind != "riding_h" and not g.placed) or g.pivot is None:
+            continue
+        i = g.pivot
+        bonds, hydrogens = [], []
+        for j, ops in table[i].items():
+            if j in g.atoms:
+                continue
+            for op in ops:
+                if is_hydrogen(j):
+                    hydrogens.append((j, op))
+                else:
+                    bonds.append((uc.distance(scatterers[i].site, op * scatterers[j].site),
+                                  j, op))
+        for j, op in hydrogens:
+            connectivity.remove_bond(i, j, op)
+            removed += 1
+        if g.m not in HANDLED:
+            continue
+        keep = {(j, str(op)) for _, j, op in counted(bonds, g.m, others(i))}
+        for _, j, op in bonds:
+            if (j, str(op)) not in keep:
+                connectivity.remove_bond(i, j, op)
+                removed += 1
+    return removed

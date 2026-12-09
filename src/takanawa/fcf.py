@@ -1,0 +1,422 @@
+"""The .fcf file: shelxl's LIST 4 and LIST 6 (spec §9.4; docs/findings/fcf.md).
+
+Written after a refinement that asks for LIST 4 or 6 (and by default, as
+shelxl does, LIST 6).  Its layout is shelxl's: a CIF with the header values
+of spec §9.4 (title, list code, F(000), maximum |F|, resolution, symmetry,
+cell), and the reflections:
+
+- LIST 6: one line per Friedel class (Fo'^2 averaged, sigma', |F0|, phase of
+  F0, with f'' set to zero: see fourier_data.py), in free format;
+- LIST 4: one line per symmetry class (Fo^2 and sigma as merged, divided by the
+  scale factor, and |F|^2 with f' and f''), in fixed columns, with the status.
+
+The representative of a class is the index with the largest (l, k, h) among
+the members of the class, and the lines are in ascending (l, k, h) order.
+
+HKLF 5 data (docs/findings/hklf5-abin-twst.md, T-1b): LIST 4 has one row for each measurement, in the order of the file,
+under the index of the measurement as written (hklf5.Hklf5Set.labels), with the mixed intensity of its group as Fc^2 (0.00
+where it is negative); LIST 6 has the classes of the measurements, with Fo'^2 = Fo^2/K |F0|^2/I of each line averaged with the
+same weights; the header maximum is the square root of the largest mixed intensity and the resolution is that of all the lines.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+from fractions import Fraction
+
+import numpy as np
+from cctbx import miller
+
+from . import swat as swat_module
+from .reflections import representative
+
+# the centring vectors of LATT |n| in shelxl's order (the first is none)
+CENTRING = {
+    1: [(0.0, 0.0, 0.0)],
+    2: [(0.0, 0.0, 0.0), (0.5, 0.5, 0.5)],
+    3: [(0.0, 0.0, 0.0), (2 / 3, 1 / 3, 1 / 3), (1 / 3, 2 / 3, 2 / 3)],
+    4: [(0.0, 0.0, 0.0), (0.0, 0.5, 0.5), (0.5, 0.0, 0.5), (0.5, 0.5, 0.0)],
+    5: [(0.0, 0.0, 0.0), (0.0, 0.5, 0.5)],
+    6: [(0.0, 0.0, 0.0), (0.5, 0.0, 0.5)],
+    7: [(0.0, 0.0, 0.0), (0.5, 0.5, 0.0)],
+}
+
+TITLE_LINES = {
+    4: "# h,k,l, Fc-squared, Fo-squared, sigma(Fo-squared), status flag",
+    6: "# h,k,l, Fo-squared, sigma(Fo-squared), Fc and phi(calc)",
+}
+
+# a term of a SYMM operator: a number (1, 1.5, .5, 1/2) or a variable; SHELXL writes
+# .5 for one half as well as 0.5
+_TERM = re.compile(r"([+-]?)\s*(\d*\.\d+|\d+(?:/\d+)?|[xyzXYZ])")
+
+
+@dataclass
+class Operator:
+    """A symmetry operator: rotation rows (integers) and translation (floats)."""
+    rotation: tuple          # 3 rows of 3 integers, for x, y, z
+    translation: tuple       # 3 floats
+
+    def __add__(self, centring):
+        t = tuple(a + b for a, b in zip(self.translation, centring))
+        return Operator(self.rotation, tuple(_reduce(x) for x in t))
+
+    def negated(self):
+        rot = tuple(tuple(-c for c in row) for row in self.rotation)
+        return Operator(rot, tuple(-x for x in self.translation))
+
+
+def _reduce(x):
+    """A translation in (-1, 1), as shelxl writes them."""
+    while x >= 1.0 - 1e-9:
+        x -= 1.0
+    while x <= -1.0 + 1e-9:
+        x += 1.0
+    return 0.0 if abs(x) < 1e-9 else x
+
+
+def parse_operator(text):
+    """A SYMM-style operator, e.g. '1/2-X, -Y, 1/2+Z' or 'x, -y-1/2, z-1/2'."""
+    rows, trans = [], []
+    for component in text.split(","):
+        coefficients = [0, 0, 0]
+        t = 0.0
+        for sign, term in _TERM.findall(component.replace(" ", "")):
+            s = -1.0 if sign == "-" else 1.0
+            if term.lower() in ("x", "y", "z"):
+                coefficients["xyz".index(term.lower())] += int(s)
+            else:
+                value = float(Fraction(term)) if "/" in term else float(term)
+                t += s * value
+        rows.append(tuple(coefficients))
+        trans.append(_reduce(t))
+    return Operator(tuple(rows), tuple(trans))
+
+
+def format_fraction(x):
+    """A translation as shelxl writes it: '+1/2', '-1/3', or '' for none."""
+    if abs(x) < 1e-9:
+        return ""
+    f = Fraction(x).limit_denominator(12)
+    sign = "-" if f < 0 else "+"
+    f = abs(f)
+    text = str(f.numerator) if f.denominator == 1 else "%d/%d" % (f.numerator, f.denominator)
+    return sign + text
+
+
+def format_operator(op):
+    """shelxl's text of an operator: "-x+1/2, y, -z-1/3" (variables first, then the
+    translation of each component)."""
+    parts = []
+    for row, t in zip(op.rotation, op.translation):
+        text = ""
+        for coefficient, var in zip(row, "xyz"):
+            if coefficient == 0:
+                continue
+            if not text:
+                text = ("-" if coefficient < 0 else "") + var
+            else:
+                text += ("-" if coefficient < 0 else "+") + var
+        if not text:
+            text = "0"
+        text += format_fraction(t)
+        parts.append(text)
+    return ", ".join(parts)
+
+
+def generate_operators(symm, latt):
+    """The operators of the .ins in shelxl's order: the identity and the SYMM
+    operators, each with the centring vectors (the centring outermost); for a
+    centrosymmetric LATT (positive), the same again with the inversion."""
+    ops = [Operator(((1, 0, 0), (0, 1, 0), (0, 0, 1)), (0.0, 0.0, 0.0))]
+    ops += [parse_operator(text) for text in symm]
+    centring = CENTRING.get(abs(latt), CENTRING[1])
+    block = [op + c for c in centring for op in ops]
+    if latt > 0:
+        block += [op.negated() + c for c in centring for op in ops]
+    return block
+
+
+@dataclass
+class Reflection:
+    hkl: tuple               # the representative of the class
+    f_sq_calc: float = 0.0   # LIST 4: |F|^2 with f' and f''
+    f_sq_meas: float = 0.0   # LIST 4: Fo^2 / k; LIST 6: Fo'^2 / k
+    f_sq_sigma: float = 0.0  # sigma / k (sigma' / k for LIST 6)
+    f_calc: float = 0.0      # LIST 6: |F0|
+    phase: float = 0.0       # LIST 6: phase of F0, degrees
+    status: str = "o"        # LIST 4: observed
+
+
+@dataclass
+class Document:
+    name: str                # data_<name>
+    title: str               # TITL
+    list_code: int           # 4 or 6
+    f_calc_max: float
+    f000: float
+    d_high: float
+    symmetry: list = field(default_factory=list)     # operator texts
+    cell: tuple = (1.0, 1.0, 1.0, 90.0, 90.0, 90.0)
+    reflections: list = field(default_factory=list)  # Reflection, in order
+    multiplier: float = 1.0                          # LIST 4 only
+
+
+def _right(tag, value, column):
+    """The tag, and the value ending at `column`."""
+    return tag + value.rjust(column - len(tag))
+
+
+def write(doc):
+    """The text of the .fcf with LF line ends; job.py writes it in text mode, so the file has the line ends of the
+    operating system (LF on Linux and macOS as shelxl's; CRLF on Windows, where SHELXL's own were not checked: the
+    rule of spec §3 is to write the line ends as shelxl does)."""
+    out = [
+        "#",
+        TITLE_LINES[doc.list_code],
+        "#",
+        "data_%s" % doc.name,
+        "_shelx_title ' %s'" % doc.title,
+        _right("_shelx_refln_list_code", str(doc.list_code), 33),
+        _right("_shelx_F_calc_maximum", "%.2f" % doc.f_calc_max, 33),
+        _right("_exptl_crystal_F_000", "%.2f" % doc.f000, 33),
+        _right("_reflns_d_resolution_high", "%.4f" % doc.d_high, 33),
+        "",
+        "loop_",
+        " _space_group_symop_operation_xyz",
+    ]
+    out += [" '%s'" % text for text in doc.symmetry]
+    out += [""]
+    a, b, c, alpha, beta, gamma = doc.cell
+    out += [
+        _right("_cell_length_a", "%.4f" % a, 25),
+        _right("_cell_length_b", "%.4f" % b, 25),
+        _right("_cell_length_c", "%.4f" % c, 25),
+        _right("_cell_angle_alpha", "%.3f" % alpha, 25),
+        _right("_cell_angle_beta", "%.3f" % beta, 25),
+        _right("_cell_angle_gamma", "%.3f" % gamma, 25),
+        "",
+    ]
+    if doc.list_code == 4:
+        out += ["_shelx_F_squared_multiplier" + ("%10.3f" % doc.multiplier), ""]
+        out += ["loop_", " _refln_index_h", " _refln_index_k", " _refln_index_l",
+                " _refln_F_squared_calc", " _refln_F_squared_meas",
+                " _refln_F_squared_sigma", " _refln_observed_status"]
+        for r in doc.reflections:
+            out.append("%4d%4d%4d%14.2f%14.2f%13.2f %s" % (
+                r.hkl[0], r.hkl[1], r.hkl[2], r.f_sq_calc, r.f_sq_meas, r.f_sq_sigma,
+                r.status))
+        out.append(" " * 48)
+    else:
+        out += ["loop_", " _refln_index_h", " _refln_index_k", " _refln_index_l",
+                " _refln_F_squared_meas", " _refln_F_squared_sigma", " _refln_F_calc",
+                " _refln_phase_calc"]
+        for r in doc.reflections:
+            out.append("%d %d %d %.2f %.2f %.2f %.1f" % (
+                r.hkl[0], r.hkl[1], r.hkl[2], r.f_sq_meas, r.f_sq_sigma, r.f_calc,
+                r.phase))
+        out.append(" ")
+    return "\n".join(out) + "\n"
+
+
+def phase_degrees(z):
+    """The phase of a structure factor in degrees, in [0, 360) as shelxl writes
+    it (0.0 and 180.0 for real structure factors; a phase of -0.1 is 359.9)."""
+    p = math.degrees(math.atan2(z.imag, z.real)) % 360.0
+    if p > 360.0 - 1e-9:
+        p = 0.0
+    return 0.0 if abs(p) < 1e-9 else p
+
+
+def f000_from_unit(ins):
+    """F(000) without the anomalous part, as shelxl takes it: the contents of the
+    cell from the UNIT instruction (one number per SFAC entry, in SFAC order)
+    times the electrons of each element.  None when UNIT does not give one
+    number per SFAC entry: shelxl stops there (docs/findings/unit.md)."""
+    if not ins.unit or len(ins.unit) != len(ins.sfac):
+        return None
+    return sum(number * atomic_number(label) for label, number in zip(ins.sfac, ins.unit))
+
+
+def atomic_number(sfac_label):
+    """Z of an SFAC label: the element's, with D (deuterium) and T (tritium) as
+    hydrogen (Z = 1; cctbx's table has no D or T)."""
+    from cctbx.eltbx import chemical_elements, xray_scattering
+    if sfac_label.upper() in ("D", "T"):
+        return 1
+    element = xray_scattering.get_standard_label(sfac_label, exact=True)
+    return chemical_elements.proper_upper_list().index(element.upper()) + 1
+
+
+def atom_contents(ins, xs, fvar=None):
+    """The atoms in the cell per SFAC entry (floats, in SFAC order), as shelxl counts
+    them: the sof times Z for a general and a special site alike; a sof of 1 on a
+    special site counts as the site's multiplicity (the default share).  The sof is
+    taken from the .ins, not from the model's occupancy, which build divides by the
+    share of a special site (docs/findings/unit.md); where build gave the .ins's atom the share
+    of its site, `sof_read` has the sof as it was written.  An atom of a negative PART counts its
+    sof times Z on a special site as well (three SHELXL listings of a PART -1 atom on a two-fold
+    axis, docs/findings/listing-format.md).  `fvar` gives the values of the free variables (the
+    .ins's by default)."""
+    fvar = ins.fvar if fvar is None else fvar
+    cells = xs.space_group().order_z()
+    sites = xs.special_position_settings()
+    scatterers = xs.scatterers()
+    contents = [0.0] * len(ins.sfac)
+    for atom in ins.atoms:
+        sof = (atom.sof_read or atom.sof).value(fvar)
+        mult = sites.site_symmetry(scatterers[atom.index].site).multiplicity()
+        share = sof == 1.0 and mult < cells and not atom.part < 0
+        contents[atom.sfac - 1] += mult if share else sof * cells
+    return contents
+
+
+def f000_from_atoms(ins, xs):
+    """F(000) from the atoms: the electrons of the atoms in the cell (atom_contents).
+    Used when UNIT does not give the contents (see f000_from_unit)."""
+    total = sum(count * atomic_number(label)
+                for label, count in zip(ins.sfac, atom_contents(ins, xs)))
+    return float(round(total))
+
+
+def _f000(ins, xs):
+    """The F(000) of the .fcf: from UNIT, as shelxl does (spec §9.4)."""
+    value = f000_from_unit(ins)
+    return f000_from_atoms(ins, xs) if value is None else value
+
+
+def document(refinement, ins, name, list_code):
+    """The Document of the refined model: the reflections as shelxl lists them for
+    LIST 4 (symmetry classes, Fo^2 and |F|^2) or LIST 6 (Friedel classes, Fo'^2
+    and |F0| with its phase: fourier_data.py)."""
+    from . import fourier_data
+    from cctbx import miller
+    from cctbx.array_family import flex
+
+    xs = refinement.model.xray_structure
+    cs = xs.crystal_symmetry()
+    sg = cs.space_group()
+    k = refinement.fcf_scale()
+    rows = []
+    if list_code == 6:
+        data = refinement.fourier_data()
+        reps = [representative(h, sg, friedel=True) for h in data.indices]
+        if refinement.hklf5 is not None:
+            # HKLF 5 data: the header maximum is that of the mixed intensity (below), so that only F0 is calculated; the
+            # extinction is in the Fo^2 and sigma of `data` (Refinement.fourier_data), and SWAT is not verified with HKLF 5 data
+            assert getattr(refinement, "swat", None) is None, "SWAT with HKLF 5 data"
+            full, zero = None, fourier_data.structure_factors(reps, cs, xs, held=refinement._held, parts="F0")[1]
+            magnitudes = []
+        else:
+            full, zero = fourier_data.structure_factors(reps, cs, xs, held=refinement._held)
+            # the maximum |F| is over both Friedel opposites of each class
+            mates, _ = fourier_data.structure_factors([tuple(-v for v in r) for r in reps], cs, xs, held=refinement._held,
+                                                      parts="F")
+            magnitudes = list(abs(full)) + list(abs(mates))
+        a = np.ones(len(reps))
+        swat = getattr(refinement, "swat", None)
+        if swat is not None:
+            # SWAT multiplies F by A(s) (swat.py): the Fc and the maximum Fc are those of A F
+            a = swat_module.multipliers(
+                swat_module.s_squared(xs.unit_cell(), reps, True), *swat.values)[0]
+            magnitudes = list(abs(full) * a) + list(abs(mates) * a)
+        for hkl, fo, sig, z, multiplier in zip(reps, data.fo_sq, data.sigma, zero, a):
+            rows.append(Reflection(hkl=hkl, f_sq_meas=float(fo), f_sq_sigma=float(sig),
+                                   f_calc=float(abs(z) * multiplier), phase=phase_degrees(z)))
+    elif refinement.hklf5 is not None:
+        # HKLF 5 (docs/findings/hklf5-abin-twst.md, T-1b): one row for each measurement, in the order of the file,
+        # under its label, however many times an index is there; Fc^2 is the mixed intensity of its group.  With EXTI it
+        # is the mixed intensity before the correction, and Fo^2 and sigma are divided by K m, m the multiplier of the
+        # measurement (made from that intensity and the index of its label, as the least squares has it; T-1c).  No SWAT.
+        assert getattr(refinement, "swat", None) is None, "SWAT with HKLF 5 data"
+        fo = refinement.hklf5.labelled()
+        reps = [tuple(int(v) for v in h) for h in fo.indices()]
+        mixed = np.asarray(refinement.ls.fc_sq.data(), dtype=float)
+        multipliers = np.ones(len(reps))
+        if refinement.extinction is not None:
+            mixed = mixed / refinement.ls.extinction_multipliers
+            multipliers = np.array([refinement.extinction.compute(hkl, float(intensity), False)[0]
+                                    for hkl, intensity in zip(reps, mixed)])
+        for hkl, value, sig, intensity, multiplier in zip(reps, fo.data(), fo.sigmas(), mixed, multipliers):
+            # a negative mixed intensity (a negative BASF) is written as 0.00 by SHELXL
+            rows.append(Reflection(hkl=hkl, f_sq_calc=max(float(intensity), 0.0), f_sq_meas=float(value) / (k * multiplier),
+                                   f_sq_sigma=float(sig) / (k * multiplier)))
+    else:
+        fo = refinement.ls.observations.fo_sq
+        classes = [tuple(int(v) for v in h) for h in fo.indices()]
+        # the LIST 4 classes are the merged data: Friedel opposites are one class
+        # only when they are merged (MERG 3; MERG 2 keeps them apart)
+        reps = [representative(h, sg, friedel=not fo.anomalous_flag()) for h in classes]
+        full, _ = fourier_data.structure_factors(reps, cs, xs, held=refinement._held, parts="F")
+        components = getattr(refinement, "twin_components", ())
+        mates = []
+        if components:
+            for component in components:
+                law = component.twin_law
+                if law.den() != 1:
+                    raise NotImplementedError("non-integral twin laws are not verified")
+                matrix = law.num()
+                indices = [tuple(sum(int(h[i]) * matrix[3*i+j] for i in range(3))
+                                 for j in range(3)) for h in reps]
+                factors, _ = fourier_data.structure_factors(indices, cs, xs, held=refinement._held, parts="F")
+                mates.append(factors)
+        magnitudes = list(abs(full))
+        swat = getattr(refinement, "swat", None)
+        if swat is not None:
+            # SWAT multiplies F by A(s) (swat.py): Fc^2 and the maximum Fc are those of A F
+            a = swat_module.multipliers(
+                swat_module.s_squared(xs.unit_cell(), reps, True), *swat.values)[0]
+            magnitudes = list(abs(full) * a)
+        for index, (hkl, value, sig, f) in enumerate(zip(reps, fo.data(), fo.sigmas(), full)):
+            intensity = float(abs(f) ** 2)
+            if swat is not None:
+                intensity *= float(a[index] ** 2)
+            if components:
+                intensity = ((1 - sum(component.value for component in components)) * intensity
+                             + sum(component.value * float(abs(factors[index]) ** 2)
+                                   for component, factors in zip(components, mates)))
+            extinction = getattr(refinement, "extinction", None)
+            multiplier = (extinction.compute(hkl, intensity, False)[0]
+                          if extinction is not None else 1.0)
+            rows.append(Reflection(hkl=hkl, f_sq_calc=intensity,
+                                   f_sq_meas=float(value) / (k * multiplier),
+                                   f_sq_sigma=float(sig) / (k * multiplier)))
+    components = getattr(refinement, "twin_components", ())
+    inversion = (-1, 0, 0, 0, -1, 0, 0, 0, -1)
+    if refinement.hklf5 is not None:
+        # the header maximum of HKLF 5 data is the square root of the largest mixed intensity, LIST 6 as well as LIST 4
+        # (before the extinction correction)
+        mixed = np.asarray(refinement.ls.fc_sq.data(), dtype=float)
+        if refinement.extinction is not None:
+            mixed = mixed / refinement.ls.extinction_multipliers
+        magnitudes = [math.sqrt(max(float(mixed.max(initial=0.0)), 0.0))]
+    elif components and (len(components) != 1 or tuple(components[0].twin_law.num()) != inversion):
+        # In the compared general-twin LIST 4 and 6 the header maximum is
+        # the square root of the maximum mixed intensity, including LIST 6.
+        corrected = np.asarray(refinement.ls.fc_sq.data())
+        if refinement.extinction is not None:
+            corrected = corrected / refinement.ls.extinction_multipliers
+        magnitudes = [math.sqrt(max(corrected, default=0.0))]
+    if refinement.hklf5 is None or list_code == 6:
+        rows.sort(key=lambda r: (r.hkl[2], r.hkl[1], r.hkl[0]))
+    all_reps = flex.miller_index([r.hkl for r in rows])
+    d = miller.set(cs, all_reps, anomalous_flag=True).d_spacings().data()
+    d_high = float(min(d)) if len(d) else 0.0
+    if refinement.hklf5 is not None:
+        # the resolution is that of the lines, the lines of the components as well as the measurements, without the lines that are
+        # systematically absent (an absent observation or component of a group that is kept: shelxl does not count it)
+        d_high = float(refinement.hklf5.d_min(present_only=True))
+    return Document(
+        name=name, title=ins.title, list_code=list_code,
+        f_calc_max=float(max(magnitudes, default=0.0)),
+        f000=_f000(ins, xs), d_high=d_high,
+        symmetry=[format_operator(op) for op in generate_operators(ins.symm, ins.latt)],
+        cell=tuple(float(v) for v in xs.unit_cell().parameters()),
+        reflections=rows)
+
+
+__all__ = ["Document", "Reflection", "Operator", "write", "generate_operators",
+           "parse_operator", "format_operator", "format_fraction", "representative",
+           "phase_degrees", "f000_from_unit", "f000_from_atoms", "atom_contents", "document"]

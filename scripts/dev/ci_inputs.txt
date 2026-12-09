@@ -1,0 +1,13 @@
+# The COD inputs that .github/workflows/build.yml runs with scripts/dev/compare_binary.py (the
+# executable against the env version) and that docs/findings/ci-build.md compares between the
+# runners and the Mac.  One CIF per line, `CIF@LINE` puts the instruction LINE before HKLF.
+# Each runs in a few seconds (Mac; 2023082 in 5 to 10).  The ACTA lines are dropped by compare_binary.py.
+tests/data/cod/extra/1569852.cif             # HKLF 4, DFIX and DANG restraints, AFIX 13 23 43
+tests/data/cod/2243994.cif                   # HKLF 4, Pna2_1 (polar, Flack x), AFIX 13 23
+tests/data/cod/abin/2023248.cif              # ABIN with its .fab, L.S. 5 0 26 (nextra), AFIX
+tests/data/cod/stage4/2023184.cif            # HKLF 4, TWIN and BASF, DFIX
+tests/data/cod/stage4/2023221.cif            # HKLF 4, EXTI, AFIX 137 43
+tests/data/cod/hklf5/2023478.cif             # HKLF 5 (2 domains, BASF) with EXTI
+tests/data/cod/hklf5/2023092.cif             # HKLF 5, 3 domains (2 BASF), DFIX
+tests/data/cod/hklf5/2023216.cif@TWST 2      # HKLF 5, 2 domains, with TWST 2 put in
+tests/data/cod/extra/2023082.cif             # HKLF 4, 571 parameters (the su from scipy's LAPACK, P >= 400), DFIX, AFIX 13 23 43 137

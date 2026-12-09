@@ -1,0 +1,104 @@
+# PyInstaller spec: a folder with Python and cctbx inside, and the executable
+# `takanawa` (`takanawa.exe` on Windows) in it, built on each OS from that OS's
+# conda environment (PyInstaller cannot build for another OS):
+#   bin/takanawa_applesilicon/    macOS arm64
+#   bin/takanawa_linux_x86_64/    Linux x86_64
+#   bin/takanawa_linux_arm64/     Linux arm64 (aarch64)
+#   bin/takanawa_windows_x86_64/  Windows x86_64
+# scripts/build_binary.sh builds it (the Mac and Linux of the project env, and the
+# environments that .github/workflows/build.yml makes on the GitHub runners).
+#
+# Why a folder (onedir) and not one file (onefile): a onefile executable unpacks
+# its whole content to a temporary folder at every start, and macOS checks each
+# new file it finds there, which makes every start slow. The folder runs in
+# place. Move or ship the whole folder: the executable needs `_internal/` next
+# to it.
+#
+# A conda environment on Windows is laid out differently from Mac and Linux:
+# cctbx's Boost.Python extensions are `Lib/*.pyd` (not `lib/pythonX.Y/lib-dynload/*.so`),
+# the DLLs they use are in `Library/bin`, and libtbx's environment file is
+# `Library/share/cctbx/libtbx_env` (libtbx looks for it there on win32).
+import fnmatch
+import glob
+import os
+import platform
+import sys
+
+folder, arch = {("Darwin", "arm64"): ("takanawa_applesilicon", "arm64"),
+                ("Linux", "x86_64"): ("takanawa_linux_x86_64", None),
+                ("Linux", "aarch64"): ("takanawa_linux_arm64", None),
+                ("Windows", "amd64"): ("takanawa_windows_x86_64", None),
+                }[(platform.system(), platform.machine().lower())]
+
+prefix = sys.prefix
+here = os.path.dirname(os.path.abspath(SPEC))
+root = os.path.dirname(here)
+if sys.platform == "win32":
+    extension_dir = os.path.join(prefix, "Lib")
+    extension_glob = "*_ext*.pyd"
+    libtbx_env = os.path.join(prefix, "Library", "share", "cctbx", "libtbx_env")
+    libtbx_env_dest = os.path.join("Library", "share", "cctbx")
+else:
+    extension_dir = os.path.join(prefix, "lib", "python%d.%d" % sys.version_info[:2], "lib-dynload")
+    extension_glob = "*_ext*.so"
+    libtbx_env = os.path.join(prefix, "share", "cctbx", "libtbx_env")
+    libtbx_env_dest = os.path.join("share", "cctbx")
+
+# cctbx loads its Boost.Python extensions by name (boost_adaptbx import_ext),
+# which PyInstaller cannot see; list the families takanawa uses.
+families = ("cctbx_", "scitbx_", "smtbx_", "boost_python_meta", "boost_optional",
+            "boost_rational", "boost_tuple", "std_pair", "iotbx_shelx", "iotbx_cif",
+            "xcif")
+extensions = sorted(
+    os.path.basename(f).split(".")[0]
+    for f in glob.glob(os.path.join(extension_dir, extension_glob))
+    if os.path.basename(f).startswith(families))
+assert extensions, "no cctbx extension modules in " + extension_dir
+
+a = Analysis(
+    [os.path.join(here, "entry.py")],
+    pathex=[os.path.join(root, "src")],
+    hiddenimports=extensions,
+    # libtbx reads its environment from <prefix>/share/cctbx/libtbx_env
+    # (<prefix>/Library/share/cctbx/libtbx_env on Windows)
+    datas=[(libtbx_env, libtbx_env_dest)],
+    # GPL/LGPL code that takanawa never loads stays out of the executable:
+    # readline (GPL-3), ANN (LGPL-2.1), CMA-ES (LGPL-2.1), CCP4's MTZ library
+    # (LGPL-3), and rstbx, which links ANN.
+    # certifi (MPL-2.0 with cacert.pem) is not used: libtbx.env_config imports it
+    # only inside the build-time dispatcher writer, in a try/except ImportError.
+    excludes=["tkinter", "matplotlib", "IPython", "wx", "PyQt5", "PySide2",
+              "mmtbx", "pytest", "readline", "rlcompleter", "annlib_ext",
+              "annlib_adaptbx", "cma_es", "cma_es_ext", "iotbx.mtz",
+              "iotbx_mtz_ext", "rstbx", "certifi"],
+    noarchive=False,
+)
+# numpy's hook collects every shared library of numpy's conda dependencies,
+# python's among them, which brings in GNU readline (GPL-3); drop it.
+gpl = ("libreadline", "libhistory")
+a.binaries = [e for e in a.binaries if not os.path.basename(e[0]).startswith(gpl)]
+a.datas = [e for e in a.datas if not os.path.basename(e[0]).startswith(gpl)]
+# Windows: the Microsoft runtime is not put in the folder. The conda packages vc14_runtime,
+# vcomp14 and ucrt carry Microsoft's terms, which forbid shipping them with an application
+# (spec §11, D-139). Users install Microsoft's Visual C++ Redistributable instead
+# (packaging/readme/windows_x86_64.txt, section 1). The names are the DLLs of those packages
+# and the API-set stubs of the Universal CRT (the runner's System32 supplies them for the build).
+if sys.platform == "win32":
+    microsoft_runtime = ("vcruntime140*.dll", "msvcp140*.dll", "vcomp140*.dll", "concrt140*.dll",
+                         "vccorlib140*.dll", "vcamp140*.dll", "ucrtbase.dll", "api-ms-win-*.dll")
+    a.binaries = [e for e in a.binaries
+                  if not any(fnmatch.fnmatch(os.path.basename(e[0]).lower(), p) for p in microsoft_runtime)]
+pyz = PYZ(a.pure)
+exe = EXE(
+    pyz, a.scripts, [],
+    exclude_binaries=True,
+    name="takanawa",
+    console=True,
+    upx=False,
+    target_arch=arch,
+)
+coll = COLLECT(
+    exe, a.binaries, a.datas,
+    upx=False,
+    name=folder,
+)

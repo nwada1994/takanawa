@@ -1,0 +1,69 @@
+"""Classical and quotient lines must remain separate in listing comparisons."""
+import pytest
+
+from takanawa.dev import listing_check
+
+
+CLASSICAL = ' Flack x =   -0.039(30) by classical fit to all intensities'
+PARSONS = " Flack x =   -0.003(23) from 114 selected quotients (Parsons' method)"
+
+
+def test_absent_parsons_does_not_change_classical_pairing():
+    report = listing_check.check(CLASSICAL+'\n'+PARSONS, '', CLASSICAL, '')
+    assert report.missing == ['Parsons x']
+    classical, = [p for p in report.pairs if p.kind == 'Flack x']
+    assert classical.shelxl == classical.takanawa == CLASSICAL
+    assert classical.layout_ok
+    assert classical.values_ok
+    parsons, = [p for p in report.pairs if p.kind == 'Parsons x']
+    assert parsons.shelxl == PARSONS and not parsons.takanawa
+    assert not parsons.layout_ok and parsons.values_ok is False
+
+
+def test_parsons_layout_difference_remains_a_failure_when_present():
+    report = listing_check.check(CLASSICAL+'\n'+PARSONS, '',
+                                 CLASSICAL+'\n'+PARSONS.replace('from', 'with'), '')
+    assert report.missing == []
+    assert [p.kind for p in report.failures] == ['Parsons x']
+
+
+def test_warning_and_input_rem_are_not_flack_result_lines():
+    noise = ' ** Warning: Flack x not verified **\n REM'+CLASSICAL
+    report = listing_check.check(noise, '', noise, '')
+    assert report.pairs == [] and report.missing == report.extra == []
+
+
+@pytest.mark.parametrize('shelxl_x,shelxl_su,actual_x,actual_su,agrees', [
+    (-.039, 30, -.037, 30, True),
+    (-.039, 30, -.036, 30, False),
+    (-.039, 20, -.038, 20, True),
+    (-.039, 20, -.037, 20, False),
+    (-.039, 30, -.039, 31, True),
+    (-.039, 30, -.039, 32, False),
+    (-.039, 99, -.039, 100, True),
+    (-.039, 100, -.039, 99, True),
+    (-.039, 9, -.039, 10, True),
+])
+def test_classical_values_and_su_digit_count(shelxl_x, shelxl_su, actual_x, actual_su, agrees):
+    def line(x, su):
+        return ' Flack x = %8.3f(%d) by classical fit to all intensities' % (x, su)
+
+    report = listing_check.check(line(shelxl_x, shelxl_su), '', line(actual_x, actual_su), '')
+    pair, = report.pairs
+    assert pair.layout_ok
+    assert pair.values_ok is agrees
+    assert bool(report.failures) is not agrees
+
+
+def test_absent_classical_is_a_failure_even_with_a_named_warning():
+    actual = ' ** Warning: classical absolute-structure x and su are not verified for this model **'
+    report = listing_check.check(CLASSICAL+'\n'+PARSONS, '', actual, '')
+    assert report.missing == ['Flack x', 'Parsons x']
+    assert [p.kind for p in report.failures] == ['Flack x']
+
+
+def test_parsons_listing_continuation_is_not_a_stdout_method_line():
+    continuation = '             -0.003(23) from 114 selected quotients (Parsons\' method)'
+    report = listing_check.check(CLASSICAL, CLASSICAL+'\n'+continuation,
+                                 CLASSICAL, CLASSICAL)
+    assert report.missing == [] and report.failures == []

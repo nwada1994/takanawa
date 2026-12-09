@@ -1,0 +1,410 @@
+"""Riding hydrogen atoms: SHELXL's checks of the groups, the hydrogen atoms that
+come with no coordinates, and the order of the atoms in a group
+(docs/findings/hfix.md).
+
+- `check_riding_groups`: the connectivity SHELXL needs for each AFIX group of
+  hydrogen atoms, with its texts for what is wrong
+- `idealise_riding_hydrogens`: put the hydrogen atoms that have the coordinates
+  0 0 0 (what HFIX makes) at their ideal places, and give the atoms of a group
+  SHELXL's order (hgeom)
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import smtbx.refinement.constraints as smtbx_constraints
+import smtbx.refinement.constraints.geometrical.hydrogens as smtbx_hydrogens
+import smtbx.utils
+from cctbx.array_family import flex
+from scitbx.matrix import col
+
+from . import bonds, hfix, hgeom
+from .insfile import OpenStars, ShelxMessages, display_name
+
+# smtbx treats an X-H distance of at most this as a dummy and takes the standard one
+DUMMY_DISTANCE = 0.4
+DUMMY_ASIDE = 0.05
+TERMINATING = "TERMINATING BECAUSE OF BAD HFIX OR AFIX INSTRUCTIONS"
+
+
+@dataclass
+class TorsionGroup:
+    """A riding CH3 or OH group (AFIX m = 13, 14) with no coordinates: its torsion angle is
+    found from the difference density (takanawa.torsion)."""
+    constraint: object
+    m: int
+    n: int
+
+
+def is_hydrogen(scatterer):
+    return scatterer.scattering_type in ("H", "D")
+
+
+class HeavyAtoms:
+    """The bonds between the atoms that are not hydrogen atoms (the hydrogen atoms of
+    a group with no coordinates are not in the right place yet, and the bonds of
+    the others decide nothing here)."""
+
+    def __init__(self, model):
+        xs = model.xray_structure
+        scatterers = xs.scatterers()
+        n = scatterers.size()
+        keep = flex.bool([not is_hydrogen(scatterers[i]) for i in range(n)])
+        self.structure = xs.select(keep)
+        conformers, exclusions = bonds.indices_for_riding(model)
+        connectivity = smtbx.utils.connectivity_table(
+            self.structure, conformer_indices=conformers.select(keep),
+            sym_excl_indices=exclusions.select(keep))
+        bonds.exclude_negative_symmetry(connectivity, [a.part for a in model.ins.atoms if keep[a.index]])
+        self.table = connectivity.pair_asu_table.extract_pair_sym_table(
+            skip_j_seq_less_than_i_seq=False, all_interactions_from_inside_asu=True)
+        self.old = [i for i in range(n) if keep[i]]
+        self.new = {o: k for k, o in enumerate(self.old)}
+        self.unit_cell = xs.unit_cell()
+        self.environment = None
+
+    def position(self, old_index, op=None):
+        k = self.new[old_index]
+        site = self.structure.scatterers()[k].site
+        if op is not None:
+            site = op * site
+        return col(self.unit_cell.orthogonalize(site))
+
+    def neighbours(self, old_index, m=None):
+        """(distance, position, index, op) of the atoms bonded to the atom, nearest
+        first; the position is that of the symmetry equivalent op * x.  With the AFIX m
+        of a hydrogen group on the atom, only the bonds SHELXL counts for it (bonds.py)."""
+        if old_index not in self.new:
+            return []
+        k = self.new[old_index]
+        centre = self.position(old_index)
+        out = []
+        for j, ops in self.table[k].items():
+            for op in ops:
+                if j == k and op.is_unit_mx():
+                    continue
+                p = self.position(self.old[j], op)
+                out.append(((p - centre).length(), p, self.old[j], op))
+        out.sort(key=lambda t: t[0])
+        if m is None:
+            return out
+        return bonds.counted(out, m, lambda b: len(self.substituents(b[2], b[3], old_index)))
+
+    def near(self, old_index, cutoff, elements):
+        """Positions (Cartesian) of the atoms of `elements` within `cutoff` of the atom,
+        symmetry equivalents included, as (index, op, position); the atom itself (unit
+        operator) is left out."""
+        if self.environment is None or self.environment[0] < cutoff:
+            pair_table = self.structure.pair_asu_table(distance_cutoff=cutoff)
+            self.environment = (cutoff, pair_table.extract_pair_sym_table(
+                skip_j_seq_less_than_i_seq=False, all_interactions_from_inside_asu=True))
+        k = self.new[old_index]
+        scatterers = self.structure.scatterers()
+        out = []
+        for j, ops in self.environment[1][k].items():
+            if scatterers[j].scattering_type not in elements:
+                continue
+            for op in ops:
+                if j == k and op.is_unit_mx():
+                    continue
+                out.append((self.old[j], op, self.position(self.old[j], op)))
+        return out
+
+    def substituents(self, old_index, op, parent):
+        """(distance, position, index) of the atoms bonded to the neighbour op * x_old_index
+        of `parent`, other than parent itself."""
+        k = self.new[old_index]
+        parent_k = self.new[parent]
+        centre = self.position(old_index, op)
+        out = []
+        for j, ops in self.table[k].items():
+            for op_j in ops:
+                total = op.multiply(op_j)
+                if j == parent_k and total.is_unit_mx():
+                    continue
+                p = self.position(self.old[j], total)
+                out.append(((p - centre).length(), p, self.old[j]))
+        out.sort(key=lambda t: t[0])
+        return out
+
+
+def _names(model, neighbours):
+    atoms = model.ins.atoms
+    return " ".join(display_name(atoms[t[2]], with_part=True) for t in neighbours) or "NO ATOMS"
+
+
+def check_riding_groups(model, heavy=None):
+    """The groups of hydrogen atoms (AFIX m = 1, 2, 3, 4, 8, 9, 12, 13, 14, 15, 16) must
+    have the atoms they need and a parent with the bonds they need; SHELXL's texts.
+    Raises a ShelxMessages (`reading` says whether SHELXL stops before it empties
+    name.fcf)."""
+    groups = [g for g in model.afix_groups
+              if (g.kind == "riding_h" or g.placed) and g.pivot is not None]
+    # a CH, CH2 or polyhedral BH group whose hydrogen atoms have no coordinates is only
+    # possible as a riding group (n = 3, 4): SHELXL calls any other n a bad AFIX group
+    # (an OH group written by hand with n = 0, 1, 2 is one too, but not the one HFIX makes:
+    # HFIX puts its hydrogen atom in place first, docs/findings/hfix.md §4)
+    no_place = [(g, k) for g, k in zip(model.afix_groups, model.ins.afix_groups)
+                if g.n not in (3, 4) and k.pivot is not None
+                and hfix.has_no_coordinates([model.ins.atoms[i] for i in g.atoms])
+                and (g.m in (1, 2, 15) or (g.m == 14 and not any(
+                    model.ins.atoms[i].generated for i in g.atoms)))]
+    if not groups and not no_place:
+        return heavy
+    heavy = heavy or HeavyAtoms(model)
+    atoms = model.ins.atoms
+    if no_place:
+        raise ShelxMessages(
+            [OpenStars("BAD AFIX%4d  CONNECTIVITY OR PART NUMBERS: %s BONDS TO %s" % (
+                g.mn, display_name(atoms[k.pivot]), _names(model, heavy.neighbours(k.pivot, g.m))))
+             for g, k in no_place] + [TERMINATING])
+    found = {g.pivot: heavy.neighbours(g.pivot, g.m) for g in groups}
+    # CH3 and OH groups need exactly one bonded atom; SHELXL says so before it empties
+    # name.fcf
+    for g in groups:
+        nb = found[g.pivot]
+        name = display_name(atoms[g.pivot])
+        if g.m in (3, 8, 12) and len(nb) != 1 and not (g.m == 8 and not nb):
+            # an OH group with no bonded atom is a bad AFIX group like the others below
+            if not nb:
+                raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % name],
+                                    reading=True)
+            raise ShelxMessages(["BAD CONNECTIVITY OR GEOMETRY FOR AFIX: %s BONDS TO %s"
+                                 % (name, _names(model, nb))], reading=True)
+        if g.m in (13, 14) and len(nb) != 1:
+            raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % name],
+                                reading=True)
+    lines = []
+    for g in groups:
+        nb = found[g.pivot]
+        name = display_name(atoms[g.pivot])
+        if len(g.atoms) != hfix.H_PER_GROUP[g.m]:
+            lines.append(OpenStars("UNSUITABLE AFIX HYDROGENS FOLLOW %s" % name))
+            continue
+        need = {1: (3,), 2: (2,), 4: (2,), 8: (1,), 9: (1,), 15: (4, 5), 16: (1,)}.get(g.m)
+        wrong = (len(nb) not in need) if need else False
+        if g.m == 9 and not wrong:
+            # the plane of =CH2 is that of the atom X bonded to it and a substituent of X
+            wrong = not heavy.substituents(nb[0][2], nb[0][3], g.pivot)
+        if wrong:
+            lines.append(OpenStars("BAD AFIX%4d  CONNECTIVITY OR PART NUMBERS: %s BONDS TO %s"
+                                   % (g.mn, name, _names(model, nb))))
+    if lines:
+        raise ShelxMessages(lines + [TERMINATING])
+    return heavy
+
+
+# The hydrogen bonds that decide the torsion angle of an AFIX m = 8 group (OH, SH) with no
+# coordinates.  SHELXL takes the N, O, F, Cl atoms near enough and bent little enough, and puts
+# the hydrogen atom at the staggered position (the ones in the plane, if the atom X the OH is
+# bonded to has two other bonds) that has the best one.  The numbers are fitted to made-up
+# environments with one to four acceptors in random places (about 95 % of 400 cases the same,
+# 38 of 40 in each of four environments not used for the fit) and the five OH groups of
+# deposited structures (all the same); docs/findings/hfix.md section 7
+HBOND_ELEMENTS = ("N", "O", "F", "Cl")
+HBOND_REACH = 4.12                 # A, H...A of a straight bond
+# the reach of a bent bond is HBOND_REACH - HBOND_SHORTENING * (180 - angle)**HBOND_POWER (degrees)
+HBOND_SHORTENING = 0.0076
+HBOND_POWER = 1.25
+HBOND_MIN_ANGLE = 102.0            # degrees
+HBOND_BENDING = 1.6                # A per radian**1.5: the cost of a bent bond (ranks the candidates)
+
+
+def hydroxyl_torsion_site(model, heavy, constraint, length):
+    """The site (Cartesian) SHELXL gives the hydrogen atom of an AFIX m = 8 group that has no
+    coordinates, or None if its atom is not bonded to exactly one atom that has another bond."""
+    parent = constraint.pivot
+    bonded = heavy.neighbours(parent, 8)
+    if len(bonded) != 1:
+        return None
+    substituents = heavy.substituents(bonded[0][2], bonded[0][3], parent)
+    if not substituents:
+        return None
+    # the torsion angles are measured from the nearest carbon atom bonded to X, if there is one
+    # (the nearest atom otherwise): synthetic environments, and the OH groups of 2244034
+    scatterers = model.xray_structure.scatterers()
+    carbons = [s for s in substituents if scatterers[s[2]].scattering_type == "C"]
+    centre, x, z = heavy.position(parent), bonded[0][1], (carbons or substituents)[0][1]
+    # the candidates in order, the last of which wins a tie and is the one without hydrogen bonds
+    torsions = (0.0, 180.0) if len(substituents) == 2 else (60.0, 180.0, -60.0)
+    acceptors = [site for index, op, site in heavy.near(parent, 5.5, HBOND_ELEMENTS)
+                 if not (index == bonded[0][2] and op == bonded[0][3])]
+    best, chosen = None, None
+    for degrees in torsions:
+        site = hgeom.site_at_torsion(centre, x, z, length, degrees)
+        for acceptor in acceptors:
+            to_centre, to_acceptor = (centre - site).normalize(), acceptor - site
+            distance = to_acceptor.length()
+            cosine = to_centre.dot(to_acceptor.normalize())
+            angle = math.degrees(math.acos(max(-1.0, min(1.0, cosine))))
+            reach = HBOND_REACH - HBOND_SHORTENING * (180.0 - angle) ** HBOND_POWER
+            if angle <= HBOND_MIN_ANGLE or distance >= reach:
+                continue
+            cost = distance + HBOND_BENDING * math.radians(180.0 - angle) ** 1.5
+            if best is None or cost <= best + 1e-9:
+                best, chosen = cost, site
+    return chosen if chosen is not None else hgeom.site_at_torsion(
+        centre, x, z, length, torsions[-1])
+
+
+def _perpendicular(v):
+    # the axis along which v is shortest gives the best conditioned cross product
+    k = min(range(3), key=lambda i: abs(v[i]))
+    unit = [0.0, 0.0, 0.0]
+    unit[k] = 1.0
+    return v.cross(col(unit)).normalize()
+
+
+def _place_dummies(model, heavy, constraints):
+    """Put the hydrogen atoms that have the coordinates 0 0 0 about 0.4 A from the
+    parent, away from its bonded atoms, so that the connectivity does not take them
+    for bonded atoms of other atoms and smtbx takes the standard X-H distance."""
+    xs = model.xray_structure
+    scatterers = xs.scatterers()
+    uc = xs.unit_cell()
+    for c in constraints:
+        k = c.pivot
+        centre = col(uc.orthogonalize(scatterers[k].site))
+        units = [(t[1] - centre).normalize() for t in heavy.neighbours(k)]
+        away = col((0.0, 0.0, 0.0))
+        for u in units:
+            away = away - u
+        if away.length() < 0.3:
+            if len(units) >= 2 and units[0].cross(units[1]).length() > 0.1:
+                away = units[0].cross(units[1])
+            elif units:
+                away = _perpendicular(units[0])
+            else:
+                away = col((1.0, 0.0, 0.0))
+        away = away.normalize()
+        count = len(c.constrained_site_indices)
+        e1 = _perpendicular(away)
+        e2 = away.cross(e1)
+        for number, i in enumerate(c.constrained_site_indices):
+            # on the line away from the bonded atoms, where no other atom is near enough
+            # to count as bonded; a little aside so that the atoms are not on one point
+            # and the direction of the first one is defined for a rotating group
+            phi = 2.0 * math.pi * number / count
+            aside = DUMMY_ASIDE * (math.cos(phi) * e1 + math.sin(phi) * e2)
+            scatterers[i].site = uc.fractionalize(
+                tuple(centre + DUMMY_DISTANCE * away + aside))
+
+
+def _is_dummy(scatterers, constraint, group):
+    """Are the hydrogen atoms of the group to be put by takanawa: all of them at 0 0 0 or, for a
+    CH3 group with a torsion angle (AFIX m = 13), the first of them, which gives the torsion
+    angle: SHELXL finds that from the difference density when the first atom has no coordinates,
+    whatever the others have (docs/findings/hfix.md §3)."""
+    at_origin = [scatterers[i].site == (0.0, 0.0, 0.0) for i in group.atoms]
+    if group.m == 13:
+        return at_origin[0]
+    return all(at_origin)
+
+
+def idealise_riding_hydrogens(model, heavy=None):
+    """Put the hydrogen atoms of the riding groups where SHELXL has them before the
+    first cycle (spec §6.4): the ones with no coordinates at their ideal places, and
+    in every group the atoms in SHELXL's order (hgeom).  A CH3 or OH group with no
+    coordinates (AFIX m = 13, 14) is left at the torsion angle smtbx starts from; the
+    angle SHELXL finds from the difference density is found later (takanawa.torsion),
+    and `model.torsion_groups` lists those groups (TorsionGroup).  Returns the number of groups."""
+    xs = model.xray_structure
+    scatterers = xs.scatterers()
+    constraints = [c for c in model.constraints if isinstance(c, smtbx_hydrogens.hydrogens)]
+    model.torsion_groups = []
+    if not constraints:
+        return 0
+    heavy = heavy or HeavyAtoms(model)
+    group_of = {tuple(g.atoms): g for g in model.afix_groups
+                if g.kind == "riding_h" or g.placed}
+    dummies = [c for c in constraints
+               if tuple(c.constrained_site_indices) in group_of
+               and _is_dummy(scatterers, c, group_of[tuple(c.constrained_site_indices)])]
+    _place_dummies(model, heavy, dummies)
+    given_h0 = {id(c): col(xs.unit_cell().orthogonalize(scatterers[c.constrained_site_indices[0]].site))
+                for c in constraints if c not in dummies}
+
+    trial = xs.deep_copy_scatterers()
+    conformers, exclusions = bonds.indices_for_riding(model)
+    connectivity = smtbx.utils.connectivity_table(
+        trial, conformer_indices=conformers, sym_excl_indices=exclusions)
+    bonds.exclude_negative_symmetry(connectivity, [a.part for a in model.ins.atoms])
+    bonds.prune(model.afix_groups, connectivity)
+    reparametrisation = smtbx_constraints.reparametrisation(
+        trial, model.constraints, connectivity, temperature=model.temperature)
+    reparametrisation.linearise()
+    reparametrisation.store()
+    uc = xs.unit_cell()
+    ideal = trial.scatterers()
+    for c in constraints:
+        indices = list(c.constrained_site_indices)
+        group = group_of.get(tuple(indices))
+        m = group.m if group is not None else None
+        n = group.n if group is not None else None
+        positions = [col(uc.orthogonalize(ideal[i].site)) for i in indices]
+        order = _canonical_order(model, heavy, c, m, n, positions, given_h0.get(id(c)))
+        if order is not None and order != list(range(len(indices))):
+            if group is not None and group.placed:
+                # no constraint will keep the hydrogen atoms: the j-th atom of the file
+                # goes to the position that SHELXL gives its j-th
+                moved = [ideal[indices[order[j]]].site for j in range(len(indices))]
+                for i, site in zip(indices, moved):
+                    ideal[i].site = site
+            else:
+                # smtbx puts the k-th of its positions on the k-th atom of the constraint
+                # (the order is a transposition or a reversal in practice: its own inverse)
+                inverse = [order.index(k) for k in range(len(order))]
+                c.constrained_site_indices = tuple(indices[j] for j in inverse)
+        if c in dummies:
+            if m in (13, 14):
+                model.torsion_groups.append(TorsionGroup(c, m, n))
+    for c in dummies:
+        group = group_of.get(tuple(c.constrained_site_indices))
+        if group is not None and group.m == 8:
+            # an OH or SH group: the torsion angle is where the best hydrogen bond is
+            i = c.constrained_site_indices[0]
+            length = (col(uc.orthogonalize(ideal[i].site)) - heavy.position(c.pivot)).length()
+            site = hydroxyl_torsion_site(model, heavy, c, length)
+            if site is not None:
+                ideal[i].site = uc.fractionalize(tuple(site))
+        for i in c.constrained_site_indices:
+            scatterers[i].site = ideal[i].site
+    return len(constraints)
+
+
+def _canonical_order(model, heavy, c, m, n, positions, given_h0):
+    """The indices into `positions` in SHELXL's order for the group, or None."""
+    if len(positions) < 2 or m is None:
+        return None
+    parent = c.pivot
+    nb = heavy.neighbours(parent, m)
+    carbon = heavy.position(parent)
+    if m == 2:
+        return hgeom.order_ch2(carbon, [(t[0], t[1]) for t in nb], positions)
+    if not nb:
+        return None
+    bonded = nb[0]
+    subs = heavy.substituents(bonded[2], bonded[3], parent)
+    reference = subs[0][1] if subs else None
+    if m == 9:
+        return hgeom.order_terminal_ch2(carbon, bonded[1], reference, positions)
+    if m == 3 and n in (7, 8):
+        first = None
+        if given_h0 is not None:
+            first = hgeom.nearest_index(positions, given_h0)
+        return hgeom.order_rotating_ch3(carbon, bonded[1], reference, positions, first,
+                                        start=180.0)
+    if m == 3:
+        order = hgeom.order_staggered_ch3(carbon, bonded[1], reference, positions)
+        if n in (0, 1, 2) and order is not None:
+            # the group put in place with n = 0, 1, 2: H2 and H3 have changed places
+            order = [order[0], order[2], order[1]]
+        return order
+    if m == 13:
+        first = None
+        if given_h0 is not None:
+            first = hgeom.nearest_index(positions, given_h0)
+        return hgeom.order_rotating_ch3(carbon, bonded[1], reference, positions, first)
+    return None

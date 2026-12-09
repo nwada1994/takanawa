@@ -1,0 +1,196 @@
+"""The data of shelxl's Fourier calculation, and the R1 after merging Friedel
+opposites that the listing gives (spec §8.6, §9.2; docs/findings/listing.md).
+
+shelxl takes the observed intensities with the anomalous dispersion taken out
+of the structure factor (I-22):
+
+    Fo'^2 = Fo^2 / k * |F0|^2 / |F|^2
+
+with k the scale factor (Fo^2 ~ k |F|^2), F the structure factor with f' and
+f'' and F0 the one with f'' set to 0.  Friedel opposites (classes that
+inversion makes equal) are averaged with the weights of SHELX's merging
+(Fo^2 / sigma^2 when Fo^2 > 3 sigma, else 3 / sigma), with sigma' =
+(sum 1 / sigma^2)^(-1/2).  A negative Fo'^2 after averaging counts as zero.
+Everything here is on the Fc scale (divided by k), as the .fcf will be (1-2).
+A class whose structure factors all vanish (|F| < ZERO_F) is left out, as shelxl
+leaves it out of the Fourier data and of LIST 6.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+
+import numpy as np
+from cctbx import miller
+from cctbx.array_family import flex
+
+from . import dwcut
+
+
+# shelxl leaves a Friedel class out of the Fourier data (and of LIST 6) when its
+# structure factors vanish: all of its |F| below this.  The divisor |F|^2 of
+# Fo' makes such a class meaningless.  Seen with shelxl: |F| of 9e-5 left out,
+# 1.05e-4 kept (docs/findings/fcf.md); the exact zeros of a model are left out too
+ZERO_F = 1e-4
+
+
+@dataclass
+class FourierData:
+    indices: np.ndarray     # the asymmetric-unit index of each class, (n, 3)
+    fo_sq: np.ndarray       # Fo'^2 of each class, on the Fc scale
+    sigma: np.ndarray       # sigma' of each class, on the Fc scale
+    f0: np.ndarray          # |F0| of each class
+
+    @property
+    def n(self):
+        return len(self.fo_sq)
+
+    def r1(self):
+        """(R1, number of classes) with Fo' = sqrt(Fo'^2) against |F0|."""
+        fo = np.sqrt(self.fo_sq)
+        return float(np.sum(np.abs(fo - self.f0)) / np.sum(fo)), self.n
+
+
+def structure_factors(indices, symmetry, xs, held=None, parts="both"):
+    """(F, F0) at the miller indices: F with f' and f'', and F0 with f'' set to
+    zero (a copy of xs), as complex arrays in the order of the indices.  `parts` "F" or "F0"
+    calculates only that one (the direct sum is the cost) and gives None for the other."""
+    if not isinstance(indices, flex.miller_index):
+        indices = flex.miller_index([tuple(h) for h in indices])
+    if held is None:
+        held = getattr(xs, "_takanawa_dw_held", None)
+    ms = miller.set(symmetry, indices, anomalous_flag=True)
+    full = zero = None
+    # ABIN: the structure factor of the least squares is F + A + iB, and F0 of LIST 6 and of the map is F0 + A (the real part
+    # of A + iB only: shelxl's F0 of a centrosymmetric group is real, the phase of its LIST 6 is 0 or 180 degrees whatever
+    # the B of the .fab; docs/findings/hklf5-abin-twst.md, T-3).  The structure carries the A + iB (Refinement)
+    partial = getattr(xs, "_takanawa_abin", None)
+    added = partial.at(np.array([tuple(h) for h in indices], dtype=np.int64)) if partial is not None else None
+    if parts in ("both", "F"):
+        full = np.array(dwcut.structure_factors(ms, xs, held).data(), dtype=complex)
+        if added is not None:
+            full = full + added
+    if parts in ("both", "F0"):
+        xs0 = xs.deep_copy_scatterers()
+        for scatterer in xs0.scatterers():
+            scatterer.fdp = 0.0
+        zero = np.array(dwcut.structure_factors(ms, xs0, held).data(), dtype=complex)
+        if added is not None:
+            zero = zero + np.real(added)
+    return full, zero
+
+
+class KeptFactors:
+    """F or F0 at one list of miller indices (`structure_factors`), kept while the structure is the same: the
+    Fourier map, the .fcf and the R1 after merging all take F0 at the observed indices of the final
+    structure, and the direct sum behind it takes about 1.4 s for 89240 reflections and 435 atoms.  The
+    structure is told by what the refinement changes (the sites, U, occupancies) and by what the sum
+    reads besides (the cell, the space group, f', f'', the scattering types, the U held at a floor, and the
+    indices); a call with another structure replaces what was kept.  The scattering type registry (the
+    coefficients of the Gaussians of the form factors) is not in the state: it is made when the model is set
+    up and does not change while a Refinement runs, so a KeptFactors belongs to one Refinement (its
+    `_kept_factors`) and is not shared between models.  The arrays given are copies, so a caller
+    that changes them does not change what the next one gets."""
+
+    def __init__(self):
+        self._state = None
+        self._parts = {}
+
+    @staticmethod
+    def _state_of(indices, symmetry, xs, held):
+        if held is None:
+            held = getattr(xs, "_takanawa_dw_held", None)
+        raw = np.asarray(indices.as_vec3_double().as_double().as_numpy_array(), dtype=float)
+        scatterers = tuple(
+            (s.scattering_type, s.site, s.u_iso, s.u_star, s.occupancy, s.fp, s.fdp, s.flags.use_u_iso(),
+             s.flags.use_u_aniso(), s.flags.use_fp_fdp()) for s in xs.scatterers())
+        cells = tuple(tuple(c.unit_cell().parameters()) + (c.space_group().type().hall_symbol(),)
+                      for c in (symmetry, xs))
+        kept = None if held is None else tuple(sorted(held.items()))
+        return (raw.size, hashlib.blake2b(raw, digest_size=16).digest(), cells, scatterers, kept,
+                id(getattr(xs, "_takanawa_abin", None)))
+
+    def get(self, part, indices, symmetry, xs, held=None):
+        """A copy of F (part "F") or F0 (part "F0") at the miller indices, calculated if the structure
+        or the indices are not those of the last call."""
+        if not isinstance(indices, flex.miller_index):
+            indices = flex.miller_index([tuple(h) for h in indices])
+        state = self._state_of(indices, symmetry, xs, held)
+        if state != self._state:
+            self._state, self._parts = state, {}
+        if part not in self._parts:
+            full, zero = structure_factors(indices, symmetry, xs, held, parts=part)
+            self._parts[part] = full if part == "F" else zero
+        return self._parts[part].copy()
+
+
+def f0_amplitudes(miller_array, xs, held=None, swat=None, kept=None):
+    """|F0| at the indices of the miller array (see structure_factors); with SWAT, A |F0| (the
+    multiplier of the calculation after the cycles, swat.py: SHELXL's Fc of LIST 6 and of the
+    difference map is that of the corrected structure factor).  `kept`: a KeptFactors, which F0
+    is taken from (and calculated into) instead of being calculated again."""
+    if kept is None:
+        zero = structure_factors(miller_array.indices(), miller_array.crystal_symmetry(), xs, held,
+                                 parts="F0")[1]
+    else:
+        zero = kept.get("F0", miller_array.indices(), miller_array.crystal_symmetry(), xs, held)
+    f0 = np.abs(zero)
+    if swat is not None:
+        from . import swat as swat_module
+        s_sq = swat_module.s_squared(xs.unit_cell(), miller_array.indices(), True)
+        f0 = f0 * swat_module.multipliers(s_sq, *swat.values)[0]
+    return f0
+
+
+def classes(indices, symmetry):
+    """(asymmetric-unit index of each class, class of each reflection), with
+    Friedel opposites in one class."""
+    if not isinstance(indices, flex.miller_index):
+        indices = flex.miller_index([tuple(h) for h in indices])
+    asu = miller.set(symmetry, indices, anomalous_flag=False).map_to_asu().indices()
+    keys = np.array([tuple(h) for h in asu], dtype=np.int64).reshape(-1, 3)
+    unique, inverse = np.unique(keys, axis=0, return_inverse=True)
+    return unique, np.asarray(inverse).reshape(-1)
+
+
+def build(indices, symmetry, fo_sq, sigmas, fc_sq, f0, k, extinction_multipliers=None, skip_unusable=False):
+    """The Fourier data of the reflections, all arrays in the order of
+    `indices` (miller indices): Fo^2 and sigma as read (merged), |F|^2 with
+    f'', |F0| with f'' = 0, and the scale factor k.  `skip_unusable` (HKLF 5 data): a measurement whose |F|^2 (the mixed
+    intensity, which is not positive for a first domain with a negative scale) is below ZERO_F^2 is not one of its
+    class's: it has no weight in the mean of Fo'^2 and none in sigma' (SHELXL does the same, docs/findings/
+    hklf5-abin-twst.md, `T-1b fix`); with HKLF 4 data it keeps Fo'^2 = Fo^2/k as before.  `extinction_multipliers` (EXTI): SHELXL merges
+    the lines of a class with the weights of Fo^2/(K m) and sigma/(K m), which are those of Fo^2 and sigma times m (Fo^2/sigma^2 m,
+    3 m/sigma), whatever the kind of data; the lines of one class have other mixed intensities, so other m (HKLF 5 data: docs/findings/
+    hklf5-abin-twst.md, `T-1c`; HKLF 4 data: the Friedel opposites of a non-centrosymmetric class under MERG 2, the lines of a twin
+    class: `T-1c fix`, decision A)."""
+    fo_sq = np.asarray(fo_sq, dtype=float)
+    sigmas = np.asarray(sigmas, dtype=float)
+    f_sq = np.asarray(fc_sq, dtype=float)
+    f0 = np.asarray(f0, dtype=float)
+    ratio = np.ones_like(f_sq)
+    np.divide(f0 * f0, f_sq, out=ratio, where=f_sq > 0)
+    multipliers = (np.ones_like(f_sq) if extinction_multipliers is None
+                   else np.asarray(extinction_multipliers, dtype=float))
+    corrected = fo_sq / (k * multipliers) * ratio
+    weight = np.where(fo_sq > 3 * sigmas, fo_sq / sigmas ** 2, 3.0 / sigmas) * multipliers
+    usable = f_sq >= ZERO_F ** 2
+    inverse_sigma_sq = 1.0 / (sigmas / multipliers) ** 2
+    if skip_unusable:
+        weight = np.where(usable, weight, 0.0)
+        inverse_sigma_sq = np.where(usable, inverse_sigma_sq, 0.0)
+    unique, inverse = classes(indices, symmetry)
+    n = len(unique)
+    counts = np.bincount(inverse, minlength=n).astype(float)
+    with np.errstate(invalid="ignore", divide="ignore"):      # (a class with no usable line has 0/0 and is left out below)
+        mean = np.bincount(inverse, weights=weight * corrected, minlength=n) \
+            / np.bincount(inverse, weights=weight, minlength=n)
+        sigma = np.sqrt(1.0 / np.bincount(inverse, weights=inverse_sigma_sq, minlength=n))
+    # a class all of whose reflections have |F| below ZERO_F is left out
+    live = np.bincount(inverse, weights=usable.astype(float), minlength=n) > 0
+    return FourierData(
+        indices=unique[live],
+        fo_sq=np.maximum(mean, 0.0)[live],
+        sigma=(sigma / k)[live],
+        f0=(np.bincount(inverse, weights=f0, minlength=n) / counts)[live])

@@ -1,0 +1,164 @@
+takanawa for Windows (x86_64)
+=============================
+
+takanawa reads the same input as SHELXL (name.ins and name.hkl), refines with
+the same meaning as SHELXL, and writes name.res, name.lst and name.fcf in the
+same form as SHELXL. The computation is done by cctbx/smtbx. It is meant to be
+called from ShelXle in place of shelxl, for the refinements made while a
+structure is being built. Do the final refinement and the CIF with shelxl (an
+.ins with ACTA stops with an error).
+
+Version: @BUILD_DATE@ (@COMMIT@), Python @PYTHON@
+
+This Windows version was built on a Windows runner of GitHub Actions, and on
+the same runner it was checked to give the same output as the Python version
+for the inputs of 9 published COD structures. It has not yet been tried on a
+Windows machine of our own. If it does not work, please report what happened
+(the messages shown and the kind of input).
+This zip does not contain Microsoft's Visual C++ run-time. On the runner it
+ran with the Visual C++ run-time installed there. On a PC without it, install
+the "Visual C++ Redistributable" described below before running it.
+
+
+1. Installing
+-------------
+
+Extract the zip and put the folder it gives (@FOLDER@) as a whole wherever you
+like.
+Example: C:\takanawa\@FOLDER@
+
+The executable is @FOLDER@\takanawa.exe. It needs the _internal folder next to
+it, so do not take takanawa.exe out on its own: move the whole folder.
+
+"Extract All" in Explorer makes a folder with the name of the zip (...-date)
+and another @FOLDER@ folder inside it. takanawa.exe is in the inner one, so
+move the inner @FOLDER@ folder to C:\takanawa\ or a similar place before using
+it. The outer folder is not needed.
+
+Windows marks a zip downloaded with a browser as "a file from the Internet".
+Before extracting, right-click the zip, open "Properties", tick "Unblock"
+(Security) near the bottom and press OK. Then the files in the extracted
+folder are not marked, and the check in section 2 seldom appears.
+
+Visual C++ Redistributable (install this first)
+-----------------------------------------------
+
+This executable does not contain Microsoft's Visual C++ run-time
+(VCRUNTIME140.dll, MSVCP140.dll and others). Install Microsoft's "Visual C++
+Redistributable" on the PC that runs it.
+
+- Where to get it: the X64 row of the "Latest supported redistributable
+  version" table on Microsoft's page "Latest Supported Visual C++
+  Redistributable Downloads"
+  (https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).
+  The URLs of the page can change, so the direct download URL is not given
+  here.
+- Install the latest version even when an older one is installed. With an old
+  msvcp140.dll, DLLs built with a newer toolset may not work correctly.
+- If starting it says "VCRUNTIME140.dll was not found", "MSVCP140.dll was not
+  found" or similar, install the latest version and run it again.
+- Windows 10 and later include the UCRT (ucrtbase.dll and others), so it does
+  not need to be installed separately.
+
+
+2. The first time (the check for a missing signature)
+----------------------------------------------------
+
+This executable has no code signature. When you open takanawa.exe in
+Explorer, a screen "Windows protected your PC" (Microsoft Defender
+SmartScreen) may appear. Press "More info", then "Run anyway". Once allowed,
+it does not appear again for the same file.
+
+When "Smart App Control" of Windows 11 is on, an unsigned takanawa.exe is
+stopped without a "Run anyway" button, and this step cannot open it. Smart
+App Control cannot be turned back on once it is turned off in the settings, so
+do not force it off: use shelxl instead.
+
+Unsigned executables made with PyInstaller can be wrongly judged dangerous by
+antivirus software and be blocked or deleted (Windows Defender included). If
+takanawa.exe has disappeared or does not run, check the quarantine of the
+antivirus software, add the folder (@FOLDER@) to its exclusions, and extract
+the zip again.
+
+Once it is in place, run it once in the Command Prompt or PowerShell to check:
+
+    C:\takanawa\@FOLDER@\takanawa.exe
+
+If the usage line appears, it is ready.
+
+
+3. Usage
+--------
+
+As shelxl. In the folder of the structure (where name.ins and name.hkl are):
+
+    C:\takanawa\@FOLDER@\takanawa.exe name
+    C:\takanawa\@FOLDER@\takanawa.exe name -t4
+
+It writes name.res, name.lst and name.fcf from name.ins and name.hkl. shelxl's
+options -a -b -c -g -m -t are accepted. Whether -t also changes the number of
+MKL (BLAS) threads has not been checked.
+
+With the folder in PATH ("Environment Variables" in the settings: add
+C:\takanawa\@FOLDER@ to the user's Path), type takanawa.exe name from
+anywhere.
+
+In ShelXle, set the path of the SHELXL executable in the settings to
+C:\takanawa\@FOLDER@\takanawa.exe (where you put it). To go back to shelxl,
+set the path back.
+
+- The line ends of the output (name.res, name.lst, name.fcf and the screen)
+  are Windows line ends (CRLF). The line ends of the Windows version of shelxl
+  have not been checked, so they may differ from shelxl's output.
+- On Windows, the blocks of reflections for the least-squares normal matrix
+  are not split over several processes (they are on Mac and Linux). Large
+  structures (tens of thousands of reflections, thousands of parameters) take
+  longer than on Mac and Linux. For small structures the difference is small.
+
+
+4. What it does and does not do
+-------------------------------
+
+- It is built to give the same R1, wR2, GooF, coordinates, occupancies, ADPs
+  and su as shelxl from the same input, checked by comparison with shelxl.
+- Instructions and combinations that are not supported yet stop with an error
+  (the reason is on a ** ... ** line) rather than giving a silently different
+  result. Use shelxl for those.
+- Examples of what is supported: AFIX and HFIX, restraints (DFIX, SADI, SIMU,
+  DELU, RIGU, FLAT, CHIV, SAME and others), PART and FVAR, EXTI, SWAT,
+  inversion twins and the verified forms of general twins (TWIN/BASF),
+  HKLF 5, TWST, ABIN (alone, centrosymmetric), difference Fourier and Q peaks.
+- Examples of what is not supported: ACTA (no CIF is written), R_free (the
+  second number of L.S.), FRAG fits (AFIX m > 16), SPEC, MOVE, BUMP, twins of
+  unverified forms, non-centrosymmetric ABIN.
+
+
+5. What is inside
+-----------------
+
+Python @PYTHON@, cctbx/smtbx, numpy, scipy and the libraries and DLLs they
+use. Most are under licenses that allow redistribution (BSD, MIT, Boost, PSF,
+Apache and others). The others are:
+
+- The numerical library (BLAS, LAPACK) is Intel oneMKL (mkl_*.dll). It may be
+  redistributed under the Intel Simplified Software License (October 2022
+  version). The conditions are: include Intel's copyright notice and these
+  terms with the distribution, do not use Intel's name to promote it, and do
+  not modify or disassemble the DLLs. The terms are mkl\license.txt in the
+  licenses folder, and Intel's third-party software notices are mkl\tpp.txt.
+- Microsoft's run-time (the Visual C++ run-time and the Universal CRT DLLs) is
+  not included. As in section 1, install Microsoft's Visual C++
+  Redistributable (the latest version) on the PC that runs it.
+- The start-up part of the executable (the PyInstaller bootloader) is
+  GPL-2.0-or-later with the bootloader exception.
+- The libiconv DLLs (iconv.dll, charset.dll) are LGPL-2.1 (separate files in
+  _internal that can be replaced). The text is COPYING.LIB in the licenses
+  folder.
+- Also included are the OpenMP DLLs (libomp.dll, libiomp5md.dll; Apache-2.0
+  with the LLVM exception), the TBB and hwloc DLLs (Apache-2.0,
+  BSD-3-Clause), libwinpthread-1.dll (MIT) and others. All are under licenses
+  that allow redistribution.
+
+The license text of every part is in licenses\THIRD_PARTY_LICENSES.txt: for
+each part, the package it came from, the license the package states, and the
+text (each text is included once). This section is a summary.

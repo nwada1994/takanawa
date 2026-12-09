@@ -1,0 +1,1090 @@
+"""Physical residual rows, independent-parameter derivatives and display data.
+
+Rows use delta = target - value and J = d(value - target)/dx. Their physical
+weights determine the normal equations; optional reporting weights determine R.
+The least-squares builder supplies lambda/A exactly once.
+The smtbx Jacobian retains its riding approximation (dfix-weights.md section 6).
+"""
+from dataclasses import dataclass, replace
+from itertools import combinations
+
+import numpy as np
+from cctbx import adptbx, sgtbx
+from cctbx.array_family import flex
+
+from .shelx import insfile, restraints as source
+
+
+@dataclass(frozen=True)
+class DisplayRow:
+    kind: str
+    atoms: tuple
+    target: float
+    value: float
+    sigma: float
+    record: object
+    group: int | None = None
+    pair_indices: tuple = ()
+    zero_target: bool = False
+    variables: tuple = ()
+    flat_values: tuple = ()
+    flat_index: int = 0
+    display_group: int | None = None
+
+
+@dataclass
+class Rows:
+    delta: np.ndarray
+    design: np.ndarray
+    weights: np.ndarray
+    reported_count: int
+    display_rows: tuple = ()
+    reporting_weights: np.ndarray | None = None
+
+    @property
+    def sum_z2(self):
+        return float((self.weights if self.reporting_weights is None else self.reporting_weights) @ self.delta**2)
+
+    def add_to(self, packed, rhs, factor):
+        if not len(self.delta):
+            return
+        weighted = self.design * np.sqrt(self.weights)[:, None]
+        normal = factor * (weighted.T @ weighted)
+        packed += flex.double(normal[np.triu_indices(normal.shape[0])])
+        rhs += flex.double(factor * (self.design.T @ (self.weights * self.delta)))
+
+
+RULE_DIVISOR = 100
+
+# Rotation parts of a fourfold site symmetry about z (identity included).
+FOURFOLD_Z_ROTATIONS = frozenset((
+    (1., 0., 0., 0., 1., 0., 0., 0., 1.),
+    (0., -1., 0., 1., 0., 0., 0., 0., 1.),
+    (-1., 0., 0., 0., -1., 0., 0., 0., 1.),
+    (0., 1., 0., -1., 0., 0., 0., 0., 1.),
+))
+
+
+def effective_sigma(sigma, delta):
+    """shelxl's sigma_eff = max(sigma', |delta|/100) of a restraint row (docs/findings/restraint-weight-rule.md).
+
+    delta = target - value at the start of the cycle.  The normal equations use 1/sigma_eff^2;
+    R and the restrained GooF keep 1/sigma'^2, sigma' being the sigma with its floor applied.
+    """
+    return np.maximum(sigma, np.abs(delta) / RULE_DIVISOR)
+
+
+def _rows(deltas, design, sigmas, n_columns, display):
+    """Rows whose normal-equation weights are 1/sigma_eff^2 and whose reported weights are 1/sigma'^2."""
+    deltas, sigmas = np.array(deltas, float), np.array(sigmas, float)
+    return Rows(deltas, np.array(design).reshape(len(deltas), n_columns), 1 / effective_sigma(sigmas, deltas)**2,
+                len(deltas), tuple(display), 1 / sigmas**2)
+
+
+@dataclass(frozen=True)
+class Distance:
+    kind: str
+    atoms: tuple
+    target: object
+    sigma: float
+    lower_bound: bool
+    record: object
+
+
+@dataclass(frozen=True)
+class Target:
+    coefficient: float
+    variable: int | None = None
+    offset: float = 0.
+
+    @classmethod
+    def read(cls, written):
+        value = abs(written)
+        if value < 15:
+            return cls(value)
+        coded = insfile.Coded(value)
+        return cls(coded.p, coded.m)
+
+    def value(self, variables):
+        return self.coefficient * (1 if self.variable is None else variables[self.variable] + self.offset)
+
+
+@dataclass(frozen=True)
+class ChiralVolume:
+    atoms: tuple
+    target: Target
+    sigma: float
+    record: object
+
+
+def compile_chiv(ins, xs, notes):
+    from .shelx import connectivity
+    instructions = [i for i in source.read_instructions(ins) if i.keyword == 'CHIV']
+    if not instructions:
+        return ()
+    graph = connectivity.build(ins, xs)
+    operations = {n.operation for a in ins.atoms for n in graph.neighbours(a.index)
+                  if n.operation != source.IDENTITY}
+    explicit_eqiv = any(r.keyword == 'EQIV' for r in ins.records)
+    resolver = source.Resolver(ins)
+    result, bad = [], 0
+    for instruction in instructions:
+        written, sigma = instruction.parameters
+        if abs(written) >= 15:
+            if written not in (21.5, -21.5) or len(ins.fvar) < 2:
+                raise insfile.ShelxError(instruction.record, 'Unverified CHIV free-variable target')
+            target = Target(1.5, 2, -1. if written < 0 else 0.)
+            if written < 0:
+                target = Target(-1.5, 2, -1.)
+        else:
+            target = Target(written)
+        if not instruction.tokens:
+            raise insfile.ShelxError(instruction.record, 'Unverified CHIV without atom names')
+        for resolved in resolver.resolve(instruction):
+            for centre in resolved.atoms:
+                if centre.symmetry is not None or centre.part or any(a.part for a in ins.atoms):
+                    raise insfile.ShelxError(instruction.record, 'Unverified CHIV PART or centre symmetry for %s' % ins.atoms[centre.index].label)
+                if len(xs.site_symmetry_table().get(centre.index).matrices()) != 1:
+                    raise insfile.ShelxError(instruction.record, 'Unverified CHIV special-position centre %s' % ins.atoms[centre.index].label)
+                neighbours = graph.neighbours(centre.index)
+                if len(neighbours) != 3:
+                    if len(neighbours) not in (2, 4):
+                        raise insfile.ShelxError(instruction.record, 'Unverified CHIV coordination number for %s' % ins.atoms[centre.index].label)
+                    labels = ' '.join(ins.atoms[n.index].label for n in neighbours)
+                    notes.append('** CHIV centre %s ignored; neighbours: %s **' % (ins.atoms[centre.index].label, labels))
+                    bad += 1
+                    continue
+                special = [n for n in neighbours
+                           if len(xs.site_symmetry_table().get(n.index).matrices()) != 1]
+                if special:
+                    identity = (1., 0., 0., 0., 1., 0., 0., 0., 1.)
+                    axis = (-1., 0., 0., 0., 1., 0., 0., 0., -1.)
+                    rotations = frozenset(tuple(op.r().as_double()) for op in
+                        xs.site_symmetry_table().get(special[0].index).matrices())
+                    if (len(special) != 1 or rotations != frozenset((identity, axis))
+                            or any(n.operation != source.IDENTITY for n in neighbours)):
+                        labels = ', '.join(ins.atoms[n.index].label for n in special)
+                        raise insfile.ShelxError(instruction.record,
+                            'Unverified CHIV special-position neighbour ' + labels)
+                names = [ins.atoms[n.index].name.upper() for n in neighbours]
+                if len(set(names)) != 3 or len({ins.atoms[n.index].residue_number for n in neighbours}) > 1:
+                    raise insfile.ShelxError(instruction.record, 'Unverified CHIV neighbour ordering for %s' % ins.atoms[centre.index].label)
+                neighbours = tuple(n for _, n in sorted(zip(names, neighbours)))
+                if len(operations) == 1 and not explicit_eqiv:
+                    neighbours = tuple(replace(n, symmetry=1) if n.operation in operations else n
+                                       for n in neighbours)
+                result.append(ChiralVolume((centre,) + neighbours, target, max(sigma, .0001), instruction.record))
+    if bad:
+        notes.append('** CHIV centres ignored: %d **' % bad)
+    return tuple(result)
+
+
+def volume_and_gradient(xs, atoms):
+    """Scalar triple product and full fractional-coordinate derivatives."""
+    orth = np.array(xs.unit_cell().orthogonalization_matrix()).reshape(3, 3)
+    operations = [sgtbx.rt_mx(ref.operation) for ref in atoms]
+    xyz = [orth @ np.array(op * xs.scatterers()[ref.index].site)
+           for ref, op in zip(atoms, operations)]
+    a, b, c = (p - xyz[0] for p in xyz[1:])
+    ga, gb, gc = np.cross(b, c), np.cross(c, a), np.cross(a, b)
+    gradients = (-ga-gb-gc, ga, gb, gc)
+    full = np.zeros(xs.parameter_map().n_parameters)
+    pm = xs.parameter_map()
+    for ref, op, gradient in zip(atoms, operations, gradients):
+        index = pm[ref.index].site
+        if index >= 0:
+            full[index:index+3] += gradient @ orth @ np.array(op.r().as_double()).reshape(3, 3)
+    return float(a @ np.cross(b, c)), full
+
+
+def evaluate_chiv(compiled, xs, rp, variables=None, variable_gradients=None):
+    variables, variable_gradients = variables or {}, variable_gradients or {}
+    jac = rp.jacobian_transpose_matching_grad_fc()
+    deltas, design, sigmas, display = [], [], [], []
+    for item in compiled:
+        value, full = volume_and_gradient(xs, item.atoms)
+        target = item.target.value(variables)
+        row = (jac * flex.double(full)).as_numpy_array().copy()
+        if item.target.variable is not None:
+            row -= item.target.coefficient * variable_gradients[item.target.variable]
+        deltas.append(target-value)
+        design.append(row)
+        sigmas.append(item.sigma)
+        display.append(DisplayRow('CHIV', item.atoms, target, value, item.sigma, item.record,
+                                  zero_target=item.target.variable is None and item.target.coefficient == 0))
+    return _rows(deltas, design, sigmas, jac.n_rows, display)
+
+
+@dataclass(frozen=True)
+class AdpPair:
+    atoms: tuple
+    sigma: float
+    record: object
+    order: int
+    # RIGU only: shelxl leaves out the zz (bond-direction) row when the two
+    # atomic numbers differ by 8 or more (1,2 and 1,3 pairs; decisions D72).
+    skip_zz: bool = False
+
+
+def compile_delu(ins, xs):
+    """Compile only DELU selections whose pair semantics have been checked."""
+    from .shelx import connectivity
+    instructions = [i for i in source.read_instructions(ins) if i.keyword == 'DELU']
+    if not instructions:
+        return ()
+    graph = connectivity.build(ins, xs)
+    resolver = source.Resolver(ins)
+    pairs = {}
+    for instruction in instructions:
+        for selection in resolver.resolve(instruction):
+            refs = selection.atoms
+            if any(ref.symmetry is not None for ref in refs):
+                raise insfile.ShelxError(instruction.record, 'Unverified DELU symmetry reference: ' + ', '.join(ins.atoms[r.index].label for r in refs if r.symmetry is not None))
+            if any(ref.part for ref in refs):
+                raise insfile.ShelxError(instruction.record, 'Unverified DELU PART selection: ' + ', '.join(ins.atoms[r.index].label for r in refs if r.part))
+            selected = {ref.index for ref in refs if not insfile._is_hydrogen(ins.atoms[ref.index])
+                        and not ins.atoms[ref.index].is_isotropic}
+            special = [i for i in sorted(selected)
+                       if len(xs.site_symmetry_table().get(i).matrices()) != 1]
+            if special:
+                identity = (1., 0., 0., 0., 1., 0., 0., 0., 1.)
+                axis = (-1., 0., 0., 0., 1., 0., 0., 0., -1.)
+                inversion = (-1., 0., 0., 0., -1., 0., 0., 0., -1.)
+                rotations = frozenset(tuple(op.r().as_double()) for op in
+                    xs.site_symmetry_table().get(special[0]).matrices())
+                verified = (len(special) == 1 and len(refs) == len(selected) == 2
+                            and rotations in (frozenset((identity, axis)),
+                                              frozenset((identity, inversion))))
+                if not verified:
+                    labels = ', '.join(ins.atoms[i].label for i in special)
+                    raise insfile.ShelxError(instruction.record,
+                        'Unverified DELU special position for ' + labels)
+            local_pairs = {}
+            for order, sigma in enumerate(instruction.parameters, 1):
+                for pair in graph.pairs(order, selected=selected, identity_only=True,
+                                        for_adp=True, include_shorter=True):
+                    key = connectivity.pair_key(*pair)
+                    sigma = max(abs(sigma), .001)
+                    if key not in local_pairs or sigma < local_pairs[key].sigma:
+                        local_pairs[key] = AdpPair(pair, sigma, instruction.record, order)
+            if pairs.keys() & local_pairs.keys():
+                raise insfile.ShelxError(instruction.record, 'Unverified overlapping DELU pairs')
+            pairs.update(local_pairs)
+    return tuple(pairs.values())
+
+
+def adp_u_star_coefficients(cell, cart_vector):
+    """Coefficients of v.T Ucart v with respect to the six U-star components."""
+    orth = np.array(cell.orthogonalization_matrix()).reshape(3, 3)
+    v = orth.T @ np.asarray(cart_vector)
+    return np.array([v[0]**2, v[1]**2, v[2]**2,
+                     2*v[0]*v[1], 2*v[0]*v[2], 2*v[1]*v[2]])
+
+
+def adp_pair_value_and_gradient(xs, atoms, coefficients):
+    """An ADP component difference and its full U-star derivative."""
+    full = np.zeros(xs.parameter_map().n_parameters)
+    value = 0.
+    for sign, ref in zip((1, -1), atoms):
+        scatterer = xs.scatterers()[ref.index]
+        value += sign * float(coefficients @ np.array(scatterer.u_star))
+        index = xs.parameter_map()[ref.index].u_aniso
+        if index >= 0:
+            full[index:index+6] += sign * coefficients
+    return value, full
+
+
+def adp_independent_gradient(full, jacobian_transpose):
+    """Chain a full ADP derivative through the refinement constraints."""
+    return (jacobian_transpose * flex.double(full)).as_numpy_array().copy()
+
+
+def adp_cell_scale(cell, record=None):
+    """SHELXL's ADP projection scale, including triclinic cells."""
+    angles = np.radians(cell.parameters()[3:])
+    c, sine = np.cos(angles), np.sin(angles)
+    volume_sq = 1 - c @ c + 2 * np.prod(c)
+    denominator = 1 - c @ c + 2 * np.prod(sine)
+    if not np.isfinite(denominator) or denominator <= 0:
+        raise insfile.ShelxError(record, 'Unverified ADP projection for cell %s' % (cell.parameters(),))
+    scale_sq = 3 * volume_sq / denominator
+    if not np.isfinite(scale_sq) or scale_sq <= 0:
+        raise insfile.ShelxError(record, 'Unverified ADP projection for cell %s' % (cell.parameters(),))
+    return np.sqrt(scale_sq)
+
+
+def compile_rigu(ins, xs):
+    """Compile verified RIGU pairs; the middle atom must be selected and anisotropic."""
+    from .shelx import connectivity
+    from .fcf import atomic_number
+    instructions = [i for i in source.read_instructions(ins) if i.keyword == 'RIGU']
+    if not instructions:
+        return ()
+    graph = connectivity.build(ins, xs)
+    resolver = source.Resolver(ins)
+    pairs = {}
+    for instruction in instructions:
+        for sigma in instruction.parameters:
+            if sigma < .001:
+                raise insfile.ShelxError(instruction.record, 'RIGU sigma must be at least .001')
+        for selection in resolver.resolve(instruction):
+            refs = selection.atoms
+            if any(ref.symmetry is not None for ref in refs):
+                raise insfile.ShelxError(instruction.record, 'Unverified RIGU symmetry reference: ' + ', '.join(ins.atoms[r.index].label for r in refs if r.symmetry is not None))
+            selected = {ref.index for ref in refs if not insfile._is_hydrogen(ins.atoms[ref.index])
+                        and not ins.atoms[ref.index].is_isotropic}
+            special = [i for i in sorted(selected)
+                       if len(xs.site_symmetry_table().get(i).matrices()) != 1]
+            if special:
+                identity = (1., 0., 0., 0., 1., 0., 0., 0., 1.)
+                axis = (-1., 0., 0., 0., 1., 0., 0., 0., -1.)
+                inversion = (-1., 0., 0., 0., -1., 0., 0., 0., -1.)
+                rotations = frozenset(tuple(op.r().as_double()) for op in
+                    xs.site_symmetry_table().get(special[0]).matrices())
+                verified = (len(special) == 1 and not any(ref.part for ref in refs)
+                            and all(insfile._is_hydrogen(ins.atoms[ref.index]) or
+                                    not ins.atoms[ref.index].is_isotropic for ref in refs)
+                            and rotations in (frozenset((identity, axis)),
+                                              frozenset((identity, inversion))))
+                if not verified:
+                    labels = ', '.join(ins.atoms[i].label for i in special)
+                    raise insfile.ShelxError(instruction.record,
+                        'Unverified RIGU special position for ' + labels)
+            for order, sigma in enumerate(instruction.parameters, 1):
+                for pair in graph.pairs(order, selected=selected, identity_only=True,
+                                        for_adp=True, include_shorter=True):
+                    key = connectivity.pair_key(*pair)
+                    if key not in pairs or sigma < pairs[key].sigma:
+                        z_a, z_b = (atomic_number(ins.atoms[ref.index].element) for ref in pair)
+                        pairs[key] = AdpPair(pair, sigma, instruction.record, order,
+                                             skip_zz=abs(z_a - z_b) >= 8)
+    return tuple(pairs.values())
+
+
+def evaluate_rigu(compiled, xs, rp):
+    """RIGU rows; axes and sigmas are held fixed while differentiating U."""
+    jac = rp.jacobian_transpose_matching_grad_fc()
+    deltas, design, sigmas, display = [], [], [], []
+    cell = xs.unit_cell()
+    orth = np.array(cell.orthogonalization_matrix()).reshape(3, 3)
+    scale = adp_cell_scale(cell, compiled[0].record) if compiled else 1.
+    transform = np.diag((scale, scale, 1.))
+    reference = np.array((23., 37., 41.))
+    reference /= np.linalg.norm(reference)
+    for item in compiled:
+        a, b = (xs.scatterers()[ref.index] for ref in item.atoms)
+        vector = orth @ (np.array(b.site) - np.array(a.site))
+        distance = np.linalg.norm(vector)
+        if distance == 0:
+            raise ValueError('RIGU pair %s-%s has zero separation' % (a.label, b.label))
+        z = vector / distance
+        x = np.cross(z, reference)
+        norm = np.linalg.norm(x)
+        if norm < np.sin(np.radians(.3)):
+            raise ValueError('RIGU bond %s-%s is within 0.3 degrees of the unverified reference '
+                             'direction (23, 37, 41)' % (a.label, b.label))
+        x /= norm
+        y = np.cross(x, z)
+        ueq = sum(adptbx.u_star_as_u_iso(cell, atom.u_star) for atom in (a, b))
+        if 1 + ueq / .16 <= 0:
+            raise ValueError('RIGU pair has unverified nonpositive sigma factor')
+        factor = distance * np.sqrt(1 + ueq / .16)
+        dz = transform @ z
+        for power, axis in enumerate((z, x, y), 1):
+            if power == 1 and item.skip_zz:
+                continue
+            da = transform @ axis
+            coeff = (adp_u_star_coefficients(cell, da + dz)
+                     - adp_u_star_coefficients(cell, da - dz)) / 4
+            value, full = adp_pair_value_and_gradient(xs, item.atoms, coeff)
+            deltas.append(-value)
+            design.append(adp_independent_gradient(full, jac))
+            sigma = item.sigma * factor**power
+            sigmas.append(sigma)
+            display.append(DisplayRow('RIGU', item.atoms, 0., value, sigma, item.record, group=power))
+    return _rows(deltas, design, sigmas, jac.n_rows, display)
+
+
+def adp_projection(xs, atoms, record=None):
+    """DELU projection and full U-star derivative, with direction held fixed."""
+    cell = xs.unit_cell()
+    orth = np.array(cell.orthogonalization_matrix()).reshape(3, 3)
+    vector = orth @ (np.array(xs.scatterers()[atoms[0].index].site) -
+                     np.array(xs.scatterers()[atoms[1].index].site))
+    length = np.linalg.norm(vector)
+    if length == 0:
+        raise ValueError('DELU pair has zero separation')
+    direction = vector / length
+    t = adp_cell_scale(cell, record)
+    projected = np.array([t * direction[0], t * direction[1], direction[2]])
+    coefficients = adp_u_star_coefficients(cell, projected)
+    return adp_pair_value_and_gradient(xs, atoms, coefficients)
+
+
+def evaluate_delu(compiled, xs, rp):
+    jac = rp.jacobian_transpose_matching_grad_fc()
+    deltas, design, sigmas, display = [], [], [], []
+    for item in compiled:
+        value, full = adp_projection(xs, item.atoms, item.record)
+        deltas.append(-value)
+        design.append(adp_independent_gradient(full, jac))
+        sigmas.append(item.sigma)
+        display.append(DisplayRow('DELU', item.atoms, 0., value, item.sigma,
+                                  item.record, group=item.order))
+    return _rows(deltas, design, sigmas, jac.n_rows, display)
+
+
+@dataclass(frozen=True)
+class SimilarAdp:
+    kind: str
+    atoms: tuple
+    sigma: float
+    record: object
+
+
+def compile_similar_adp(ins, xs):
+    """Compile verified SIMU/ISOR selections in the input coordinate frame."""
+    from .shelx import connectivity
+    instructions = [i for i in source.read_instructions(ins) if i.keyword in ('SIMU', 'ISOR')]
+    if not instructions:
+        return ()
+    graph = connectivity.build(ins, xs)
+    resolver = source.Resolver(ins)
+    selected_rows = {}
+    for instruction in instructions:
+        if instruction.keyword == 'SIMU':
+            s, st, cutoff = instruction.parameters
+        else:
+            s, st = instruction.parameters
+        for name, value in (('s', s), ('st', st)):
+            prefix = f'{instruction.keyword} {name} {value:g}'
+            if value < 0:
+                raise insfile.ShelxError(instruction.record, f'{prefix} must not be negative')
+            if value == 0 and instruction.keyword == 'SIMU':
+                raise insfile.ShelxError(instruction.record, f'{prefix} must be positive')
+            if 0 < value < .0001:
+                raise insfile.ShelxError(instruction.record,
+                    f'{prefix} is below .0001 (positive sigmas under .0001 are not supported)')
+        if instruction.keyword == 'SIMU' and cutoff <= 0:
+            raise insfile.ShelxError(instruction.record,
+                                     f'SIMU dmax {cutoff:g} must be positive')
+        for selection in resolver.resolve(instruction):
+            refs = tuple(r for r in selection.atoms if not insfile._is_hydrogen(ins.atoms[r.index]))
+            if any(r.symmetry is not None for r in refs):
+                raise insfile.ShelxError(instruction.record, 'Unverified ADP symmetry reference in %s: %s' % (instruction.keyword, ', '.join(ins.atoms[r.index].label for r in refs if r.symmetry is not None)))
+            for ref in refs:
+                operations = xs.site_symmetry_table().get(ref.index).matrices()
+                if len(operations) == 1:
+                    continue
+                rotations = frozenset(tuple(op.r().as_double()) for op in operations)
+                identity = (1., 0., 0., 0., 1., 0., 0., 0., 1.)
+                supported = (
+                    frozenset((identity, (-1., 0., 0., 0., 1., 0., 0., 0., -1.))),
+                    frozenset((identity, (-1., 0., 0., 0., -1., 0., 0., 0., -1.))),
+                    frozenset((identity, (1., 0., 0., 0., -1., 0., 0., 0., 1.))),
+                    FOURFOLD_Z_ROTATIONS,
+                )
+                if instruction.keyword == 'ISOR':
+                    verified = ((not ref.part and rotations in supported) or
+                                (ref.part == 1 and rotations == supported[0]))
+                else:
+                    special_count = sum(len(xs.site_symmetry_table().get(r.index).matrices()) != 1
+                                        for r in refs)
+                    ordinary_parts = all(not r.part for r in refs if r.index != ref.index)
+                    part_verified = (not ref.part or
+                                     (ref.part == 1 and rotations == supported[0] and len(refs) == 2))
+                    all_anisotropic = all(not ins.atoms[r.index].is_isotropic for r in refs)
+                    mixed_pair = (len(refs) == 2 and not ref.part and rotations == supported[0]
+                                  and not ins.atoms[ref.index].is_isotropic
+                                  and sum(ins.atoms[r.index].is_isotropic for r in refs) == 1)
+                    verified = (special_count == 1 and rotations in supported[:2]
+                                and ordinary_parts and part_verified
+                                and (all_anisotropic or mixed_pair))
+                if not verified:
+                    atom = ins.atoms[ref.index].label
+                    raise insfile.ShelxError(instruction.record,
+                        f'Unverified {instruction.keyword} special position for {atom}')
+            if instruction.keyword == 'SIMU':
+                for a, b in combinations(refs, 2):
+                    if a.index == b.index:
+                        continue
+                    distance = np.linalg.norm(np.array(xs.unit_cell().orthogonalize(
+                        tuple(np.array(xs.scatterers()[a.index].site)-np.array(xs.scatterers()[b.index].site)))))
+                    if distance > cutoff + 1e-8:
+                        continue
+                    sigma = st if graph.terminal(a.index) or graph.terminal(b.index) else s
+                    key = ('SIMU', min(a.index, b.index), max(a.index, b.index))
+                    item = SimilarAdp('SIMU', (a, b), sigma, instruction.record)
+                    if key not in selected_rows or sigma < selected_rows[key].sigma:
+                        selected_rows[key] = item
+            else:
+                for a in refs:
+                    if ins.atoms[a.index].is_isotropic:
+                        continue
+                    sigma = st if graph.isor_end(a.index) else s
+                    if sigma <= 0:
+                        continue
+                    key = ('ISOR', a.index)
+                    item = SimilarAdp('ISOR', (a,), sigma, instruction.record)
+                    if key not in selected_rows or sigma < selected_rows[key].sigma:
+                        selected_rows[key] = item
+    return tuple(selected_rows.values())
+
+
+def evaluate_similar_adp(compiled, xs, rp):
+    cell = xs.unit_cell()
+    basis = np.eye(6)
+    cif = np.array([adptbx.u_star_as_u_cif(cell, tuple(v)) for v in basis]).T
+    ueq = np.array([adptbx.u_star_as_u_iso(cell, tuple(v)) for v in basis])
+    isotropic = np.array(adptbx.u_star_as_u_cif(cell, adptbx.u_iso_as_u_star(cell, 1.)))
+    jac = rp.jacobian_transpose_matching_grad_fc()
+    deltas, design, sigmas, display = [], [], [], []
+    for item in compiled:
+        matrix = cif if item.kind == 'SIMU' else cif - np.outer(isotropic, ueq)
+        for coeff, iso_coeff in zip(matrix, isotropic if item.kind == 'SIMU' else np.zeros(6)):
+            full, value = np.zeros(xs.parameter_map().n_parameters), 0.
+            for sign, ref in zip((1, -1), item.atoms):
+                scatterer = xs.scatterers()[ref.index]
+                pm = xs.parameter_map()[ref.index]
+                if scatterer.flags.use_u_aniso():
+                    value += sign * float(coeff @ np.array(scatterer.u_star))
+                    if pm.u_aniso >= 0:
+                        full[pm.u_aniso:pm.u_aniso+6] += sign * coeff
+                else:
+                    value += sign * iso_coeff * scatterer.u_iso
+                    if pm.u_iso >= 0:
+                        full[pm.u_iso] += sign * iso_coeff
+            deltas.append(-value)
+            design.append(adp_independent_gradient(full, jac))
+            sigmas.append(item.sigma)
+            atoms = item.atoms
+            displayed = value if item.kind == 'SIMU' else -value
+            if item.kind == 'SIMU' and atoms[0].index > atoms[1].index:
+                atoms = atoms[::-1]
+                displayed = -displayed
+            display.append(DisplayRow(item.kind, atoms, 0., displayed, item.sigma, item.record))
+    sigmas = np.array(sigmas, float)
+    return Rows(np.array(deltas, float), np.array(design).reshape(len(deltas), jac.n_rows),
+                1 / sigmas**2, len(deltas), tuple(display), 1 / sigmas**2)
+
+
+@dataclass(frozen=True)
+class Flat:
+    atoms: tuple
+    sigma: float
+    record: object
+
+
+def compile_flat(ins, xs):
+    resolver = source.Resolver(ins)
+    groups = []
+    for instruction in source.read_instructions(ins):
+        if instruction.keyword != 'FLAT':
+            continue
+        if not instruction.tokens:
+            raise insfile.ShelxError(instruction.record, 'Unverified FLAT without atom names')
+        selectors = [source.parse_selector(t, instruction.record) for t in instruction.tokens
+                     if t not in ('>', '<')]
+        if any(s.name == 'LAST' or s.name.startswith('$') for s in selectors):
+            raise insfile.ShelxError(instruction.record, 'Unverified FLAT atom selector')
+        if instruction.suffix:
+            residues = insfile.residues_of(ins, instruction.record)
+            if instruction.suffix == '*':
+                residues = [n for n in residues if n != 0]
+            if len(residues) > 1:
+                raise insfile.ShelxError(instruction.record, 'Unverified FLAT multiple residue expansion')
+        resolved_groups = resolver.resolve(instruction)
+        if len(resolved_groups) > 1:
+            raise insfile.ShelxError(instruction.record, 'Unverified FLAT multiple residue expansion')
+        for resolved in resolved_groups:
+            atoms = resolved.ordered_atoms or resolved.atoms
+            if len({ins.atoms[a.index].residue_number for a in atoms}) > 1:
+                raise insfile.ShelxError(instruction.record, 'Unverified FLAT cross-residue selection: ' +
+                                         ', '.join(ins.atoms[a.index].label for a in atoms))
+            ambiguous = [a for a in atoms if len(resolver.by_name[(
+                ins.atoms[a.index].residue_number, ins.atoms[a.index].name.upper())]) > 1]
+            if ambiguous:
+                raise insfile.ShelxError(instruction.record, 'Unverified FLAT PART expansion: ' +
+                                         ', '.join(ins.atoms[a.index].label for a in ambiguous))
+            parted = [a for a in atoms if a.part]
+            if parted:
+                raise insfile.ShelxError(instruction.record, 'Unverified FLAT PART expansion: ' +
+                                         ', '.join(ins.atoms[a.index].label for a in parted))
+            special_refs = [a for a in atoms
+                            if len(xs.site_symmetry_table().get(a.index).matrices()) != 1]
+            if special_refs:
+                identity = (1., 0., 0., 0., 1., 0., 0., 0., 1.)
+                axis = (-1., 0., 0., 0., 1., 0., 0., 0., -1.)
+                mirror = (1., 0., 0., 0., -1., 0., 0., 0., 1.)
+                rotations = [frozenset(tuple(op.r().as_double()) for op in
+                             xs.site_symmetry_table().get(a.index).matrices())
+                             for a in special_refs]
+                one_axis = (len(special_refs) == 1 and special_refs[0] == atoms[0]
+                            and rotations[0] == frozenset((identity, axis)))
+                same_mirror = (len(special_refs) == 4 and all(
+                    r == frozenset((identity, mirror)) for r in rotations) and len({
+                    tuple(op.as_xyz() for op in xs.site_symmetry_table().get(a.index).matrices())
+                    for a in special_refs}) == 1)
+                verified = (len(atoms) == 4 and len({a.index for a in atoms}) == 4
+                            and not any(a.symmetry is not None for a in atoms)
+                            and (one_axis or same_mirror))
+                if not verified:
+                    labels = ', '.join(ins.atoms[a.index].label for a in special_refs)
+                    raise insfile.ShelxError(instruction.record,
+                        'Unverified FLAT special position for ' + labels)
+            hydrogens = [a for a in atoms if insfile._is_hydrogen(ins.atoms[a.index])]
+            if hydrogens:
+                raise insfile.ShelxError(instruction.record, 'Unverified FLAT hydrogen: ' +
+                                         ', '.join(ins.atoms[a.index].label for a in hydrogens))
+            groups.append(Flat(atoms, max(instruction.parameters[0], .0001), instruction.record))
+    return tuple(groups)
+
+
+def evaluate_flat(groups, xs, rp):
+    jac = rp.jacobian_transpose_matching_grad_fc()
+    deltas, design, sigmas, display = [], [], [], []
+    for group in groups:
+        evaluated = []
+        for atom in group.atoms[3:]:
+            atoms = group.atoms[:3] + (atom,)
+            value, full = volume_and_gradient(xs, atoms)
+            deltas.append(-value)
+            design.append((jac * flex.double(full)).as_numpy_array().copy())
+            sigmas.append(group.sigma)
+            evaluated.append((abs(value), atoms, value))
+        if evaluated:
+            index = max(range(len(evaluated)), key=lambda i: evaluated[i][0])
+            _, atoms, value = evaluated[index]
+            display.append(DisplayRow('FLAT', atoms, 0., value, group.sigma, group.record,
+                                      flat_values=tuple(item[2] for item in evaluated),
+                                      flat_index=index))
+    return _rows(deltas, design, sigmas, jac.n_rows, display)
+
+
+@dataclass(frozen=True)
+class Sump:
+    target: float
+    sigma: float
+    terms: tuple
+    record: object
+
+
+def compile_sump(ins):
+    result = []
+    twin = [r for r in ins.by_keyword('TWIN') if r not in ins.after_hklf]
+    basf = [r for r in ins.by_keyword('BASF') if r not in ins.after_hklf]
+    # The overall scale factor is number 1 even without an FVAR line.  The BASF numbers follow
+    # the free variables and the EXTI number follows the BASF numbers, as Refinement numbers
+    # them (shelxl's .lst parameter table has the BASF rows first, and in `SUMP 0 0.001 1 2`
+    # and `1 3` of an input with one BASF and EXTI, 2 was the BASF and 3 the EXTI: step 28b).
+    # A SUMP term with the EXTI number is refused below: it is neither an FVAR nor a BASF.
+    first_basf = max(len(ins.fvar), 1) + 1
+    basf_numbers = (set(range(first_basf, first_basf + sum(len(r.words) for r in basf)))
+                    if len(twin) == 1 and basf else set())
+    for instruction in source.read_instructions(ins):
+        if instruction.keyword != 'SUMP':
+            continue
+        numbers = instruction.numbers
+        if instruction.tokens:
+            raise insfile.ShelxError(instruction.record, 'Atom names are not allowed in SUMP')
+        if instruction.suffix or len(numbers) < 4 or len(numbers) % 2:
+            raise insfile.ShelxError(instruction.record, 'Unverified SUMP arguments')
+        if any(abs(value) >= 15 for value in (numbers[0], *numbers[2::2])):
+            # read as a coded free-variable reference in DFIX; the SUMP reading is not verified
+            raise insfile.ShelxError(instruction.record, 'Unverified SUMP target or coefficient of 15 or more')
+        terms = []
+        for coefficient, number in zip(numbers[2::2], numbers[3::2]):
+            if (not number.is_integer() or number < 2 or
+                    (number > len(ins.fvar) and number not in basf_numbers)):
+                raise insfile.ShelxError(instruction.record, 'SUMP requires a defined FVAR number above 1')
+            number = int(number)
+            if coefficient == 0 or any(n == number for _, n in terms):
+                raise insfile.ShelxError(instruction.record, 'Unverified SUMP coefficient or repeated FVAR')
+            terms.append ( (coefficient, number) )
+        result.append(Sump(numbers[0], max(numbers[1], .0001), tuple(terms), instruction.record))
+    return tuple(result)
+
+
+def evaluate_sump(compiled, variables, gradients, n_independents):
+    deltas, design, weights, reporting, display = [], [], [], [], []
+    for item in compiled:
+        value = sum(coefficient * variables[number] for coefficient, number in item.terms)
+        row = sum((coefficient * gradients[number] for coefficient, number in item.terms),
+                  np.zeros(n_independents))
+        for _, number in item.terms:
+            if not np.any(gradients[number]):
+                # the term would count in the value but move nothing: the occupancies that this
+                # free variable sets are not refined here (unverified; docs/findings/sump.md)
+                raise ValueError('SUMP %g: FVAR %d has no derivative (its occupancies are not '
+                                 'refined); not verified' % (item.target, number))
+        delta = item.target - value
+        # shelxl puts the row into the normal equations with sigma_eff = max(sigma', |delta|/100),
+        # the sigma' = max(sigma, .0001) staying in the restraint statistics (docs/findings/sump.md)
+        sigma_eff = float(effective_sigma(item.sigma, delta))
+        deltas.append(delta)
+        design.append(row)
+        weights.append(1 / sigma_eff**2)
+        reporting.append(1 / item.sigma**2)
+        display.append(DisplayRow('SUMP', (), item.target, value, item.sigma, item.record,
+                                  variables=item.terms))
+    return Rows(np.array(deltas), np.array(design).reshape(len(deltas), n_independents),
+                np.array(weights), len(deltas), tuple(display), np.array(reporting))
+
+
+class FreeScalar:
+    """A target-only FVAR in smtbx's independent parameter vector."""
+    constrained_parameters = ()
+
+    def __init__(self, number, value):
+        self.number = number
+        self.initial = value
+        self.parameter = None
+
+    @property
+    def value(self):
+        return self.initial if self.parameter is None else self.parameter.value
+
+    def add_to(self, rp):
+        from smtbx.refinement import constraints
+        self.parameter = rp.add(constraints.independent_scalar_parameter, self.value)
+
+
+def compile_distances(ins):
+    result = []
+    resolver = source.Resolver(ins)
+    resolved_distances = (resolved for instruction in source.read_instructions(ins)
+                          if instruction.keyword in ('DFIX', 'DANG')
+                          for resolved in resolver.resolve(instruction))
+    for resolved in resolved_distances:
+        instruction = resolved.instruction
+        target, sigma = instruction.parameters
+        expression = Target.read(target)
+        if expression.variable is not None and expression.variable > len(ins.fvar):
+            raise insfile.ShelxError(instruction.record,
+                                    'Distance target references an undefined FVAR')
+        if sigma == 0:
+            raise insfile.ShelxError(instruction.record, 'Distance restraint sigma must be nonzero')
+        if sigma < 0:
+            # shelxl reads a negative sigma as the other command (DFIX as DANG and
+            # DANG as DFIX), which changes the table and, with a negative target,
+            # the anti-bump rule; not built yet (findings/silent-input-audit-2.md A01, O21).
+            raise insfile.ShelxError(instruction.record,
+                                     'Negative DFIX/DANG sigma is not supported')
+        for pair in resolved.pairs:
+            result.append(Distance(instruction.keyword, pair, expression, abs(sigma),
+                                   instruction.keyword == 'DFIX' and target < 0,
+                                   instruction.record))
+    return tuple(result)
+
+
+@dataclass(frozen=True)
+class EquivalentDistances:
+    pairs: tuple
+    sigma: float
+    record: object = None
+    display_indices: tuple = ()
+    display_group: int | None = None
+    display_pairs: tuple = ()
+
+
+def _written_pair_key(pair):
+    # EQIV identity is its written number, even for equivalent operations.
+    return tuple(sorted(((ref.index, -1 if ref.symmetry is None else ref.symmetry)
+                         for ref in pair)))
+
+
+def merge_equivalent_distances(groups):
+    """Merge transitively overlapping groups of equal sigma for SADI and SAME."""
+    merged = []
+    for group in groups:
+        pairs = dict((_written_pair_key(p), p) for p in group.pairs)
+        if not pairs:
+            continue
+        matches = []
+        changed = True
+        while changed:
+            changed = False
+            for i, other in enumerate(merged):
+                if i not in matches and other.sigma == group.sigma and any(
+                        _written_pair_key(p) in pairs for p in other.pairs):
+                    matches.append(i)
+                    pairs.update((_written_pair_key(p), p) for p in other.pairs)
+                    changed = True
+        for i in sorted(matches, reverse=True):
+            merged.pop(i)
+        merged.append(EquivalentDistances(tuple(pairs.values()), group.sigma, group.record))
+    return tuple(merged)
+
+
+def same_element_warnings(ins):
+    """Describe element mismatches in each verified SAME correspondence."""
+    resolver = source.Resolver(ins)
+    warnings = []
+    for instruction in source.read_instructions(ins):
+        if instruction.keyword != 'SAME':
+            continue
+        item, = resolver.resolve(instruction)
+        reference = item.ordered_atoms or item.atoms
+        following = [a for a in ins.atoms[instruction.atom_position:]
+                     if not insfile._is_hydrogen(a)]
+        for ref, atom in zip(reference, following):
+            other = ins.atoms[ref.index]
+            if other.element.upper() != atom.element.upper():
+                warnings.append('Warning: SAME matches %s (%s) with %s (%s), different elements'
+                                % (other.name, other.element, atom.name, atom.element))
+    return warnings
+
+
+def _same_groups(ins, instruction, resolver, graph, display=False):
+    """Build corresponding distance pairs from the following atoms' bond table."""
+    if instruction.suffix:
+        raise insfile.ShelxError(instruction.record, 'SAME residue suffix is not supported')
+    sigmas = instruction.parameters
+    # shelxl drops the 1,2 or 1,3 distances for a zero or negative sigma and
+    # raises small positive ones to .0001; the owner chose errors (decisions D70).
+    for name, value in zip(('s1', 's2'), sigmas):
+        prefix = f'SAME {name} {value:g}'
+        if value <= 0:
+            raise insfile.ShelxError(instruction.record, f'{prefix} must be positive')
+        if value < .0001:
+            raise insfile.ShelxError(instruction.record,
+                f'{prefix} is below .0001 (positive sigmas under .0001 are not supported)')
+    resolved = resolver.resolve(instruction)
+    if len(resolved) != 1 or not instruction.tokens:
+        raise insfile.ShelxError(instruction.record, 'SAME requires a verified atom list')
+    item = resolved[0]
+    if any(len(selection) != 1 for selection in item.selections):
+        raise insfile.ShelxError(instruction.record, 'Ambiguous SAME atom selector')
+    reference = item.ordered_atoms or item.atoms
+    following = [a for a in ins.atoms[instruction.atom_position:]
+                 if not insfile._is_hydrogen(a)][:len(reference)]
+    target = tuple(source.AtomRef(a.index, part=a.part) for a in following)
+    reference = reference[:len(target)]
+    special_refs = [ref for ref in reference + target if len(graph._site_ops[ref.index]) > 1]
+    if special_refs:
+        identity = (1., 0., 0., 0., 1., 0., 0., 0., 1.)
+        axis = (-1., 0., 0., 0., 1., 0., 0., 0., -1.)
+        rotations = frozenset(tuple(op.r().as_double()) for op in graph._site_ops[special_refs[0].index])
+        verified = (len(reference) == len(target) == 3 and len(special_refs) == 1
+                    and len({ref.index for ref in reference + target}) == 6
+                    and special_refs[0].index in (reference[0].index, target[0].index)
+                    and rotations == frozenset((identity, axis))
+                    and all(not ref.part and ref.symmetry is None for ref in reference + target))
+        if not verified:
+            labels = ', '.join(ins.atoms[ref.index].label for ref in special_refs)
+            raise insfile.ShelxError(instruction.record,
+                'SAME at a special position is not supported: ' + labels)
+    if any(len({ref.part for ref in group if ref.part}) > 1
+           for group in (reference, target)):
+        raise insfile.ShelxError(instruction.record, 'SAME across disorder parts is not supported')
+    if not target or not graph.neighbours(target[0].index):
+        return ()
+    result = []
+    # Build paths using the whole graph: a 1,3 intermediate can lie outside
+    # the target sequence. Restrict only the endpoints to the correspondence.
+    selected = {a.index for a in target}
+    by_depth = []
+    for depth in (1, 2):
+        edges = graph.pairs(depth)
+        by_depth.append({frozenset((a.index, b.index)) for a, b in edges
+                         if a.index in selected and b.index in selected
+                         and b.operation == source.IDENTITY})
+    indices = ([(i, j, depth) for j in range(1, len(target)) for i in range(j)
+                for depth in (0, 1)] if display else
+               [(i, j, depth) for depth in (0, 1)
+                for i, j in combinations(range(len(target)), 2)])
+    for i, j, depth in indices:
+        if not display and reference[i] == reference[j]:
+            continue
+        if frozenset((target[i].index, target[j].index)) in by_depth[depth]:
+            result.append(EquivalentDistances(((reference[i], reference[j]),
+                                               (target[i], target[j])),
+                                              sigmas[depth], instruction.record))
+    return tuple(result)
+
+
+def _same_display_order(raw):
+    """Order presentation groups independently of the refinement equations."""
+    items = list(raw)
+    i = 0
+    while i < len(items):
+        pairs = items[i].pairs
+        if (len({_written_pair_key(p) for p in pairs}) < 2
+                or any(a.index == b.index and a.operation == b.operation for a, b in pairs)):
+            items[i] = items[-1]
+            items.pop()
+        else:
+            i += 1
+    start = 0
+    for sigma in sorted({group.sigma for group in items}):
+        left, right = start, len(items) - 1
+        while left <= right:
+            while left <= right and items[left].sigma == sigma:
+                left += 1
+            while left <= right and items[right].sigma != sigma:
+                right -= 1
+            if left < right:
+                items[left], items[right] = items[right], items[left]
+                left += 1
+                right -= 1
+        start = left
+    result = []
+    start = 0
+    while start < len(items):
+        sigma = items[start].sigma
+        keys = {_written_pair_key(p) for p in items[start].pairs}
+        end = start + 1
+        changed = True
+        while changed:
+            changed = False
+            for i in range(end, len(items)):
+                if items[i].sigma == sigma and any(_written_pair_key(p) in keys for p in items[i].pairs):
+                    keys.update(_written_pair_key(p) for p in items[i].pairs)
+                    items[end], items[i] = items[i], items[end]
+                    end += 1
+                    changed = True
+        pairs = {}
+        for group in items[start:end]:
+            for pair in group.pairs:
+                pairs.setdefault(_written_pair_key(pair), tuple(sorted(pair, key=lambda ref: ref.index)))
+        if len(pairs) > 1:
+            result.append((sigma, pairs))
+        start = end
+    return result
+
+
+def _assign_same_display(groups, raw):
+    display = _same_display_order(raw)
+    lookup = {(sigma, frozenset(pairs)): (rank, pairs)
+              for rank, (sigma, pairs) in enumerate(display)}
+    active = [g for g in groups if len(g.pairs) > 1]
+    if len(lookup) != len(display) or len(lookup) != len(active):
+        raise ValueError('SAME display and calculation groups differ')
+    result = []
+    for group in groups:
+        if len(group.pairs) < 2:
+            result.append(group)
+            continue
+        key = (group.sigma, frozenset(_written_pair_key(p) for p in group.pairs))
+        if key not in lookup:
+            raise ValueError('SAME display and calculation groups differ')
+        rank, pairs = lookup.pop(key)
+        indices = {key: i for i, key in enumerate(pairs)}
+        result.append(replace(group, display_group=rank,
+                              display_indices=tuple(indices[_written_pair_key(p)] for p in group.pairs),
+                              display_pairs=tuple(pairs[_written_pair_key(p)] for p in group.pairs)))
+    return tuple(result)
+
+
+def compile_sadi(ins, xs=None):
+    resolver = source.Resolver(ins)
+    instructions = source.read_instructions(ins)
+    graph = None
+    if any(i.keyword == 'SAME' for i in instructions):
+        from .shelx import connectivity
+        graph = connectivity.build(ins, xs)
+
+    groups = []
+    first_seen = {}
+    display_raw = []
+    has_same = graph is not None
+    for instruction in instructions:
+        if instruction.keyword == 'SAME':
+            display_raw.extend(_same_groups(ins, instruction, resolver, graph, display=True))
+            for group in _same_groups(ins, instruction, resolver, graph):
+                for pair in group.pairs:
+                    key = (group.sigma, _written_pair_key(pair))
+                    first_seen.setdefault(key, len(first_seen))
+                groups.append(group)
+            continue
+        if instruction.keyword != 'SADI':
+            continue
+        sigma, = instruction.parameters
+        if sigma <= 0:
+            raise insfile.ShelxError(instruction.record, 'SADI sigma must be positive')
+        pairs = []
+        for resolved in resolver.resolve(instruction):
+            pairs.extend(resolved.pairs)
+        for pair in pairs:
+            key = (sigma, _written_pair_key(pair))
+            first_seen.setdefault(key, len(first_seen))
+        groups.append(EquivalentDistances(tuple(pairs), sigma, instruction.record))
+        if has_same:
+            display_raw.append(EquivalentDistances(tuple(pairs), sigma, instruction.record))
+    result = []
+    for group in merge_equivalent_distances(groups):
+        ordered = sorted(range(len(group.pairs)),
+                         key=lambda i: first_seen[(group.sigma, _written_pair_key(group.pairs[i]))])
+        ranks = {index: rank for rank, index in enumerate(ordered)}
+        result.append(EquivalentDistances(group.pairs, group.sigma, group.record,
+                                          tuple(ranks[i] for i in range(len(group.pairs)))))
+    return _assign_same_display(result, display_raw) if has_same else tuple(result)
+
+
+def evaluate_equivalent_distances(groups, xs, rp):
+    """All pairwise distance differences with separate fit and report weights."""
+    jac = rp.jacobian_transpose_matching_grad_fc()
+    deltas, design, weights, report, display = [], [], [], [], []
+    for group_index, group in enumerate(groups):
+        m = len(group.pairs)
+        if m < 2:
+            # A single distance makes no rows, so its distance is never needed.
+            continue
+        evaluated = [distance_and_gradient(xs, pair) for pair in group.pairs]
+        for i, j in combinations(range(m), 2):
+            di, gi = evaluated[i]
+            dj, gj = evaluated[j]
+            deltas.append(dj - di)
+            design.append((jac * flex.double(gi - gj)).as_numpy_array().copy())
+            report.append(1 / group.sigma**2)
+            weights.append((2 / m) / float(effective_sigma(group.sigma, dj - di))**2)
+            indices = group.display_indices or tuple(range(m))
+            pairs = group.display_pairs or group.pairs
+            display.append(DisplayRow('SADI', (pairs[i], pairs[j]),
+                                      dj, di, group.sigma, group.record, group_index,
+                                      (indices[i], indices[j]), display_group=group.display_group))
+    return Rows(np.array(deltas), np.array(design).reshape(len(deltas), jac.n_rows),
+                np.array(weights), len(deltas), tuple(display), np.array(report))
+
+
+def distance_and_gradient(xs, atoms):
+    """Evaluate the explicitly selected images, without a nearest-image search."""
+    orth = np.array(xs.unit_cell().orthogonalization_matrix()).reshape(3, 3)
+    sites = xs.scatterers()
+    operations = [sgtbx.rt_mx(ref.operation) for ref in atoms]
+    a, b = [np.array(op * sites[ref.index].site) for ref, op in zip(atoms, operations)]
+    vector = orth @ (a - b)
+    distance = float(np.linalg.norm(vector))
+    if distance == 0:
+        raise ValueError('Distance restraint has coincident selected atom images')
+    gradient = vector @ orth / distance
+    pm = xs.parameter_map()
+    full = np.zeros(pm.n_parameters)
+    for sign, ref, op in zip((1, -1), atoms, operations):
+        index = pm[ref.index].site
+        if index >= 0:
+            full[index:index+3] += sign * gradient @ np.array(op.r().as_double()).reshape(3, 3)
+    return distance, full
+
+
+def evaluate_distances(compiled, xs, reparametrisation, variables=None, variable_gradients=None):
+    variables = variables or {}
+    variable_gradients = variable_gradients or {}
+    jac = reparametrisation.jacobian_transpose_matching_grad_fc()
+    deltas, design, sigmas, display = [], [], [], []
+    for item in compiled:
+        value, full = distance_and_gradient(xs, item.atoms)
+        target = item.target.value(variables)
+        if item.lower_bound and value >= target:
+            continue
+        deltas.append(target - value)
+        row = (jac * flex.double(full)).as_numpy_array().copy()
+        if item.target.variable is not None:
+            row -= item.target.coefficient * variable_gradients[item.target.variable]
+        design.append(row)
+        sigmas.append(item.sigma)
+        display.append(DisplayRow('BUMP' if item.lower_bound else item.kind, item.atoms, target, value,
+                                  item.sigma, item.record))
+    return _rows(deltas, design, sigmas, jac.n_rows, display)
+
+

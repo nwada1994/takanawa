@@ -1,0 +1,41 @@
+"""takanawa against shelxl on a synthetic structure (spec §2). Runs only
+where shelxl is installed."""
+
+import pytest
+
+from takanawa.dev import compare, shelxl
+
+import probe
+
+pytestmark = [
+    pytest.mark.shelxl,
+    pytest.mark.skipif(shelxl.find() is None, reason="shelxl not installed"),
+]
+
+
+@pytest.fixture(scope="module")
+def comparison(tmp_path_factory):
+    ins = probe.ins_text(ls_cycles=10)
+    c = compare.compare(ins, probe.hkl_text(ins), tmp_path_factory.mktemp("probe"),
+                        name="probe", mem="2g")
+    print(compare.format_comparison(c))
+    return c
+
+
+def test_probe_agrees_with_shelxl(comparison):
+    # wR2 0.0763 against shelxl's 0.0762 is within the printing noise of shelxl's final sums (D-52)
+    assert comparison.failures == [], compare.format_comparison(comparison)
+    # every refined parameter was really compared: 6 anisotropic atoms
+    # (x, y, z, 6 Uij), 2 isotropic (x, y, z, U), 3 riding positions, FVAR 2
+    agreeing = [r for r in comparison.rows if r.ok is True and not r.item.endswith(" su")]
+    assert len(agreeing) >= 6 * 9 + 2 * 4 + 3 + 1, compare.format_comparison(comparison)
+
+
+def test_disp_is_learnt_from_shelxl(tmp_path):
+    ins = "\n".join(line for line in probe.ins_text(ls_cycles=2).splitlines()
+                    if not line.startswith("DISP")) + "\n"
+    c = compare.compare(ins, probe.hkl_text(ins), tmp_path, name="nodisp", mem="2g")
+    added = [n for n in c.notes if n.startswith("DISP added")]
+    assert added, c.notes
+    for element in ("C ", "H ", "N ", "O ", "Co "):
+        assert element in added[0], added

@@ -1,0 +1,128 @@
+import pytest
+from cctbx import crystal, miller
+from cctbx.array_family import flex
+
+from takanawa import reflections
+
+P21 = crystal.symmetry(unit_cell=(10, 11, 12, 90, 100, 90), space_group_symbol="P2(1)")
+P21_C = crystal.symmetry(unit_cell=(10, 11, 12, 90, 100, 90), space_group_symbol="P2(1)/c")
+
+
+def array(cs, rows):
+    indices = flex.miller_index([r[0] for r in rows])
+    return miller.array(
+        miller.set(cs, indices, anomalous_flag=True),
+        data=flex.double([r[1] for r in rows]),
+        sigmas=flex.double([r[2] for r in rows])).set_observation_type_xray_intensity()
+
+
+def test_friedel_pairs_kept_apart_in_non_centrosymmetric_group():
+    raw = array(P21, [((1, 2, 3), 10, 1), ((-1, 2, -3), 12, 1),   # equivalent
+                      ((-1, -2, -3), 20, 1)])                     # Friedel mate
+    fo, report = reflections.prepare(raw, 0.75)
+    assert report.anomalous_flag
+    assert fo.size() == 2
+    # SHELX weights for I > 3 sigma: w = I / sigma^2
+    assert sorted(fo.data()) == [pytest.approx(244 / 22), pytest.approx(20)]
+
+
+def test_friedel_pairs_merged_in_centrosymmetric_group():
+    raw = array(P21_C, [((1, 2, 3), 10, 1), ((-1, -2, -3), 12, 1)])
+    fo, report = reflections.prepare(raw, 0.75)
+    assert not report.anomalous_flag
+    assert fo.size() == 1
+
+
+def test_systematic_absences_removed():
+    raw = array(P21, [((0, 1, 0), 5, 1), ((0, 2, 0), 5, 1)])
+    fo, report = reflections.prepare(raw, 0.75)
+    assert report.n_systematic_absences == 1
+    assert list(fo.indices()) == [(0, 2, 0)]
+
+
+def test_omit_hkl_removes_equivalents_but_not_friedel_mate():
+    # (1, 2, 3) is the representative of its class {(1, 2, 3), (-1, 2, -3)}: the
+    # largest (l, k, h); its Friedel opposite (-1, -2, -3) stays
+    raw = array(P21, [((1, 2, 3), 10, 1), ((-1, 2, -3), 12, 1),
+                      ((-1, -2, -3), 20, 1), ((2, 2, 2), 7, 1)])
+    options = reflections.Options(omit_hkl=[(1, 2, 3)])
+    fo, report = reflections.prepare(raw, 0.75, options)
+    assert report.n_omitted_hkl == 1
+    assert report.omit_hkl_not_found == []
+    assert fo.size() == 2
+    assert 20 in list(fo.data())
+
+
+def test_omit_hkl_of_an_equivalent_that_is_not_the_representative_removes_nothing():
+    # shelxl matches the index written only with the representative of the class
+    # (docs/findings/omit.md): (-1, 2, -3) removes nothing and is reported
+    raw = array(P21, [((1, 2, 3), 10, 1), ((-1, 2, -3), 12, 1),
+                      ((-1, -2, -3), 20, 1), ((2, 2, 2), 7, 1)])
+    options = reflections.Options(omit_hkl=[(-1, 2, -3)])
+    fo, report = reflections.prepare(raw, 0.75, options)
+    assert report.n_omitted_hkl == 0
+    assert report.omit_hkl_not_found == [(-1, 2, -3)]
+    assert fo.size() == 3
+
+
+def test_negative_intensities_clipped_to_minus_sigma_by_default():
+    raw = array(P21, [((1, 2, 3), -5, 2), ((2, 2, 2), -1, 2)])
+    fo, report = reflections.prepare(raw, 0.75)
+    assert report.n_clipped == 1
+    assert sorted(fo.data()) == [-2, -1]
+
+
+def test_shelx_merge_sigma_and_singletons():
+    raw = array(P21, [((1, 2, 3), 10, 1), ((-1, 2, -3), 14, 1),
+                      ((2, 2, 2), 1.12, 0.56)])
+    fo, report = reflections.prepare(raw, 0.75)
+    data = dict(zip(fo.indices(), zip(fo.data(), fo.sigmas())))
+    mean, sigma = data[(1, 2, 3)]
+    assert mean == pytest.approx((100 + 196) / 24)
+    # sigma_int = sum|I - mean| / (n sqrt(n - 1)) = 4 / 2 exceeds sigma_ext
+    assert sigma == pytest.approx(2.0)
+    assert data[(2, 2, 2)] == (1.12, 0.56)          # measured once: exact
+
+
+@pytest.mark.parametrize("groups, expected", [
+    ([[8, 12]], 0.2),
+    ([[-12, -8]], 0.0),
+    ([[-2, 2]], 0.0),
+    ([[-12, -8], [18, 22]], 0.4),
+    ([[-22, -18], [8, 12]], 0.0),
+    ([[-12, -8], [8, 12]], 0.0),
+    ([[-9, -3, -6], [12, 18, 24]], 0.5),
+])
+def test_r_int_uses_the_total_intensity_of_all_multiple_classes(groups, expected):
+    # Large sigma keeps each class in the 3/sigma branch. The positive
+    # singleton must not change the denominator (SHELXL 2025/1 controls).
+    rows = [((j, 2, 3), value, 100)
+            for j, group in enumerate(groups, 1) for value in group]
+    rows.append(((9, 2, 3), 1000, 1))
+    _, report = reflections.prepare(array(P21, rows), 0.75)
+    assert report.r_int == pytest.approx(expected)
+
+
+def test_r_int_is_unavailable_without_multiple_observations():
+    _, report = reflections.prepare(array(P21, [((1, 2, 3), 10, 1)]), 0.75)
+    assert report.r_int is None
+
+
+def test_a_sigma_of_zero_is_0_1_after_the_hklf_scales():
+    # shelxl: a sigma of 0 becomes 0.1 in the units after HKLF s and sm, not 0.1 before
+    # them (docs/findings/ls0-and-sigma0.md); Fo^2 is scaled as usual
+    raw = array(P21, [((1, 2, 3), 10, 0), ((2, 2, 2), 7, 1)])
+    options = reflections.Options(hklf_scale=2, hklf_sigma_scale=2)
+    fo, _ = reflections.prepare(raw, 0.75, options)
+    data = dict(zip(fo.indices(), zip(fo.data(), fo.sigmas())))
+    assert data[(1, 2, 3)] == (pytest.approx(20), pytest.approx(0.1))
+    assert data[(2, 2, 2)] == (pytest.approx(14), pytest.approx(4))
+
+
+def test_a_negative_sigma_is_taken_as_its_absolute_value():
+    # shelxl uses |sigma|: with the sign kept, the OMIT s clip would be at +2, not -2
+    raw = array(P21, [((1, 2, 3), -5, -2), ((2, 2, 2), 9, -2)])
+    fo, report = reflections.prepare(raw, 0.75)
+    assert report.n_clipped == 1
+    assert sorted(fo.data()) == [-2, 9]
+    assert sorted(fo.sigmas()) == [2, 2]

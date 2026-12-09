@@ -1,0 +1,23 @@
+# project-local toolchain and environment (see scripts/bootstrap.sh)
+/.tools/
+/.mamba/
+/env/
+
+# CCDC data are not redistributed; see tests/data/README.md
+/tests/data/*
+!/tests/data/README.md
+!/tests/data/cases.toml
+# COD structures are CC0 and kept in git (tests/data/cod/README.md)
+!/tests/data/cod/
+
+# outputs
+/out/
+
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.DS_Store
+/bin/
+
+# worktrees of Claude Code workers
+/.claude/worktrees/

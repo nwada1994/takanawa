@@ -1,0 +1,266 @@
+"""The refinement model handed to takanawa.refine, and the pieces of model
+building shared by the builders."""
+
+from __future__ import annotations
+
+import itertools
+from dataclasses import dataclass, field
+
+import smtbx.refinement.constraints as smtbx_constraints
+import smtbx.refinement.constraints.geometrical.hydrogens as smtbx_hydrogens
+import smtbx.utils
+from smtbx.refinement.constraints.rigid import rigid_riding_expandable_group
+
+from . import bonds
+from .constraints import (
+    bonded_atoms, rigid_pivoted_rotatable_group_with_symmetry, rigid_rotatable_expandable_group_listed)
+
+# Atoms closer than this to one of their own symmetry equivalents are put on
+# the special position.  iotbx's default of 0.5 A snapped a riding H 0.18 A from
+# a 2-fold axis onto it, which SHELXL (SPEC default 0.2) did not
+# (docs/findings/special-positions.md).
+MIN_DISTANCE_SYM_EQUIV = 0.2
+
+
+@dataclass
+class FreeVariableLink:
+    """occupancy(scatterer) = a * (fv + b), with fv = FVAR number `number`."""
+    number: int
+    scatterer: int
+    a: float
+    b: float
+
+    def value_from(self, occupancy):
+        return occupancy / self.a - self.b
+
+
+@dataclass
+class AfixGroup:
+    mn: int
+    line: int               # 1-based line number of the AFIX instruction
+    kind: str               # 'riding_h', 'riding', 'rigid', 'rotating', 'fixed',
+                            # 'idealise_only'
+    pivot: int | None       # atom the group rides on / rotates about
+    atoms: list[int] = field(default_factory=list)
+    sizeable: bool = False
+    # n = 0, 1, 2 and the hydrogen atoms have no coordinates: they are put where the group
+    # with n = 3 has them, and then are not constrained (hydrogens.py, docs/findings/hfix.md §4)
+    placed: bool = False
+
+    @property
+    def m(self):
+        return self.mn // 10
+
+    @property
+    def n(self):
+        return self.mn % 10
+
+
+@dataclass
+class ShelxModel:
+    res_text: str
+    xray_structure: object
+    constraints: list
+    restraints_manager: object
+    weighting: dict                 # WGHT a..f
+    temperature: float              # Celsius
+    wavelength: float
+    conformer_indices: object
+    sym_excl_indices: object
+    free_variables: list[float]     # FVAR values as read; [0] is the scale
+    free_variable_links: dict[int, FreeVariableLink]
+    reflection_settings: dict       # MERG, OMIT, SHEL, HKLF as read
+    disp: dict[str, tuple[float, float]]
+    afix_groups: list[AfixGroup]
+    cif_labels: list[str]           # label as SHELXL writes it in a CIF
+    notes: list[str] = field(default_factory=list)
+    ins: object = None              # takanawa.shelx.insfile.InsFile, if built from it
+    # what the takanawa command must refuse (spec §5) but only the built
+    # model shows; development tools may go on with it
+    unsupported: list[str] = field(default_factory=list)
+
+    distance_restraints: tuple = ()
+    sadi_restraints: tuple = ()
+    chiv_restraints: tuple = ()
+    flat_restraints: tuple = ()
+    sump_restraints: tuple = ()
+    delu_restraints: tuple = ()
+    similar_adp_restraints: tuple = ()
+
+    def connectivity_table(self):
+        """The bonds smtbx finds, without those SHELXL does not count on the parents of
+        hydrogen groups (bonds.py)."""
+        conformers, exclusions = bonds.indices_for_riding(self)
+        table = smtbx.utils.connectivity_table(
+            self.xray_structure,
+            conformer_indices=conformers,
+            sym_excl_indices=exclusions)
+        if self.ins is not None:
+            bonds.exclude_negative_symmetry(table, [a.part for a in self.ins.atoms])
+        bonds.prune(self.afix_groups, table)
+        return table
+
+    def bond_table(self):
+        """Source-aware heavy-atom graph for native restraint generation.
+
+        Riding geometry keeps connectivity_table until its separate parity
+        checks justify a change. Do not reuse a graph after moving the atoms.
+        """
+        from . import connectivity
+        if self.ins is None:
+            raise ValueError('Native connectivity requires the source atom records')
+        return connectivity.build(self.ins, self.xray_structure)
+
+
+# AFIX m for which smtbx has a riding-hydrogen geometry
+RIDING_H_AFIX_M = {1, 2, 3, 4, 8, 9, 13, 14, 15, 16}
+RIDING_H_CONSTRAINTS = {
+    1: "tertiary_xh_site",
+    2: "secondary_xh2_sites",
+    3: "staggered_terminal_tetrahedral_xh3_sites",
+    4: "secondary_planar_xh_site",
+    8: "terminal_tetrahedral_xh_site",
+    9: "terminal_planar_xh2_sites",
+    13: "terminal_tetrahedral_xh3_sites",
+    14: "terminal_tetrahedral_xh_site",
+    15: "polyhedral_bh_site",
+    16: "terminal_linear_ch_site",
+}
+# AFIX m that only idealise geometry before the first cycle; for a refined
+# .res the coordinates already have that geometry
+FITTED_GROUP_M = {5, 6, 7, 10, 11}
+
+
+def afix_kind(mn):
+    """How an AFIX mn group is refined (docs/findings/afix.md)."""
+    m, n = divmod(mn, 10)
+    if m == 12:
+        raise NotImplementedError("AFIX %d (disordered methyl, m=12)" % mn)
+    if n == 0:
+        return "idealise_only"     # geometry set before the first cycle only
+    if n in (1, 2):
+        return "fixed"
+    if m in RIDING_H_AFIX_M and n in (3, 4, 7, 8):
+        return "riding_h"
+    if n in (6, 9) and (m == 0 or m in FITTED_GROUP_M or m > 16):
+        return "rigid"
+    if m == 0 and n in (3, 4):
+        return "riding"
+    if m == 0 and n in (7, 8):
+        return "rotating"
+    raise NotImplementedError("AFIX %d" % mn)
+
+
+def disp_fallback(element, wavelength):
+    from cctbx.eltbx import sasaki
+    try:
+        fp_fdp = sasaki.table(element).at_angstrom(wavelength)
+    except (RuntimeError, ValueError):     # e.g. no entry for H
+        return 0.0, 0.0
+    return fp_fdp.fp(), fp_fdp.fdp()
+
+
+def apply_dispersion(xray_structure, disp, disp_defaults, wavelength, notes):
+    """f', f'' from DISP; else from disp_defaults; else from Sasaki's table
+    at the CELL wavelength."""
+    disp = dict(disp)
+    for sc in xray_structure.scatterers():
+        values = disp.get(sc.scattering_type)
+        if values is None and disp_defaults:
+            values = disp_defaults.get(sc.scattering_type)
+            if values is not None:
+                notes.append("no DISP for %s; using f'=%.4f f''=%.4f given by "
+                             "the caller" % (sc.scattering_type, *values))
+        if values is None:
+            values = disp_fallback(sc.scattering_type, wavelength)
+            notes.append("no DISP for %s; using Sasaki f'=%.4f f''=%.4f"
+                         % (sc.scattering_type, values[0], values[1]))
+        disp[sc.scattering_type] = values
+        sc.fp, sc.fdp = values
+        sc.flags.set_use_fp_fdp(True)
+    return disp
+
+
+def add_group_constraints(model, groups):
+    """Constraints for AFIX groups other than riding hydrogens."""
+    scatterers = model.xray_structure.scatterers()
+    connectivity = None
+    for g in groups:
+        if g.kind in ("riding_h", "idealise_only"):
+            continue
+        if g.kind == "fixed":
+            for i in g.atoms:
+                f = scatterers[i].flags
+                f.set_grad_occupancy(False)
+                f.set_grad_u_iso(False)
+                f.set_grad_u_aniso(False)
+                if g.n == 1:
+                    f.set_grad_site(False)
+        elif g.kind == "rigid":
+            if len(g.atoms) < 2:
+                raise ValueError("AFIX %d at line %d: rigid group needs at least "
+                                 "two atoms" % (g.mn, g.line))
+            g.pivot = g.atoms[0]
+            model.constraints.append(rigid_rotatable_expandable_group_listed(
+                center=g.pivot, ind_sequence=tuple(g.atoms[1:]),
+                sizeable=g.sizeable, rotatable=True))
+        elif g.kind == "riding":
+            model.constraints.append(rigid_riding_expandable_group(
+                center=g.pivot, ind_sequence=tuple(g.atoms), sizeable=g.sizeable))
+        elif g.kind == "rotating":
+            if connectivity is None:
+                connectivity = model.connectivity_table()
+            candidates = bonded_atoms(connectivity, g.pivot, set(g.atoms))
+            if len(candidates) != 1:
+                raise ValueError(
+                    "AFIX %d at line %d: %s must be bonded to exactly one other "
+                    "atom, found %s" % (
+                        g.mn, g.line, scatterers[g.pivot].label,
+                        [(scatterers[j].label, str(op)) for j, op in candidates]))
+            (j, op), = candidates
+            model.constraints.append(rigid_pivoted_rotatable_group_with_symmetry(
+                pivot=g.pivot, pivot_neighbour=j, pivot_neighbour_op=op,
+                ind_sequence=tuple(g.atoms), sizeable=g.sizeable, rotatable=True))
+
+
+def align_riding_hydrogen_order(model):
+    """Give each riding hydrogen the ideal position nearest to its input one.
+
+    smtbx fills the positions of a CH2/CH3 group in an order of its own, so
+    H1A of the .res may be put where SHELXL has H1B (same set of positions,
+    labels swapped; docs/findings/riding-hydrogens.md).  The ideal positions
+    are computed once and the hydrogens of each group reordered so that the
+    sum of distances to the input positions is smallest.  Returns the number
+    of groups reordered.
+    """
+    xs = model.xray_structure
+    groups = [c for c in model.constraints
+              if isinstance(c, smtbx_hydrogens.hydrogens)
+              and len(c.constrained_site_indices) > 1]
+    if not groups:
+        return 0
+    trial = xs.deep_copy_scatterers()
+    conformers, exclusions = bonds.indices_for_riding(model)
+    connectivity = smtbx.utils.connectivity_table(
+        trial, conformer_indices=conformers, sym_excl_indices=exclusions)
+    if model.ins is not None:
+        bonds.exclude_negative_symmetry(connectivity, [a.part for a in model.ins.atoms])
+    reparametrisation = smtbx_constraints.reparametrisation(
+        trial, model.constraints, connectivity, temperature=model.temperature)
+    reparametrisation.linearise()
+    reparametrisation.store()
+    uc = xs.unit_cell()
+    reordered = 0
+    for c in groups:
+        indices = list(c.constrained_site_indices)
+        given = [xs.scatterers()[i].site for i in indices]
+        if all(site == (0, 0, 0) for site in given):
+            continue
+        ideal = [trial.scatterers()[i].site for i in indices]
+        n = len(indices)
+        best = min(itertools.permutations(range(n)), key=lambda perm: sum(
+            uc.distance(ideal[k], given[perm[k]]) for k in range(n)))
+        if list(best) != list(range(n)):
+            c.constrained_site_indices = tuple(indices[best[k]] for k in range(n))
+            reordered += 1
+    return reordered

@@ -1,0 +1,2028 @@
+"""Full-matrix least squares with smtbx, run one SHELXL-like cycle at a time.
+
+Each cycle builds the normal equations, multiplies their diagonal by 1 + damp/1000
+(DAMP damp, in SHELXL's units: docs/findings/damp.md), solves, scales the shifts
+down if the largest shift/su exceeds limse (DAMP limse), damps the shifts of the
+parameters that oscillate, from the second cycle on (`damped_shift`,
+docs/findings/convergence-29.md), and applies them.  The statistics of a cycle
+are those of the model *before* its shifts, which is also what SHELXL prints for
+each cycle.
+
+A hydrogen with U = -T (riding U) is not a refined parameter in SHELXL: its U
+is set to T times the Ueq of its atom after every cycle, and it does not
+contribute to the derivatives of that atom's U (manual, atom instructions and
+NEUT).  smtbx's u_iso_proportional_to_pivot_u_eq would chain those
+derivatives in, so here such U are fixed values updated before each cycle;
+the smtbx reparametrisation and least-squares objects are rebuilt for every
+cycle to take the new values (docs/findings/riding-hydrogens.md).
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from dataclasses import dataclass
+
+import numpy as np
+from cctbx import adptbx, uctbx, xray
+from cctbx.array_family import flex
+from libtbx import object_oriented_patterns as oop
+from scitbx.lstbx import normal_eqns_solving
+from smtbx.refinement import constraints, least_squares
+from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
+
+from . import adp, cycle_tables, dwcut, extinction, inverse, listing, origin, reflections, restraints
+from . import hklf5 as hklf5_module
+from . import swat as swat_module
+from . import fourier_data as fourier
+from . import stats as stats_module
+from .normal_eqns import data_normal_equations
+from .linear_constraints import site_transform, u_transform
+from .shelx.constraints import listed_parameters
+from .shelx.write_res import WGHT_F_TOLERANCE
+
+
+# shelxl lets a Ueq of -1e-9 through and stops at -1e-8 (a sum of U's that is zero up to rounding
+# must not stop)
+BAD_UEQ_TOLERANCE = 5e-9
+
+
+class NegativeOccupancyError(ValueError):
+    """An occupancy became negative during refinement."""
+
+
+def _predicted_negative_occupancies(atoms, occupancy_before, jacobian, shift):
+    """(atom, value) of each occupancy that the shift takes below zero.
+
+    atoms: the scatterer of each column of jacobian (Refinement._occupancy_jacobian()).
+    The occupancy is linear in the independent parameters (a free variable's
+    constraint, a special position's multiplier), so the value is the one before the
+    solver plus the change that the shift makes through jacobian.  smtbx's
+    apply_shifts() sets a negative independent value to 0.0001 without an error, so
+    the value after the solver cannot show that it was negative.  An occupancy that
+    the shift takes to 0 is allowed (D63), so a value is negative only beyond the
+    rounding of the sum, 16 machine epsilons of the sum of its absolute terms: a
+    complement at -21.3 taken exactly to 0 can come out as -2.2e-16.
+    """
+    before = np.asarray(occupancy_before, dtype=float)[list(atoms)]
+    shift = np.asarray(list(shift), dtype=float)
+    jacobian = np.asarray(jacobian, dtype=float)
+    values = before + shift @ jacobian
+    rounding = 16 * np.finfo(float).eps * (np.abs(before) + np.abs(shift) @ np.abs(jacobian))
+    return [(int(i), float(value)) for i, value, tol in zip(atoms, values, rounding)
+            if value < -tol]
+
+
+def display_labels(ins):
+    """The name of every atom of the .ins as shelxl lists it: with the letter of its part
+    (O2B^b for PART 2)."""
+    return [listing.display_name(a.name, a.element, a.residue_number, a.part) for a in ins.atoms]
+
+
+def find_bad_ueq_dependence(ins):
+    """The first atom, in the order of the file, whose U is a multiple of the Ueq of an
+    atom that has a negative Ueq in the input, as its listed name, or None.  shelxl
+    stops there with ' ** BAD Ueq DEPENDENCE FOR H1 **' after it has read the whole input
+    (an atom it does not know, an incomplete AFIX group and the like come first), and
+    before it sets the model up and empties name.fcf (a Ueq of 0 is let through, and so is
+    one of -1e-9; -1e-8 is not), and only at the input: an atom that turns negative during
+    the run is not stopped (docs/findings/npd.md).  `ins` is the parsed .ins
+    (shelx.insfile.read): the Ueq is that of the U as it is written, before anything is
+    raised for the calculation."""
+    unit_cell = uctbx.unit_cell(ins.cell)
+    ueq = []
+    first = None
+    for i, atom in enumerate(ins.atoms):
+        if atom.is_isotropic:
+            factor = atom.riding_u_factor
+            if factor is None:
+                u = atom.u[0].value(ins.fvar)
+            else:
+                if first is None and ueq[atom.u_reference] < -BAD_UEQ_TOLERANCE:
+                    first = i
+                u = factor * ueq[atom.u_reference]
+        else:
+            u11, u22, u33, u23, u13, u12 = (c.value(ins.fvar) for c in atom.u)
+            u = adptbx.u_star_as_u_iso(
+                unit_cell, adptbx.u_cif_as_u_star(unit_cell, (u11, u22, u33, u12, u13, u23)))
+        ueq.append(u)
+    return None if first is None else display_labels(ins)[first]
+
+
+# smtbx puts an isotropic U that went lower back to the floor, and one that went higher back to
+# the cap, when it applies the shifts (shelxl lets it down to -0.001 and up to 2.0)
+SMTBX_U_ISO_FLOOR = 0.0001
+SMTBX_U_ISO_CAP = 1.0
+
+
+@dataclass
+class Cycle:
+    number: int
+    stats: stats_module.Statistics
+    max_shift_over_su: float | None     # over the least-squares parameters
+    seconds: float
+    # for the listing (listing.py): the shifts of this cycle, as shelxl lists them
+    mean_shift_over_su: float | None = None
+    max_shift_signed: float | None = None       # the largest |shift/su|, signed
+    max_shift_parameter: tuple = ("", "")       # (label, atom) of that parameter
+    max_displacement: float | None = None       # largest atom move, Angstrom
+    max_displacement_atom: str = ""
+    max_du: float | None = None                 # largest change of an atom's Ueq
+    max_du_atom: str = ""
+    restrained_goof: float | None = None
+    n_restraints: int = 0
+    display_rows: tuple = ()
+    extinction_row: tuple | None = None
+    basf_row: tuple | None = None
+    basf_rows: tuple = ()
+    swat_rows: tuple | None = None
+    parameters: tuple = ()          # the parameter table of the cycle (cycle_tables.ListedParameter)
+    unverified_dist_atoms: frozenset = frozenset()  # the first H of the AFIX n = 4 groups (see Refinement)
+    correlation: object = None      # the largest correlation matrix elements (cycle_tables.Correlation)
+    is_last: bool = False           # the cycle that ends the run (set by `run`)
+    tables_error: str | None = None     # why the parameter table and the correlations are missing
+    sites_at_start: tuple = ()      # the position of every atom the cycle starts from (the riding atoms placed)
+
+
+def _cholesky_failure(error):
+    """Whether a RuntimeError is scitbx's failure to factorise a singular normal matrix."""
+    return "cholesky.failure" in str(error)
+
+
+class _OnceInverted:
+    """The least-squares object of one cycle, with its covariance matrix kept:
+    smtbx inverts the normal matrix on every call of covariance_matrix() (about
+    1.5 s for 1500 parameters), so the solver's shifts/su and the listing share
+    one inversion."""
+
+    def __init__(self, ls, scale=1, before_step=None):
+        self._ls = ls
+        self._scale = scale
+        self._covariance = None
+        # called with the solver's step (changed in place) after the limse scaling, just before
+        # the step is applied: the place of `Refinement._damp_oscillation`
+        self._before_step = before_step
+
+    def step_forward(self):
+        if self._before_step is not None:
+            self._before_step(self._ls.step())
+        self._ls.step_forward()
+
+    def covariance_matrix(self):
+        if self._covariance is None:
+            self._covariance = self._ls.covariance_matrix() * self._scale**2
+        return self._covariance
+
+    def __getattr__(self, name):
+        return getattr(self._ls, name)
+
+
+def damped_shift(shift, previous):
+    """The shift that is applied for the shift `shift` of this cycle (after the limse scaling),
+    given the shift `previous` of the last cycle (also before this rule), parameter by parameter.
+
+    shelxl watches the shift of every parameter in each cycle and reduces the multiplier of one that
+    tends to oscillate "to a value between 0.5 and 1" (the manual, CGLS; no effect on the su).  The
+    value follows the factor clip(0.75 + 0.25 previous/shift, 0.5, 1) that docs/findings/shift-rule.md
+    found in shelxl's output (docs/findings/convergence-29.md), i.e. the shift is 0.75 shift + 0.25 previous, kept between half the
+    shift and the shift.  A shift of the same sign as the last one and not larger than it stays as it
+    is, one that reverses the sign of a shift of the same size is halved, and 0 stays 0.
+    `previous` None (the first cycle, or the parameters changed): the shift as it is (spec D-10)."""
+    shift = np.asarray(shift, dtype=float)
+    if previous is None:
+        return shift.copy()
+    previous = np.asarray(previous, dtype=float)
+    return np.clip(0.75 * shift + 0.25 * previous, np.minimum(0.5 * shift, shift),
+                   np.maximum(0.5 * shift, shift))
+
+
+def _regularize_unidentifiable_columns(packed, right_hand_side):
+    """Project numerically zero columns out of the step, keeping finite covariance.
+
+    Only N[j,j] < eps64 * n * max(diag(N)) is affected.  The retained block and
+    its right-hand side are untouched; removed columns get this positive floor.
+    This keeps the parameter count and a finite covariance instead of taking an enormous
+    step along a numerically zero derivative.  It does not explore a nonlinear minimum
+    away from a symmetric starting point (docs/findings/singular-normal-matrix.md).
+    """
+    diagonal = np.asarray(packed.matrix_packed_u_diagonal(), dtype=float)
+    if not diagonal.size:
+        return ()
+    largest = float(np.max(diagonal))
+    if not math.isfinite(largest) or largest <= 0:
+        return ()
+    floor = largest * (np.finfo(float).eps * diagonal.size)
+    affected = np.flatnonzero(diagonal < floor)
+    size = diagonal.size
+    for column in affected:
+        for other in range(size):
+            row, col = sorted((int(column), other))
+            index = row * size - row * (row - 1) // 2 + col - row
+            packed[index] = floor if row == col else 0
+        right_hand_side[int(column)] = 0
+    return tuple(int(i) for i in affected)
+
+
+def _undetermined_scalars(target_scalars, rows):
+    """Numbers of the target-only FVARs that the restraint rows do not fix.
+
+    The rows are the distance, CHIV and SUMP rows: the data do not see these FVARs.  When the
+    rows have a rank below the number of FVARs, only a combination of them is fixed, and the
+    FVARs with a nonzero component in the null space are the ones left free.
+    """
+    numbers = list(target_scalars)
+    if not numbers:
+        return ()
+    columns = [target_scalars[n].parameter.index for n in numbers]
+    design = np.vstack([np.asarray(r.design)[:, columns] for r in rows])
+    if not design.shape[0]:
+        return tuple(numbers)
+    if np.linalg.matrix_rank(design) == len(columns):
+        return ()
+    _, s, vt = np.linalg.svd(design)
+    rank = int(np.sum(s > s.max() * max(design.shape) * np.finfo(float).eps))
+    null = vt[rank:].T
+    return tuple(n for n, row in zip(numbers, null) if np.linalg.norm(row) > 1e-8)
+
+
+def _stable_least_squares(*args, **kwargs):
+    # smtbx evaluates the data objective and scale; numpy assembles data and
+    # restraint equations, followed by origin fixing and regularization.
+    class StableLeastSquares(least_squares.crystallographic_ls_class()):
+        def build_up(self, objective_only=False):
+            correction = self.dw_correction
+            if correction is not None:
+                if (self.f_mask is not None
+                        and self.f_mask is not getattr(self, "_dw_f_mask", None)):
+                    raise NotImplementedError("f_mask: external mask with DW correction")
+                if not self.finalised:
+                    self.reparametrisation.linearise()
+                    self.reparametrisation.store()
+                if self.abin_f is not None:
+                    # `Refinement._setup` stops an atom below the floor of the Debye-Waller exponent with ABIN before
+                    # this (the sum of the correction and A + iB was not compared with shelxl)
+                    raise NotImplementedError("ABIN with the Debye-Waller correction is not verified")
+                delta, _ = correction.differences(self.observations.fo_sq.indices())
+                self.f_mask = self.observations.fo_sq.array(data=flex.complex_double(delta))
+                self._dw_f_mask = self.f_mask
+            # The parent otherwise adds manager rows even for objective_only.
+            manager = self.restraints_manager
+            self.restraints_manager = None
+            exti = self.reparametrisation.extinction
+            exti_scale = None
+            if isinstance(exti, xray.shelx_extinction_correction) or self.swat is not None:
+                # the scale factor the parent weighs this build with (None: its first,
+                # sigma-weighted pass finds one)
+                exti_scale = (self.scale_factor() if self.finalised
+                              else self.initial_scale_factor)
+            try:
+                result = super().build_up(objective_only=True)
+            finally:
+                self.restraints_manager = manager
+            if isinstance(exti, xray.shelx_extinction_correction):
+                self._extinction_weights(exti, exti_scale)
+            if self.swat is not None:
+                self._swat_objective(exti_scale)
+            diff = self.observations.fo_sq.data() - self.scale_factor() * self.fc_sq.data()
+            self.data_Q = flex.sum(self.weights * diff * diff)
+            self.native_rows = restraints.evaluate_distances(
+                self.distance_restraints, self.xray_structure, self.reparametrisation,
+                self.variable_values(), self.variable_gradients())
+            self.chiv_rows = restraints.evaluate_chiv(
+                self.chiv_restraints, self.xray_structure, self.reparametrisation,
+                self.variable_values(), self.variable_gradients())
+            self.sump_rows = restraints.evaluate_sump(
+                self.sump_restraints, self.variable_values(), self.variable_gradients(),
+                self.reparametrisation.n_independents)
+            for number, scalar in self.target_scalars.items():
+                column = scalar.parameter.index
+                if not (np.any(self.native_rows.design[:, column]) or np.any(self.chiv_rows.design[:, column]) or np.any(self.sump_rows.design[:, column])):
+                    raise ValueError('FVAR %d is used only by inactive or zero-coefficient '
+                                     'distance targets; its su is undefined' % number)
+            undetermined = _undetermined_scalars(
+                self.target_scalars, (self.native_rows, self.chiv_rows, self.sump_rows))
+            if undetermined:
+                raise ValueError('FVAR %s not determined by the distance, CHIV and SUMP rows, which fix '
+                                 'only a combination of them; its su is undefined'
+                                 % ', '.join(str(n) for n in undetermined))
+            self.delu_rows = restraints.evaluate_delu(
+                self.delu_restraints, self.xray_structure, self.reparametrisation)
+            self.rigu_rows = restraints.evaluate_rigu(
+                self.rigu_restraints, self.xray_structure, self.reparametrisation)
+            self.similar_adp_rows = restraints.evaluate_similar_adp(
+                self.similar_adp_restraints, self.xray_structure, self.reparametrisation)
+            self.flat_rows = restraints.evaluate_flat(
+                self.flat_restraints, self.xray_structure, self.reparametrisation)
+            self.sadi_rows = restraints.evaluate_equivalent_distances(
+                self.sadi_restraints, self.xray_structure, self.reparametrisation)
+            self.n_restraints = self.native_rows.reported_count + self.chiv_rows.reported_count + self.flat_rows.reported_count + self.sump_rows.reported_count + self.delu_rows.reported_count + self.rigu_rows.reported_count + self.similar_adp_rows.reported_count + self.sadi_rows.reported_count
+            self.restraint_R = self.native_rows.sum_z2 + self.chiv_rows.sum_z2 + self.flat_rows.sum_z2 + self.sump_rows.sum_z2 + self.delu_rows.sum_z2 + self.rigu_rows.sum_z2 + self.similar_adp_rows.sum_z2 + self.sadi_rows.sum_z2
+            self.restraint_factor = self.data_Q / self.observations.fo_sq.size() / self.sum_w_yo_sq()
+            self.matrix_built = not objective_only
+            self.covariance_damped = False
+            if not objective_only:
+                packed, rhs = data_normal_equations(self)
+                self.normal_matrix_packed_u().__iadd__(packed)
+                self.opposite_of_gradient().__iadd__(rhs)
+                for rows in (self.native_rows, self.chiv_rows, self.flat_rows, self.sump_rows, self.delu_rows, self.rigu_rows, self.similar_adp_rows, self.sadi_rows):
+                    rows.add_to(self.normal_matrix_packed_u(), self.opposite_of_gradient(),
+                                self.restraint_factor)
+                self.origin_fixing_restraint.add_to(
+                    self.step_equations(),
+                    self.reparametrisation.jacobian_transpose_matching_grad_fc(),
+                    self.reparametrisation.asu_scatterer_parameters)
+                if not getattr(self, 'linear_transform', None):
+                    self.regularized_columns = _regularize_unidentifiable_columns(
+                        self.normal_matrix_packed_u(), self.opposite_of_gradient())
+            return result
+
+        def _extinction_weights(self, exti, scale):
+            """Keep the extinction multipliers m of this build (extinction_multipliers: the
+            state of the build, before the shifts of the cycle) and replace the weights smtbx
+            made by SHELXL's, where the b term carries m (extinction.py), with the scale factor
+            and the objective made from them.  smtbx weighs m I as if it were a plain Fc^2."""
+            fo = self.observations.fo_sq
+            corrected = self.fc_sq.data().as_numpy_array()
+            hklf5 = getattr(self, "hklf5", None)
+            indices = fo.indices()
+            relabelled = False
+            if hklf5 is not None:
+                # the multiplier of a measurement is made from its label (the index of its last line that is not
+                # systematically absent), where smtbx made it from the index of the observation line (the same index
+                # unless the observation is absent): the corrected intensity m I of those measurements is made again
+                # (docs/findings/hklf5-abin-twst.md, `T-1c fix`, M1)
+                indices = hklf5.labelled().indices()
+                moved = hklf5.relabelled()
+                relabelled = bool(moved.size)
+                if relabelled:
+                    unit_cell = self.xray_structure.unit_cell()
+                    smtbx_indices = [fo.indices()[int(i)] for i in moved]
+                    m_smtbx = extinction.multipliers(exti, unit_cell, self.wavelength, smtbx_indices, corrected[moved])
+                    raw = corrected[moved] / m_smtbx
+                    m_label = extinction.multipliers_of_intensity(exti, unit_cell, self.wavelength,
+                                                                  [indices[int(i)] for i in moved], raw)
+                    corrected = corrected.copy()
+                    corrected[moved] = m_label * raw
+                    self.fc_sq = fo.array(data=flex.double(corrected), sigmas=None).set_observation_type_xray_intensity()
+            if hklf5 is not None and not np.all(np.isfinite(corrected)):
+                # a negative mixed intensity (a negative BASF) with an EXTI that makes 1 + 0.001 x I lambda^3 / sin 2 theta
+                # negative: shelxl itself gives NaN (and stops); not verified
+                bad = int(np.flatnonzero(~np.isfinite(corrected))[0])
+                raise ValueError("takanawa does not support HKLF 5 data with EXTI when the extinction multiplier of a measurement "
+                                 "is not a number: the mixed intensity of the measurement at %s is negative enough to make "
+                                 "1 + 0.001 x I lambda^3 / sin 2 theta not positive; not verified"
+                                 % (tuple(int(v) for v in self.hklf5.labels[bad]),))
+            m = extinction.multipliers(exti, self.xray_structure.unit_cell(), self.wavelength,
+                                       indices, corrected)
+            self.extinction_multipliers = m
+            weighting = self.weighting_scheme
+            if not weighting.b and not relabelled:
+                return
+            fo_sq = fo.data().as_numpy_array()
+            sigmas = fo.sigmas().as_numpy_array()
+            if scale is None:
+                sigma_weights = 1.0 / sigmas ** 2
+                scale = (np.sum(sigma_weights * fo_sq * corrected)
+                         / np.sum(sigma_weights * corrected * corrected))
+            w = extinction.weights(fo_sq, sigmas, corrected, m, scale, weighting.a, weighting.b)
+            self.reset()
+            for yc, yo, wi in zip(corrected, fo_sq, w):
+                self.add_residual(float(yc), float(yo), float(wi))
+            self.finalise(True)
+            self.weights = flex.double(w)
+            self.objective_data_only = self.objective()
+            self.chi_sq_data_only = self.chi_sq()
+
+        def _swat_objective(self, scale):
+            """The objective of SWAT: the calculated intensity is A^2 |F|^2 (swat.py), so the
+            |F|^2 of smtbx's pass is replaced by it, and the weights, the scale factor and the
+            objective are made again from it with the scale factor the parent weighed this
+            build with (`scale`; None for the first build: the sigma-weighted one).  The
+            multipliers and the |F|^2 of this build stay for the rows of the normal equations."""
+            fo = self.observations.fo_sq
+            raw = np.asarray(self.fc_sq.data().as_numpy_array(), dtype=float)
+            s_sq = swat_module.s_squared(self.xray_structure.unit_cell(), fo.indices(),
+                                         self.swat.clamp)
+            a, d_g, d_u = swat_module.multipliers(s_sq, self.swat.g, self.swat.u)
+            if not np.all(np.isfinite(a)):
+                raise ValueError("SWAT: g = %g, U = %g give a multiplier that is not a number; "
+                                 "not verified" % self.swat.values)
+            corrected = raw * a * a
+            fo_sq = fo.data().as_numpy_array()
+            sigmas = fo.sigmas().as_numpy_array()
+            if scale is None:
+                sigma_weights = 1.0 / sigmas ** 2
+                scale = (np.sum(sigma_weights * fo_sq * corrected)
+                         / np.sum(sigma_weights * corrected * corrected))
+            weighting = self.weighting_scheme
+            w = swat_module.weights(fo_sq, sigmas, corrected, scale, weighting.a, weighting.b)
+            self.reset()
+            for yc, yo, wi in zip(corrected, fo_sq, w):
+                self.add_residual(float(yc), float(yo), float(wi))
+            self.finalise(True)
+            self.fc_sq = fo.array(data=flex.double(corrected), sigmas=None) \
+                .set_observation_type_xray_intensity()
+            self.weights = flex.double(w)
+            self.objective_data_only = self.objective()
+            self.chi_sq_data_only = self.chi_sq()
+            self.swat_state = (a, d_g, d_u, raw)
+
+        def covariance_matrix(self, jacobian_transpose=None, normalised_by_goof=True):
+            if getattr(self, 'linear_transform', None) is not None:
+                cov = self.linear_covariance(jacobian_transpose)
+                if normalised_by_goof:
+                    cov *= self.data_Q / (self.observations.fo_sq.size() -
+                                           self.reparametrisation.n_independents)
+                return cov
+            # smtbx's covariance_matrix(normalised_by_goof=False) with the inverse of the normal matrix made
+            # by LAPACK from the factor of the solver (inverse.py), and kept for the same factor: the
+            # covariance matrix and the su of the final structure invert one matrix once
+            if not self.step_equations().solved:
+                self.solve()
+            cov = self._kept_inverse(self.step_equations().cholesky_factor_packed_u())
+            cov /= self.sum_w_yo_sq()
+            if jacobian_transpose is not None:
+                cov = jacobian_transpose.self_transpose_times_symmetric_times_self(cov)
+            if normalised_by_goof:
+                cov *= self.covariance_scale()
+            return cov
+
+        def covariance_scale(self):
+            """The factor that takes the inverse of the normal matrix to a covariance matrix (before the
+            scale of the su, `Refinement.su_scale`).  With no active rows preserve the original
+            engine's evaluation, including its handling of underdetermined test data."""
+            return (self.goof()**2 if not self.n_restraints else
+                    self.data_Q / (self.observations.fo_sq.size() - self.n_parameters))
+
+    ls = StableLeastSquares(*args, **kwargs)
+    ls._kept_inverse = inverse.KeptInverse()
+    ls.dw_correction = None
+    ls.abin_f = None
+    ls.hklf5 = None
+    ls.wavelength = None
+    ls.extinction_multipliers = None
+    ls.swat = None
+    ls.swat_state = None
+    ls.distance_restraints = ()
+    ls.sadi_restraints = ()
+    ls.chiv_restraints = ()
+    ls.flat_restraints = ()
+    ls.delu_restraints = ()
+    ls.rigu_restraints = ()
+    ls.similar_adp_restraints = ()
+    ls.matrix_built = False
+    ls.scale_cross = None
+    ls.target_scalars = {}
+    ls.sump_restraints = ()
+    ls.variable_values = lambda: {}
+    ls.variable_gradients = lambda: {}
+    return ls
+
+
+class Refinement:
+    """`weighting_b` selects how WGHT b enters the weights:
+
+    'smtbx'     w = 1/(s^2 + (aP)^2 + b k P): smtbx's mainstream_shelx_weighting
+                as it is, i.e. b on the scale of Fc^2
+    'fo-scale'  w = 1/(s^2 + (aP)^2 + b P): b on the scale of Fo^2
+    (k: scale factor, Fo^2 ~ k Fc^2; P on the Fo^2 scale.)  Which one SHELXL
+    uses is checked against deposited data: docs/findings/weighting.md
+    """
+
+    def __init__(self, model, fo_sq, damping=0.7, limse=15.0,
+                 weighting_b="smtbx", riding_u="shelxl", may_parallelise=True,
+                 extinction=None, twin_components=(), swat=None, hklf5=None, basf=None, abin=None):
+        self.model = model
+        self.extinction = extinction
+        self.swat = swat
+        # HKLF 5 (hklf5.Hklf5Set, step T-1a): `fo_sq` is the set's measurements, whose indices may repeat, so
+        # whatever uses it by position works and whatever wants the set of the indices does not (see the
+        # findings); `basf` are the starting values of the fractions (None: 1/N of every domain, fixed)
+        self.hklf5 = hklf5
+        # ABIN (abin.PartialFactors): A + iB added to the structure factor of each reflection before the scale, as the
+        # mask of the least squares (the Debye-Waller correction is added through it too); the Fourier and .fcf
+        # calculations read it from the structure (fourier_data.structure_factors)
+        self.abin = abin
+        if abin is not None and (hklf5 is not None or twin_components):
+            raise NotImplementedError("ABIN with HKLF 5 data or a TWIN is not verified")
+        self.abin_f = abin.at(fo_sq.indices()) if abin is not None else None
+        model.xray_structure._takanawa_abin = abin
+        self.twin_fractions = tuple(hklf5.twin_fractions(basf)) if hklf5 is not None else ()
+        self._hklf5_n_f = None          # su_scale's n_F of the HKLF 5 data
+        self._twin_n_f = None           # su_scale's n_F of the data with a TWIN
+        # seconds of the rows of name.lst's time profile that the cycles take (listing.py)
+        self.timing = {"Structure factors and derivatives": 0.0, "Solve l.s. equations": 0.0}
+        self.twin_components = tuple(twin_components)
+        self.k_res = None       # osf^2 of an L.S. 0 run that keeps the osf of the input (job.py)
+        self._restrained = bool(model.distance_restraints or model.chiv_restraints or model.sump_restraints or model.delu_restraints or model.rigu_restraints or model.similar_adp_restraints or any(len(g.atoms) > 3 for g in model.flat_restraints)) or any(len(g.pairs) > 1 for g in model.sadi_restraints) or any(
+            name.endswith('proxies') and proxies is not None and len(proxies)
+            for name, proxies in (vars(model.restraints_manager).items()
+                                  if model.restraints_manager is not None else ()))
+        self.fo_sq = fo_sq
+        # nextra, the third number of L.S. or CGLS: SHELXL adds it to p in GooF, Restrained GooF, the su and the WGHT
+        # suggestion, and prints the parameters of the cycle lines and the REM line without it (docs/findings/lsx-nextra.md)
+        self.n_extra = float(model.ins.nextra) if model.ins is not None else 0.0
+        # DAMP damp as the input writes it (SHELXL's default 0.7 when the line is missing)
+        self.damping = damping
+        self.limse = limse
+        self.weighting_b = weighting_b
+        self.may_parallelise = may_parallelise
+        xs = model.xray_structure
+        if xs.scattering_type_registry().last_table() != "it1992":
+            xs.scattering_type_registry(table="it1992")
+        w = model.weighting
+        # f within WGHT_F_TOLERANCE of 1/3 is the default, as the policy takes it; the weights
+        # below are those of 1/3 (silent-input-audit-3.md, D32)
+        if any(w.get(k, 0) for k in "cde") or abs(w.get("f", 1 / 3) - 1 / 3) > WGHT_F_TOLERANCE:
+            raise NotImplementedError("WGHT with c, d, e or f other than defaults")
+        self.a, self.b = w["a"], w["b"]
+        if riding_u not in ("shelxl", "smtbx"):
+            raise ValueError(riding_u)
+        self.riding_u = []          # (hydrogen, atom, T): U(H) = T Ueq(atom)
+        self.constraints = []
+        for c in model.constraints:
+            if riding_u == "shelxl" and isinstance(c, u_iso_proportional_to_pivot_u_eq):
+                self.riding_u.append(
+                    (c.u_iso_scatterer_idx, c.u_eq_scatterer_idx, c.multiplier))
+                xs.scatterers()[c.u_iso_scatterer_idx].flags.set_grad_u_iso(False)
+            else:
+                self.constraints.append(c)
+        targeted = {item.target.variable for item in (*model.distance_restraints, *model.chiv_restraints)
+                    if item.target.variable is not None}
+        summed = {number for item in model.sump_restraints for _, number in item.terms}
+        # the number of the first parameter after the free variables (BASF, then EXTI), as SHELXL
+        # numbers them: the overall scale factor is number 1 even when the .ins has no FVAR line
+        self._first_extra_number = (max(len(model.ins.fvar), 1) + 1
+                                    if model.ins is not None else 2)
+        self._basf_number = (self._first_extra_number
+                             if model.ins is not None and self.basf_fractions and self.basf_fractions[0].grad else None)
+        if self._basf_number is not None:
+            summed.difference_update(self._basf_number + i for i in range(len(self.basf_fractions)))
+        if targeted & summed:
+            # the su of such a free variable has no verified meaning (docs/findings/sump.md)
+            raise ValueError('FVAR %d is both a SUMP term and a DFIX, DANG or CHIV target; not verified'
+                             % min(targeted & summed))
+        if model.ins is not None:
+            flags = [sc.flags for sc in xs.scatterers()]
+            for atom in model.ins.atoms:
+                number = atom.sof.free_variable if atom.sof.kind in ("fv", "fv_minus_1") else None
+                if number in summed and not flags[atom.index].grad_occupancy():
+                    # whether the occupancy is refined depends on which atom a free variable
+                    # takes as its reference: an unrefined one among its atoms is not verified
+                    raise ValueError('SUMP names FVAR %d, but the occupancy of %s is not refined; '
+                                     'not verified' % (number, atom.label))
+            # one free variable as the occupancy of a refined atom and of an unrefined one (AFIX 1
+            # or 2, say): shelxl and takanawa differ in its fit, and the su is not verified
+            occupiers = {}
+            for atom in model.ins.atoms:
+                if atom.sof.kind in ("fv", "fv_minus_1"):
+                    occupiers.setdefault(atom.sof.free_variable, []).append(
+                        (atom.label, flags[atom.index].grad_occupancy()))
+            for number, pairs in sorted(occupiers.items()):
+                refined = [label for label, grad in pairs if grad]
+                unrefined = [label for label, grad in pairs if not grad]
+                if refined and unrefined:
+                    raise ValueError('FVAR %d is the occupancy of %s, refined, and of %s, not refined; '
+                                     'not verified' % (number, refined[0], unrefined[0]))
+                if number in targeted and unrefined:
+                    # its occupancy is not refined, so it has no FreeScalar of its own (it is a
+                    # free-variable link) and no parameter: shelxl refines it, takanawa would
+                    # count it unused (docs/findings/unused-fvar.md)
+                    raise ValueError('FVAR %d is a DFIX, DANG or CHIV target and the occupancy of %s, '
+                                     'not refined; not verified' % (number, unrefined[0]))
+        u_variables = {code.free_variable for atom in model.ins.atoms for code in atom.u
+                       if code.kind == 'fv'} if model.ins is not None else set()
+        negative_u_variables = {code.free_variable for atom in model.ins.atoms for code in atom.u
+                                if code.kind == 'fv_minus_1'} if model.ins is not None else set()
+        if negative_u_variables & (u_variables | targeted | summed | set(model.free_variable_links)):
+            raise ValueError('negative U free variable shared with another use is not verified')
+        self._has_linear_u = bool(u_variables or negative_u_variables) or bool(model.ins is not None and any(
+            not a.is_isotropic and any(c.kind in ('fixed', 'zero') for c in a.u)
+            and any(c.kind not in ('fixed', 'zero') for c in a.u) for a in model.ins.atoms))
+        self._has_linear_site = bool(model.ins is not None and any(
+            any(c.kind == 'free' for c in a.site)
+            and any(c.kind in ('fixed', 'zero') for c in a.site) for a in model.ins.atoms))
+        # the coordinate fields written as fixed (10 + p) of the atoms with some coordinates
+        # refined, with the value the model holds at the start (a special position's symmetry
+        # value if the written one is a little off it, see build): the least squares must not move them
+        self._fixed_sites = []
+        if self._has_linear_site:
+            from .shelx import insfile as shelx_insfile
+            start = model.xray_structure.scatterers()
+            for a in model.ins.atoms:
+                if (any(c.kind == 'free' for c in a.site)
+                        and any(c.kind in ('fixed', 'zero') for c in a.site)):
+                    for j, c in enumerate(a.site):
+                        if c.kind not in ('fixed', 'zero'):
+                            continue
+                        # checked once, here: build accepts the written value, or the site symmetry's
+                        # within the tolerance (build.py); a start further away is an error in takanawa
+                        written = c.value(model.ins.fvar)
+                        if abs(start[a.index].site[j] - written) > shelx_insfile.FIXED_COORDINATE_TOLERANCE:
+                            raise ValueError('Atom %s coordinate %s starts at %.9g, not %.9g as its fixed '
+                                             'field gives (more than %.1e away): an internal error, not verified'
+                                             % (shelx_insfile.display_name(a), 'xyz'[j],
+                                                start[a.index].site[j], written,
+                                                shelx_insfile.FIXED_COORDINATE_TOLERANCE))
+                        self._fixed_sites.append((a.index, j, start[a.index].site[j]))
+        if (self._has_linear_u or self._has_linear_site) and extinction is not None:
+            # its .lst parameter row and su come from the plain normal matrix (cycle())
+            raise NotImplementedError("EXTI with linearly constrained or partly fixed U or "
+                                      "coordinates is not verified yet")
+        if (self._has_linear_u or self._has_linear_site) and swat is not None:
+            # its .lst parameter rows and su come from the plain normal matrix (cycle())
+            raise NotImplementedError("SWAT with linearly constrained or partly fixed U or "
+                                      "coordinates is not verified yet")
+        if swat is not None and (extinction is not None or self.basf_fractions):
+            raise NotImplementedError("SWAT with EXTI or TWIN is not verified")
+        if (self._has_linear_u or self._has_linear_site) and self.basf_fractions:
+            # the BASF row of the .lst parameter table and its su come from the plain normal
+            # matrix (cycle()), which the linear transform replaces; policy refuses the pair
+            what = "TWIN" if self.twin_components else "HKLF 5 data"
+            raise NotImplementedError("%s with linearly constrained or partly fixed U or "
+                                      "coordinates is not verified yet" % what)
+        for number in sorted((u_variables | negative_u_variables) & set(occupiers if model.ins is not None else ())):
+            unrefined = [label for label, grad in occupiers[number] if not grad]
+            if unrefined:
+                raise ValueError('FVAR %d is used by U and the unrefined occupancy of %s; not verified'
+                                 % (number, unrefined[0]))
+        used = targeted | summed | u_variables
+        self.target_scalars = {
+            n: restraints.FreeScalar(n, model.free_variables[n-1]) for n in sorted(used)
+            if n not in model.free_variable_links}
+        self._restraint_scalars = targeted | summed
+        self.constraints.extend(self.target_scalars.values())
+        if swat is not None:
+            self.constraints.append(swat)
+        self.connectivity = model.connectivity_table()
+        self.scale = None
+        self.cycle_scale = None
+        self._covariance_ls = None
+        self.cycles = []
+        # (what the parameters are, the shift of the last cycle before damped_shift) of this
+        # refinement, see _damp_oscillation()
+        self._shift_history = None
+        self._origin_was_applied = False
+        self._names = None          # see _parameter_names()
+        self._parameter_owner = None    # the owner of each independent parameter, set with the names
+        self._lever_arm = {}            # independent parameter of a torsion or of a riding group's distance -> the factor to SHELXL's
+        self._linear_tables = None  # see _linear_step()
+        self._last_cycle = None     # (least-squares object, Jacobian, su scale) of the last cycle (full_covariance)
+        self.covariance_of_last_cycle = False   # the esds of the listing are those of the last cycle (full_covariance)
+        self._osf_listed = None     # the OSF of the last cycle, as the parameter table lists it (cycle_tables.py)
+        self._iso_parameter = None  # {atom: its place among the independent parameters}
+        self._labels = None         # see _display_labels()
+        self.unverified_dist_atoms = frozenset()    # the first H of each AFIX n = 4 group (dist not verified)
+        # (a model of the iotbx route, in the parity tests, has no parsed .ins)
+        self.bad_ueq_dependence = (None if model.ins is None
+                                   else find_bad_ueq_dependence(model.ins))
+        # atom -> the U it is stored with (the u_star tuple of an anisotropic atom, the u_iso of
+        # an isotropic one), where that is not the one calculated with (see _raise_input)
+        self._held = {}
+        self._kept_factors = fourier.KeptFactors()    # F0 at the observed indices of one structure (fourier_data.py)
+        self._u_floor = adp.U_FLOOR
+        if model.ins is not None:
+            from .shelx import restraints as shelx_restraints
+            for instruction in shelx_restraints.read_instructions(model.ins):
+                if instruction.keyword == "XNPD":
+                    self._u_floor = instruction.parameters[0]
+        # (HKLF 5: every line is calculated at its own index, so the floor is that of the highest resolution of all of
+        # them, the components' too)
+        self._calc_floor = adp.calc_floor(fo_sq.d_min() if hklf5 is None else min(fo_sq.d_min(), hklf5.d_min()))
+        self._raise_input()
+        self._setup()
+
+    def stored_ueq(self, atom):
+        """The Ueq of an atom as it is stored (the one of the .res), not the one calculated
+        with: a riding U follows that of shelxl's .res, whatever the calculation raised
+        (spec §8.7 4)."""
+        xs = self.model.xray_structure
+        held = self._held.get(atom)
+        if held is None:
+            return xs.scatterers()[atom].u_iso_or_equiv(xs.unit_cell())
+        if isinstance(held, tuple):
+            return adptbx.u_star_as_u_iso(xs.unit_cell(), held)
+        return held
+
+    def _update_riding_u(self):
+        """U(H) = T Ueq(atom) for every riding U, from the Ueq the atom is stored with.  That
+        product is the U the hydrogen is stored with (the one of the listing); the one it is
+        calculated with is that unless it is below the floor (`adp.calc_floor`), as for any
+        other isotropic U (`_raise_input`).  The Ueq of an atom on a special position can
+        be negative after a cycle (its negative principal value is kept, adp.py), and then so is
+        the U of its hydrogens, as in shelxl: the listing has 'C6 -0.4500 ... NPD' for 1.5 times
+        a Ueq of -0.3.  The U a hydrogen is held at is dropped as soon as the product is above the
+        floor again."""
+        scatterers = self.model.xray_structure.scatterers()
+        for h, atom, factor in self.riding_u:
+            u = factor * self.stored_ueq(atom)
+            if u < self._calc_floor:
+                self._held[h] = u
+                u = self._calc_floor
+            else:
+                self._held.pop(h, None)
+            scatterers[h].u_iso = u
+
+    def _setup(self):
+        """Fresh smtbx objects for the current model."""
+        self._covariance_ls = None
+        self._full_covariance = None
+        self._update_riding_u()
+        # Fourier also evaluates Fc outside this class, using the same structure.
+        self.model.xray_structure._takanawa_dw_held = self._held
+        # smtbx's model.least_squares() does not pass the temperature on, so
+        # riding X-H distances would be the room-temperature ones.
+        self.reparametrisation = constraints.reparametrisation(
+            self.model.xray_structure, self.constraints, self.connectivity,
+            temperature=self.model.temperature, extinction=self.extinction,
+            twin_fractions=self.basf_fractions)
+        observations = (self.hklf5.as_xray_observations(self.twin_fractions) if self.twin_fractions
+                        else self.fo_sq.as_xray_observations(twin_components=self.twin_components))
+        if self.hklf5 is not None and observations.fo_sq.size() != len(self.hklf5.scale_index):
+            raise ValueError("HKLF 5 data: the observations of the least squares (%d) are not the measurements of the "
+                             "set (%d)" % (observations.fo_sq.size(), len(self.hklf5.scale_index)))
+        self.ls = _stable_least_squares(
+            observations, self.reparametrisation,
+            restraints_manager=self.model.restraints_manager,
+            weighting_scheme=least_squares.mainstream_shelx_weighting(self.a, self.b),
+            initial_scale_factor=self.scale,
+            may_parallelise=self.may_parallelise,
+            origin_fixing_restraints_type=(origin.rows_for(self.reparametrisation.structure)
+                                           if self.origin_rows_in_matrix else oop.null()))
+        self.ls.wavelength = self.model.wavelength
+        if self.abin_f is not None:
+            self.ls.abin_f = self.abin_f
+            self.ls.f_mask = observations.fo_sq.array(data=flex.complex_double(self.abin_f))
+            self.ls._dw_f_mask = self.ls.f_mask
+        # HKLF 5: the set that the rows of the measurements take the lines of their components from
+        # (normal_eqns.hklf5_rows); its measurements are the observations of the least squares
+        self.ls.hklf5 = self.hklf5
+        self.ls.swat = self.swat
+        self.ls.distance_restraints = self.model.distance_restraints
+        self.ls.sadi_restraints = self.model.sadi_restraints
+        self.ls.chiv_restraints = self.model.chiv_restraints
+        self.ls.flat_restraints = self.model.flat_restraints
+        self.ls.sump_restraints = self.model.sump_restraints
+        self.ls.delu_restraints = self.model.delu_restraints
+        self.ls.rigu_restraints = self.model.rigu_restraints
+        self.ls.similar_adp_restraints = self.model.similar_adp_restraints
+        self.ls.target_scalars = {n: s for n, s in self.target_scalars.items()
+                                  if n in self._restraint_scalars and n not in {
+                                      c.free_variable for a in self.model.ins.atoms for c in a.u
+                                      if c.kind in ('fv', 'fv_minus_1')}} if self.model.ins is not None else self.target_scalars
+        self.ls.variable_values = self.restraint_variables
+        self.ls.variable_gradients = self.restraint_variable_gradients
+        self._linear_transform = None
+        self._linear_keep = None
+        if self._has_linear_u or self._has_linear_site:
+            self.reparametrisation.linearise()
+            owner, jac = self._independent_jacobian()
+            if self._has_linear_u:
+                self._linear_transform, self._linear_keep = u_transform(
+                    self.model.ins, self.model.xray_structure.unit_cell(), owner, jac,
+                    self.free_variable_gradients())
+            if self._has_linear_site:
+                self._linear_transform, self._linear_keep = site_transform(
+                    self.model.ins, owner, jac, self._linear_transform, self._linear_keep)
+        self.ls.linear_transform = self._linear_transform
+        if self._linear_transform is not None:
+            self.ls.linear_covariance = self._linear_covariance
+        if self._held:
+            if self.twin_fractions:
+                # the correction is made at the index of the measurement; the components of an HKLF 5 group have
+                # their own indices (the rows of step T-1a carry no such correction)
+                labels = [self.model.xray_structure.scatterers()[i].label for i in sorted(self._held)]
+                raise NotImplementedError("HKLF 5 with an atom whose U is below the floor of the Debye-Waller "
+                                          "exponent (%s) is not verified yet" % labels[0])
+            if self.abin_f is not None:
+                # the correction (dwcut) and A + iB of ABIN would both be added to F; that sum was not compared with
+                # shelxl (docs/findings/hklf5-abin-twst.md, T-3 fix, M2), so it is refused as the HKLF 5 form is.  `_setup` runs at the input and at the start of every cycle and of the final
+                # statistics, so an atom that falls below the floor in a cycle stops the run there.
+                labels = [self.model.xray_structure.scatterers()[i].label for i in sorted(self._held)]
+                raise NotImplementedError("ABIN with an atom whose U is below the floor of the Debye-Waller "
+                                          "exponent (%s) is not verified yet" % labels[0])
+            self.ls.dw_correction = dwcut.Correction(self.model.xray_structure, self._held)
+
+    @property
+    def basf_fractions(self):
+        """The fractions that BASF names (xray.twin_component of an HKLF 4 twin, xray.twin_fraction of the batches
+        of HKLF 5 data, whose value and grad_index are used alike); empty with neither."""
+        return self.twin_components or self.twin_fractions
+
+    @property
+    def n_parameters(self):
+        """Refined parameters including the scale factor and the free variables that carry no
+        parameter of their own (as SHELXL counts; D64)."""
+        n = (self.reparametrisation.n_independents if self._linear_transform is None
+             else self._linear_transform.matrix.shape[1])
+        return n + 1 + self.n_unused_free_variables
+
+    @property
+    def n_parameters_counted(self):
+        """The p of GooF, Restrained GooF, the su and the WGHT suggestion: n_parameters and nextra (L.S. n 0 nextra)."""
+        return self.n_parameters + self.n_extra
+
+    def extra_parameters_refusal(self):
+        """The words of a refusal when nextra leaves one reflection or less to GooF (n - p - nextra <= 1) or to the su (n_F - p -
+        nextra <= 1), or None.  SHELXL runs on there with GooF 99.999 and Restrained GooF 100.000 and, in the su, a bound of its own
+        that the calculation here does not follow (docs/findings/lsx-nextra.md)."""
+        if not self.n_extra:
+            return None
+        n = self.fo_sq.size()
+        n_f = self._n_f_of_su()
+        p = self.n_parameters
+        for what, count in (("n", n), ("n_F", n_f)):
+            left = count - p - self.n_extra
+            if left <= 1:
+                return ("takanawa does not support L.S./CGLS nextra = %s with %d reflections%s and %d parameters: %s - p - "
+                        "nextra = %s is not more than 1 (shelxl prints GooF 99.999 there)"
+                        % (("%g" % self.n_extra), n, "" if what == "n" else " (n_F = %d, the reflections the su counts)" % n_f,
+                           p, what, ("%g" % left)))
+        return None
+
+    @property
+    def carried_free_variables(self):
+        """The FVAR numbers that an independent parameter carries: a refined occupancy takes
+        them, or a DFIX, DANG, CHIV or SUMP target names them (a target's FVAR that is also the
+        occupancy of an unrefined atom is an error when the refinement is set up, so it is never
+        left with no parameter)."""
+        pm = self.model.xray_structure.parameter_map()
+        carried = set(self.target_scalars)
+        carried.update(n for n, link in self.model.free_variable_links.items()
+                       if pm[link.scatterer].occupancy >= 0)
+        return carried
+
+    @property
+    def n_unused_free_variables(self):
+        """FVARs 2, 3, ... that no independent parameter carries (not carried_free_variables):
+        `free_variable_gradients` gives them a zero derivative.  SHELXL counts each of them as a
+        parameter anyway, with a shift of 0 and a su of 9.99999 (docs/findings/unused-fvar.md).
+        The value of FVAR 1 is the scale factor, not a free variable."""
+        carried = self.carried_free_variables
+        return sum(1 for n in range(2, len(self.model.free_variables or ()) + 1)
+                   if n not in carried)
+
+    def _set_weighting(self):
+        if self.weighting_b == "smtbx":
+            return
+        if self.weighting_b != "fo-scale":
+            raise ValueError(self.weighting_b)
+        if not self.ls.finalised:
+            # first build: let smtbx find a scale factor first
+            self.ls.build_up(objective_only=True)
+        k = self.ls.scale_factor()
+        self.ls.weighting_scheme = least_squares.mainstream_shelx_weighting(
+            self.a, self.b / k)
+
+    def _statistics(self):
+        fo_sq = self.ls.observations.fo_sq
+        result = stats_module.compute(
+            fo_sq.data(), fo_sq.sigmas(), self.ls.fc_sq.data(), self.ls.weights,
+            n_parameters=self.n_parameters, scale=self.ls.scale_factor(), n_extra=self.n_extra)
+        if self.extinction is not None:
+            result.r1_gt, result.r1_all = self._extinction_r1(result.r1_scale)
+        return result
+
+    def _extinction_r1(self, scale):
+        """R1 with Fo^2/m: from the last build, so that it is the state before the shifts of
+        the cycle (the structure and EXTI have moved by now)."""
+        fo = self.ls.observations.fo_sq
+        m = self.ls.extinction_multipliers
+        raw = np.asarray(self.ls.fc_sq.data().as_numpy_array(), dtype=float) / m
+        y = np.asarray(fo.data().as_numpy_array(), dtype=float)
+        sig = np.asarray(fo.sigmas().as_numpy_array(), dtype=float)
+        f_obs = np.sqrt(np.maximum(y / m, 0))
+        f_calc = np.sqrt(np.maximum(scale * raw, 0))        # |Fc| of a negative Fc^2 is 0 (a twin's BASF < 0)
+        gt = (y - 2 * sig) > 1e-9 * np.abs(y)
+        def r1(mask):
+            return float(np.sum(np.abs(f_obs[mask] - f_calc[mask])) / np.sum(f_obs[mask]))
+        return r1(gt), r1(np.ones(len(y), dtype=bool))
+
+    def evaluate(self, max_builds=10, tolerance=1e-7):
+        """Statistics of the current model, without changing it.
+
+        The weights of a build use the scale factor of the previous build (on
+        the very first build, one found with sigma weights), so the residuals
+        are rebuilt until the scale factor no longer changes.  Only the
+        objective is built: no normal matrix is needed for the statistics.
+        """
+        if self.swat is not None:
+            # the calculation after the cycles limits the spacing (swat.py)
+            self.swat.clamp = True
+        self._setup()
+        k = None
+        for _ in range(max_builds):
+            self._set_weighting()
+            self.ls.build_up(objective_only=True)
+            k_new = self.ls.scale_factor()
+            if k is not None and abs(k_new - k) <= tolerance * abs(k):
+                break
+            k = k_new
+        self.scale = self.ls.scale_factor()
+        return self._statistics()
+
+    def fcf_scale(self):
+        """The scale K of the .fcf and of the Fo' of the Fourier calculations: the scale of the
+        least squares, or, at L.S. 0 with an osf of the input that is kept (`k_res`: job.py sets it at L.S. 0
+        when the osf is not 1.0, and after the cycles of a SWAT run), that of one least-squares pass at osf^2
+        (fourier.one_pass_scale), as SHELXL's is.  The two are the same where the model fits the data; where it does
+        not (a model that lacks an atom, an osf far from the scale of the least squares) the .fcf of SHELXL has the
+        scale of the pass (docs/findings/hklf5-abin-twst.md, T-1b and its section of the fix)."""
+        if self.k_res is not None:
+            from . import fourier as fourier_map
+            return fourier_map.one_pass_scale(self, self.k_res)
+        return self.ls.scale_factor()
+
+    def statistics_at_osf(self, k_res):
+        """The statistics SHELXL prints at L.S. 0 when the osf of the input is not 1.0
+        (docs/findings/ls0-and-sigma0.md), for k_res = that osf squared.
+
+        The weights are taken at k_res.  K is the scale of one least-squares pass with
+        those weights (it is also the scale of the .fcf, which is not changed here):
+        Fc^2 in wR2 and GooF is on the scale K.  R1 uses k_res for Fc, and GooF is
+        multiplied by k_res / K.  At convergence k_res = K and this is `evaluate()`.
+        """
+        fo = self.ls.observations.fo_sq
+        fo2 = np.asarray(fo.data().as_numpy_array(), dtype=float)
+        sig = np.asarray(fo.sigmas().as_numpy_array(), dtype=float)
+        fc2 = np.asarray(self.ls.fc_sq.data().as_numpy_array(), dtype=float)
+        p = (np.maximum(fo2, 0) + 2 * k_res * fc2) / 3
+        w = 1.0 / (sig ** 2 + (self.a * p) ** 2 + self.b * k_res * extinction.b_multipliers(self) * p)
+        k = np.sum(w * fo2 * fc2) / np.sum(w * fc2 * fc2)
+        n = fo2.size
+        d2 = (fo2 - k * fc2) ** 2
+        wr2 = math.sqrt(np.sum(w * d2) / np.sum(w * fo2 ** 2))
+        goof = math.sqrt(np.sum(w * d2) / (n - self.n_parameters_counted)) * k_res / k
+        gt = (fo2 - 2 * sig) > 1e-9 * np.abs(fo2)
+        fo_amp = np.sqrt(np.maximum(fo2, 0))
+        fc_amp = np.sqrt(np.maximum(k_res * fc2, 0))
+        r1_all = np.sum(np.abs(fo_amp - fc_amp)) / np.sum(fo_amp)
+        r1_gt = np.sum(np.abs(fo_amp[gt] - fc_amp[gt])) / np.sum(fo_amp[gt])
+        if self.extinction is not None:
+            r1_gt, r1_all = self._extinction_r1(k_res)
+        wr2_gt = math.sqrt(np.sum((w * d2)[gt]) / np.sum((w * fo2 ** 2)[gt]))
+        return stats_module.Statistics(
+            r1_gt=float(r1_gt), n_gt=int(gt.sum()), r1_all=float(r1_all), n_all=n,
+            wr2=float(wr2), wr2_gt=float(wr2_gt), goof=float(goof),
+            n_parameters=self.n_parameters, scale=float(k), r1_scale=float(k_res), n_extra=self.n_extra)
+
+    def display_rows(self):
+        return tuple(row for name in ("native_rows", "sadi_rows", "chiv_rows", "sump_rows", "flat_rows", "delu_rows", "rigu_rows", "similar_adp_rows")
+                     for row in getattr(getattr(self.ls, name, None), "display_rows", ()))
+
+    def cycle(self):
+        t0 = time.perf_counter()
+        swat_g_before = None
+        if self.swat is not None:
+            self.swat.clamp = False
+            swat_g_before = self.swat.g
+        before = self._atoms()
+        u_before = [tuple(scatterer.u_star) for scatterer in self.model.xray_structure.scatterers()]
+        self._u_iso_before = [scatterer.u_iso for scatterer in self.model.xray_structure.scatterers()]
+        setup_started = time.perf_counter()
+        self._setup()
+        self.timing["Structure factors and derivatives"] += time.perf_counter() - setup_started
+        sites_at_start = tuple(tuple(site) for site, _ in self._atoms())
+        if self._held and self.twin_components:
+            # an atom whose U is below the floor (in the input, or after the last cycle) takes
+            # the Debye-Waller correction (dwcut), which the BLAS-3 twin rows do not carry
+            # (normal_eqns); stop here with the atom instead of in the rows.  (HKLF 5 data stop
+            # in `_setup`, which has run above: `twin_fractions` are never empty then)
+            labels = [self.model.xray_structure.scatterers()[i].label for i in sorted(self._held)]
+            raise ValueError("TWIN with an atom whose U is below the floor of the Debye-Waller "
+                             "exponent (%s%s, %s) is not verified yet"
+                             % (labels[0], " and %d more" % (len(labels) - 1) if len(labels) > 1 else "",
+                                "in the input" if not self.cycles else "after cycle %d" % len(self.cycles)))
+        self._set_weighting()
+        # the solver's shifts and the listing use one covariance matrix
+        self._origin_was_applied = True
+        # the cycle's own matrix and Jacobian, kept for the esds of the table of the atoms when the final
+        # structure's matrix cannot be built (`full_covariance`)
+        self._last_cycle = (self.ls, self.reparametrisation.jacobian_transpose_matching_grad_fc(),
+                            self.su_scale())
+        if self._names is None:
+            # the names, and the lever arms of the torsions, on the structure the first cycle starts from
+            self.reparametrisation.linearise()
+            self._parameter_names()
+        ls = _OnceInverted(self.ls, self.su_scale() if self._restrained else 1,
+                           before_step=lambda step: self._damp_oscillation(step, ("independent",)))
+        # the occupancies before the solver, and their Jacobian with the independent
+        # parameters, which the solver's Jacobian is built for (see _occupancy_jacobian)
+        occ_before = [scatterer.occupancy for scatterer in self.model.xray_structure.scatterers()]
+        occ_atoms, occ_jacobian = self._occupancy_jacobian()
+        # scitbx adds damping_value times the diagonal, so the diagonal becomes
+        # (1 + damp/1000) times itself, as SHELXL does it (docs/findings/damp.md)
+        reduced_summary = None
+        solve_started = time.perf_counter()
+        if self._linear_transform is None:
+            normal_eqns_solving.naive_iterations_with_damping_and_shift_limit(
+                ls, n_max_iterations=1, damping_value=self.damping / 1000,
+                max_shift_over_esd=self.limse)
+            full_step = ls.step()
+        else:
+            full_step, reduced_summary = self._linear_step()
+        self.timing["Solve l.s. equations"] += time.perf_counter() - solve_started
+        labels = self._display_labels()
+        for label, scatterer in zip(labels, self.model.xray_structure.scatterers()):
+            if scatterer.occupancy < 0:
+                raise NegativeOccupancyError(
+                    "Atom %s has occupancy %.9g after cycle %d; refinement stopped "
+                    "because the behavior for negative occupancies during refinement "
+                    "has not yet been verified"
+                    % (label, scatterer.occupancy, len(self.cycles) + 1))
+        # smtbx's apply_shifts() sets a negative independent occupancy to 0.0001 without
+        # an error, so every occupancy's value before that replacement is predicted from
+        # the shift
+        for i, value in _predicted_negative_occupancies(occ_atoms, occ_before, occ_jacobian, full_step):
+            raise NegativeOccupancyError(
+                "Atom %s occupancy would have become %.9g after cycle %d before the solver's "
+                "replacement of negative independent occupancies; refinement stopped because "
+                "the behavior for negative occupancies during refinement has not yet been verified"
+                % (labels[i], value, len(self.cycles) + 1))
+        self.ls.covariance_damped = True
+        if self.swat is not None:
+            self.swat.check_cycle(len(self.cycles) + 1, swat_g_before,
+                                  getattr(self.ls, "regularized_columns", ()))
+            self.cycle_scale = self.ls.scale_factor()
+        stats = self._statistics()
+        extinction_row = None
+        if self.extinction is not None and self._linear_transform is None:
+            index = self.extinction.grad_index
+            variance = ls.covariance_matrix().matrix_packed_u_diagonal()[index]
+            su = math.sqrt(max(variance, 0)) * self.su_scale() / ls._scale
+            extinction_row = (self._first_extra_number + sum(c.grad for c in self.basf_fractions), self.extinction.value,
+                              su, full_step[index] / su if su else 0.0)
+        swat_rows = None
+        if self.swat is not None and self._linear_transform is None:
+            swat_rows = []
+            covariance = ls.covariance_matrix().matrix_packed_u_diagonal()
+            for k, (index, value) in enumerate(zip(self.swat.grad_indices, self.swat.values)):
+                su = math.sqrt(max(covariance[index], 0)) * self.su_scale() / ls._scale
+                swat_rows.append((self._first_extra_number + k, value, su,
+                                  full_step[index] / su if su else 0.0, k + 1))
+            swat_rows = tuple(swat_rows)
+        basf_rows = []
+        if self._linear_transform is None:
+            for offset, component in enumerate(self.basf_fractions):
+                if not component.grad:
+                    continue
+                index = component.grad_index
+                variance = ls.covariance_matrix().matrix_packed_u_diagonal()[index]
+                su = math.sqrt(max(variance, 0)) * self.su_scale() / ls._scale
+                basf_rows.append((self._first_extra_number + offset,
+                                  component.value, su, full_step[index] / su if su else 0.0))
+        basf_row = basf_rows[0] if basf_rows else None
+        summary = self._shift_summary(ls) if reduced_summary is None else reduced_summary
+        terms = summary.pop("terms", 0)
+        cycle = Cycle(
+            number=len(self.cycles) + 1,
+            sites_at_start=sites_at_start,
+            stats=stats,
+            seconds=time.perf_counter() - t0,
+            restrained_goof=self.listed_restrained_goof(stats),
+            n_restraints=self.n_restraints,
+            display_rows=self.display_rows(),
+            unverified_dist_atoms=self.unverified_dist_atoms,
+            extinction_row=extinction_row,
+            basf_row=basf_row,
+            basf_rows=tuple(basf_rows),
+            swat_rows=swat_rows,
+            **summary,
+            **self._moves(before))
+        self._limit_adps(u_before, full_step)
+        self._verify_parameter_relations(cycle.number)
+        # the tables list the values after the bounds of U (what the .res holds), made after `_limit_adps`
+        self._make_cycle_tables(cycle, ls, full_step, terms)
+        self.scale = self.ls.scale_factor()
+        self.cycles.append(cycle)
+        return cycle
+
+    def _make_cycle_tables(self, cycle, ls, full_step, terms):
+        """The parameter table and the correlations of the cycle just solved (cycle_tables.py), and OSF in the
+        mean and the largest of the shifts/su that the listing shows: SHELXL's mean is over the rows of its table
+        (OSF, the free variables with those that no parameter carries, BASF, EXTI, SWAT and the atoms'
+        parameters) and its largest is the largest |shift/esd| of any of them, OSF too.  `terms` is the number of
+        the shifts the mean was made of.  Display only: the shifts that were applied stay as they are."""
+        try:
+            if self._linear_transform is None:
+                parameters, correlation = cycle_tables.cycle_tables(self, ls, np.asarray(full_step))
+            else:
+                parameters, correlation = cycle_tables.cycle_tables(self, self.ls, None,
+                                                                    linear=self._linear_tables)
+        except Exception as error:      # noqa: BLE001 - tables of the listing only
+            cycle.tables_error = "%s: %s" % (type(error).__name__, error)
+            return
+        cycle.parameters, cycle.correlation = parameters, correlation
+        osf = next((p for p in parameters if p.label == "OSF"), None)
+        if osf is None or cycle.mean_shift_over_su is None:
+            return
+        cycle.mean_shift_over_su = (cycle.mean_shift_over_su * terms + abs(osf.shift)) / (terms + 1)
+        if abs(osf.shift) > cycle.max_shift_over_su:
+            cycle.max_shift_over_su = abs(osf.shift)
+            cycle.max_shift_signed = osf.shift
+            cycle.max_shift_parameter = ("OSF", "")
+
+    def _damp_oscillation(self, step, what):
+        """Replace the shift `step` of this cycle (after the limse scaling; a flex array of the
+        independent parameters, or the numpy array of the reduced ones of a linear constraint) by
+        the shift to apply, `damped_shift` of it and the shift of the last cycle, and remember
+        `step` as that last shift.  `what` names the parameters (their number is part of it): a
+        cycle whose parameters are not those of the last one starts again, as a first cycle."""
+        is_flex = not isinstance(step, np.ndarray)
+        shift = np.array(step.as_numpy_array() if is_flex else step, dtype=float)
+        what = (what, shift.size)
+        previous = (self._shift_history[1]
+                    if self._shift_history is not None and self._shift_history[0] == what else None)
+        self._shift_history = (what, shift)
+        if previous is None:
+            return
+        applied = damped_shift(shift, previous)
+        if is_flex:
+            nonzero = shift != 0
+            step *= flex.double(np.where(nonzero, applied / np.where(nonzero, shift, 1.0), 1.0))
+        else:
+            step[:] = applied
+
+    def _verify_parameter_relations(self, number):
+        """After a cycle (its bounds applied): the atoms of an EADP group have one U and those of
+        an EXYZ group one site, every U written as a free-variable code or a fixed value
+        holds that value, and so does every coordinate written as a fixed value on an atom whose
+        other coordinates are refined.  The relations are built into the parameters, so a failure means
+        that a step (a bound, a lift of a principal value, the transform) broke one: stop with
+        the atom, the cycle and the field instead of going on with parameters that are no
+        longer SHELXL's."""
+        ins = self.model.ins
+        if ins is None:
+            return
+        xs = self.model.xray_structure
+        uc = xs.unit_cell()
+        atoms = ins.atoms
+        labels = self._display_labels()
+        scatterers = xs.scatterers()
+
+        def stored(i):
+            held = self._held.get(i)
+            if held is not None:
+                return held
+            s = scatterers[i]
+            return tuple(s.u_star) if s.flags.use_u_aniso() else s.u_iso
+
+        def close(a, b):
+            return math.isclose(a, b, rel_tol=1e-8, abs_tol=1e-9)
+
+        for group in ins.shared_u:
+            first = stored(group[0])
+            for i in group[1:]:
+                other = stored(i)
+                a = first if isinstance(first, tuple) else (first,)
+                b = other if isinstance(other, tuple) else (other,)
+                if not all(close(x, y) for x, y in zip(a, b)):
+                    raise ValueError('EADP group: %s and %s have different U after cycle %d '
+                                     '(%s, %s); not verified' % (labels[group[0]], labels[i],
+                                                                 number, a, b))
+        for group in ins.shared_sites:
+            first = tuple(scatterers[group[0]].site)
+            for i in group[1:]:
+                other = tuple(scatterers[i].site)
+                if not all(close(x, y) for x, y in zip(first, other)):
+                    raise ValueError('EXYZ group: %s and %s have different coordinates after '
+                                     'cycle %d (%s, %s); not verified'
+                                     % (labels[group[0]], labels[i], number, first, other))
+        for i, j, expected in self._fixed_sites:
+            actual = scatterers[i].site[j]
+            if not close(actual, expected):
+                raise ValueError('Atom %s cycle %d coordinate %s is %.9g, not %.9g as its fixed '
+                                 'field gives; not verified'
+                                 % (labels[i], number, 'xyz'[j], actual, expected))
+        coded = [a for a in atoms if any(c.kind in ('fv', 'fv_minus_1', 'fixed', 'zero')
+                                         for c in a.u)]
+        if not coded:
+            return
+        variables = self.free_variables()
+        for atom in coded:
+            u = stored(atom.index)
+            if atom.is_isotropic:
+                actual = (u,)
+            else:
+                cif = adptbx.u_star_as_u_cif(uc, u)
+                actual = tuple(cif[k] for k in adp.SHELXL_ORDER)
+            for j, code in enumerate(atom.u):
+                if code.kind == 'fv':
+                    expected = code.p * variables[code.free_variable]
+                elif code.kind in ('fv_minus_1', 'fixed', 'zero'):
+                    # a U written with a negative free variable is a fixed value (the free
+                    # variable does not move; docs/findings/linear-constraints.md)
+                    expected = code.value(ins.fvar)
+                else:
+                    continue
+                if not close(actual[j], expected):
+                    raise ValueError('Atom %s cycle %d U%s is %.9g, not %.9g as its %s code '
+                                     'gives; not verified' % (
+                                         labels[atom.index], number,
+                                         ('' if atom.is_isotropic else
+                                          ('11', '22', '33', '23', '13', '12')[j]),
+                                         actual[j], expected, code.kind))
+
+    def _linear_normal(self, damped):
+        ls = self.ls
+        packed = ls.normal_matrix_packed_u()
+        normal = np.asarray(packed.matrix_packed_u_as_symmetric().as_numpy_array())
+        rhs = np.asarray(ls.opposite_of_gradient().as_numpy_array())
+        normal, rhs = self._linear_transform.normal_equations(normal, rhs)
+        diagonal = np.diag(normal)
+        if diagonal.size and np.max(diagonal) > 0:
+            floor = np.max(diagonal) * np.finfo(float).eps * diagonal.size
+            for i in np.flatnonzero(diagonal < floor):
+                normal[i, :] = normal[:, i] = 0
+                normal[i, i] = floor
+                rhs[i] = 0
+        if damped:
+            normal[np.diag_indices_from(normal)] *= 1 + self.damping / 1000
+        return normal, rhs
+
+    def _linear_covariance(self, jacobian_transpose=None):
+        normal, _ = self._linear_normal(self.ls.covariance_damped)
+        covariance = self._linear_transform.covariance(np.linalg.inv(normal))
+        covariance /= self.ls.sum_w_yo_sq()
+        if jacobian_transpose is not None:
+            jac = np.asarray(jacobian_transpose.as_dense_matrix().as_numpy_array()).reshape(
+                jacobian_transpose.n_rows, jacobian_transpose.n_cols)
+            covariance = jac.T @ covariance @ jac
+        dense = flex.double(covariance.ravel())
+        dense.reshape(flex.grid(*covariance.shape))
+        return dense.matrix_symmetric_as_packed_u()
+
+    def _linear_step(self):
+        self.ls.build_up()
+        normal, rhs = self._linear_normal(True)
+        covariance = np.linalg.inv(normal)
+        step = covariance @ rhs
+        variance = np.diag(covariance) / self.ls.sum_w_yo_sq()
+        variance *= self.ls.data_Q / (self.fo_sq.size() - self.reparametrisation.n_independents)
+        scale = self.su_scale() if self._restrained else 1.0
+        ratio = step / (np.sqrt(variance) * scale)
+        tables_covariance = covariance / self.ls.sum_w_yo_sq() * (self.ls.data_Q / (
+            self.fo_sq.size() - self.reparametrisation.n_independents)) * self.su_scale() ** 2
+        tables_scale = self.ls.data_Q / (self.fo_sq.size() - self.reparametrisation.n_independents) * self.su_scale() ** 2
+        maximum = float(np.max(np.abs(ratio))) if ratio.size else 0
+        if maximum > self.limse:
+            step *= self.limse / maximum
+        self._damp_oscillation(step, ("linear", self._linear_keep))
+        # what the listing's parameter table needs, in the reduced parameters (cycle_tables.py): the covariance
+        # matrix as the su are taken from it, the step that was applied (after the limse scaling and the damping of
+        # the oscillation: the one of the summary below), the independent parameters kept
+        self._linear_tables = (tables_covariance, step.copy(), self._linear_keep, self._linear_transform.matrix,
+                               tables_scale)
+        original = self._linear_transform.shifts(step)
+        self.reparametrisation.apply_shifts(flex.double(original))
+        self.reparametrisation.linearise()
+        self.reparametrisation.store()
+        actual_ratio = step / (np.sqrt(variance) * self.su_scale())
+        names = self._parameter_names()
+        index = int(np.argmax(np.abs(actual_ratio))) if actual_ratio.size else 0
+        summary = {'terms': len(actual_ratio) + self.n_unused_free_variables,
+                   'mean_shift_over_su': float(np.sum(np.abs(actual_ratio)) /
+                    (len(actual_ratio) + self.n_unused_free_variables)),
+                   'max_shift_over_su': float(abs(actual_ratio[index])),
+                   'max_shift_signed': float(actual_ratio[index]) * cycle_tables.display_sign(
+                       names[self._linear_keep[index]][0]),
+                   'max_shift_parameter': names[self._linear_keep[index]]}
+        return flex.double(original), summary
+
+    def _raise_input(self):
+        """An atom of the input whose U is below the floor (`adp.calc_floor`: the principal value
+        at which the Debye-Waller exponent reaches 1 for the highest-resolution reflection),
+        a negative isotropic U too, gets a safe U raised to the floor as an
+        overflow guard. dwcut replaces its contribution with the exponent clipped
+        at 1 for each reflection and symmetry operation (spec D-54).  The input is kept for the .res
+        (`stored_structure`) and for a riding U (`stored_ueq`) until a cycle shifts it.  It is
+        done before the first structure factors: smtbx stops at an exponent of 50, which a
+        negative isotropic U of -0.45 reaches at d = 0.4 A."""
+        xs = self.model.xray_structure
+        uc = xs.unit_cell()
+        riding = {h for h, _, _ in self.riding_u}      # their U comes from `_update_riding_u`
+        for i, scatterer in enumerate(xs.scatterers()):
+            if i in riding:
+                continue
+            if scatterer.flags.use_u_aniso():
+                up = adp.raised(uc, scatterer.u_star, self._calc_floor)
+                if up is not None:
+                    self._held[i] = tuple(scatterer.u_star)
+                    scatterer.u_star = up
+            elif scatterer.u_iso < self._calc_floor:
+                self._held[i] = scatterer.u_iso
+                scatterer.u_iso = self._calc_floor
+
+    def _limit_adps(self, u_before, step):
+        """Keep the U of the refined atoms in the bounds shelxl keeps after every cycle,
+        and so out of the non-positive definite values that make smtbx's structure
+        factors overflow (adp.py, spec §8.7).  After the move is measured: shelxl's
+        'Max. dU' is that of the shifts before the bounds.  `u_before`: the u_star of every
+        atom when the cycle started; `step`: the shifts applied.
+
+        smtbx itself puts an isotropic U that went below 0.0001 back to 0.0001, and one that
+        went above 1.0 back to 1.0, when it applies the shifts; shelxl lets it go down to
+        -0.001 (and calls it NPD) and up to 2.0, so such a U is taken again from the shift that
+        was applied."""
+        xs = self.model.xray_structure
+        uc = xs.unit_cell()
+        sites = xs.site_symmetry_table()
+        self._parameter_names()         # fills _iso_parameter
+        iso = self._iso_parameter
+        scatterers = xs.scatterers()
+        for i, scatterer in enumerate(scatterers):
+            flags = scatterer.flags
+            if flags.use_u_aniso():
+                if not flags.grad_u_aniso():
+                    continue
+            elif flags.use_u_iso() and flags.grad_u_iso():
+                if i in iso and len(step):
+                    u = scatterer.u_iso
+                    expected = self._u_iso_before[i] + step[iso[i]]
+                    if (u <= SMTBX_U_ISO_FLOOR * (1 + 1e-9) and expected < u
+                            or u >= SMTBX_U_ISO_CAP * (1 - 1e-9) and expected > u):
+                        scatterer.u_iso = expected
+            else:
+                continue
+            held_before = self._held.get(i)
+            if flags.use_u_aniso():
+                current = tuple(scatterer.u_star)
+                physical_before = (tuple(h + c - b for h, c, b in zip(held_before, current, u_before[i]))
+                                   if held_before is not None else current)
+                original_cif = adptbx.u_star_as_u_cif(uc, physical_before)
+            else:
+                physical_before = (held_before + scatterer.u_iso - self._u_iso_before[i]
+                                   if held_before is not None else scatterer.u_iso)
+            stored = adp.limit(scatterer, uc, sites.get(i),
+                               before=u_before[i] if flags.use_u_aniso() else self._u_iso_before[i],
+                               held=self._held.pop(i, None), calc=self._calc_floor,
+                               floor=self._u_floor)
+            atom = self.model.ins.atoms[i] if self.model.ins is not None else None
+            if atom is not None and any(code.kind in ('fv', 'fv_minus_1', 'fixed', 'zero')
+                                        for code in atom.u) and (not atom.is_isotropic or
+                                        atom.u[0].kind in ('fv', 'fv_minus_1')):
+                after = stored if stored is not None else (tuple(scatterer.u_star)
+                                                           if flags.use_u_aniso() else scatterer.u_iso)
+                if flags.use_u_aniso():
+                    after_cif = list(adptbx.u_star_as_u_cif(uc, after))
+                    for j, k in enumerate(adp.SHELXL_ORDER):
+                        code = atom.u[j]
+                        if code.kind in ('fv', 'fv_minus_1') and not math.isclose(
+                                original_cif[k], after_cif[k], rel_tol=1e-10, abs_tol=1e-12):
+                            raise ValueError('Atom %s cycle %d U%s: ADP limit changes a free-variable field; not verified'
+                                             % (atom.label, len(self.cycles) + 1,
+                                                ('11', '22', '33', '23', '13', '12')[j]))
+                        if code.kind in ('fixed', 'zero'):
+                            after_cif[k] = original_cif[k]
+                    after = adptbx.u_cif_as_u_star(uc, tuple(after_cif))
+                    safe = adp.raised(uc, after, self._calc_floor)
+                    scatterer.u_star = after if safe is None else safe
+                    stored = None if safe is None else tuple(after)
+                elif atom.u[0].kind in ('fv', 'fv_minus_1') and not math.isclose(
+                        physical_before, after, rel_tol=1e-10, abs_tol=1e-12):
+                    raise ValueError('Atom %s cycle %d U: ADP limit changes a free-variable field; not verified'
+                                     % (atom.label, len(self.cycles) + 1))
+            if stored is not None:
+                self._held[i] = stored
+
+    def stored_structure(self):
+        """The structure to write out: the one refined, except that an atom whose principal
+        value shelxl does not raise in its output has its stored U (adp.py)."""
+        xs = self.model.xray_structure
+        if not self._held:
+            return xs
+        stored = xs.deep_copy_scatterers()
+        for i, u in self._held.items():
+            if isinstance(u, tuple):
+                stored.scatterers()[i].u_star = u
+            else:
+                stored.scatterers()[i].u_iso = u
+        return stored
+
+    def principal_displacements(self):
+        """The rows of the table of principal mean square displacements of the
+        listing, from the current model: (label, values, may_be_split)."""
+        return adp.principal_table(self.stored_structure(), self._display_labels())
+
+    def _atoms(self):
+        """Position and Ueq of every atom, to measure what a cycle moves."""
+        xs = self.model.xray_structure
+        uc = xs.unit_cell()
+        return [(tuple(s.site), s.u_iso_or_equiv(uc)) for s in xs.scatterers()]
+
+    def _display_labels(self):
+        """The atom names as shelxl lists them: an atom of a PART carries the
+        letter of its part (O2B^b for PART 2)."""
+        if self._labels is None:
+            self._labels = display_labels(self.model.ins)
+        return self._labels
+
+    def _moves(self, before):
+        """Largest move of an atom (Angstrom) and largest change of its Ueq
+        since `before` (listing: 'Max. shift', 'Max. dU').  A riding H has no
+        U of its own to list, so it is left out of 'Max. dU'."""
+        xs = self.model.xray_structure
+        uc = xs.unit_cell()
+        scatterers = xs.scatterers()
+        labels = self._display_labels()
+        riding = {h for h, _, _ in self.riding_u}
+        move, move_atom = 0.0, labels[0]
+        du, du_atom = 0.0, labels[0]
+        for i, (s, (site0, ueq0)) in enumerate(zip(scatterers, before)):
+            d = uc.orthogonalize(tuple(a - b for a, b in zip(s.site, site0)))
+            length = math.sqrt(sum(c * c for c in d))
+            if length > move:
+                move, move_atom = length, labels[i]
+            if i in riding:
+                continue
+            change = s.u_iso_or_equiv(uc) - ueq0
+            if abs(change) > abs(du):
+                du, du_atom = change, labels[i]
+        return {"max_displacement": move, "max_displacement_atom": move_atom,
+                "max_du": du, "max_du_atom": du_atom}
+
+    def _shift_summary(self, ls):
+        """Mean and largest |shift/su| over the least-squares parameters of the
+        cycle just solved, with the su as shelxl prints them (su_scale).  OSF is
+        not among them: smtbx solves the scale apart; `_make_cycle_tables` adds it for the listing."""
+        x = ls.step()
+        if x.size() == 0:
+            return {"terms": 0, "mean_shift_over_su": None, "max_shift_over_su": None,
+                    "max_shift_signed": None, "max_shift_parameter": ("", "")}
+        esd = ls.covariance_matrix().matrix_packed_u_diagonal()
+        ratio = x / (flex.sqrt(esd) * self.su_scale() / ls._scale)
+        absolute = flex.abs(ratio)
+        i = flex.max_index(absolute)
+        # SHELXL's mean also divides by the unused free variables, whose shift is 0
+        # (docs/findings/unused-fvar.md)
+        return {"terms": absolute.size() + self.n_unused_free_variables,
+                "mean_shift_over_su": flex.sum(absolute) / (absolute.size() + self.n_unused_free_variables),
+                "max_shift_over_su": absolute[i],
+                "max_shift_signed": ratio[i] * cycle_tables.display_sign(self._parameter_names()[i][0]),
+                "max_shift_parameter": self._parameter_names()[i]}
+
+    def _independent_jacobian(self):
+        """(owner, dense): the full parameter set and the independent parameters' Jacobian.
+
+        owner maps a full parameter index (a column of dense) to (atom index, its
+        kind: 'x', 'uiso', 'occ', ...), from smtbx's parameter map; dense[k] is the
+        Jacobian row of independent parameter k, so the shift of k moves full
+        parameter j by dense[k, j] times the shift.
+        """
+        pm = self.model.xray_structure.parameter_map()
+        owner = {}
+        for i in range(len(self._display_labels())):
+            e = pm[i]
+            if e.site >= 0:
+                owner.update({e.site + k: (i, c) for k, c in enumerate(("x", "y", "z"))})
+            if e.u_iso >= 0:
+                owner[e.u_iso] = (i, "uiso")
+            if e.u_aniso >= 0:
+                owner.update({e.u_aniso + k: (i, c) for k, c in enumerate(
+                    ("u11", "u22", "u33", "u12", "u13", "u23"))})
+            if e.occupancy >= 0:
+                owner[e.occupancy] = (i, "occ")
+        jt = self.reparametrisation.jacobian_transpose_matching_grad_fc()
+        dense = np.asarray(jt.as_dense_matrix().as_numpy_array(), dtype=float)
+        return owner, dense.reshape(jt.n_rows, jt.n_cols)
+
+    def _occupancy_jacobian(self):
+        """(atoms, jacobian): each scatterer whose occupancy the solver refines (the base
+        or the complement of a free variable, or any other occupancy with a parameter),
+        and the Jacobian of those occupancies.  jacobian[k, c] is how much the shift of
+        independent parameter k moves the occupancy of atoms[c].
+        """
+        # the columns of the occupancies only, each from the sparse Jacobian (as `free_variable_gradients`
+        # takes them), not from the dense matrix of all its columns, which is 2441 x 3057 for 435 atoms
+        pm = self.model.xray_structure.parameter_map()
+        owner = {}
+        for i in range(len(self._display_labels())):
+            if pm[i].occupancy >= 0:
+                owner[pm[i].occupancy] = i
+        columns = sorted(owner.items())
+        atoms = [i for _, i in columns]
+        jt = self.reparametrisation.jacobian_transpose_matching_grad_fc()
+        jacobian = np.empty((jt.n_rows, len(columns)))
+        for k, (column, _) in enumerate(columns):
+            unit = flex.double(jt.n_cols, 0)
+            unit[column] = 1.0
+            jacobian[:, k] = (jt * unit).as_numpy_array()
+        return atoms, jacobian
+
+    def _parameter_names(self):
+        """(label, atom) of each least-squares parameter, as shelxl lists them.
+
+        An independent parameter is named after the parameter of the full set
+        that dominates its direction (the Jacobian row).  The torsion of a
+        riding group is 'tors' with the group's first H; the occupancy of a
+        free variable is 'FVAR n'.
+        """
+        if self._names is not None:
+            return self._names
+        owner, dense = self._independent_jacobian()
+        labels = self._display_labels()
+        torsion_of = {}
+        first_atom = {}         # an atom of a rotating group -> the first atom of the group
+        for c in self.constraints:
+            # a rotating tetrahedral group (AFIX 137, 147, 8 with n = 7 or 8):
+            # its torsion is the parameter that shelxl calls 'tors'
+            sites = getattr(c, "constrained_site_indices", None)
+            if sites is not None and getattr(c, "rotating", False) \
+                    and "tetrahedral" in type(c).__name__:
+                for i in sites:
+                    torsion_of[i] = labels[list(sites)[0]]
+                    first_atom[i] = list(sites)[0]
+        # the independent parameters that turn or size a group (AFIX 6, 9 and AFIX 7, 8 with m = 0): SHELXL's rotX,
+        # rotY, rotZ, size and tors, named with the first atom of the group
+        group_parameters = {}
+        for c in self.constraints:
+            listed = listed_parameters(c)
+            if listed:
+                first = c.pivot if hasattr(c, "pivot_neighbour") is False else c.indices[0]
+                for name, parameter in listed.items():
+                    if parameter.index >= 0:
+                        group_parameters[parameter.index] = (name, first)
+        # the parameter that refines the X-H distance of a riding group (AFIX n = 4, 8) is SHELXL's `dist`, named with
+        # the group's first H: the independent parameter that only moves the group's H atoms and moves the first of
+        # them along its bond (the torsion moves it across the bond)
+        distance_parameters = {}
+        unverified_dist = set()
+        afix_n = {frozenset(g.atoms): g.n for g in getattr(self.model, "afix_groups", ())}   # the n of AFIX mn by group
+        site_atoms = {}
+        for j, (i, kind) in owner.items():
+            if kind in ("x", "y", "z"):
+                site_atoms.setdefault(i, {})["xyz".index(kind)] = j
+        unit_cell = self.model.xray_structure.unit_cell()
+        scatterers = self.model.xray_structure.scatterers()
+        for c in self.constraints:
+            sites = getattr(c, "constrained_site_indices", None)
+            if sites is None or not getattr(c, "stretching", False):
+                continue
+            sites = list(sites)
+            columns = [j for i in sites for j in site_atoms.get(i, {}).values()]
+            first = sites[0]
+            if len(site_atoms.get(first, {})) != 3 or not columns:
+                continue
+            support = np.abs(dense).sum(axis=1)
+            inside = np.abs(dense[:, columns]).sum(axis=1)
+            bond = np.array(unit_cell.orthogonalize(tuple(a - b for a, b in zip(scatterers[first].site,
+                                                                                  scatterers[c.pivot].site))))
+            for k in np.flatnonzero((support > 0) & np.isclose(inside, support)):
+                move = np.array(unit_cell.orthogonalize(tuple(float(dense[k, site_atoms[first][a]])
+                                                              for a in range(3))))
+                length = np.linalg.norm(move) * np.linalg.norm(bond)
+                if length > 0 and abs(move @ bond) / length > 0.7:
+                    distance_parameters[int(k)] = (first, float(np.linalg.norm(bond)))
+                    if afix_n.get(frozenset(sites)) == 4:
+                        unverified_dist.add(labels[first])
+        self.unverified_dist_atoms = frozenset(unverified_dist)
+        # SHELXL lists the torsion of a rotating group as the length of the path of the group's first atom (Angstrom):
+        # the angle (what smtbx's parameter is, in radians) times the distance of that atom from the axis
+        self._lever_arm = {}        # the factor from smtbx's torsion and riding distance to the parameter SHELXL lists
+        site_columns = {}
+        for j, (i, kind) in owner.items():
+            if kind in ("x", "y", "z"):
+                site_columns.setdefault(i, {})["xyz".index(kind)] = j
+
+        def lever_arm(k, atom):
+            columns = site_columns.get(atom, {})
+            if len(columns) != 3:
+                return 1.0
+            move = unit_cell.orthogonalize(tuple(float(dense[k, columns[a]]) for a in range(3)))
+            return math.sqrt(sum(m * m for m in move)) or 1.0
+        free_of = {link.scatterer: n for n, link in self.model.free_variable_links.items()}
+        for c in self.constraints:
+            indices = getattr(c, "scatterer_indices", None)
+            if indices is not None:
+                linked = [free_of[i] for i in indices if i in free_of]
+                for i in indices:
+                    if linked:
+                        free_of.setdefault(i, linked[0])
+        names = []
+        owners = []         # (atom index, kind of its parameter), or None, of each independent parameter
+        self._iso_parameter = {}
+        scalar_names = {s.parameter.index: n for n, s in self.target_scalars.items()}
+        for k in range(dense.shape[0]):
+            twin_number = next((i for i, c in enumerate(self.basf_fractions, 1)
+                                if c.grad and c.grad_index == k), None)
+            if twin_number is not None:
+                names.append(("BASF", str(twin_number)))
+                owners.append(None)
+                continue
+            if self.extinction is not None and self.extinction.grad and k == self.extinction.grad_index:
+                names.append(("EXTI", ""))
+                owners.append(None)
+                continue
+            if self.swat is not None and k in self.swat.grad_indices:
+                names.append(("SWAT", str(self.swat.grad_indices.index(k) + 1)))
+                owners.append(None)
+                continue
+            if k in scalar_names:
+                names.append(("FVAR", str(scalar_names[k])))
+                owners.append(None)
+                continue
+            if k in distance_parameters:
+                i, length = distance_parameters[k]
+                names.append(("dist", labels[i]))
+                owners.append((i, "dist"))
+                self._lever_arm[k] = 1.0 / length       # SHELXL's `dist` is the change of the distance relative to it
+                continue
+            if k in group_parameters:
+                name, i = group_parameters[k]
+                names.append((name, labels[i]))
+                owners.append((i, name))
+                if name == "tors":
+                    self._lever_arm[k] = lever_arm(k, i)
+                continue
+            j = int(np.argmax(np.abs(dense[k])))
+            i, param = owner[j]
+            owners.append((i, param))
+            columns = np.flatnonzero(dense[k])
+            if param == "uiso" and all(owner[int(c)][1] == "uiso" for c in columns) \
+                    and np.allclose(dense[k, columns], 1.0):
+                # an isotropic U that only this parameter sets, or the shared U of an EADP
+                # group: every atom of it moves by this parameter's shift (see _limit_adps)
+                for c in columns:
+                    self._iso_parameter[owner[int(c)][0]] = k
+            if i in torsion_of:
+                name = ("tors", torsion_of[i])
+                self._lever_arm[k] = lever_arm(k, first_atom[i])
+                owners[-1] = (first_atom[i], "tors")        # the table puts it ahead of the group's first atom
+            elif param in ("x", "y", "z"):
+                name = (param, labels[i])
+            elif param == "occ" and i in free_of:
+                name = ("FVAR", str(free_of[i]))
+            elif param == "occ":
+                name = ("occ", labels[i])
+            elif param == "uiso":
+                name = ("U", labels[i])
+            else:
+                name = ("U" + param[1:], labels[i])
+            names.append(name)
+        self._names = names
+        self._parameter_owner = owners
+        return names
+
+    def listed_restrained_goof(self, stats):
+        """One statistics state shared by the listing, terminal and .res REM."""
+        return self.restrained_goof(stats)
+
+    def most_disagreeable(self, n=50):
+        """The n reflections with the largest Error/esd, as shelxl's table
+        gives them: (hkl, Fo^2, Fc^2, Error/esd, Fc/Fc(max), d), with Fo^2
+        on the Fc scale (divided by the scale factor) and Fc^2 unscaled.
+        Error/esd = sqrt(w D^2 / <w D^2>), D = Fo^2 - Fc^2 on the Fc scale,
+        the mean over all reflections.  With EXTI the table is on the scale of the
+        uncorrected Fc: Fo^2 is divided by K m as well, Fc^2 and Fc(max) are those
+        before the extinction correction (docs/findings/exti.md)."""
+        ls = self.ls
+        fo = ls.observations.fo_sq
+        k = ls.scale_factor()
+        fo_sq = fo.data()
+        fc_sq = ls.fc_sq.data()
+        w = ls.weights
+        diff = fo_sq - k * fc_sq
+        wd2 = w * diff * diff
+        mean = flex.sum(wd2) / wd2.size()
+        err = np.sqrt(np.asarray(wd2.as_numpy_array()) / mean)
+        fc_sq_np = np.asarray(fc_sq.as_numpy_array())
+        fo_scaled = np.asarray(fo_sq.as_numpy_array()) / k
+        if self.extinction is not None:
+            m = extinction.multipliers(self.extinction, self.model.xray_structure.unit_cell(),
+                                       self.model.wavelength, self.extinction_indices(), fc_sq_np)
+            fc_sq_np = fc_sq_np / m
+            fo_scaled = fo_scaled / m
+        # a negative Fc^2 (a twin with BASF < 0) is written as |Fc^2|, Fc/Fc(max) from |Fc^2|, and
+        # starred, as SHELXL does (job.py; docs/findings/differential-stage34-fixes.md)
+        fc = np.sqrt(np.abs(fc_sq_np))
+        d = np.asarray(fo.d_spacings().data().as_numpy_array())
+        indices = fo.indices()
+        if getattr(self, "hklf5", None) is not None:
+            # a measurement is shown under its label (hklf5.Hklf5Set.labels), whose d is that of the label
+            labels = self.hklf5.labels
+            indices = [tuple(int(v) for v in h) for h in labels]
+            cell = fo.unit_cell()
+            d = np.array([cell.d(h) for h in indices])
+        fc_max = math.sqrt(max(float(fc_sq_np.max()), 0.0))
+        rows = []
+        for i in np.argsort(-err, kind="stable")[:n]:
+            i = int(i)
+            rows.append((tuple(indices[i]), float(fo_scaled[i]), float(fc_sq_np[i]),
+                         float(err[i]), float(fc[i] / fc_max), float(d[i])))
+        return rows
+
+    def extinction_indices(self):
+        """The indices that the extinction multiplier of each measurement is made from: those of the observations, or, with HKLF
+        5 data, the labels (the index of the last line of a group that is not systematically absent, which is the observation
+        line's own unless the observation is absent)."""
+        return self.hklf5.labelled().indices() if self.hklf5 is not None else self.ls.observations.fo_sq.indices()
+
+    def variance_arrays(self):
+        """The arrays of the analysis of variance (variance.py), on the scale of the table of the most
+        disagreeable reflections: Fo^2 divided by the scale (and by m with EXTI), the uncorrected Fc^2,
+        the weighted squared residual of the least squares (on the scale of Fo^2), the amplitudes |Fo| and
+        |Fc| of R1 (as stats.compute has them) and d."""
+        ls = self.ls
+        fo = ls.observations.fo_sq
+        k = ls.scale_factor()
+        fo_sq = np.asarray(fo.data().as_numpy_array(), dtype=float)
+        fc_sq = np.asarray(ls.fc_sq.data().as_numpy_array(), dtype=float)
+        w = np.asarray(ls.weights.as_numpy_array(), dtype=float)
+        wd2 = w * (fo_sq - k * fc_sq) ** 2
+        fo_amp = np.sqrt(np.maximum(fo_sq, 0.0))
+        fc_amp = np.sqrt(np.maximum(k * fc_sq, 0.0))
+        fo_scaled = fo_sq / k
+        fc_shown = fc_sq
+        if self.extinction is not None:
+            m = extinction.multipliers(self.extinction, self.model.xray_structure.unit_cell(),
+                                       self.model.wavelength, self.extinction_indices(), fc_sq)
+            fc_shown = fc_sq / m
+            fo_scaled = fo_scaled / m
+        # (a measurement of HKLF 5 data is in the group of the resolution of its label, as SHELXL has it)
+        d = np.asarray((fo if self.hklf5 is None else self.hklf5.labelled()).d_spacings().data().as_numpy_array(), dtype=float)
+        return dict(fo_scaled=fo_scaled, fc_sq=fc_shown, wd2=wd2, fo_amp=fo_amp, fc_amp=fc_amp, d=d)
+
+    def fourier_data(self):
+        """The data of the Fourier calculation for the current model
+        (fourier_data.py): Fo' with the anomalous part taken out, per Friedel
+        class.  With SWAT, Fc is A |F0| in the .fcf and in the difference map alike
+        (docs/findings/swat.md)."""
+        return self._fourier_data_at_scale(self.fcf_scale())
+
+    def fourier_observations(self):
+        """The observations that the Fourier data are made of: the merged reflections, or, with HKLF 5 data, the
+        measurements under their labels (the index of a measurement may repeat)."""
+        return self.hklf5.labelled() if self.hklf5 is not None else self.ls.observations.fo_sq
+
+    def _fourier_data_at_scale(self, scale):
+        ls = self.ls
+        fo = self.fourier_observations()
+        xs = self.model.xray_structure
+        f0 = fourier.f0_amplitudes(fo, xs, held=self._held, swat=self.swat, kept=self._kept_factors)
+        if self.extinction is None:
+            return fourier.build(fo.indices(), fo.crystal_symmetry(), fo.data(), fo.sigmas(),
+                                 ls.fc_sq.data(), f0, scale, skip_unusable=self.hklf5 is not None)
+        if self.basf_fractions:
+            raw = np.asarray(ls.fc_sq.data(), dtype=float) / ls.extinction_multipliers
+        else:
+            full = self._kept_factors.get("F", fo.indices(), fo.crystal_symmetry(), xs, held=self._held)
+            raw = np.abs(full) ** 2
+        multipliers = [self.extinction.compute(h, float(value), False)[0]
+                       for h, value in zip(fo.indices(), raw)]
+        return fourier.build(fo.indices(), fo.crystal_symmetry(), fo.data(), fo.sigmas(),
+                             raw, f0, scale, extinction_multipliers=multipliers, skip_unusable=self.hklf5 is not None)
+
+    def r1_after_friedel_merging(self):
+        """(R1, n) over the Friedel classes of the Fourier data, as the listing
+        gives it after merging Friedel opposites (spec §9.2)."""
+        return self.fourier_data().r1()
+
+    def run(self, n_cycles, callback=None, should_stop=None):
+        """n_cycles least-squares cycles; callback(cycle) after each, and
+        should_stop() after each (True ends the run after that cycle, as name.fin
+        does for shelxl: docs/findings/stop-fin.md)."""
+        for number in range(1, n_cycles + 1):
+            c = self.cycle()
+            # the last cycle of the plan (a name.fin that stops the run earlier is not known yet)
+            c.is_last = number == n_cycles
+            if callback is not None:
+                callback(c)
+            if should_stop is not None and should_stop():
+                break
+        return self.cycles
+
+    def free_variables(self):
+        """Current values of the free variables tied to occupancies."""
+        scatterers = self.model.xray_structure.scatterers()
+        values = {n: link.value_from(scatterers[link.scatterer].occupancy)
+                  for n, link in sorted(self.model.free_variable_links.items())}
+        values.update({n: scalar.value for n, scalar in self.target_scalars.items()})
+        return values
+
+    def free_variable_gradients(self):
+        """Derivatives of FVARs, sharing occupancy parameters where present."""
+        rp = self.reparametrisation
+        jac = rp.jacobian_transpose_matching_grad_fc()
+        pm = self.model.xray_structure.parameter_map()
+        gradients = {}
+        for n, link in self.model.free_variable_links.items():
+            column = pm[link.scatterer].occupancy
+            if column < 0:
+                gradients[n] = np.zeros(rp.n_independents)
+            else:
+                unit = flex.double(jac.n_cols, 0)
+                unit[column] = 1 / link.a
+                gradients[n] = (jac * unit).as_numpy_array().copy()
+        for n, scalar in self.target_scalars.items():
+            row = np.zeros(rp.n_independents)
+            row[scalar.parameter.index] = 1
+            gradients[n] = row
+        return gradients
+
+    def restraint_variables(self):
+        values = self.free_variables()
+        if self._basf_number is not None:
+            for i, component in enumerate(self.basf_fractions):
+                values[self._basf_number + i] = component.value
+        return values
+
+    def restraint_variable_gradients(self):
+        gradients = self.free_variable_gradients()
+        if self._basf_number is not None:
+            for i, component in enumerate(self.basf_fractions):
+                row = np.zeros(self.reparametrisation.n_independents)
+                row[component.grad_index] = 1
+                gradients[self._basf_number + i] = row
+        return gradients
+
+    def build_covariance(self):
+        """Build the final matrix with the damping of the cycles (DAMP), as SHELXL's final su are made, with
+        restraints or without (before step R-4 only an input with restraints was damped: spec I-22).  With SWAT the matrix
+        is the one of the cycles of the least squares (without the spacing limit of the
+        calculation after them, swat.py); it is built on an object of its own (covariance_ls),
+        so that self.ls keeps the state of that calculation.
+        """
+        if self.swat is not None:
+            # Fragile by design (review O3 of step 27b): `_setup()` below replaces
+            # `self.reparametrisation` and `self.ls` by the objects of the cycles' form, and the
+            # `finally` puts `self.ls` back; `self.reparametrisation` stays the one `_setup()`
+            # made, which is the one the covariance matrix is read with.  A caller that wants
+            # the matrix must read it from `covariance_ls()`; `self.ls` is the state of the
+            # calculation after the cycles (the spacing limit), without the normal matrix.
+            if self._covariance_ls is None:
+                final_ls, clamp = self.ls, self.swat.clamp
+                self.swat.clamp = False
+                try:
+                    self._setup()
+                    self._build_covariance_of(self.ls)
+                    covariance_ls = self.ls
+                finally:
+                    self.swat.clamp = clamp
+                    self.ls = final_ls
+                self._covariance_ls = covariance_ls
+            return
+        self._build_covariance_of(self.ls)
+
+    def full_covariance(self):
+        """The covariance matrix of all the parameters of the atoms of the structure as it is now (packed,
+        upper), after the constraints and with SHELXL's scale of the su: the one the BOND tables and the table of
+        the atoms take their esds from.  Built once for a state of the structure (`_setup` forgets it).  When the
+        normal matrix of the final structure is singular (an atom with a negative principal U, say; the Cholesky
+        factorisation of scitbx fails) the matrix of the last cycle is taken, as SHELXL's esds are those of its
+        last cycle, and `covariance_of_last_cycle` is set (the listing names it)."""
+        if self._full_covariance is None:
+            try:
+                self.build_covariance()
+                jac = self.reparametrisation.jacobian_transpose_matching_grad_fc()
+                self._full_covariance = (self.covariance_ls().covariance_matrix(jacobian_transpose=jac)
+                                         * self.su_scale() ** 2)
+            except RuntimeError as error:
+                if not _cholesky_failure(error) or self._last_cycle is None or self._linear_transform is not None:
+                    raise
+                ls, jac, scale = self._last_cycle
+                self._full_covariance = ls.covariance_matrix(jacobian_transpose=jac) * scale ** 2
+                self.covariance_of_last_cycle = True
+        return self._full_covariance
+
+    def covariance_ls(self):
+        """The least-squares object that build_covariance() built the matrix on."""
+        return self._covariance_ls if self.swat is not None and self._covariance_ls is not None \
+            else self.ls
+
+    def _build_covariance_of(self, ls):
+        if not getattr(ls, "matrix_built", False):
+            ls.build_up()
+        if not getattr(ls, "covariance_damped", False):
+            if self._linear_transform is None:
+                packed = ls.normal_matrix_packed_u()
+                packed.matrix_packed_u_diagonal_add_in_place(
+                    self.damping / 1000 * packed.matrix_packed_u_diagonal())
+            ls.covariance_damped = True
+
+    def free_variable_su(self):
+        """Current FVAR su, including scalars with no scattering contribution.  When the normal matrix of the
+        final structure is singular the matrix of the last cycle is taken with the last cycle's su scale, as
+        `full_covariance` takes it (the scale of the matrix and of its su are those of one cycle)."""
+        if not self.model.free_variable_links and not self.target_scalars:
+            return {}           # no FVAR: nothing to invert
+        self.build_covariance()
+        scale = self.su_scale()
+        try:
+            cov = self.covariance_ls().covariance_matrix().matrix_packed_u_as_symmetric().as_numpy_array()
+        except RuntimeError as error:
+            if not _cholesky_failure(error) or self._last_cycle is None or self._linear_transform is not None:
+                raise
+            cov = self._last_cycle[0].covariance_matrix().matrix_packed_u_as_symmetric().as_numpy_array()
+            scale = self._last_cycle[2]
+            self.covariance_of_last_cycle = True
+        return {n: math.sqrt(max(float(row @ cov @ row), 0)) * scale
+                for n, row in self.free_variable_gradients().items()}
+
+    def fvar(self):
+        """The FVAR values to write: the overall scale factor osf (Fo^2 = osf^2
+        Fc^2, so osf = sqrt(k)) and the free variables, refined or as read."""
+        values = list(self.model.free_variables) or [1.0]
+        # with SWAT the osf is that of the last cycle: the calculation after it limits the
+        # spacing (swat.py) and its scale is not the one the cycle solved for
+        scale = self.cycle_scale if self.swat is not None and self.cycle_scale else self.ls.scale_factor()
+        values[0] = scale ** 0.5
+        for n, v in self.free_variables().items():
+            while len(values) < n:
+                values.append(0.0)
+            values[n - 1] = v
+        return values
+
+    @property
+    def n_origin_fixing(self):
+        """Origin-fixing restraints, one per polar direction: SHELXL counts
+        them as restraints (P1: 3, Pc: 2, P2(1), Pca2(1): 1), except where it generates none
+        (`origin_restraints_counted`)."""
+        from cctbx import sgtbx
+        group = self.model.xray_structure.space_group()
+        shifts = sgtbx.structure_seminvariants(group).select(discrete=False)
+        return len(shifts.vectors_and_moduli())
+
+    @property
+    def origin_rows_in_matrix(self):
+        """True when the origin-fixing rows of the polar directions go into the normal equations.  An atom with
+        all three coordinates fixed holds the origin of every polar direction by itself, and SHELXL then
+        generates no origin-fixing restraint (listing_values.fixes_origin; step L-6o)."""
+        from . import listing_values
+        ins = self.model.ins
+        return ins is None or not listing_values.fixes_origin(ins)
+
+    @property
+    def origin_restraints_counted(self):
+        """True when the origin-fixing restraints count among the restraints (the number of the restrained GooF
+        and of the REM of the .res).  SHELXL generates none with CGLS and none with an atom with all three
+        coordinates fixed (listing_values.origin_restraints_generated).  With CGLS the rows stay in the normal
+        equations, which are singular in the polar directions without them, and are not counted."""
+        from . import listing_values
+        ins = self.model.ins
+        return ins is None or listing_values.origin_restraints_generated(ins)
+
+    @property
+    def n_restraints(self):
+        """Restraints as SHELXL counts them, origin fixing included where SHELXL generates it."""
+        origin = self.n_origin_fixing if self._origin_was_applied and self.origin_restraints_counted else 0
+        return (self.ls.n_restraints or 0) + origin
+
+    def restrained_goof(self, stats):
+        """Use the current rows and data Q, with applied origin rows counted.
+
+        Expressing Q via stats.goof also preserves the L.S. 0 OSF convention.
+        """
+        n, p = stats.n_all, stats.n_parameters + stats.n_extra
+        return stats.goof * math.sqrt(
+            (n - p) * (1 + getattr(self.ls, "restraint_R", 0) / n) / (n + self.n_restraints - p))
+
+    def su_scale(self):
+        """Factor on smtbx's su to give SHELXL's.  Without merged Friedel
+        opposites, SHELXL counts a Friedel pair as one observation for the
+        su: su^2 = (normal matrix)^-1 sum w D^2 / (n_F - p), n_F the number
+        of reflections after merging Friedel opposites (n_F = n otherwise;
+        docs/findings/cod-comparison.md).  smtbx divides by
+        n - n_independents: its count leaves out the scale factor and the
+        free variables that carry no parameter (n_unused_free_variables,
+        D64), which SHELXL does count.  p is n_parameters.
+
+        n_F of data with twin components is the number of the unique reflections of the Laue group that `Reflection
+        statistics` counts (T-2, docs/findings/hklf5-abin-twst.md): those of the one component that TWST names (the first
+        without TWST), or of all of them (TWST 0; a negative n; no BASF, whatever the TWST).
+
+        With nextra (the third number of L.S. or CGLS) the p of the divisor is n_parameters + nextra: n_F - p - nextra
+        (docs/findings/lsx-nextra.md)."""
+        n = self.fo_sq.size()
+        n_f = self._n_f_of_su()
+        p = self.n_parameters_counted
+        ratio = (n - self.reparametrisation.n_independents) / (n_f - p) if n_f > p else -1.0
+        # a negative nextra with fewer reflections than parameters would give the root of a negative number
+        if ratio < 0:
+            return float("nan")
+        return ratio ** 0.5
+
+    def _n_f_of_su(self):
+        """n_F of `su_scale`: the number of the reflections that the su counts."""
+        fo_sq = self.fo_sq
+        n = fo_sq.size()
+        ins = self.model.ins
+        if self.hklf5 is not None:
+            # HKLF 5: the measurements are not merged and their indices may repeat; the count is that of the unique
+            # indices of the lines of the statistics (hklf5.n_f)
+            # (made once: it takes 0.1 s of a 64000 line data set, and the su is asked for several times in a cycle)
+            if self._hklf5_n_f is None:
+                refined = bool(self.twin_fractions and self.twin_fractions[0].grad)
+                component = (reflections.twst_selection(ins, self.hklf5.n_domains if refined else None)
+                             if ins is not None else (1 if refined else None))
+                self._hklf5_n_f = hklf5_module.n_f(self.hklf5, fo_sq.crystal_symmetry(), component)
+            n_f = self._hklf5_n_f
+        else:
+            n_f = n - fo_sq.n_bijvoet_pairs() if fo_sq.anomalous_flag() else n
+            if self.twin_components and ins is not None and reflections.twin_laws(ins) is not None:
+                if self._twin_n_f is None:
+                    component, stop = reflections.hklf4_twst(ins)
+                    component = None if stop else component
+                    self._twin_n_f = (n_f if component == 1 else reflections.laue_count(
+                        reflections.twin_statistics_set(fo_sq, ins, component)))
+                n_f = self._twin_n_f
+        return n_f

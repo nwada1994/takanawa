@@ -1,0 +1,238 @@
+"""Selection, parameter defaults and numerical weights for SIMU and ISOR."""
+import numpy as np
+import pytest
+from takanawa.shelx import build, insfile
+from test_connectivity import HEADER, ATOMS
+
+
+def model(commands, atoms=ATOMS):
+    return build.build(HEADER + commands + '\n' + atoms + 'HKLF 4\nEND\n')
+
+
+def test_distance_selection_and_sigma():
+    wide = model('SIMU .004 .008 2 C1 > C5').similar_adp_restraints
+    narrow = model('SIMU .004 .008 1.4 C1 > C5').similar_adp_restraints
+    assert len(wide) == 4 and len(narrow) == 1
+    pair, = [r for r in wide if {a.index for a in r.atoms} == {0, 1}]
+    assert pair.sigma == .008
+
+
+def test_isor_isotropic_atom_is_ignored():
+    atoms = ATOMS.replace('C2 1 0.246428571 0.133333333 0.125000000 11 .03 .04 =\n .05 .001 .002 .003',
+                          'C2 1 0.246428571 0.133333333 0.125000000 11 .035')
+    assert model('ISOR .01 C2', atoms).similar_adp_restraints == ()
+    assert len(model('SIMU .01 .02 2 C1 C2', atoms).similar_adp_restraints) == 1
+
+
+def test_defaults_and_overlap():
+    rows = model('DEFS .03 .2 .005 .06\nSIMU C1 C2\nSIMU .01 .02 2 C1 C2').similar_adp_restraints
+    assert len(rows) == 1 and rows[0].sigma == .02
+    assert model('ISOR 0 0 C2').similar_adp_restraints == ()
+
+
+def test_negative_and_symmetry_rejected():
+    with pytest.raises(insfile.ShelxError, match=r'SIMU s -0\.01 must not be negative'):
+        model('SIMU -.01 .02 2 C1 C2')
+    with pytest.raises(insfile.ShelxError, match='Unverified ADP symmetry'):
+        model('EQIV $1 -X,-Y,-Z\nISOR .01 C1_$1')
+
+
+@pytest.mark.parametrize(('command', 'message'), [
+    ('SIMU .00005 .01 2 C1 C2', r'SIMU s 5e-05 is below \.0001'),
+    ('SIMU .01 .00005 2 C1 C2', r'SIMU st 5e-05 is below \.0001'),
+    ('SIMU 0 .01 2 C1 C2', 'SIMU s 0 must be positive'),
+    ('SIMU .01 0 2 C1 C2', 'SIMU st 0 must be positive'),
+    ('SIMU .01 -.01 2 C1 C2', r'SIMU st -0\.01 must not be negative'),
+    ('ISOR .00005 .01 C1', r'ISOR s 5e-05 is below \.0001'),
+    ('ISOR .01 .00005 C1', r'ISOR st 5e-05 is below \.0001'),
+    ('ISOR -.01 .01 C1', r'ISOR s -0\.01 must not be negative'),
+    ('ISOR .01 -.01 C1', r'ISOR st -0\.01 must not be negative'),
+    ('SIMU .01 .02 0 C1 C2', 'SIMU dmax 0 must be positive'),
+    ('SIMU .01 .02 -2 C1 C2', 'SIMU dmax -2 must be positive'),
+])
+def test_invalid_sigmas_rejected_even_when_unused(command, message):
+    with pytest.raises(insfile.ShelxError, match=message):
+        model(command)
+
+
+def test_sigma_boundary_and_isor_zero():
+    assert model('SIMU .0001 .0001 2 C1 C2').similar_adp_restraints[0].sigma == .0001
+    assert model('ISOR .0001 .0001 C1').similar_adp_restraints[0].sigma == .0001
+    assert model('ISOR 0 0 C1').similar_adp_restraints == ()
+
+
+def test_no_cap_in_similar_adp_weights():
+    from takanawa import restraints
+    from test_distance_restraints import refinement
+    r = refinement('SIMU .0001 .0001 2 C1 C2\nISOR .0001 .0001 C3')
+    rows = r.ls.similar_adp_rows
+    assert rows.reported_count == 12
+    assert np.all(rows.weights == pytest.approx(1e8))
+    assert np.array_equal(rows.weights, rows.reporting_weights)
+
+
+def test_defs_and_omitted_arguments():
+    from takanawa.shelx import restraints as source
+    with pytest.raises(insfile.ShelxError):
+        model('DEFS .02 .1 .01 .00005\nSIMU')
+    m = model('DEFS .02 .1 .01 .00005\nISOR')
+    instruction, = [i for i in source.read_instructions(m.ins) if i.keyword == 'ISOR']
+    assert instruction.parameters == pytest.approx((.1, .2))
+    for s in (.001, .0001):
+        m = model(f'SIMU {s}')
+        instruction, = [i for i in source.read_instructions(m.ins) if i.keyword == 'SIMU']
+        assert instruction.parameters == pytest.approx((s, 2*s, 2.))
+
+
+@pytest.mark.parametrize('angles', ['75 105 80', '90 110 90'])
+@pytest.mark.parametrize('mixed', [False, True])
+@pytest.mark.parametrize('kind', ['SIMU', 'ISOR'])
+def test_independent_similar_adp_derivatives(angles, mixed, kind):
+    from cctbx.array_family import flex
+    from takanawa import restraints
+    from test_distance_restraints import refinement, probe
+
+    text = probe.micro().replace('90 90 90', angles, 1)
+    if mixed:
+        text = text.replace('11 0.025000 0.035000 =\n 0.045000 0.002000 0.003000 -0.001000', '11 0.04')
+    command = 'SIMU .01 .02 2 C1 C2' if kind == 'SIMU' else 'ISOR .01 .02 C1 C2'
+    r = refinement(command, text=text)
+    xs, rp = r.model.xray_structure, r.reparametrisation
+    compiled = r.model.similar_adp_restraints
+    rows = restraints.evaluate_similar_adp(compiled, xs, rp)
+    assert rows.reported_count == (6 if kind == 'SIMU' or mixed else 12)
+    numerical = np.zeros_like(rows.design)
+    eps = 1e-7
+    for k in range(rows.design.shape[1]):
+        step = np.zeros(rows.design.shape[1]); step[k] = eps
+        values = []
+        for multiplier in (1, -2, 1):
+            rp.apply_shifts(flex.double(multiplier*step))
+            rp.linearise(); rp.store()
+            values.append(-restraints.evaluate_similar_adp(compiled, xs, rp).delta)
+        numerical[:, k] = (values[0] - values[1])/(2*eps)
+    assert rows.design == pytest.approx(numerical, abs=1e-7)
+
+
+def test_triclinic_isor_values_and_boundary_sigma():
+    from test_distance_restraints import refinement, probe
+    text = probe.micro().replace('90 90 90', '75 105 80', 1)
+    automatic = refinement('ISOR .02 .04 C5', text=text).ls.similar_adp_rows
+    explicit = refinement('BIND C4 C5\nISOR .02 .04 C5', text=text).ls.similar_adp_rows
+    # From the direct-cell metric, Ueq = trace(Ucart)/3 = .047150391418...;
+    # a_i*a*_i = sin(angle_i)/(V/abc). The isotropic
+    # Ucif off-diagonals are Ueq times the reciprocal-angle cosines.
+    expected = [.010150391417544, .004150391417544, .010150391417544,
+                -.015160667104225, .016056506800529, -.021056506800529]
+    assert explicit.reported_count == automatic.reported_count == 6
+    assert explicit.delta == pytest.approx(expected, abs=1e-11)
+    assert automatic.delta == pytest.approx(explicit.delta, abs=1e-15)
+    assert automatic.design == pytest.approx(explicit.design, abs=1e-12)
+    assert automatic.weights == pytest.approx(np.full(6, 1/.04**2))
+    assert explicit.weights == pytest.approx(np.full(6, 1/.02**2))
+
+
+@pytest.mark.parametrize(('symmetry', 'site'), [
+    ('SYMM -x,y,-z', '0 .133333333 0'),
+    ('', '0 0 0'),
+    ('SYMM x,-y,z', '.142857143 0 .125'),
+    ('SYMM -y,x,z\nSYMM -x,-y,z\nSYMM y,-x,z', '0 0 .125'),
+])
+def test_special_position_isor_independent_derivatives(symmetry, site):
+    import re
+    from cctbx.array_family import flex
+    from takanawa import restraints
+    from test_distance_restraints import refinement, probe
+
+    text = probe.micro().replace('LATT 1', 'LATT 1\n' + symmetry)
+    if '-y,x,z' in symmetry:
+        text = text.replace('CELL .71073 14 15 16', 'CELL .71073 14 14 16')
+    text = re.sub(r'^(C1 1) \S+ \S+ \S+', lambda m: m[1] + ' ' + site, text, flags=re.M)
+    r = refinement('ISOR .02 .02 C1', text=text)
+    xs, rp = r.model.xray_structure, r.reparametrisation
+    assert len(xs.site_symmetry_table().get(0).matrices()) > 1
+    compiled = r.model.similar_adp_restraints
+    rows = restraints.evaluate_similar_adp(compiled, xs, rp)
+    assert rows.reported_count == 6
+    numerical = np.zeros_like(rows.design)
+    eps = 1e-7
+    for k in range(rows.design.shape[1]):
+        step = np.zeros(rows.design.shape[1]); step[k] = eps
+        values = []
+        for multiplier in (1, -2, 1):
+            rp.apply_shifts(flex.double(multiplier * step))
+            rp.linearise(); rp.store()
+            values.append(-restraints.evaluate_similar_adp(compiled, xs, rp).delta)
+        numerical[:, k] = (values[0] - values[1]) / (2 * eps)
+    assert rows.design == pytest.approx(numerical, abs=1e-7)
+
+
+def test_unverified_special_position_reports_instruction_and_atom():
+    import re
+    from test_distance_restraints import refinement, probe
+    text = probe.micro().replace('LATT 1', 'LATT 1\nSYMM x,-y,-z')
+    text = re.sub(r'^(C1 1) \S+ \S+ \S+', r'\1 .142857143 0 0', text, flags=re.M)
+    with pytest.raises(insfile.ShelxError, match='ISOR special position for C1'):
+        refinement('ISOR C1', text=text)
+    with pytest.raises(insfile.ShelxError, match='SIMU special position for C1'):
+        refinement('SIMU C1 C2', text=text)
+
+
+@pytest.mark.parametrize('symmetry,site', [
+    ('SYMM -x,y,-z', '0 .133333333 0'),
+    ('', '0 0 0'),
+])
+def test_simu_special_position_derivatives(symmetry, site):
+    import re
+    from cctbx.array_family import flex
+    from takanawa import restraints
+    from test_distance_restraints import refinement, probe
+    text = probe.micro().replace('LATT 1', 'LATT 1\n' + symmetry)
+    text = re.sub(r'^(C1 1) \S+ \S+ \S+', lambda m: m[1]+' '+site, text, flags=re.M)
+    text = re.sub(r'^(C2 1) \S+ \S+ \S+', r'\1 .100000 .133333333 .020000', text, flags=re.M)
+    r = refinement('SIMU .01 .02 3 C1 C2', text=text)
+    xs, rp = r.model.xray_structure, r.reparametrisation
+    compiled = r.model.similar_adp_restraints
+    rows = restraints.evaluate_similar_adp(compiled, xs, rp)
+    assert rows.reported_count == 6
+    numerical = np.zeros_like(rows.design)
+    for k in range(rows.design.shape[1]):
+        step = np.zeros(rows.design.shape[1]); step[k] = 1e-7
+        values = []
+        for multiplier in (1, -2, 1):
+            rp.apply_shifts(flex.double(multiplier * step))
+            rp.linearise(); rp.store()
+            values.append(-restraints.evaluate_similar_adp(compiled, xs, rp).delta)
+        numerical[:, k] = (values[0] - values[1]) / 2e-7
+    assert rows.design == pytest.approx(numerical, abs=1e-7)
+
+
+def test_two_special_atoms_in_simu_pair_rejected():
+    import re
+    from test_distance_restraints import refinement, probe
+    text = probe.micro().replace('LATT 1', 'LATT 1\nSYMM -x,y,-z')
+    text = re.sub(r'^(C1 1) \S+ \S+ \S+', r'\1 0 .133333333 0', text, flags=re.M)
+    text = re.sub(r'^(C2 1) \S+ \S+ \S+', r'\1 0 .1 0', text, flags=re.M)
+    with pytest.raises(insfile.ShelxError, match='SIMU special position for C1'):
+        refinement('SIMU .01 .02 3 C1 C2', text=text)
+
+
+def test_twofold_isor_part_two_rejected():
+    import re
+    from test_distance_restraints import refinement, probe
+    text = probe.micro().replace('LATT 1', 'LATT 1\nSYMM -x,y,-z')
+    text = re.sub(r'^(C1 1) \S+ \S+ \S+', r'\1 0 .133333333 0', text, flags=re.M)
+    text = text.replace('C1 1 ', 'PART 2\nC1 1 ', 1).replace('C2 1 ', 'PART 0\nC2 1 ', 1)
+    with pytest.raises(insfile.ShelxError, match='ISOR special position for C1'):
+        refinement('ISOR C1', text=text)
+
+
+def test_threefold_isor_rejected():
+    import re
+    from test_distance_restraints import refinement, probe
+    text = probe.micro().replace('CELL .71073 14 15 16 90 90 90',
+                                 'CELL .71073 14 14 16 90 90 120')
+    text = text.replace('LATT 1', 'LATT 1\nSYMM -y,x-y,z')
+    text = re.sub(r'^(C1 1) \S+ \S+ \S+', r'\1 0 0 .125', text, flags=re.M)
+    with pytest.raises(insfile.ShelxError, match='ISOR special position for C1'):
+        refinement('ISOR C1', text=text)

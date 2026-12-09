@@ -1,0 +1,12 @@
+name: takanawa
+channels:
+  - conda-forge
+dependencies:
+  - python=3.14
+  - cctbx-base=2026.9
+  - scipy=1.18    # LAPACK's dpotri for the inverse of the normal matrix (takanawa/inverse.py); BSD-3-Clause, and a dependency of cctbx-base already
+  - pytest
+  - pip
+  - setuptools
+  - pyinstaller   # scripts/build_binary.sh
+  - gh            # GitHub CLI (repository settings, Actions runs)

@@ -1,0 +1,112 @@
+# takanawa
+
+SHELXL-compatible refinement of small-molecule crystal structures, built on
+cctbx/smtbx (the engine behind olex2.refine). takanawa reads SHELXL `.ins/.res`
+and `.hkl` files as they are, builds the model with SHELXL's semantics, refines
+it with smtbx, and reports the results the way SHELXL does.
+
+ShelXle can call it the way it calls shelxl, for the refinements
+made while a structure is being built, and it gives the same R1, wR2, GooF,
+coordinates, occupancies and ADPs from the same input. It does not replace
+shelxl: the final refinement and the CIF stay with shelxl, so an .ins with
+ACTA is refused. SHELXL's behaviour is taken from its manual and from running
+shelxl; its binary is never analysed and its code never reused.
+
+takanawa is a personal project and is not affiliated with, or endorsed by, the
+authors of SHELX. To compare with it you need your own licensed copy of
+shelxl; takanawa itself runs without it.
+
+## Setup
+
+Everything lives inside this directory: micromamba in `.tools/`, the package
+cache in `.mamba/`, the conda environment (conda-forge `cctbx-base`) in `env/`.
+It runs on Apple Silicon, on Linux (x86_64 and arm64) and on Windows (x86_64); the last two
+are tried only on GitHub Actions (the unit tests, and the executable on COD inputs, see below).
+The bootstrap script is for Apple Silicon and Linux x86_64; on Linux arm64 and Windows the same
+`environment.yml` is made into an environment by micromamba, as in `.github/workflows/tests.yml`.
+
+```sh
+scripts/bootstrap.sh                          # Python as in environment.yml
+TAKANAWA_PYTHON=3.12 scripts/bootstrap.sh     # another Python for the env
+```
+
+## Usage
+
+As shelxl: in the directory of the structure,
+
+```sh
+takanawa name            # name.ins + name.hkl -> name.res, name.lst, name.fcf
+takanawa name -t4        # shelxl's flags -a -b -c -g -m -t are accepted
+```
+
+`env/bin/takanawa` runs it from the project environment. A folder with Python
+and cctbx inside (not in git) is built with `scripts/build_binary.sh`, on the OS it
+is for (PyInstaller cannot build for another OS):
+`bin/takanawa_applesilicon/` on Apple Silicon (about 200 MB), and
+`bin/takanawa_linux_x86_64/` on Linux x86_64, `bin/takanawa_linux_arm64/` on
+Linux arm64 and `bin/takanawa_windows_x86_64/` on Windows x86_64 (Git Bash). Its
+executable is `takanawa` (`takanawa.exe` on Windows) in that folder, with a
+`README.txt` (from `packaging/readme/`) beside it; ShelXle calls that
+path in place of shelxl. Move or ship the whole folder, since the executable needs
+`_internal/` beside it. The folder is not signed: on macOS a downloaded copy
+needs `xattr -dr com.apple.quarantine <folder>` once, and on Windows
+SmartScreen asks once ("More info", then "Run").
+
+The Linux and Windows folders are built on GitHub's runners by a workflow that
+is started by hand (`.github/workflows/build.yml`: the unit tests, PyInstaller,
+and the executable against the env version on COD inputs; any difference fails
+the job):
+
+```sh
+env/bin/gh workflow run build.yml [-f retention_days=7]    # artifacts are kept 1 day by default
+env/bin/gh run list --workflow build.yml --limit 1         # the run id
+env/bin/gh run watch <run id>
+env/bin/gh run download <run id> -n takanawa_<platform>-<YYYYMMDD>   # the .tar.gz or .zip to hand out (also results-*, licenses-*)
+env/bin/gh api repos/<owner>/<repo>/actions/runs/<run id>/artifacts --jq '.artifacts[].id' \
+  | xargs -I{} env/bin/gh api -X DELETE repos/<owner>/<repo>/actions/artifacts/{}   # then delete them
+```
+
+(The workflow file has to be on the default branch to be started this way.
+The three archives come to about 490 MB, so delete the artifacts once they are
+taken.)
+The runs on the Mac and on the runners are compared in `docs/findings/ci-build.md`.
+
+What it does not do yet stops with an error line (`** ... **`) rather than
+giving a different result: among others ACTA, R_free (the second number of
+L.S.), AFIX m > 16 (a FRAG fit), SPEC, MOVE, BUMP, twins of forms not compared with shelxl, and ABIN
+other than alone with centrosymmetric HKLF 4 data. `docs/spec.md` section 5
+lists every instruction and its state.
+
+Development:
+
+```sh
+env/bin/python -m pytest                        # unit tests (+ regression if data present,
+                                                #  + comparison with shelxl if installed)
+env/bin/python -m pytest -m slow                # slow regression (minutes)
+env/bin/python scripts/extract.py tests/data/X.cif   # write the embedded .res/.hkl
+env/bin/python scripts/regress.py tests/data/*.cif   # deposited CIF -> refine -> compare
+```
+
+Test data: the COD structures in `tests/data/cod/` (CC0, sources in
+`tests/data/cod/README.md`) are committed. SHELXL CIFs from the CCDC are placed
+in `tests/data/` by hand and are not committed, nor are values derived from
+them; see `tests/data/README.md`. The tests that need them, or shelxl, skip
+themselves when these are missing.
+
+## Documentation
+
+- `docs/spec.md` — specification: the policy section, the decisions of the owner (section 13.1) and the list of open questions (section 13.2)
+- `docs/findings/` — what was learned about cctbx/smtbx and SHELXL behaviour, in Japanese; `docs/findings/README.md` gives one line in English for each file
+- `AGENTS.md` — how the work is done with Claude Code (in Japanese)
+- GitHub issues — what to do next (each one is closed with a short note when its step is done)
+
+The project was developed in a private repository before it was published.
+`decisions Dn` in the documents refers to a file of that repository's history,
+and `takanawa_private#n` to its issues; neither is public.
+
+## License
+
+takanawa is under the BSD 3-Clause License (`LICENSE`). The executable folders
+also contain Python, cctbx/smtbx and other parts under their own licenses; their
+texts are in the `licenses/` folder of each executable folder
+(`THIRD_PARTY_LICENSES.txt`, and `packaging/licenses/` here).

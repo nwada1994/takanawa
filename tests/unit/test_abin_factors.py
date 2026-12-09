@@ -1,0 +1,437 @@
+"""ABIN alone (step T-3, issue takanawa_private#14, D-130, docs/findings/hklf5-abin-twst.md): the reading of name.fab, the A + iB of a class at any
+index of it, the policy, the derivative rows with A + iB added to F, the stop of the first structure-factor calculation, and a
+refinement that finds the parameters back.  No shelxl; what shelxl does is in tests/shelxl/test_abin.py."""
+
+import io
+import random
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from cctbx import crystal, miller, sgtbx, xray
+from cctbx.array_family import flex
+from smtbx.refinement.constraints import reparametrisation
+from smtbx.structure_factors import direct
+from smtbx.utils import connectivity_table
+
+from takanawa import abin, job, normal_eqns, reflections
+from takanawa.shelx import insfile, policy
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "dev"))
+import hklf5_synth as hs                                    # noqa: E402
+
+CELL = (7.914, 6.358, 10.858, 90.0, 97.5, 90.0)
+
+
+# ---- the reading of name.fab -----------------------------------------------------------------------------------------------
+
+def rows(text):
+    indices, values = abin.read(text)
+    return [(tuple(int(v) for v in h), complex(z)) for h, z in zip(indices, values)]
+
+
+def test_the_layouts_that_shelxl_reads_are_read_alike():
+    want = [((1, -2, 3), 12.34 - 5.6j), ((-10, 0, 4), -0.5 + 0.0j)]
+    texts = ["    1   -2    3     12.34     -5.60\n  -10    0    4     -0.50      0.00\n",       # 3I5, 2F10.2
+             "   1  -2   3   12.34   -5.60\n -10   0   4   -0.50    0.00\n",                # 3I4, 2F8.2
+             "1 -2 3 12.34 -5.6\n-10 0 4 -0.5 0\n",                                         # blanks
+             "1\t-2\t3\t12.34\t-5.6\n-10\t0\t4\t-0.5\t0\n",
+             "1,-2,3,12.34,-5.6\n-10,0,4,-0.5,0\n",
+             "1 -2 3 1.234E+01 -5.6E+00\n-10 0 4 -5D-01 0.0D0\n",
+             "1.0 -2.0 3.0 12.34 -5.6\n-10 0 4 -0.5 0\n",
+             "1 -2 3 12.34 -5.6\r\n-10 0 4 -0.5 0\r\n",
+             "\n\n   1 -2 3 12.34 -5.6\n\n\n-10 0 4 -0.5 0\n\n",
+             "1 -2 3 12.34 -5.6\n-10 0 4 -0.5 0\n0 0 0 0.00 0.00\n",
+             "1 -2 3 12.34 -5.6\n-10 0 4 -0.5 0",
+             "1 -2 3 12.34 -5.6 extra words 7\n-10 0 4 -0.5 0 6.0\n"]
+    for text in texts:
+        got = rows(text)
+        assert [h for h, _ in got] == [h for h, _ in want], text
+        assert [z for _, z in got] == pytest.approx([z for _, z in want]), text
+
+
+def test_the_reading_ends_at_the_line_of_zero_indices_and_at_the_end_of_the_file():
+    body = "1 2 3 1 1\n"
+    assert rows(body + "0 0 0 0.00 0.00\n4 5 6 1 1\n") == [((1, 2, 3), 1 + 1j)]
+    assert rows(body + "0 0 0 5.00 5.00\n4 5 6 1 1\n") == [((1, 2, 3), 1 + 1j)]       # whatever its A and B
+    assert rows(body + "0 0 0\n") == rows(body + "0 0 0 0.0 0.0") == [((1, 2, 3), 1 + 1j)]
+    assert rows(body + "4 5 6 1\n") == [((1, 2, 3), 1 + 1j)]                           # a last line that is cut: the end
+    assert rows("") == rows("0 0 0 0 0\n") == rows("\n  \n") == []
+    # the report that PLATON's SQUEEZE writes after the terminator is not read
+    assert rows(body + "0 0 0 0 0\n# SQUEEZE RESULTS (Version = 100117)\n1 = 2\n") == [((1, 2, 3), 1 + 1j)]
+
+
+def test_a_line_with_fewer_numbers_takes_the_rest_from_the_next_lines_as_shelxl_does():
+    # shelxl's list-directed reading: five numbers for each line, the numbers after the one it takes from the next line are dropped
+    got = rows("1 2 3 1.0\n7 8 9 2 2\n4 5 6 3 3\n")
+    assert got == [((1, 2, 3), 1.0 + 7j), ((4, 5, 6), 3 + 3j)]
+    # numbers beyond the fifth of a line are left out
+    assert rows("1 2 3 1 1 9 9 9\n4 5 6 2 2\n") == [((1, 2, 3), 1 + 1j), ((4, 5, 6), 2 + 2j)]
+
+
+@pytest.mark.parametrize("text", ["1 2 abc 1 1\n", "1 2 3 1 x\n", "1.5 2 3 1 1\n", "1 2 3 nan 1\n", "1 2 3 -1234.56-5678.12 7\n"])
+def test_what_is_no_number_or_no_index_is_refused_in_takanawas_words(text):
+    with pytest.raises(abin.FabError, match="name.fab line"):
+        abin.read(text)
+
+
+# ---- A + iB of a class ------------------------------------------------------------------------------------------------------
+
+def structure(symbol, seed=3, n=5, volume=1500):
+    sgi = sgtbx.space_group_info(symbol)
+    symmetry = crystal.symmetry(unit_cell=sgi.any_compatible_unit_cell(volume=volume), space_group_info=sgi)
+    rng = random.Random(seed)
+    xs = xray.structure(crystal_symmetry=symmetry)
+    for i in range(n):
+        xs.add_scatterer(xray.scatterer("C%d" % i, site=tuple(rng.random() for _ in range(3)), u=0.03, scattering_type="C"))
+    return xs
+
+
+def f_at(xs, indices):
+    ms = miller.set(xs.crystal_symmetry(), flex.miller_index([tuple(h) for h in indices]), anomalous_flag=True)
+    return np.array(ms.structure_factors_from_scatterers(xs, algorithm="direct").f_calc().data())
+
+
+def classes_of(xs, d_min=1.6):
+    """One index of each class of the data (the asymmetric unit) and all the indices of that class, the opposite ones too."""
+    symmetry = xs.crystal_symmetry()
+    group = symmetry.space_group()
+    asu = miller.build_set(symmetry, anomalous_flag=False, d_min=d_min)
+    asu = asu.select(~asu.sys_absent_flags().data())
+    out = []
+    for h in asu.indices():
+        members = {tuple(int(v) for v in e.h()) for e in miller.sym_equiv_indices(group, tuple(h)).indices()}
+        members |= {tuple(-v for v in m) for m in members}
+        out.append((tuple(h), sorted(members)))
+    return out
+
+
+GROUPS = ["P -1", "P 21/c", "C 2/c", "R -3 :H", "I 41/a :2", "F d d d :2", "P b c a", "P 42/n :2", "I 4/m", "I a -3 d"]
+
+
+@pytest.mark.parametrize("symbol", GROUPS)
+def test_a_line_at_any_index_of_a_class_gives_the_true_factor_at_every_index_of_it(symbol):
+    """The lines are the true F of an atom set that has the symmetry of the group, written at a random index of each class
+    (the opposite one too); A + iB at every index of every class is the true F there (the phase of the translation of a screw axis
+    or a glide moves it, the inversion and the Friedel law are the same for a real F)."""
+    xs = structure(symbol)
+    symmetry = xs.crystal_symmetry()
+    rng = random.Random(1)
+    classes = classes_of(xs)
+    chosen = [rng.choice(members) for _, members in classes]
+    truth = f_at(xs, chosen)
+    text = "".join("%d %d %d %.6f %.6f\n" % (*h, z.real, z.imag) for h, z in zip(chosen, truth)) + "0 0 0 0 0\n"
+    indices, values = abin.read(text)
+    partial = abin.PartialFactors(indices, values, symmetry)
+    assert partial.n_lines == len(classes)
+    everything = [m for _, members in classes for m in members]
+    got = partial.at(everything)
+    expected = f_at(xs, everything)
+    assert np.max(np.abs(got - expected)) < 1e-4 * max(1.0, np.max(np.abs(expected)))
+    assert partial.missing(np.array([h for h, _ in classes])) == []
+
+
+def test_a_class_without_a_line_is_missing_and_the_last_line_of_a_class_counts():
+    xs = structure("P 21/c")
+    symmetry = xs.crystal_symmetry()
+    classes = classes_of(xs)
+    heads = [h for h, _ in classes]
+    lines = [(h, 1.0 + 0j) for h in heads[:-3]]
+    partial = abin.PartialFactors(np.array([h for h, _ in lines]), np.array([z for _, z in lines]), symmetry)
+    assert partial.missing(np.array(heads)) == [len(heads) - 3, len(heads) - 2, len(heads) - 1]
+    # the same class twice, once at an equivalent index: the last line counts
+    members = classes[5][1]
+    lines = [(members[0], 1.0 + 0j), (members[-1], 7.0 + 0j)]
+    partial = abin.PartialFactors(np.array([h for h, _ in lines]), np.array([z for _, z in lines]), symmetry)
+    assert partial.at(np.array([classes[5][0]]))[0] == pytest.approx(7.0)
+
+
+def test_the_conjugate_goes_with_the_opposite_index_of_a_line_at_the_representative_of_its_class():
+    """P-1 (no operation but the inversion): the class of h and -h is anchored at the representative index (the largest (l, k, h):
+    reflections.representative), a line there gives A + iB as written, and a line at the opposite index its conjugate; the
+    structure factor of the centrosymmetric model is the same at h and -h, so the A + iB of the reflection of the data is that
+    of the representative, whichever index the data have (SHELXL: COD 2023116 and the synthetic inputs of tests/shelxl)."""
+    symmetry = crystal.symmetry(unit_cell=(7, 8, 9, 90, 95, 100), space_group_symbol="P -1")
+    h = (1, 2, 3)
+    assert reflections.representative(h, symmetry.space_group(), True) == h
+    opposite = (-1, -2, -3)
+    for written, wanted in ((h, 3 + 4j), (opposite, 3 - 4j)):
+        partial = abin.PartialFactors(np.array([written]), np.array([3 + 4j]), symmetry)
+        assert partial.at(np.array([h]))[0] == pytest.approx(wanted)
+        assert partial.at(np.array([opposite]))[0] == pytest.approx(wanted)
+
+
+def test_a_class_whose_proper_operations_carry_h_to_minus_h_takes_the_conjugate_of_a_line_at_its_representative_only():
+    """P2(1)/c: h 0 l and -h 0 -l are one class of the proper operations (the 2(1) axis), and the operations that reach the index of
+    name.fcf from the line (a proper one and one with the inversion) end at the same index: the line at the representative index r
+    (the largest (l, k, h)) has the conjugate there, the line at -r has the line itself (the synthetic P2(1)/c and C2/c with B different
+    from 0 of tests/shelxl/test_abin.py, the lines at r, at -r and at a random one of the two); the other classes have the line at
+    the index of the line and its conjugate at the opposite index."""
+    symmetry = crystal.symmetry(unit_cell=(7.9, 6.4, 10.9, 90, 97.5, 90), space_group_symbol="P 1 21/c 1")
+    group = symmetry.space_group()
+    zone, general = (3, 0, 4), (3, 1, 4)
+    assert reflections.representative(zone, group, True) == zone
+    value = 2.0 + 5.0j
+    # (the phases of the translation of the 2(1) axis are +-1 for h 0 l: the line or its conjugate, or the negative of it)
+    for written, wanted in ((zone, value.conjugate()), ((-3, 0, -4), value)):
+        partial = abin.PartialFactors(np.array([written]), np.array([value]), symmetry)
+        for asked in (zone, (-3, 0, -4)):
+            got = partial.at(np.array([asked]))[0]
+            assert got == pytest.approx(wanted) or got == pytest.approx(-wanted), (written, asked, got)
+    partial = abin.PartialFactors(np.array([general]), np.array([value]), symmetry)
+    rep = reflections.representative(general, group, True)
+    assert abs(partial.at(np.array([rep]))[0]) == pytest.approx(abs(value))
+    assert partial.at(np.array([general]))[0] == pytest.approx(value) or partial.at(np.array([general]))[0] == pytest.approx(-value)
+
+
+def test_the_factors_of_a_group_without_a_centre_at_the_origin_are_refused():
+    for symbol in ("P 21", "P 21 21 21"):
+        symmetry = crystal.symmetry(unit_cell=(7, 8, 9, 90, 90, 90), space_group_symbol=symbol)
+        with pytest.raises(abin.FabError, match="centre of symmetry"):
+            abin.PartialFactors(np.zeros((0, 3)), np.zeros(0), symmetry)
+    # a centrosymmetric group with the centre away from the origin (the inversion has a translation)
+    symmetry = crystal.symmetry(unit_cell=(7, 7, 11, 90, 90, 90), space_group_symbol="I 41/a :1")
+    with pytest.raises(abin.FabError, match="centre of symmetry"):
+        abin.PartialFactors(np.zeros((0, 3)), np.zeros(0), symmetry)
+
+
+# ---- policy ----------------------------------------------------------------------------------------------------------------
+
+def ins_of(*lines, latt=1, hklf="HKLF 4"):
+    return insfile.read("\n".join(["TITL t", "CELL 0.71073 7 9 11 90 90 90", "LATT %d" % latt, "SFAC C", "UNIT 4", "L.S. 2", *lines,
+                                   "C1 1 0.1 0.2 0.3 11 0.05", hklf, "END"]))
+
+
+@pytest.mark.parametrize("line", ["ABIN", "ABIN 1", "ABIN 1 1", "ABIN -1", "ABIN 1 0", "ABIN 1 -1", "ABIN 0", "ABIN 0 0"])
+def test_abin_alone_and_the_numbers_that_mean_the_same_are_accepted(line):
+    ins = ins_of(line)
+    assert not [e for e in policy.check(ins).errors if "ABIN" in e]
+    assert policy.abin_used(ins) == (not line.startswith("ABIN 0"))
+
+
+@pytest.mark.parametrize("line,part", [("ABIN 2", "n1"), ("ABIN 3 1", "n1"), ("ABIN 1.5", "n1"), ("ABIN 1 2", "n2"), ("ABIN 1 5", "n2"),
+                                       ("ABIN 1 1.5", "n2"), ("ABIN 1 1 1", "one or two numbers"), ("ABIN x", "one or two numbers")])
+def test_the_forms_with_free_variables_are_refused(line, part):
+    errors = [e for e in policy.check(ins_of(line)).errors if "ABIN" in e]
+    assert errors and part in errors[0], errors
+
+
+def test_the_combinations_that_were_not_compared_are_refused():
+    cases = {"two ABIN": (["ABIN", "ABIN"], dict(), "more than one ABIN"),
+             "LATT -1": (["ABIN"], dict(latt=-1), "not centrosymmetric"),
+             "HKLF 5": (["ABIN"], dict(hklf="HKLF 5"), "HKLF 5"),
+             "TWIN": (["ABIN", "TWIN", "BASF 0.2"], dict(), "TWIN"),
+             "SWAT": (["ABIN", "SWAT"], dict(), "SWAT"),
+             "CGLS": (["ABIN", "CGLS 3"], dict(), "CGLS")}
+    for name, (lines, kw, text) in cases.items():
+        errors = [e for e in policy.check(ins_of(*lines, **kw)).errors if text in e]
+        assert errors, name
+    # (and no ABIN error for a refinement with EXTI: compared, tests/shelxl/test_abin.py)
+    assert not [e for e in policy.check(ins_of("ABIN", "EXTI 0.1")).errors if "ABIN" in e]
+
+
+def test_an_abin_after_hklf_is_not_read():
+    ins = insfile.read("\n".join(["TITL t", "CELL 0.71073 7 9 11 90 90 90", "LATT 1", "SFAC C", "UNIT 4", "L.S. 2",
+                                  "C1 1 0.1 0.2 0.3 11 0.05", "HKLF 4", "ABIN 2", "END"]))
+    assert not policy.abin_used(ins)
+    assert not [e for e in policy.check(ins).errors if "ABIN" in e]
+
+
+# ---- the derivative rows ------------------------------------------------------------------------------------------------------
+
+def test_the_rows_with_a_mask_are_the_central_differences_of_the_calculated_intensity():
+    """The intensity of a reflection with A + iB added to F: the gradient that `corrected_observable_grad` makes of F and the
+    derivatives of F against central differences of |F + A + iB|^2, for the site and the U of an anisotropic atom."""
+    xs = xray.structure(crystal_symmetry=crystal.symmetry((10, 11, 12, 90, 95, 90), space_group_symbol="P -1"))
+    for label, site in [("C1", (.21, .31, .11)), ("C2", (.12, .27, .38)), ("N3", (.45, .02, .31))]:
+        xs.add_scatterer(xray.scatterer(label=label, site=site, u=.03, scattering_type=label[0]))
+    xs.convert_to_anisotropic()
+    for sc in xs.scatterers():
+        sc.flags.set_grad_site(True)
+        sc.flags.set_grad_u_aniso(True)
+    xs.scattering_type_registry(table="it1992")
+    rp = reparametrisation(xs, [], connectivity_table(xs))
+    rp.linearise()
+    rp.store()
+    linear = direct.f_calc_modulus_squared(xs)
+    rng = random.Random(4)
+    for h in [(1, 2, 3), (3, 1, 2), (2, -2, 1)]:
+        mask = complex(rng.uniform(-5, 5), rng.uniform(-5, 5))
+        linear.linearise(h)
+        gradient = np.array(normal_eqns.corrected_observable_grad(linear, np.array([mask]), {}, 0).as_numpy_array())
+        parameter_map = xs.parameter_map()
+        checked = 0
+        for i, attr, size, step in ((0, "site", 3, 1e-6), (1, "u_star", 6, 1e-8)):
+            start = getattr(parameter_map[i], "site" if attr == "site" else "u_aniso")
+            for k in range(size):
+                values = []
+                for sign in (1, -1):
+                    sc = xs.scatterers()[i]
+                    original = list(getattr(sc, attr))
+                    modified = list(original)
+                    modified[k] += sign * step
+                    setattr(sc, attr, tuple(modified))
+                    linear.linearise(h)
+                    values.append(abs(linear.f_calc + mask) ** 2)
+                    setattr(sc, attr, tuple(original))
+                numeric = (values[0] - values[1]) / (2 * step)
+                assert gradient[start + k] == pytest.approx(numeric, rel=1e-5, abs=1e-5)
+                checked += 1
+        assert checked == 9
+        linear.linearise(h)
+
+
+# ---- the stop, and a refinement ----------------------------------------------------------------------------------------------
+
+def synthetic(tmp_path, ls=0, keep=(0, 1, 2, 3, 4), d_min=1.2, extra=("ABIN",), seed=7):
+    s = hs.structure("P 1 21/c 1", seed=seed, d_min=d_min, cell=CELL)
+    indices = [tuple(h) for h in s.indices]
+    f_keep, f_omit = hs.partial_factors(s, list(keep), indices)
+    k = 0.99
+    values = k * k * np.abs(f_keep + f_omit) ** 2
+    lines = [hs.hklf_line(h, float(v), 0.03 * float(v) + 2.0) for h, v in zip(indices, values)] + [hs.hklf_line((0, 0, 0), 0.0, 0.0)]
+    ins = hs.subset_ins(s, list(keep), ls=ls, extra_lines=list(extra), fvar="%g" % k, lists=("LIST 4",))
+    (tmp_path / "t.ins").write_text(ins)
+    (tmp_path / "t.hkl").write_text("\n".join(lines) + "\n")
+    return s, indices, f_omit, k
+
+
+def fab_of(indices, f_omit, skip=()):
+    skip = set(skip)
+    return "\n".join("%4d%4d%4d%10.4f%10.4f" % (*h, f.real, f.imag) for i, (h, f) in enumerate(zip(indices, f_omit)) if i not in skip) \
+        + "\n   0   0   0    0.00    0.00\n"
+
+
+def run(tmp_path):
+    out = io.StringIO()
+    job.run(str(tmp_path / "t"), threads=1, stream=out)
+    return out.getvalue()
+
+
+def test_a_missing_name_fab_stops_after_the_cell_contents_and_empties_res_and_fcf(tmp_path):
+    synthetic(tmp_path)
+    (tmp_path / "t.fcf").write_text("OLD\n")
+    (tmp_path / "t.res").write_text("OLD\n")
+    out = run(tmp_path)
+    assert out.endswith(" Systematic absence violations:    0    Bad equivalents:    0\n\n ** CANNOT OPEN FILE t.fab **\n\n")
+    assert (tmp_path / "t.res").read_text() == "" and (tmp_path / "t.fcf").read_text() == ""
+    lst = (tmp_path / "t.lst").read_text()
+    assert "CANNOT OPEN FILE" not in lst and "Unit-cell contents" in lst and "ATOM" not in lst and "finished" not in lst
+
+
+@pytest.mark.parametrize("ls", [0, 2])
+def test_the_classes_without_a_line_are_named_20_at_most_and_counted_all(tmp_path, ls):
+    s, indices, f_omit, _ = synthetic(tmp_path, ls=ls)
+    skip = range(100, 140)
+    (tmp_path / "t.fab").write_text(fab_of(indices, f_omit, skip=skip))
+    (tmp_path / "t.fcf").write_text("OLD\n")
+    out = run(tmp_path)
+    named = [l for l in out.splitlines() if l.startswith(" No partial structure factors A and B for reflection")]
+    assert len(named) == 20 and "** TERMINATED BECAUSE 40 PARTIAL STRUCTURE FACTORS MISSING **" in out
+    # in the order of name.fcf (l, k, h of the representative of the class) and written with the width of 4
+    sg = s.xs.space_group()
+    classes = sorted((reflections.representative(indices[i], sg, True) for i in skip), key=lambda h: (h[2], h[1], h[0]))
+    assert named == [" No partial structure factors A and B for reflection%4d%4d%4d" % h for h in classes[:20]]
+    lst = (tmp_path / "t.lst").read_text()
+    assert [l for l in lst.splitlines() if l.startswith(" No partial")] == named
+    assert ("Final Structure Factor Calculation" in lst) == (ls == 0) and (" Least-squares cycle   1" in lst) == (ls > 0)
+    assert "Time profile in seconds" in lst and "TERMINATED BECAUSE" in lst
+    # name.res is the model as read, as a .res without END; name.fcf is empty
+    res = (tmp_path / "t.res").read_text()
+    assert res.splitlines()[0] == "TITL v" and res.rstrip().endswith("HKLF 4") and "\nEND" not in res
+    assert (tmp_path / "t.fcf").read_text() == ""
+
+
+def test_the_classes_that_the_data_do_not_use_need_no_line(tmp_path):
+    """SHEL and OMIT h k l take classes out of the data: SHELXL asks for no line of them (tests/shelxl/test_abin.py)."""
+    s, indices, f_omit, _ = synthetic(tmp_path, extra=("ABIN", "SHEL 20 1.3", "OMIT 1 0 0"))
+    uc = s.xs.unit_cell()
+    near = [i for i, h in enumerate(indices) if uc.d(h) >= 1.3 and h not in ((1, 0, 0),)]
+    (tmp_path / "t.fab").write_text(fab_of(indices, f_omit, skip=[i for i in range(len(indices)) if i not in set(near)]))
+    out = run(tmp_path)
+    assert "TERMINATED" not in out and "** CANNOT" not in out and "R1 = " in (tmp_path / "t.lst").read_text()
+
+
+def test_a_line_that_is_no_number_is_refused_in_takanawas_words(tmp_path):
+    s, indices, f_omit, _ = synthetic(tmp_path)
+    (tmp_path / "t.fab").write_text("   1   2 abc  1.00  2.00\n" + fab_of(indices, f_omit))
+    out = run(tmp_path)
+    assert "** name.fab line 1: 'abc' is not a number **" in out
+
+
+def test_refinement_with_the_partial_factors_finds_the_parameters_back(tmp_path):
+    """Data made of the whole structure, a model of 5 of its 7 atoms and A + iB of the other two: the refinement from
+    displaced coordinates (L.S. 12) finds the coordinates back (R1 and wR2 of the starting model are those of the true one at L.S. 0)."""
+    s, indices, f_omit, k = synthetic(tmp_path, ls=12, d_min=1.0)
+    (tmp_path / "t.fab").write_text(fab_of(indices, f_omit))
+    true = hs.subset_ins(s, [0, 1, 2, 3, 4], ls=0, extra_lines=["ABIN"], fvar="%g" % k, lists=("LIST 4",))
+    (tmp_path / "t0.ins").write_text(true)
+    (tmp_path / "t0.hkl").write_text((tmp_path / "t.hkl").read_text())
+    (tmp_path / "t0.fab").write_text((tmp_path / "t.fab").read_text())
+    exact = job.refine_files(tmp_path / "t0.ins", tmp_path / "t0.hkl", tmp_path / "t0.res", strict=True)
+    assert exact.final.wr2 < 0.005                       # (the .fab has four decimals)
+    moved = (tmp_path / "t.ins").read_text().replace("0.43365", "0.43665").replace("0.55105", "0.54805").replace("0.22108", "0.22408")
+    (tmp_path / "t.ins").write_text(moved)
+    refined = job.refine_files(tmp_path / "t.ins", tmp_path / "t.hkl", tmp_path / "t.res", strict=True)
+    assert refined.final.wr2 < 0.005
+    got = {a.name: a for a in insfile.read((tmp_path / "t.res").read_text(), apply_shared=False).atoms}
+    want = {a.name: a for a in insfile.read((tmp_path / "t0.res").read_text(), apply_shared=False).atoms}
+    for name in ("N1", "C2", "S4"):
+        assert [c.value([]) for c in got[name].site] == pytest.approx([c.value([]) for c in want[name].site], abs=2e-4)
+
+
+def test_an_atom_whose_u_is_below_the_floor_of_the_debye_waller_exponent_is_refused_with_abin(tmp_path):
+    """The Debye-Waller correction (dwcut) and A + iB of ABIN are both added to F; that sum was not compared with shelxl, so a run that
+    has an atom below the floor stops with ABIN as it does with HKLF 5 (docs/findings/hklf5-abin-twst.md, T-3 fix, M2): at the input
+    (here), and at a cycle's start (`_setup`, which also runs for the final statistics)."""
+    s, indices, f_omit, _ = synthetic(tmp_path, ls=2)
+    (tmp_path / "t.fab").write_text(fab_of(indices, f_omit))
+    ins = (tmp_path / "t.ins").read_text()
+    low = ins.replace("N1 2 0.03750 0.43365 0.06986 11.00000 0.03", "N1 2 0.03750 0.43365 0.06986 11.00000 -0.200")
+    assert low != ins
+    (tmp_path / "low.ins").write_text(low)
+    (tmp_path / "low.hkl").write_text((tmp_path / "t.hkl").read_text())
+    (tmp_path / "low.fab").write_text((tmp_path / "t.fab").read_text())
+    with pytest.raises(NotImplementedError, match=r"ABIN with an atom whose U is below the floor of the Debye-Waller exponent \(N1\)"):
+        job.refine_files(tmp_path / "low.ins", tmp_path / "low.hkl", tmp_path / "low.res", strict=True)
+    out = io.StringIO()
+    job.run(str(tmp_path / "low"), threads=1, stream=out)
+    assert "** NotImplementedError: ABIN with an atom whose U is below the floor of the Debye-Waller exponent (N1) is not verified yet **" \
+        in out.getvalue()
+    # the same atom without ABIN takes the correction as before (no name.fab is read)
+    plain = low.replace("ABIN\n", "").replace("L.S. 2", "L.S. 0")
+    (tmp_path / "plain.ins").write_text(plain)
+    (tmp_path / "plain.hkl").write_text((tmp_path / "t.hkl").read_text())
+    assert job.refine_files(tmp_path / "plain.ins", tmp_path / "plain.hkl", tmp_path / "plain.res", strict=True).refinement._held
+    # an atom that a cycle takes below the floor (`_limit_adps` holds it) stops the next `_setup`
+    result = job.refine_files(tmp_path / "t.ins", tmp_path / "t.hkl", tmp_path / "t.res", strict=True)
+    assert not result.refinement._held
+    result.refinement._held[0] = 0.03
+    with pytest.raises(NotImplementedError, match="ABIN with an atom whose U is below the floor"):
+        result.refinement._setup()
+
+
+def test_the_rows_refuse_the_corrections_that_were_not_compared_with_abin():
+    """The lower layer (`normal_eqns._refuse_unsupported_corrections`) stops what the input stage and `_setup` stop, were they relaxed."""
+    from types import SimpleNamespace
+    observations = SimpleNamespace(merohedral_components=(), twin_fractions=())
+    base = dict(abin_f=np.zeros(2, dtype=complex), observations=observations, f_mask=None, swat=None, dw_correction=None,
+                reparametrisation=SimpleNamespace(extinction=None), hklf5=None)
+    normal_eqns._refuse_unsupported_corrections(SimpleNamespace(**base))
+    for key, value, text in (("swat", object(), "ABIN with SWAT"), ("dw_correction", object(), "ABIN with the Debye-Waller correction"),
+                             ("observations", SimpleNamespace(merohedral_components=(object(),), twin_fractions=()), "ABIN with twin components")):
+        with pytest.raises(NotImplementedError, match=text):
+            normal_eqns._refuse_unsupported_corrections(SimpleNamespace(**{**base, key: value}))
+
+
+def test_the_difference_map_of_a_model_with_the_partial_factors_has_no_peak_where_the_omitted_atoms_are(tmp_path):
+    """With the A + iB of the omitted atoms in Fc, the difference density is noise; without them there is a strong peak at an omitted atom."""
+    s, indices, f_omit, k = synthetic(tmp_path, ls=0, d_min=1.0, extra=("ABIN", "FMAP 2", "PLAN 5"))
+    (tmp_path / "t.fab").write_text(fab_of(indices, f_omit))
+    with_fab = job.refine_files(tmp_path / "t.ins", tmp_path / "t.hkl", tmp_path / "t.res", strict=True)
+    without = (tmp_path / "t.ins").read_text().replace("ABIN\n", "")
+    (tmp_path / "u.ins").write_text(without)
+    (tmp_path / "u.hkl").write_text((tmp_path / "t.hkl").read_text())
+    plain = job.refine_files(tmp_path / "u.ins", tmp_path / "u.hkl", tmp_path / "u.res", strict=True)
+    assert with_fab.difference.highest.height < 0.5 < plain.difference.highest.height

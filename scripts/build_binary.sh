@@ -1,0 +1,66 @@
+#!/bin/sh
+# Build bin/takanawa_applesilicon (Apple Silicon), bin/takanawa_linux_x86_64,
+# bin/takanawa_linux_arm64 or bin/takanawa_windows_x86_64: a folder with Python,
+# cctbx and takanawa inside, the executable takanawa (takanawa.exe) in it, the
+# README.txt of packaging/readme/ for that OS, and licenses/ with the license
+# texts of packaging/licenses/ for that OS and THIRD_PARTY_LICENSES.txt for every
+# part of the folder (PyInstaller, from the project env; see packaging/).
+#
+#   scripts/build_binary.sh                       the project env (env/bin/python)
+#   PYTHON=python scripts/build_binary.sh         the python of another env, as in
+#                                                 .github/workflows/build.yml
+#
+# PyInstaller builds for the OS it runs on, so each folder is built on its own OS
+# (on Windows, in Git Bash).
+set -eu
+cd "$(dirname "$0")/.."
+system=$(uname -s)-$(uname -m)
+case "$system" in
+  Darwin-arm64) folder=takanawa_applesilicon; readme=applesilicon; licenses=applesilicon; exe=takanawa ;;
+  Linux-x86_64) folder=takanawa_linux_x86_64; readme=linux; licenses=linux_x86_64; exe=takanawa ;;
+  Linux-aarch64) folder=takanawa_linux_arm64; readme=linux; licenses=linux_arm64; exe=takanawa ;;
+  MINGW*-x86_64|MSYS*-x86_64|CYGWIN*-x86_64)
+    folder=takanawa_windows_x86_64; readme=windows_x86_64; licenses=windows_x86_64; exe=takanawa.exe ;;
+  *) echo "build_binary.sh: no build for $system" >&2; exit 1 ;;
+esac
+python=${PYTHON:-./env/bin/python}
+# the one-file build left a file of this name, which a folder cannot replace
+if [ -f "bin/$folder" ]; then
+  rm "bin/$folder"
+fi
+"$python" -m PyInstaller packaging/takanawa.spec --noconfirm --clean \
+  --distpath bin --workpath out/pyinstaller
+
+# README.txt: the line "Version" is filled in at the build, and for Linux the oldest glibc
+# that the folder runs on (the highest GLIBC_x.y that its ELF files ask for)
+glibc=
+case "$system" in
+  Linux-*)
+    glibc=$("$python" scripts/dev/glibc_floor.py "bin/$folder" --summary)
+    echo "glibc needed: $glibc" ;;
+esac
+date=$(date -u +%Y-%m-%d)
+commit=$(git describe --always --dirty --abbrev=8 2>/dev/null || echo unknown)
+pyversion=$("$python" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+sed -e "s|@FOLDER@|$folder|g" -e "s|@BUILD_DATE@|$date|g" -e "s|@COMMIT@|$commit|g" \
+    -e "s|@PYTHON@|$pyversion|g" -e "s|@GLIBC@|$glibc|g" \
+    "packaging/readme/$readme.txt" > "bin/$folder/README.txt"
+case "$readme" in
+  windows_x86_64)   # CRLF, for every version of Notepad
+    sed 's/$/\r/' "bin/$folder/README.txt" > "bin/$folder/README.txt.crlf"
+    mv "bin/$folder/README.txt.crlf" "bin/$folder/README.txt" ;;
+esac
+
+# licenses/: the license texts and the notices of this OS (packaging/licenses/README.md)
+rm -rf "bin/$folder/licenses"
+mkdir "bin/$folder/licenses"
+cp -R "packaging/licenses/$licenses/." "bin/$folder/licenses/"
+# takanawa's own license
+cp LICENSE "bin/$folder/licenses/LICENSE-takanawa.txt"
+# licenses/THIRD_PARTY_LICENSES.txt: every part of the folder with its license text, from the
+# packages of this python's environment (fails when a part has no text)
+"$python" packaging/third_party_licenses.py "bin/$folder" "out/pyinstaller/takanawa"
+
+du -sh "bin/$folder"
+echo "executable: bin/$folder/$exe"
+ls -l "bin/$folder/$exe"

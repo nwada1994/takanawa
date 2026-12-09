@@ -1,0 +1,99 @@
+takanawa for Linux (x86_64 or arm64)
+====================================
+
+takanawa reads the same input as SHELXL (name.ins and name.hkl), refines with
+the same meaning as SHELXL, and writes name.res, name.lst and name.fcf in the
+same form as SHELXL. The computation is done by cctbx/smtbx. It is meant to be
+called from ShelXle in place of shelxl, for the refinements made while a
+structure is being built. Do the final refinement and the CIF with shelxl (an
+.ins with ACTA stops with an error).
+
+Version: @BUILD_DATE@ (@COMMIT@), Python @PYTHON@
+
+
+1. Installing
+-------------
+
+Put this folder (@FOLDER@) as a whole wherever you like.
+Example: ~/@FOLDER@
+
+The executable is @FOLDER@/takanawa. It needs the _internal folder next to
+it, so do not take takanawa out on its own: move the whole folder.
+
+To type takanawa from anywhere, add the folder to PATH. With bash, add this
+line to ~/.bashrc (with zsh, ~/.zshrc):
+
+    echo 'export PATH="$HOME/@FOLDER@:$PATH"' >> ~/.bashrc
+
+
+2. Which Linux it runs on
+-------------------------
+
+The end of the folder name is the kind of CPU (x86_64 is 64-bit Intel and
+AMD, arm64 is 64-bit ARM, also called aarch64). Use the one for your machine
+(uname -m tells x86_64 or aarch64).
+
+When the folder was built, the glibc versions required by the executable and
+the libraries in it were checked. The newest one is glibc @GLIBC@. It does not
+run on a Linux with an older glibc (ldd --version tells the version). Python,
+cctbx and the rest are inside the folder, so nothing else needs to be
+installed.
+
+Once the folder is in place, run it once to check:
+
+    ~/@FOLDER@/takanawa
+
+If the usage line appears, it is ready.
+
+
+3. Usage
+--------
+
+As shelxl. In the folder of the structure:
+
+    ~/@FOLDER@/takanawa name       # name.ins + name.hkl -> name.res, name.lst, name.fcf
+    ~/@FOLDER@/takanawa name -t4   # shelxl's options -a -b -c -g -m -t are accepted
+
+With the folder in PATH, type takanawa name.
+
+In ShelXle, set the path of the SHELXL executable in the settings to
+@FOLDER@/takanawa (the absolute path of where you put it). To go back to
+shelxl, set the path back.
+
+
+4. What it does and does not do
+-------------------------------
+
+- It is built to give the same R1, wR2, GooF, coordinates, occupancies, ADPs
+  and su as shelxl from the same input, checked by comparison with shelxl.
+- Instructions and combinations that are not supported yet stop with an error
+  (the reason is on a ** ... ** line) rather than giving a silently different
+  result. Use shelxl for those.
+- Examples of what is supported: AFIX and HFIX, restraints (DFIX, SADI, SIMU,
+  DELU, RIGU, FLAT, CHIV, SAME and others), PART and FVAR, EXTI, SWAT,
+  inversion twins and the verified forms of general twins (TWIN/BASF),
+  HKLF 5, TWST, ABIN (alone, centrosymmetric), difference Fourier and Q peaks.
+- Examples of what is not supported: ACTA (no CIF is written), R_free (the
+  second number of L.S.), FRAG fits (AFIX m > 16), SPEC, MOVE, BUMP, twins of
+  unverified forms, non-centrosymmetric ABIN.
+
+
+5. What is inside
+-----------------
+
+Python @PYTHON@, cctbx/smtbx, numpy, scipy and the libraries they use
+(OpenBLAS, Boost and others). Most are under licenses that allow
+redistribution (BSD, MIT, Boost, PSF, Apache and others). The others are:
+
+- libstdc++, libgfortran, libgcc, libgomp and libitm (the GCC run-time
+  libraries) are GPL-3.0 with the GCC Runtime Library Exception.
+- The start-up part of the executable (the PyInstaller bootloader) is
+  GPL-2.0-or-later with the bootloader exception.
+- libquadmath (used by libgfortran), in the x86_64 version, is LGPL-2.1. It is
+  a separate file in _internal and can be replaced. The arm64 version does not
+  contain it. The text is COPYING.LIB in the licenses folder.
+
+The license text of every part is in THIRD_PARTY_LICENSES.txt in the licenses
+folder: for each part, the package it came from, the license the package
+states, and the text (each text is included once). This section is a summary.
+The full text of GPL-3.0 is not included (NOTICE.txt says where it is).

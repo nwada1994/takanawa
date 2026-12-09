@@ -1,0 +1,25 @@
+NOTICE: takanawa for Linux x86_64 (takanawa_linux_x86_64)
+
+This licenses/ folder holds the license texts for the parts of this folder that
+carry a copyleft license. The other parts (Python, cctbx, smtbx, numpy, scipy and
+their libraries) are under the permissive licenses listed in README.txt, section 5.
+Each text is copied unchanged from the conda-forge package named in
+packaging/licenses/README.md of the takanawa project. The versions and builds of the
+parts are in THIRD_PARTY_LICENSES.txt in this folder; they are not written here, so
+that they do not go stale.
+
+1. libquadmath (GNU Lesser General Public License, version 2.1)
+   Name: libquadmath of the GCC runtime (conda-forge package libgcc; the version is in THIRD_PARTY_LICENSES.txt)
+   File in this folder: _internal/libquadmath.so.0 (the library libquadmath.so.0.0.0)
+   License text: COPYING.LIB in this folder
+   It is a separate shared library, so it can be replaced by another build of
+   libquadmath of a compatible version (put the replacement in the same place).
+   Source: GCC, https://gcc.gnu.org/ (and https://ftp.gnu.org/gnu/gcc/ on the GNU site);
+   conda-forge feedstock, https://github.com/conda-forge/gcc-feedstock
+
+2. GCC runtime libraries (GPL-3.0-only with the GCC Runtime Library Exception, version 3.1)
+   The GCC runtime libraries in this folder (libgcc_s, libatomic, libitm, libgfortran,
+   libgomp and libstdc++) carry the GCC Runtime Library Exception. Its text is
+   RUNTIME.LIBRARY.EXCEPTION in this folder. The GPL-3.0 text is at
+   https://www.gnu.org/licenses/gpl-3.0.txt.
+   Source: https://gcc.gnu.org/ ; conda-forge feedstock, https://github.com/conda-forge/gcc-feedstock
