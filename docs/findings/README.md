@@ -139,6 +139,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 - [`blas3-design-matrix.md`](blas3-design-matrix.md): The first measurement of smtbx's design matrix, showing that block products can speed up the normal matrix. (D-44, I-28)
 - [`blas3-product.md`](blas3-product.md): The BLAS-3 product path for the normal matrix: its implementation and its comparison with main. (step 11, D-54)
 - [`ci-build.md`](ci-build.md): Building the Linux and Windows executables in GitHub Actions: the workflow, the inputs, and comparison with the Mac build. (D-139)
+- [`ci-release.md`](ci-release.md): The 0.1.0 release by GitHub Actions: the Apple Silicon job, the draft release with the four archives, the LGPL source archives and checksums, and what the first run showed. (D-139, D-140)
 - [`fork-normal.md`](fork-normal.md): Splitting the normal-matrix blocks across forked processes: the rules, output checks and memory use. (D-128, step P-4a)
 - [`speed.md`](speed.md): The speed survey: where the time goes in large and small inputs, and three proposed fixes. (step P-0)
 

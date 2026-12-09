@@ -373,7 +373,7 @@ def readme(version, platform, parts, found):
             for patch in item["patches"]:
                 lines.append("      patch:  %s" % patch)
         lines.append("")
-    lines += ["The patches are in conda-recipe/ (conda-recipe/parent/patches/ when the recipe is a multi-output one)."]
+    lines += ["The patches are in conda-recipe/, or in conda-recipe/parent/ when the recipe is one output of a multi-output recipe (the paths above are relative to that folder)."]
     return "\n".join(lines) + "\n"
 
 
