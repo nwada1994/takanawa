@@ -8,7 +8,7 @@ called from ShelXle in place of shelxl, for the refinements made while a
 structure is being built. Do the final refinement and the CIF with shelxl (an
 .ins with ACTA stops with an error).
 
-Version: @BUILD_DATE@ (@COMMIT@), Python @PYTHON@
+Version: takanawa @VERSION@ (@COMMIT@), built @BUILD_DATE@, Python @PYTHON@
 
 This Windows version was built on a Windows runner of GitHub Actions, and on
 the same runner it was checked to give the same output as the Python version
@@ -30,10 +30,10 @@ Example: C:\takanawa\@FOLDER@
 The executable is @FOLDER@\takanawa.exe. It needs the _internal folder next to
 it, so do not take takanawa.exe out on its own: move the whole folder.
 
-"Extract All" in Explorer makes a folder with the name of the zip (...-date)
-and another @FOLDER@ folder inside it. takanawa.exe is in the inner one, so
-move the inner @FOLDER@ folder to C:\takanawa\ or a similar place before using
-it. The outer folder is not needed.
+"Extract All" in Explorer makes a folder with the name of the zip
+(takanawa-@VERSION@-windows_x86_64) and another @FOLDER@ folder inside it.
+takanawa.exe is in the inner one, so move the inner @FOLDER@ folder to
+C:\takanawa\ or a similar place before using it. The outer folder is not needed.
 
 Windows marks a zip downloaded with a browser as "a file from the Internet".
 Before extracting, right-click the zip, open "Properties", tick "Unblock"
@@ -153,7 +153,8 @@ Apache and others). The others are:
   GPL-2.0-or-later with the bootloader exception.
 - The libiconv DLLs (iconv.dll, charset.dll) are LGPL-2.1 (separate files in
   _internal that can be replaced). The text is COPYING.LIB in the licenses
-  folder.
+  folder. The source is the file takanawa-@VERSION@-windows_x86_64-lgpl-sources.tar.gz
+  attached to the GitHub release of the same version.
 - Also included are the OpenMP DLLs (libomp.dll, libiomp5md.dll; Apache-2.0
   with the LLVM exception), the TBB and hwloc DLLs (Apache-2.0,
   BSD-3-Clause), libwinpthread-1.dll (MIT) and others. All are under licenses

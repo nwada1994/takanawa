@@ -14,12 +14,17 @@ that they do not go stale.
    License text: COPYING.LIB in this folder
    It is a separate shared library, so it can be replaced by another build of
    libquadmath of a compatible version (put the replacement in the same place).
-   Source: GCC, https://gcc.gnu.org/ (and https://ftp.gnu.org/gnu/gcc/ on the GNU site);
-   conda-forge feedstock, https://github.com/conda-forge/gcc-feedstock
+   Source: attached to the GitHub release of the same version of takanawa, as the file
+   takanawa-<version>-linux_x86_64-lgpl-sources.tar.gz (the recipe of the conda-forge package
+   libgcc that this library comes from, with its patches and build scripts, and the GCC source
+   archive that the recipe names, checked against the sha256 of the recipe; its README.txt
+   says which file came from which package and build).
+   Upstream: GCC, https://gcc.gnu.org/ (and https://ftp.gnu.org/gnu/gcc/ on the GNU site);
+   conda-forge feedstock, https://github.com/conda-forge/ctng-compilers-feedstock
 
 2. GCC runtime libraries (GPL-3.0-only with the GCC Runtime Library Exception, version 3.1)
    The GCC runtime libraries in this folder (libgcc_s, libatomic, libitm, libgfortran,
    libgomp and libstdc++) carry the GCC Runtime Library Exception. Its text is
    RUNTIME.LIBRARY.EXCEPTION in this folder. The GPL-3.0 text is at
    https://www.gnu.org/licenses/gpl-3.0.txt.
-   Source: https://gcc.gnu.org/ ; conda-forge feedstock, https://github.com/conda-forge/gcc-feedstock
+   Source: https://gcc.gnu.org/ ; conda-forge feedstock, https://github.com/conda-forge/ctng-compilers-feedstock

@@ -1,28 +1,51 @@
 # Build the takanawa executables (PyInstaller folders) on GitHub's runners, for
-# Linux x86_64, Linux arm64 and Windows x86_64 (spec §1.4, §11, D-139; the Mac
-# one is built by hand with scripts/build_binary.sh).  PyInstaller builds for the
-# OS it runs on, so each platform has its own runner.  Start it by hand:
+# Apple Silicon (an arm64 macOS runner), Linux x86_64, Linux arm64 and Windows x86_64
+# (spec §1.4, §11, D-139).  PyInstaller builds for the OS it runs on, so each platform has
+# its own runner.  Start it by hand, from the default branch or from another branch with
+# `-r <branch>` (the workflow file has to exist on the default branch too):
 #
-#     env/bin/gh workflow run build.yml [-f retention_days=14]
-#     env/bin/gh run watch                     # then the files:
-#     env/bin/gh run download <run id>         # one folder per artifact
+#     env/bin/gh workflow run build.yml [-f retention_days=14]          # artifacts, kept for some days
+#     env/bin/gh workflow run build.yml -f draft_release=true           # a draft GitHub release
+#     env/bin/gh run watch                                              # then the files:
+#     env/bin/gh run download <run id>                                  # (artifacts: one folder per artifact)
 #
 # Per platform: the env from environment.yml, the unit tests, the folder
 # (scripts/build_binary.sh, with README.txt and licenses/THIRD_PARTY_LICENSES.txt in it), the executable against the
 # env version on the COD inputs of scripts/dev/ci_inputs.txt (any difference
-# fails the job), the libraries and their licenses, and then
+# fails the job), the oldest glibc (Linux) or macOS (Mac) that the folder needs, the libraries and
+# their licenses, and then, without draft_release,
 #   takanawa_<platform>-<YYYYMMDD>              the folder, as a .tar.gz (.zip on Windows) in it:
 #                                               the file to hand out
+# and always
 #   results-<platform>                          the env version's .res/.lst/.fcf and
 #                                               output on those inputs, for the
 #                                               comparison with other machines
 #                                               (scripts/dev/compare_platforms.py)
 #   licenses-<platform>                         what bundle_licenses.py found
+#
+# With draft_release=true (the version is the one of pyproject.toml, which src/takanawa/__init__.py
+# must have too) the archives do not go through the artifacts (a private repository on the Free plan
+# has 500 MB for them, and the four archives are more than that) but into a draft GitHub release
+# `v<version>` (scripts/dev/release_assets.py, by the REST API):
+#   prepare    makes the draft (stops when a published release with that tag exists; deletes a draft
+#              with that tag that an earlier run left), with a text that says it is being built
+#   build      per platform, after the checks: the executable of the packed folder must report the
+#              version; the archive takanawa-<version>-<platform>.tar.gz (.zip on Windows) and, for a
+#              folder with an LGPL library (libquadmath on Mac and Linux x86_64, libiconv on Windows),
+#              takanawa-<version>-<platform>-lgpl-sources.tar.gz (scripts/dev/lgpl_sources.py: the complete
+#              corresponding source of the conda-forge package that went in) are put in the draft
+#   finalize   downloads the files, writes SHA256SUMS.txt, reads the oldest macOS and glibc off the folders,
+#              writes the text of the release (scripts/dev/release_notes.py) and checks that every file is there
+# The owner then looks at the draft and presses Publish (the tag is made then, at the commit of the run).
 name: build
 
 on:
   workflow_dispatch:
     inputs:
+      draft_release:
+        description: Make a draft GitHub release (v<version of pyproject.toml>) with the four archives, the LGPL sources and SHA256SUMS.txt, instead of artifacts
+        type: boolean
+        default: false
       retention_days:
         description: Days to keep the artifacts (1 to 90; a private repository on the Free plan has 500 MB for all of them)
         default: '1'
@@ -30,27 +53,83 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build
+  cancel-in-progress: false
+
 jobs:
+  prepare:
+    name: draft release
+    if: ${{ inputs.draft_release == true || inputs.draft_release == 'true' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: write          # makes the draft release
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      version: ${{ steps.draft.outputs.version }}
+      release_id: ${{ steps.draft.outputs.release_id }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Make the draft release
+        id: draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' pyproject.toml | head -n 1)
+          in_package=$(sed -n 's/^__version__ = "\([^"]*\)"$/\1/p' src/takanawa/__init__.py | head -n 1)
+          case "$version" in
+            [0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "::error::the version of pyproject.toml is '$version', not major.minor.patch"; exit 1 ;;
+          esac
+          if [ "$version" != "$in_package" ]; then
+            echo "::error::pyproject.toml has version $version and src/takanawa/__init__.py has $in_package"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          mkdir -p out
+          python3 scripts/dev/release_notes.py notes "$version" --building --output out/notes.md
+          python3 scripts/dev/release_assets.py begin --tag "v$version" --target "$GITHUB_SHA" \
+            --name "takanawa $version" --body-file out/notes.md | tee out/begin.txt
+          grep '^release_id=[0-9][0-9]*$' out/begin.txt >> "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.platform }}
+    needs: prepare
+    # prepare is skipped without draft_release; a failed prepare (a published release with the tag) stops the build
+    if: ${{ !cancelled() && (needs.prepare.result == 'success' || needs.prepare.result == 'skipped') }}
     strategy:
       fail-fast: false
       matrix:
         include:
+          - platform: applesilicon
+            os: macos-14           # arm64 (M1)
+            arch: arm64
+            archive: tar.gz
+            lgpl: libgcc           # libquadmath.0.dylib, from the conda package libgcc
           - platform: linux_x86_64
             os: ubuntu-22.04
+            arch: x86_64
             archive: tar.gz
+            lgpl: libgcc           # libquadmath.so.0
           - platform: linux_arm64
             os: ubuntu-22.04-arm
+            arch: aarch64
             archive: tar.gz
+            lgpl: none             # the libgcc package of linux-aarch64 has no libquadmath
           - platform: windows_x86_64
             os: windows-latest
+            arch: x86_64
             archive: zip
+            lgpl: libiconv         # iconv.dll and charset.dll
             # environment.yml gives win-64 Intel MKL.  OpenBLAS (libblas=*=*openblas in create-args)
             # makes a folder 5 times smaller (140 MB), but python then crashed (access violation in
             # numpy's A.T @ A) on the runners with an AMD EPYC 9V45; see docs/findings/ci-build.md.
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 75
+    permissions:
+      contents: write          # puts the archives in the draft release (draft_release only)
     defaults:
       run:
         shell: bash -el {0}
@@ -58,6 +137,9 @@ jobs:
       PLATFORM: ${{ matrix.platform }}
       FOLDER: takanawa_${{ matrix.platform }}
       RETENTION_DAYS: ${{ inputs.retention_days || '1' }}
+      DRAFT: ${{ (inputs.draft_release == true || inputs.draft_release == 'true') && 'true' || 'false' }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - name: Check retention_days (an integer from 1 to 90)
         run: |
@@ -78,9 +160,22 @@ jobs:
           cache-downloads: true
       - run: python -m pip install --no-deps --no-build-isolation -e .
       - name: Environment
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
           python -VV
           uname -a
+          if [ "$RUNNER_OS" = macOS ]; then sw_vers; fi
+          if [ "$(uname -m)" != "$ARCH" ]; then
+            echo "::error::this runner is $(uname -m), not $ARCH, as the folder $FOLDER needs"; exit 1
+          fi
+          # takanawa.__version__ (a Windows python writes CRLF)
+          version=$(python -c 'import takanawa; print(takanawa.__version__)' | tr -d '\r')
+          echo "takanawa $version, commit $GITHUB_SHA"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          if [ "$DRAFT" = true ] && [ "$version" != "$RELEASE_VERSION" ]; then
+            echo "::error::takanawa.__version__ is $version, the draft release is for $RELEASE_VERSION"; exit 1
+          fi
           micromamba list | head -200
       - name: Unit tests
         run: python -m pytest -q
@@ -101,6 +196,15 @@ jobs:
             echo "== $f"; objdump -p "bin/$FOLDER/$f" | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -3
           done
           ldd --version | head -1
+      - name: macOS that the folder needs (Mac)
+        if: runner.os == 'macOS'
+        run: |
+          python scripts/dev/macos_floor.py "bin/$FOLDER" --top 12
+          # the same, read by otool, for the files that ask for the most
+          for f in $(python scripts/dev/macos_floor.py "bin/$FOLDER" --top 3 | grep '^  macOS ' | awk '{print $3}'); do
+            echo "== $f"; otool -l "bin/$FOLDER/$f" | grep -A4 -E "LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX" | head -12 || true
+          done
+          sw_vers
       - name: The executable against the env version on the COD inputs
         run: |
           EXE="bin/$FOLDER/takanawa"
@@ -108,28 +212,81 @@ jobs:
           "$EXE"
           python scripts/dev/compare_binary.py "$EXE" --list scripts/dev/ci_inputs.txt --work out/compare
           # -t2 on 2023082 (7772 reflections, 571 parameters) meets the condition for the fork of the
-          # reflection blocks on Linux (spec D-128). The output does not show whether the fork was taken,
-          # so this step checks only that the -t2 result equals the env version's (docs/findings/ci-build.md, 8).
-          # On Windows the blocks stay serial.
+          # reflection blocks on Linux and the Mac (spec D-128). The output does not show whether the fork
+          # was taken, so this step checks only that the -t2 result equals the env version's
+          # (docs/findings/ci-build.md, 8). On Windows the blocks stay serial.
           python scripts/dev/compare_binary.py "$EXE" tests/data/cod/extra/2023082.cif -t 2 --work out/compare-t2
+      - name: The .res of the executable says which version made it
+        run: |
+          count=0
+          for f in out/compare/*/exe/*.res out/compare-t2/*/exe/*.res; do
+            if ! grep -q "created by takanawa $VERSION at" "$f"; then
+              echo "::error::$f does not say 'created by takanawa $VERSION at'"; head -3 "$f"; exit 1
+            fi
+            count=$((count + 1))
+          done
+          echo "$count .res files say 'created by takanawa $VERSION'"
+          if [ "$count" -lt 10 ]; then echo "::error::only $count .res files were found"; exit 1; fi
       - name: Libraries and their licenses
         if: always()
         run: python scripts/dev/bundle_licenses.py "bin/$FOLDER" --markdown "out/licenses/$PLATFORM.md"
+      - name: Source of the LGPL libraries (draft release)
+        if: ${{ env.DRAFT == 'true' }}
+        env:
+          LGPL: ${{ matrix.lgpl }}
+        run: |
+          # the packages that the NOTICE.txt of the platform names (packaging/licenses/$PLATFORM/); the script
+          # stops when the folder has other LGPL libraries than these, or none of them
+          python scripts/dev/lgpl_sources.py "bin/$FOLDER" --platform "$PLATFORM" --version "$VERSION" \
+            --output "takanawa-$VERSION-$PLATFORM-lgpl-sources.tar.gz" --work out/lgpl --expect "$LGPL"
+          if [ "$LGPL" = none ]; then
+            test ! -e "takanawa-$VERSION-$PLATFORM-lgpl-sources.tar.gz"
+          else
+            ls -l "takanawa-$VERSION-$PLATFORM-lgpl-sources.tar.gz"
+          fi
       - name: Pack the folder
         id: pack
         run: |
-          stamp=$(date -u +%Y%m%d)
-          name="takanawa_$PLATFORM-$stamp"
-          echo "name=$name" >> "$GITHUB_OUTPUT"
+          if [ "$DRAFT" = true ]; then
+            name="takanawa-$VERSION-$PLATFORM"
+          else
+            name="takanawa_$PLATFORM-$(date -u +%Y%m%d)"
+          fi
+          file="$name.${{ matrix.archive }}"
           if [ "${{ matrix.archive }}" = zip ]; then
             python -c "import shutil, sys; shutil.make_archive(sys.argv[1], 'zip', 'bin', sys.argv[2])" "$name" "$FOLDER"
           else
-            tar -C bin -czf "$name.tar.gz" "$FOLDER"
+            # no AppleDouble (._*) files from the Mac's tar
+            COPYFILE_DISABLE=1 tar -C bin -czf "$file" "$FOLDER"
           fi
-          ls -l "$name.${{ matrix.archive }}"
-          sha256sum "$name.${{ matrix.archive }}"
-          echo "file=$name.${{ matrix.archive }}" >> "$GITHUB_OUTPUT"
-      - name: Upload the folder
+          ls -l "$file"
+          if command -v sha256sum >/dev/null 2>&1; then sha256sum "$file"; else shasum -a 256 "$file"; fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+      - name: The packed folder runs and says which version it is
+        env:
+          FILE: ${{ steps.pack.outputs.file }}
+        run: |
+          rm -rf out/unpacked
+          mkdir -p out/unpacked
+          if [ "${{ matrix.archive }}" = zip ]; then
+            python -m zipfile -e "$FILE" out/unpacked
+          else
+            tar -xzf "$FILE" -C out/unpacked
+          fi
+          EXE="out/unpacked/$FOLDER/takanawa"
+          if [ "$RUNNER_OS" = Windows ]; then EXE="$EXE.exe"; fi
+          "$EXE" > out/usage.txt
+          head -n 3 out/usage.txt
+          if ! grep -q "^ takanawa $VERSION - " out/usage.txt; then
+            echo "::error::the executable in $FILE does not report version $VERSION"; exit 1
+          fi
+          if ! grep -q "takanawa $VERSION (" "out/unpacked/$FOLDER/README.txt"; then
+            echo "::error::README.txt in $FILE does not have 'takanawa $VERSION ('"; grep -n "Version" "out/unpacked/$FOLDER/README.txt"; exit 1
+          fi
+          grep -n "Version" "out/unpacked/$FOLDER/README.txt"
+      - name: Upload the folder (artifact)
+        if: ${{ env.DRAFT != 'true' }}
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.pack.outputs.name }}
@@ -161,3 +318,65 @@ jobs:
           path: out/licenses/${{ matrix.platform }}.md
           retention-days: ${{ env.RETENTION_DAYS }}
           if-no-files-found: warn
+      - name: Put the archives in the draft release
+        if: ${{ env.DRAFT == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FILE: ${{ steps.pack.outputs.file }}
+        run: |
+          files="$FILE"
+          if [ "${{ matrix.lgpl }}" != none ]; then files="$files takanawa-$VERSION-$PLATFORM-lgpl-sources.tar.gz"; fi
+          python scripts/dev/release_assets.py upload "$RELEASE_ID" $files
+
+  finalize:
+    name: release files and text
+    needs: [prepare, build]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.build.result == 'success' }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: write          # SHA256SUMS.txt and the text of the draft release
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download the files of the draft
+        run: python3 scripts/dev/release_assets.py download "$RELEASE_ID" out/release
+      - name: SHA256SUMS.txt
+        run: |
+          python3 scripts/dev/release_notes.py checksums "$VERSION" out/release
+          ( cd out/release && sha256sum -c SHA256SUMS.txt )
+      - name: The oldest macOS and glibc that the folders need
+        id: floors
+        run: |
+          for platform in applesilicon linux_x86_64 linux_arm64; do
+            mkdir -p "out/unpacked/$platform"
+            tar -xzf "out/release/takanawa-$VERSION-$platform.tar.gz" -C "out/unpacked/$platform"
+          done
+          mac=$(python3 scripts/dev/macos_floor.py "out/unpacked/applesilicon/takanawa_applesilicon" --summary)
+          glibc_x86_64=$(python3 scripts/dev/glibc_floor.py "out/unpacked/linux_x86_64/takanawa_linux_x86_64" --summary)
+          glibc_arm64=$(python3 scripts/dev/glibc_floor.py "out/unpacked/linux_arm64/takanawa_linux_arm64" --summary)
+          echo "macOS $mac (Apple Silicon), glibc $glibc_x86_64 (Linux x86_64), glibc $glibc_arm64 (Linux arm64)"
+          echo "mac=$mac" >> "$GITHUB_OUTPUT"
+          echo "glibc_x86_64=$glibc_x86_64" >> "$GITHUB_OUTPUT"
+          echo "glibc_arm64=$glibc_arm64" >> "$GITHUB_OUTPUT"
+      - name: Upload SHA256SUMS.txt and check the files of the draft
+        run: |
+          python3 scripts/dev/release_assets.py upload "$RELEASE_ID" out/release/SHA256SUMS.txt
+          python3 scripts/dev/release_assets.py verify "$RELEASE_ID" $(python3 scripts/dev/release_notes.py assets "$VERSION")
+      - name: Write the text of the release
+        env:
+          MAC: ${{ steps.floors.outputs.mac }}
+          GLIBC_X86_64: ${{ steps.floors.outputs.glibc_x86_64 }}
+          GLIBC_ARM64: ${{ steps.floors.outputs.glibc_arm64 }}
+        run: |
+          python3 scripts/dev/release_notes.py notes "$VERSION" --floor "applesilicon=$MAC" \
+            --floor "linux_x86_64=$GLIBC_X86_64" --floor "linux_arm64=$GLIBC_ARM64" --output out/notes.md
+          cat out/notes.md
+          python3 scripts/dev/release_assets.py body "$RELEASE_ID" out/notes.md
+          cat out/release/SHA256SUMS.txt

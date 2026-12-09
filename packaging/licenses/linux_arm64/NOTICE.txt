@@ -12,5 +12,5 @@ do not go stale.
    libgomp and libstdc++) carry the GCC Runtime Library Exception. Its text is
    RUNTIME.LIBRARY.EXCEPTION in this folder. The GPL-3.0 text is at
    https://www.gnu.org/licenses/gpl-3.0.txt.
-   Source: https://gcc.gnu.org/ ; conda-forge feedstock, https://github.com/conda-forge/gcc-feedstock
+   Source: https://gcc.gnu.org/ ; conda-forge feedstock, https://github.com/conda-forge/ctng-compilers-feedstock
    The conda-forge package used is libgcc for linux-aarch64 (see packaging/licenses/README.md).

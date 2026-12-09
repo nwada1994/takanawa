@@ -13,7 +13,12 @@ folder; they are not written here, so that they do not go stale.
    License text: COPYING.LIB in this folder
    These are separate DLLs, so they can be replaced by another build of libiconv
    of a compatible version (put the replacement in the same place).
-   Source: GNU libiconv, https://www.gnu.org/software/libiconv/ ;
+   Source: attached to the GitHub release of the same version of takanawa, as the file
+   takanawa-<version>-windows_x86_64-lgpl-sources.tar.gz (the recipe of the conda-forge package
+   libiconv that these DLLs come from, with its patches and build scripts, and the libiconv
+   source archive that the recipe names, checked against the sha256 of the recipe; its
+   README.txt says which file came from which package and build).
+   Upstream: GNU libiconv, https://www.gnu.org/software/libiconv/ ;
    conda-forge feedstock, https://github.com/conda-forge/libiconv-feedstock
 
 2. Intel oneAPI Math Kernel Library (oneMKL)

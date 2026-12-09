@@ -1,0 +1,344 @@
+"""The helpers of the release workflow (scripts/dev/release_notes.py and release_assets.py):
+the names of the files, the checksums, the text, and the calls to the GitHub API made against a
+small local server that stands in for it (no network, no token)."""
+import hashlib
+import json
+import re
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/dev"))
+import release_assets  # noqa: E402
+import release_notes  # noqa: E402
+
+VERSION = "0.1.0"
+
+
+# ---- release_notes ------------------------------------------------------------------------------
+
+def test_the_names_of_the_files_of_a_release():
+    names = release_notes.asset_names(VERSION)
+    assert names == [
+        "takanawa-0.1.0-applesilicon.tar.gz", "takanawa-0.1.0-applesilicon-lgpl-sources.tar.gz",
+        "takanawa-0.1.0-linux_x86_64.tar.gz", "takanawa-0.1.0-linux_x86_64-lgpl-sources.tar.gz",
+        "takanawa-0.1.0-linux_arm64.tar.gz",
+        "takanawa-0.1.0-windows_x86_64.zip", "takanawa-0.1.0-windows_x86_64-lgpl-sources.tar.gz",
+        "SHA256SUMS.txt"]
+
+
+def test_the_notes_name_every_archive_and_leave_no_placeholder():
+    text = release_notes.notes(VERSION, {"applesilicon": "11.0", "linux_x86_64": "2.17", "linux_arm64": "2.17"})
+    for platform, *_ in release_notes.PLATFORMS:
+        assert release_notes.archive_name(VERSION, platform) in text
+    assert "macOS on Apple Silicon (arm64), macOS 11.0 or later" in text
+    assert "Linux x86_64, glibc 2.17 or later" in text
+    assert "Windows x86_64 |" in text            # no floor is stated for Windows
+    assert not re.search(r"@[A-Z]+@", text)
+    assert "takanawa-0.1.0-<platform>-lgpl-sources.tar.gz" in text
+    # the points of the owner's list: unsigned, the quarantine command, SmartScreen, the redistributable, BSD, SHELX
+    for needle in ("xattr -dr com.apple.quarantine", "SmartScreen", "Visual C++ Redistributable", "BSD 3-Clause",
+                   "not affiliated with", "SHA256SUMS.txt", "_internal"):
+        assert needle in text
+
+
+def test_the_notes_without_floors_state_none():
+    text = release_notes.notes(VERSION)
+    assert "or later" not in text
+    assert not re.search(r"@[A-Z]+@", text)
+
+
+def test_the_text_while_building_says_not_to_publish():
+    text = release_notes.notes(VERSION, building=True)
+    assert "0.1.0" in text and "not complete" in text and not re.search(r"@[A-Z]+@", text)
+
+
+def test_the_notes_command_checks_the_floor_option(tmp_path):
+    out = tmp_path / "notes.md"
+    release_notes.main(["notes", VERSION, "--floor", "applesilicon=11.0", "--output", str(out)])
+    assert "macOS 11.0 or later" in out.read_text(encoding="utf-8")
+    with pytest.raises(SystemExit):
+        release_notes.main(["notes", VERSION, "--floor", "windows_x86_64=10"])
+    with pytest.raises(SystemExit):
+        release_notes.main(["notes", VERSION, "--floor", "applesilicon="])
+
+
+def make_release_files(directory, skip=()):
+    for name in release_notes.checked_files(VERSION):
+        if name not in skip:
+            (directory / name).write_bytes(name.encode() * 3)
+
+
+def test_the_checksums_are_in_the_form_of_sha256sum(tmp_path):
+    make_release_files(tmp_path)
+    lines = release_notes.write_checksums(VERSION, tmp_path)
+    written = (tmp_path / "SHA256SUMS.txt").read_text(encoding="ascii")
+    assert "".join(lines) == written
+    assert len(lines) == 6 + 1
+    for line in lines:
+        digest, two_blanks, name = line.rstrip("\n").partition("  ")
+        assert two_blanks and digest == hashlib.sha256((tmp_path / name).read_bytes()).hexdigest()
+    assert [line.split("  ")[1].strip() for line in lines] == sorted(release_notes.checked_files(VERSION))
+    assert "\r" not in written
+
+
+def test_the_checksums_stop_when_a_file_is_missing(tmp_path):
+    make_release_files(tmp_path, skip=("takanawa-0.1.0-windows_x86_64.zip",))
+    with pytest.raises(SystemExit, match="windows_x86_64.zip"):
+        release_notes.write_checksums(VERSION, tmp_path)
+
+
+# ---- release_assets -----------------------------------------------------------------------------
+
+class FakeGitHub(BaseHTTPRequestHandler):
+    """Just enough of the REST API of releases: lists, creation, deletion, assets, upload, download."""
+
+    state = None
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, payload=None, raw=None):
+        body = raw if raw is not None else (json.dumps(payload).encode() if payload is not None else b"")
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def release_json(self, release):
+        return dict(release, upload_url=self.state["base"] + "/uploads/%d/assets{?name,label}" % release["id"])
+
+    def asset_json(self, asset):
+        return {k: asset[k] for k in ("id", "name", "size", "state")}
+
+    def body(self):
+        return self.rfile.read(int(self.headers.get("Content-Length") or 0))
+
+    def authorised(self):
+        if self.headers.get("Authorization") != "Bearer secret-token":
+            self.reply(401, {"message": "bad credentials"})
+            return False
+        self.state["authorisations"].append(self.path)
+        return True
+
+    def route(self, method):
+        state = self.state
+        path, _, query = self.path.partition("?")
+        if not self.authorised():
+            return
+        repo = "/repos/owner/name/"
+        page = int(re.search(r"(?:^|&)page=(\d+)", query).group(1)) if "&page=" in "&" + query else 1
+        if path.startswith("/uploads/") and method == "POST":
+            release_id = int(path.split("/")[2])
+            name = re.search(r"name=([^&]+)", query).group(1)
+            data = self.body()
+            if state["fail_uploads"] > 0:
+                state["fail_uploads"] -= 1
+                return self.reply(502, {"message": "bad gateway"})
+            asset = {"id": state["next_id"], "name": name, "size": len(data), "state": "uploaded", "data": data,
+                     "release": release_id}
+            state["next_id"] += 1
+            state["assets"].append(asset)
+            return self.reply(201, self.asset_json(asset))
+        if not path.startswith(repo):
+            return self.reply(404, {"message": "not found " + path})
+        rest = path[len(repo):]
+        if rest == "releases" and method == "GET":
+            items = [self.release_json(r) for r in state["releases"]]
+            return self.reply(200, items[(page - 1) * 100: page * 100])
+        if rest == "releases" and method == "POST":
+            made = json.loads(self.body())
+            release = dict(made, id=state["next_id"], html_url="https://example.invalid/r/%d" % state["next_id"])
+            state["next_id"] += 1
+            state["releases"].append(release)
+            return self.reply(201, self.release_json(release))
+        m = re.fullmatch(r"releases/(\d+)", rest)
+        if m:
+            release = next((r for r in state["releases"] if r["id"] == int(m.group(1))), None)
+            if release is None:
+                return self.reply(404, {"message": "no release"})
+            if method == "GET":
+                return self.reply(200, self.release_json(release))
+            if method == "DELETE":
+                state["releases"].remove(release)
+                state["assets"] = [a for a in state["assets"] if a["release"] != release["id"]]
+                return self.reply(204)
+            if method == "PATCH":
+                release.update(json.loads(self.body()))
+                return self.reply(200, self.release_json(release))
+        m = re.fullmatch(r"releases/(\d+)/assets", rest)
+        if m and method == "GET":
+            items = [self.asset_json(a) for a in state["assets"] if a["release"] == int(m.group(1))]
+            return self.reply(200, items[(page - 1) * 100: page * 100])
+        m = re.fullmatch(r"releases/assets/(\d+)", rest)
+        if m:
+            asset = next((a for a in state["assets"] if a["id"] == int(m.group(1))), None)
+            if asset is None:
+                return self.reply(404, {"message": "no asset"})
+            if method == "DELETE":
+                state["assets"].remove(asset)
+                return self.reply(204)
+            if method == "GET" and "octet-stream" in self.headers.get("Accept", ""):
+                return self.reply(200, raw=asset["data"])
+        if rest.startswith("git/matching-refs/tags/") and method == "GET":
+            return self.reply(200, [{"ref": "refs/tags/" + t} for t in state["tags"]])
+        return self.reply(404, {"message": "not found %s %s" % (method, path)})
+
+    def do_GET(self):
+        self.route("GET")
+
+    def do_POST(self):
+        self.route("POST")
+
+    def do_DELETE(self):
+        self.route("DELETE")
+
+    def do_PATCH(self):
+        self.route("PATCH")
+
+
+@pytest.fixture
+def github(monkeypatch):
+    state = {"releases": [], "assets": [], "next_id": 100, "tags": [], "fail_uploads": 0, "authorisations": []}
+    FakeGitHub.state = state
+    server = ThreadingHTTPServer(("127.0.0.1", 0), FakeGitHub)
+    state["base"] = "http://127.0.0.1:%d" % server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("GITHUB_API_URL", state["base"])
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/name")
+    monkeypatch.setenv("GH_TOKEN", "secret-token")
+    monkeypatch.setattr(release_assets.time, "sleep", lambda seconds: None)
+    yield state
+    server.shutdown()
+    server.server_close()
+
+
+def existing(tag, draft, release_id):
+    return {"id": release_id, "tag_name": tag, "draft": draft, "html_url": "https://example.invalid/%d" % release_id}
+
+
+def test_begin_makes_a_draft_at_the_commit(github, capsys):
+    release_id = release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    (made,) = github["releases"]
+    assert made["id"] == release_id
+    assert (made["tag_name"], made["target_commitish"], made["name"], made["body"]) == (
+        "v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    assert made["draft"] is True and made["prerelease"] is False
+
+
+def test_begin_replaces_a_draft_with_the_tag_and_keeps_other_releases(github, capsys):
+    github["releases"] += [existing("v0.1.0", True, 5), existing("v0.0.9", False, 6), existing("v0.1.1", True, 7)]
+    github["assets"].append({"id": 50, "name": "old", "size": 1, "state": "uploaded", "data": b"x", "release": 5})
+    release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    assert sorted(r["id"] for r in github["releases"] if r["tag_name"] != "v0.1.0") == [6, 7]
+    assert [r["draft"] for r in github["releases"] if r["tag_name"] == "v0.1.0"] == [True]
+    assert 5 not in [r["id"] for r in github["releases"]] and github["assets"] == []
+    assert "deleting the draft release v0.1.0" in capsys.readouterr().out
+
+
+def test_begin_stops_for_a_published_release_and_changes_nothing(github):
+    github["releases"] += [existing("v0.1.0", True, 5), existing("v0.1.0", False, 6)]
+    with pytest.raises(release_assets.Stop, match="published release v0.1.0 exists"):
+        release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    assert sorted(r["id"] for r in github["releases"]) == [5, 6]
+
+
+def test_begin_warns_about_an_existing_git_tag(github, capsys):
+    github["tags"] = ["v0.1.0", "v0.1.0-rc1"]
+    release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    assert "::warning::the git tag v0.1.0 exists" in capsys.readouterr().out
+
+
+def test_begin_reads_every_page_of_releases(github):
+    github["releases"] += [existing("v0.0.%d" % n, False, 1000 + n) for n in range(130)]
+    github["releases"].append(existing("v0.1.0", True, 5))
+    release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    assert 5 not in [r["id"] for r in github["releases"]] and len(github["releases"]) == 131
+
+
+def test_an_upload_puts_the_file_in_and_replaces_one_of_the_same_name(github, tmp_path):
+    release_id = release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    path = tmp_path / "takanawa-0.1.0-linux_arm64.tar.gz"
+    path.write_bytes(b"first")
+    client = release_assets.Client()
+    client.upload(release_id, path)
+    path.write_bytes(b"second version")
+    client.upload(release_id, path)
+    (asset,) = github["assets"]
+    assert asset["name"] == path.name and asset["data"] == b"second version"
+
+
+def test_an_upload_is_tried_again_after_a_server_error(github, tmp_path, capsys):
+    release_id = release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    path = tmp_path / "SHA256SUMS.txt"
+    path.write_bytes(b"data")
+    github["fail_uploads"] = 2
+    release_assets.Client().upload(release_id, path)
+    assert [a["name"] for a in github["assets"]] == ["SHA256SUMS.txt"]
+    assert capsys.readouterr().out.count("upload of SHA256SUMS.txt failed") == 2
+    github["fail_uploads"] = 5
+    with pytest.raises(release_assets.Stop, match="could not upload"):
+        release_assets.Client().upload(release_id, path)
+
+
+def test_download_writes_every_asset_and_checks_the_size(github, tmp_path):
+    release_id = release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    files = {"a.tar.gz": b"alpha" * 1000, "b.zip": b"beta"}
+    source = tmp_path / "src"
+    source.mkdir()
+    for name, data in files.items():
+        (source / name).write_bytes(data)
+        release_assets.Client().upload(release_id, source / name)
+    target = tmp_path / "got"
+    release_assets.Client().download(release_id, target)
+    assert {p.name: p.read_bytes() for p in target.iterdir()} == files
+    github["assets"][0]["size"] += 1                     # GitHub states another size than it sends
+    with pytest.raises(release_assets.Stop, match="bytes downloaded"):
+        release_assets.Client().download(release_id, tmp_path / "again")
+
+
+def test_the_body_is_set_on_the_release(github):
+    release_id = release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    release_assets.Client().set_body(release_id, "the final text\n")
+    assert github["releases"][0]["body"] == "the final text\n"
+
+
+def test_verify_wants_exactly_the_named_assets_of_a_draft(github, tmp_path, capsys):
+    release_id = release_assets.Client().begin("v0.1.0", "abc123", "takanawa 0.1.0", "interim")
+    for name in ("one", "two"):
+        (tmp_path / name).write_bytes(b"data")
+        release_assets.Client().upload(release_id, tmp_path / name)
+    release_assets.Client().verify(release_id, ["one", "two"])
+    with pytest.raises(release_assets.Stop, match="missing: three"):
+        release_assets.Client().verify(release_id, ["one", "two", "three"])
+    with pytest.raises(release_assets.Stop, match="not expected: two"):
+        release_assets.Client().verify(release_id, ["one"])
+    github["assets"][0]["size"] = 0
+    with pytest.raises(release_assets.Stop, match="0 bytes"):
+        release_assets.Client().verify(release_id, ["one", "two"])
+    github["assets"][0]["size"] = 4
+    github["releases"][0]["draft"] = False
+    with pytest.raises(release_assets.Stop, match="not a draft"):
+        release_assets.Client().verify(release_id, ["one", "two"])
+
+
+def test_the_token_and_the_repository_are_needed(monkeypatch):
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/name")
+    with pytest.raises(release_assets.Stop):
+        release_assets.Client()
+
+
+def test_main_prints_the_release_id_in_the_form_of_github_output(github, tmp_path, capsys):
+    body = tmp_path / "body.md"
+    body.write_text("interim\n", encoding="utf-8")
+    assert release_assets.main(["begin", "--tag", "v0.1.0", "--target", "abc", "--name", "t", "--body-file", str(body)]) == 0
+    assert capsys.readouterr().out.strip() == "release_id=%d" % github["releases"][0]["id"]
+    github["releases"][0]["draft"] = False
+    assert release_assets.main(["begin", "--tag", "v0.1.0", "--target", "abc", "--name", "t", "--body-file", str(body)]) == 1
+    assert "::error::release_assets.py: a published release v0.1.0 exists" in capsys.readouterr().err

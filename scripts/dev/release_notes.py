@@ -1,0 +1,155 @@
+"""The file names, the checksums and the text of the draft GitHub release (for .github/workflows/build.yml).
+
+    release_notes.py assets VERSION                  the names of the files of the release, one per line
+    release_notes.py checksums VERSION DIR           write DIR/SHA256SUMS.txt for the files of the release in DIR
+    release_notes.py notes VERSION [--floor PLATFORM=X.Y ...] [--building] [--output FILE]
+
+The names are fixed here once, so that the jobs that build, the job that adds the checksums and the
+test agree on them: `takanawa-<version>-<platform>.tar.gz` (`.zip` for Windows), and for the platforms
+whose folder has an LGPL library `takanawa-<version>-<platform>-lgpl-sources.tar.gz`.  The folder
+inside an archive keeps the name `takanawa_<platform>`.
+
+`notes` writes the English text of the release.  Without --floor it does not state the oldest macOS
+and glibc; with --floor (as measured on the archives of the release, by macos_floor.py and
+glibc_floor.py) it does.  --building gives the short text that the draft has until the build is done.
+
+Standard library only: the jobs that use it run on the system python of the runner.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import sys
+from pathlib import Path
+
+# (platform, archive suffix, has an LGPL source archive, system and architecture as the notes name them)
+PLATFORMS = (
+    ("applesilicon", "tar.gz", True, "macOS on Apple Silicon (arm64)"),
+    ("linux_x86_64", "tar.gz", True, "Linux x86_64"),
+    ("linux_arm64", "tar.gz", False, "Linux arm64"),
+    ("windows_x86_64", "zip", True, "Windows x86_64"),
+)
+CHECKSUMS = "SHA256SUMS.txt"
+
+
+def archive_name(version, platform):
+    suffix = {p: s for p, s, _, _ in PLATFORMS}[platform]
+    return "takanawa-%s-%s.%s" % (version, platform, suffix)
+
+
+def lgpl_name(version, platform):
+    return "takanawa-%s-%s-lgpl-sources.tar.gz" % (version, platform)
+
+
+def checked_files(version):
+    """The names that SHA256SUMS.txt lists: the archives and the source archives."""
+    names = []
+    for platform, _, lgpl, _ in PLATFORMS:
+        names.append(archive_name(version, platform))
+        if lgpl:
+            names.append(lgpl_name(version, platform))
+    return names
+
+
+def asset_names(version):
+    return checked_files(version) + [CHECKSUMS]
+
+
+def write_checksums(version, directory):
+    """DIR/SHA256SUMS.txt in the form of `sha256sum -c`; stops when a file of the release is not there."""
+    directory = Path(directory)
+    names = checked_files(version)
+    missing = [name for name in names if not (directory / name).is_file()]
+    if missing:
+        raise SystemExit("missing in %s: %s" % (directory, ", ".join(missing)))
+    lines = []
+    for name in sorted(names):
+        digest = hashlib.sha256()
+        with open(directory / name, "rb") as handle:
+            for block in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(block)
+        lines.append("%s  %s\n" % (digest.hexdigest(), name))
+    (directory / CHECKSUMS).write_text("".join(lines), encoding="ascii", newline="\n")
+    return lines
+
+
+NOTES = """\
+takanawa @VERSION@ is a refinement program for small-molecule crystal structures. It reads SHELXL `.ins` and `.hkl` files as they are, refines with cctbx/smtbx, and writes `.res`, `.lst` and `.fcf` the way SHELXL does, so ShelXle can call it in place of shelxl while a structure is being built. It does not replace shelxl: the final refinement and the CIF stay with shelxl (an `.ins` with ACTA is refused). What it does not do yet stops with an error line. See the README of the repository for the details.
+
+### Which file
+
+@TABLE@
+
+Unpack the whole archive and keep the folder together: the program (`takanawa`, `takanawa.exe` on Windows) needs the `_internal` folder beside it. `README.txt` in the folder says how to call it from ShelXle. `SHA256SUMS.txt` has the checksum of each file.
+
+### Before the first run
+
+The folders are not signed.
+
+- macOS: a downloaded copy needs `xattr -dr com.apple.quarantine <folder>` once.
+- Windows: SmartScreen asks once ("More info", then "Run"). Install the latest Microsoft Visual C++ Redistributable (x64) if the program does not start; the folder does not contain it.
+
+### License
+
+takanawa is under the BSD 3-Clause License. The folders also contain Python, cctbx/smtbx and other parts under their own licenses; their texts are in `licenses/` in each folder (`THIRD_PARTY_LICENSES.txt`). The macOS and Linux x86_64 folders contain libquadmath, and the Windows folder libiconv, shared libraries under the LGPL-2.1 that are separate, replaceable files. The complete corresponding source of the conda-forge package that each came from is attached to this release as `takanawa-@VERSION@-<platform>-lgpl-sources.tar.gz` (the Linux arm64 folder has no such library).
+
+takanawa is a personal project and is not affiliated with, or endorsed by, the authors of SHELX. To compare with shelxl you need your own licensed copy; takanawa itself runs without it.
+"""
+
+BUILDING = """\
+takanawa @VERSION@: this draft is being built by the `build` workflow and is not complete. Do not publish it until the workflow has finished and this text has been replaced.
+"""
+
+FLOOR_NAME = {"applesilicon": "macOS", "linux_x86_64": "glibc", "linux_arm64": "glibc"}
+
+
+def table(version, floors):
+    rows = ["| System | File |", "|---|---|"]
+    for platform, _, _, system in PLATFORMS:
+        floor = floors.get(platform)
+        if floor:
+            system += ", %s %s or later" % (FLOOR_NAME[platform], floor)
+        rows.append("| %s | `%s` |" % (system, archive_name(version, platform)))
+    return "\n".join(rows)
+
+
+def notes(version, floors=None, building=False):
+    text = BUILDING if building else NOTES
+    return text.replace("@TABLE@", table(version, floors or {})).replace("@VERSION@", version)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("assets").add_argument("version")
+    checks = commands.add_parser("checksums")
+    checks.add_argument("version")
+    checks.add_argument("directory")
+    text = commands.add_parser("notes")
+    text.add_argument("version")
+    text.add_argument("--floor", action="append", default=[], metavar="PLATFORM=X.Y")
+    text.add_argument("--building", action="store_true")
+    text.add_argument("--output")
+    args = parser.parse_args(argv)
+    if args.command == "assets":
+        print("\n".join(asset_names(args.version)))
+    elif args.command == "checksums":
+        sys.stdout.write("".join(write_checksums(args.version, args.directory)))
+    else:
+        floors = {}
+        for item in args.floor:
+            platform, _, value = item.partition("=")
+            if platform not in FLOOR_NAME or not value:
+                parser.error("--floor wants PLATFORM=X.Y with PLATFORM one of %s" % ", ".join(FLOOR_NAME))
+            floors[platform] = value
+        out = notes(args.version, floors, args.building)
+        if args.output:
+            Path(args.output).write_text(out, encoding="utf-8", newline="\n")
+        else:
+            sys.stdout.write(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

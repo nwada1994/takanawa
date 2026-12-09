@@ -11,7 +11,9 @@
 #                                                 .github/workflows/build.yml
 #
 # PyInstaller builds for the OS it runs on, so each folder is built on its own OS
-# (on Windows, in Git Bash).
+# (on Windows, in Git Bash).  The four folders are built on GitHub Actions runners
+# (.github/workflows/build.yml; the Mac one on an arm64 macOS runner) and, for the Mac
+# and Linux x86_64 of the project env, also by hand.
 set -eu
 cd "$(dirname "$0")/.."
 system=$(uname -s)-$(uname -m)
@@ -31,19 +33,28 @@ fi
 "$python" -m PyInstaller packaging/takanawa.spec --noconfirm --clean \
   --distpath bin --workpath out/pyinstaller
 
-# README.txt: the line "Version" is filled in at the build, and for Linux the oldest glibc
-# that the folder runs on (the highest GLIBC_x.y that its ELF files ask for)
+# README.txt: the line "Version" is filled in at the build, and for Linux the oldest glibc, for
+# the Mac the oldest macOS, that the folder runs on (the highest GLIBC_x.y that its ELF files ask for,
+# the highest minos that its Mach-O files declare)
 glibc=
+macos=
 case "$system" in
   Linux-*)
     glibc=$("$python" scripts/dev/glibc_floor.py "bin/$folder" --summary)
     echo "glibc needed: $glibc" ;;
+  Darwin-*)
+    macos=$("$python" scripts/dev/macos_floor.py "bin/$folder" --summary)
+    echo "macOS needed: $macos" ;;
 esac
+# the version that the executable reports (takanawa.__version__, the same as pyproject.toml); tr drops
+# the CR that a Windows python writes
+version=$("$python" -c 'import sys; sys.path.insert(0, "src"); import takanawa; print(takanawa.__version__)' | tr -d '\r')
 date=$(date -u +%Y-%m-%d)
 commit=$(git describe --always --dirty --abbrev=8 2>/dev/null || echo unknown)
-pyversion=$("$python" -c 'import sys; print("%d.%d" % sys.version_info[:2])')
+pyversion=$("$python" -c 'import sys; print("%d.%d" % sys.version_info[:2])' | tr -d '\r')
 sed -e "s|@FOLDER@|$folder|g" -e "s|@BUILD_DATE@|$date|g" -e "s|@COMMIT@|$commit|g" \
-    -e "s|@PYTHON@|$pyversion|g" -e "s|@GLIBC@|$glibc|g" \
+    -e "s|@PYTHON@|$pyversion|g" -e "s|@GLIBC@|$glibc|g" -e "s|@MACOS@|$macos|g" \
+    -e "s|@VERSION@|$version|g" \
     "packaging/readme/$readme.txt" > "bin/$folder/README.txt"
 case "$readme" in
   windows_x86_64)   # CRLF, for every version of Notepad

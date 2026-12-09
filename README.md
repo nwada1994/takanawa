@@ -16,7 +16,28 @@ takanawa is a personal project and is not affiliated with, or endorsed by, the
 authors of SHELX. To compare with it you need your own licensed copy of
 shelxl; takanawa itself runs without it.
 
-## Setup
+## Download
+
+The executable folders (Python and cctbx inside, nothing to install) are on the Releases page of the
+repository, one file per system:
+
+| System | File |
+|---|---|
+| macOS on Apple Silicon | `takanawa-<version>-applesilicon.tar.gz` |
+| Linux x86_64 | `takanawa-<version>-linux_x86_64.tar.gz` |
+| Linux arm64 | `takanawa-<version>-linux_arm64.tar.gz` |
+| Windows x86_64 | `takanawa-<version>-windows_x86_64.zip` |
+
+Unpack the archive and keep the folder together (the executable needs the `_internal/` folder beside
+it); `README.txt` in it says how to call it from ShelXle. The folders are not signed: on macOS a
+downloaded copy needs `xattr -dr com.apple.quarantine <folder>` once, and on Windows SmartScreen asks
+once ("More info", then "Run"; the Microsoft Visual C++ Redistributable has to be installed). The
+release also has `SHA256SUMS.txt` and, for the folders that contain an LGPL library (libquadmath on
+macOS and Linux x86_64, libiconv on Windows), its complete source as
+`takanawa-<version>-<platform>-lgpl-sources.tar.gz`. The oldest macOS and glibc that each folder runs
+on are in the text of the release.
+
+## Setup (from source)
 
 Everything lives inside this directory: micromamba in `.tools/`, the package
 cache in `.mamba/`, the conda environment (conda-forge `cctbx-base`) in `env/`.
@@ -47,29 +68,32 @@ is for (PyInstaller cannot build for another OS):
 Linux arm64 and `bin/takanawa_windows_x86_64/` on Windows x86_64 (Git Bash). Its
 executable is `takanawa` (`takanawa.exe` on Windows) in that folder, with a
 `README.txt` (from `packaging/readme/`) beside it; ShelXle calls that
-path in place of shelxl. Move or ship the whole folder, since the executable needs
-`_internal/` beside it. The folder is not signed: on macOS a downloaded copy
-needs `xattr -dr com.apple.quarantine <folder>` once, and on Windows
-SmartScreen asks once ("More info", then "Run").
+path in place of shelxl. The files of the Releases page are built that way, on GitHub's
+runners.
 
-The Linux and Windows folders are built on GitHub's runners by a workflow that
-is started by hand (`.github/workflows/build.yml`: the unit tests, PyInstaller,
+All four folders are built on GitHub's runners (an arm64 macOS runner for Apple Silicon) by a
+workflow that is started by hand (`.github/workflows/build.yml`: the unit tests, PyInstaller,
 and the executable against the env version on COD inputs; any difference fails
-the job):
+the job). `-f draft_release=true` makes a draft release `v<version>` (the version of
+`pyproject.toml`, which `src/takanawa/__init__.py` has too) with the four archives, the LGPL sources
+and `SHA256SUMS.txt`, to be looked at and published by hand; without it the archives are artifacts:
 
 ```sh
-env/bin/gh workflow run build.yml [-f retention_days=7]    # artifacts are kept 1 day by default
+env/bin/gh workflow run build.yml -f draft_release=true    # a draft release (the archives are not artifacts)
+env/bin/gh workflow run build.yml [-f retention_days=7]    # artifacts, kept 1 day by default
 env/bin/gh run list --workflow build.yml --limit 1         # the run id
 env/bin/gh run watch <run id>
-env/bin/gh run download <run id> -n takanawa_<platform>-<YYYYMMDD>   # the .tar.gz or .zip to hand out (also results-*, licenses-*)
+env/bin/gh run download <run id> -n takanawa_<platform>-<YYYYMMDD>   # artifacts: the .tar.gz or .zip (also results-*, licenses-*)
 env/bin/gh api repos/<owner>/<repo>/actions/runs/<run id>/artifacts --jq '.artifacts[].id' \
   | xargs -I{} env/bin/gh api -X DELETE repos/<owner>/<repo>/actions/artifacts/{}   # then delete them
 ```
 
-(The workflow file has to be on the default branch to be started this way.
-The three archives come to about 490 MB, so delete the artifacts once they are
-taken.)
-The runs on the Mac and on the runners are compared in `docs/findings/ci-build.md`.
+(The workflow file has to be on the default branch to be started this way; from another branch add
+`-r <branch>`. The four archives come to more than 500 MB, the storage of a private repository on the
+Free plan, so a release is the way to hand them out; delete the artifacts of the other way once they
+are taken.)
+The runs on the Mac and on the runners are compared in `docs/findings/ci-build.md`, and the release
+in `docs/findings/ci-release.md`.
 
 What it does not do yet stops with an error line (`** ... **`) rather than
 giving a different result: among others ACTA, R_free (the second number of

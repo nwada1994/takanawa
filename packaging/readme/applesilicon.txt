@@ -8,7 +8,12 @@ called from ShelXle in place of shelxl, for the refinements made while a
 structure is being built. Do the final refinement and the CIF with shelxl (an
 .ins with ACTA stops with an error).
 
-Version: @BUILD_DATE@ (@COMMIT@), Python @PYTHON@
+Version: takanawa @VERSION@ (@COMMIT@), built @BUILD_DATE@, Python @PYTHON@
+
+This Mac version was built on an Apple Silicon (arm64) macOS runner of GitHub
+Actions, and on the same runner it was checked to give the same output as the
+Python version for the inputs of 9 published COD structures. It runs on Macs
+with Apple Silicon only (M1 or later), not on Intel Macs.
 
 
 1. Installing
@@ -16,6 +21,11 @@ Version: @BUILD_DATE@ (@COMMIT@), Python @PYTHON@
 
 Put this folder (@FOLDER@) as a whole wherever you like.
 Example: /Applications/@FOLDER@
+
+The oldest macOS that this folder runs on is macOS @MACOS@: when it was built,
+the macOS versions that the executable and the libraries in it declare were
+read, and @MACOS@ is the highest of them. Python, cctbx and the rest are inside
+the folder, so nothing else needs to be installed.
 
 The executable is @FOLDER@/takanawa. It needs the _internal folder next to
 it, so do not take takanawa out on its own: move the whole folder.
@@ -94,7 +104,8 @@ redistribution (BSD, MIT, Boost, PSF, Apache and others). The others are:
   GPL-2.0-or-later with the bootloader exception.
 - libquadmath (used by libgfortran) is LGPL-2.1. It is a separate file in
   _internal and can be replaced. The text is COPYING.LIB in the licenses
-  folder.
+  folder. The source is the file takanawa-@VERSION@-applesilicon-lgpl-sources.tar.gz
+  attached to the GitHub release of the same version.
 
 The license text of every part is in THIRD_PARTY_LICENSES.txt in the licenses
 folder: for each part, the package it came from, the license the package

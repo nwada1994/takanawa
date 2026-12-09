@@ -12,8 +12,11 @@ executable folder for the same platform:
 
 The license texts are the files of conda-forge packages, copied unchanged and committed here, so
 that a build does not depend on the local env. `NOTICE.txt` in each folder is written for takanawa
-(it names the library, its version and file, and where its source is). The texts are LF line endings
-(`.gitattributes`).
+(it names the library, its version and file, and where its source is: for the LGPL libraries, the
+`takanawa-<version>-<platform>-lgpl-sources.tar.gz` that is attached to the GitHub release of the same
+version, made by `scripts/dev/lgpl_sources.py` from the recipe and the upstream sources of the conda-forge
+package that the library came from; the build stops if the LGPL libraries of a folder are not the ones its
+`NOTICE.txt` names). The texts are LF line endings (`.gitattributes`).
 
 `common/` holds the texts of a package whose conda package carries no license text, copied from the
 source named in the note (`PACKAGE_TEXTS` in `packaging/third_party_licenses.py`):

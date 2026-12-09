@@ -8,7 +8,7 @@ called from ShelXle in place of shelxl, for the refinements made while a
 structure is being built. Do the final refinement and the CIF with shelxl (an
 .ins with ACTA stops with an error).
 
-Version: @BUILD_DATE@ (@COMMIT@), Python @PYTHON@
+Version: takanawa @VERSION@ (@COMMIT@), built @BUILD_DATE@, Python @PYTHON@
 
 
 1. Installing
@@ -91,7 +91,10 @@ redistribution (BSD, MIT, Boost, PSF, Apache and others). The others are:
   GPL-2.0-or-later with the bootloader exception.
 - libquadmath (used by libgfortran), in the x86_64 version, is LGPL-2.1. It is
   a separate file in _internal and can be replaced. The arm64 version does not
-  contain it. The text is COPYING.LIB in the licenses folder.
+  contain it. The text is COPYING.LIB in the licenses folder. The source of the
+  x86_64 version's libquadmath is the file
+  takanawa-@VERSION@-linux_x86_64-lgpl-sources.tar.gz attached to the GitHub
+  release of the same version.
 
 The license text of every part is in THIRD_PARTY_LICENSES.txt in the licenses
 folder: for each part, the package it came from, the license the package
