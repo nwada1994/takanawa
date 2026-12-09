@@ -104,7 +104,7 @@ jobs:
       matrix:
         include:
           - platform: applesilicon
-            os: macos-14           # arm64 (M1)
+            os: macos-15           # arm64 (the standard arm64 macOS runner; macos-14 was refused: "configuration macos-14-arm64-us-xl is not supported")
             arch: arm64
             archive: tar.gz
             lgpl: libgcc           # libquadmath.0.dylib, from the conda package libgcc
