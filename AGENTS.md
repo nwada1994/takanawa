@@ -36,8 +36,9 @@ SHELXL 互換の小分子の精密化プログラム（計算は cctbx/smtbx）�
 env/bin/python -m pytest                 # 単体 + 回帰（tests/data があれば）+ shelxl との比べ合わせ（shelxl があれば）
 env/bin/python -m pytest -m slow         # 遅い回帰
 env/bin/python scripts/compare_shelxl.py tests/data/cod/2243923.cif --cycles 10   # shelxl と比べる（tests/shelxl/test_cod.py と同じ形）
-scripts/build_binary.sh                  # bin/takanawa_applesilicon/takanawa（フォルダの形。Mac で）
-env/bin/gh workflow run build.yml        # Linux x86_64・arm64、Windows x86_64 の実行ファイル（手で起こす。README の手順で bin/ に取り、artifact を消す）
+scripts/build_binary.sh                  # bin/takanawa_<platform>/takanawa（フォルダの形。その OS の上で）
+env/bin/gh workflow run build.yml -f draft_release=true   # 4 つの OS の実行ファイルと LGPL のソースを、下書きの release v<版> に置く（D-141。持ち主が見て Publish する。macOS のランナーは高いので、起こす回数を絞る）
+env/bin/gh workflow run build.yml        # 試しの実行ファイルを artifact に置く（Mac は頼んだときだけ。README の手順で bin/ に取り、artifact を消す。人に渡すのは release のものだけ）
 env/bin/gh run list --limit 3            # GitHub Actions（push のたびに Linux と Windows の単体テスト）
 env/bin/gh issue list                    # 次にすること
 ```
