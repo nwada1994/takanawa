@@ -63,25 +63,36 @@ def test_the_rows_are_those_of_smtbx(cod_id):
 
 
 @needs
-def test_the_equations_are_those_without_the_kernel_and_do_not_depend_on_the_threads(monkeypatch):
-    r = refinement("2244034")
-    results = {}
-    for name, workers in (("smtbx", 1), ("one", 1), ("three", 3), ("eight", 8)):
-        monkeypatch.setattr(fork_blocks.SETTINGS, "workers", workers)
-        r._setup()
-        if name == "smtbx":
+def test_the_equations_are_those_without_the_kernel():
+    results = []
+    for native in (True, False):
+        r = refinement("2244034")
+        if not native:
             r.ls.native = None
         r.ls.build_up()
-        results[name] = (np.array(r.ls.normal_matrix_packed_u()), np.array(r.ls.opposite_of_gradient()),
-                         r.ls.scale_factor(), np.array(r.ls.weights))
-    for name in ("three", "eight"):
-        for a, b in zip(results["one"], results[name]):
-            assert np.array_equal(a, b)
-    matrix, rhs, k, w = results["smtbx"]
-    assert np.abs(results["one"][0] - matrix).max() < 1e-12 * np.abs(matrix).max()
-    assert np.abs(results["one"][1] - rhs).max() < 1e-10 * np.abs(rhs).max()
-    assert abs(results["one"][2] - k) < 1e-13 * k
-    assert np.abs(results["one"][3] / w - 1).max() < 1e-12
+        results.append((np.array(r.ls.normal_matrix_packed_u()), np.array(r.ls.opposite_of_gradient()),
+                        r.ls.scale_factor(), np.array(r.ls.weights)))
+    (matrix, rhs, k, w), (matrix_0, rhs_0, k_0, w_0) = results
+    assert np.abs(matrix - matrix_0).max() < 1e-12 * np.abs(matrix_0).max()
+    assert np.abs(rhs - rhs_0).max() < 1e-10 * np.abs(rhs_0).max()
+    assert abs(k - k_0) < 1e-13 * k_0
+    assert np.abs(w / w_0 - 1).max() < 1e-12
+
+
+@needs
+def test_the_sums_have_the_same_bits_with_any_number_of_threads():
+    r = refinement("2244034")
+    r.ls.reparametrisation.linearise()
+    r.ls.reparametrisation.store()
+    kernel = native_rows._kernel(r.ls, True)
+    fo = r.ls.native["fo"]
+    results = []
+    for workers in (1, 2, 3, 8, 8):
+        with native_rows.one_blas_thread():
+            normal, yo, yc, f, i, w = native_rows.normal_sums(kernel, fo, lambda a, b, i: 1 / (1 + i), workers, 300)
+        results.append((np.triu(normal), yo, yc, f, i, w))
+    for result in results[1:]:
+        assert all(np.array_equal(a, b) for a, b in zip(result, results[0]))
 
 
 @needs
