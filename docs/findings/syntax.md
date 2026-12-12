@@ -44,3 +44,7 @@ SHELXL 2025/1（`-t1`）で、COD 1573263 の H を取り除いて HFIX に替�
 
 - 上の表にない命令（SYMM、EQIV、DFIX の数値など）の su の扱い。DFIX などは段階 2 で restraint を作り直すときに確かめる。
 - 値の側の検証（TEMP の範囲など）。
+
+## 5. Uiso の後ろの数（2026-12-13）
+
+SHELXT が書く .res の原子の行は、Uiso の後ろにピークの高さが付く（持ち主が使っていて、takanawa が `BAD ATOM` で止まった）。shelxl は、どの元素の行でも Uiso の後ろの数が 1 つだけなら黙って無視する（COD 2243923 の等方の原子に 42.50・8.31・0.77・−1.5 を付けて L.S. 3、.res は付けないときと同じ）。2 つ、3 つ付けると `BAD ATOM OR UNKNOWN INSTRUCTION`。takanawa も同じにした（前は HKLF の前に移した Q の行だけ）。
