@@ -81,9 +81,9 @@ def array(a):
     return a.as_numpy_array()
 
 
-def assert_relative(a, b, tolerance=1e-12):
+def assert_relative(a, b, tolerance=1e-12, size=1):
     a, b = array(a), array(b)
-    assert np.max(np.abs(a - b), initial=0) <= tolerance * np.max(np.abs(b), initial=1)
+    assert np.max(np.abs(a - b), initial=0) <= tolerance * np.max(np.abs(b), initial=size)
 
 
 @pytest.mark.parametrize("cod", ["2022948", "2243994", "2023249"])
@@ -158,7 +158,11 @@ def compare(cod, riding_u, weighting_b, **kwargs):
         r.ls.build_up()
     a, b = product.ls, reference.ls
     assert_relative(a.normal_matrix_packed_u(), b.normal_matrix_packed_u())
-    assert_relative(a.opposite_of_gradient(), b.opposite_of_gradient())
+    # The right-hand side is the small difference of two large vectors, k sum w Fo^2 dFc^2 and k^2 sum w Fc^2 dFc^2.  The
+    # rows of the C++ kernel and of smtbx differ by their rounding (both are 1e-14 to 1e-13 from the values in 50-digit
+    # arithmetic, docs/findings/native-kernel.md), so the difference is measured against the size of those vectors.
+    size = a.scale_factor() * np.max(np.abs(a.scale_cross[0])) / a.sum_w_yo_sq()
+    assert_relative(a.opposite_of_gradient(), b.opposite_of_gradient(), size=size)
     assert a.regularized_columns == b.regularized_columns
     assert a.n_restraints == b.n_restraints
     if kwargs.get("restrained"):

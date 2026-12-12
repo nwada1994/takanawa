@@ -160,5 +160,6 @@ def test_a_run_writes_the_files_of_the_route_without_the_kernel(tmp_path, monkey
         if name == "smtbx":
             monkeypatch.setattr(native_rows, "LIB", None)
         assert job.run(str(folder / "x"), threads=2, stream=io.StringIO()) == 0
-        texts[name] = (folder / "x.res").read_text(encoding="latin-1")
+        text = (folder / "x.res").read_text(encoding="latin-1")
+        texts[name] = [line for line in text.splitlines() if " at " not in line]      # the time of the run
     assert texts["kernel"] == texts["smtbx"]

@@ -31,3 +31,5 @@ jobs:
       - run: python -m pytest -q
         env:
           TAKANAWA_REQUIRE_NATIVE: "1"
+      - if: github.event_name == 'workflow_dispatch'
+        run: python scripts/dev/probe_native_speed.py
