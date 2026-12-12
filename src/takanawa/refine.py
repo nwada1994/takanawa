@@ -31,7 +31,7 @@ from scitbx.lstbx import normal_eqns_solving
 from smtbx.refinement import constraints, least_squares
 from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
 
-from . import adp, cycle_tables, dwcut, extinction, inverse, listing, origin, reflections, restraints
+from . import adp, cycle_tables, dwcut, extinction, inverse, listing, native_rows, origin, reflections, restraints
 from . import hklf5 as hklf5_module
 from . import swat as swat_module
 from . import fourier_data as fourier
@@ -275,8 +275,12 @@ def _stable_least_squares(*args, **kwargs):
                 # sigma-weighted pass finds one)
                 exti_scale = (self.scale_factor() if self.finalised
                               else self.initial_scale_factor)
+            native = native_rows.usable(self)
             try:
-                result = super().build_up(objective_only=True)
+                if native:
+                    result = native_rows.build(self, objective_only)
+                else:
+                    result = super().build_up(objective_only=True)
             finally:
                 self.restraints_manager = manager
             if isinstance(exti, xray.shelx_extinction_correction):
@@ -321,7 +325,7 @@ def _stable_least_squares(*args, **kwargs):
             self.matrix_built = not objective_only
             self.covariance_damped = False
             if not objective_only:
-                packed, rhs = data_normal_equations(self)
+                packed, rhs = native_rows.reduced_equations(self) if native else data_normal_equations(self)
                 self.normal_matrix_packed_u().__iadd__(packed)
                 self.opposite_of_gradient().__iadd__(rhs)
                 for rows in (self.native_rows, self.chiv_rows, self.flat_rows, self.sump_rows, self.delu_rows, self.rigu_rows, self.similar_adp_rows, self.sadi_rows):
@@ -471,6 +475,7 @@ def _stable_least_squares(*args, **kwargs):
     ls.rigu_restraints = ()
     ls.similar_adp_restraints = ()
     ls.matrix_built = False
+    ls.native = None
     ls.scale_cross = None
     ls.target_scalars = {}
     ls.sump_restraints = ()
@@ -493,6 +498,7 @@ class Refinement:
                  weighting_b="smtbx", riding_u="shelxl", may_parallelise=True,
                  extinction=None, twin_components=(), swat=None, hklf5=None, basf=None, abin=None):
         self.model = model
+        self._native = {}       # what native_rows keeps over the builds of this refinement
         self.extinction = extinction
         self.swat = swat
         # HKLF 5 (hklf5.Hklf5Set, step T-1a): `fo_sq` is the set's measurements, whose indices may repeat, so
@@ -750,6 +756,7 @@ class Refinement:
             origin_fixing_restraints_type=(origin.rows_for(self.reparametrisation.structure)
                                            if self.origin_rows_in_matrix else oop.null()))
         self.ls.wavelength = self.model.wavelength
+        self.ls.native = self._native
         if self.abin_f is not None:
             self.ls.abin_f = self.abin_f
             self.ls.f_mask = observations.fo_sq.array(data=flex.complex_double(self.abin_f))

@@ -21,3 +21,6 @@ __pycache__/
 
 # worktrees of Claude Code workers
 /.claude/worktrees/
+
+# the C++ kernel (scripts/build_native.sh)
+/src/takanawa/_rows.*
