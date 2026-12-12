@@ -30,6 +30,9 @@ python=${PYTHON:-./env/bin/python}
 if [ -f "bin/$folder" ]; then
   rm "bin/$folder"
 fi
+# the C++ kernel of the folder's platform (and nothing of another build)
+rm -f src/takanawa/_rows*.dylib src/takanawa/_rows*.so src/takanawa/_rows*.dll
+bash scripts/build_native.sh
 "$python" -m PyInstaller packaging/takanawa.spec --noconfirm --clean \
   --distpath bin --workpath out/pyinstaller
 

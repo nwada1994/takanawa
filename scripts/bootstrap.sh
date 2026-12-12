@@ -41,3 +41,4 @@ else
   "$mm" install -y -p ./env -f "$spec"
 fi
 ./env/bin/python -m pip install --no-deps --no-build-isolation -e .
+bash scripts/build_native.sh      # the C++ kernel (a C++ compiler: the command line tools of Xcode, or g++)

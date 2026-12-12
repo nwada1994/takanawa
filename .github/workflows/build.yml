@@ -193,7 +193,11 @@ jobs:
             echo "::error::takanawa.__version__ is $version, the draft release is for $RELEASE_VERSION"; exit 1
           fi
           micromamba list | head -200
+      - name: The C++ kernel
+        run: bash scripts/build_native.sh
       - name: Unit tests
+        env:
+          TAKANAWA_REQUIRE_NATIVE: "1"
         run: python -m pytest -q
       - name: Build the folder
         run: |

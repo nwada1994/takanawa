@@ -11,7 +11,7 @@ import pytest
 from cctbx import miller
 from cctbx.array_family import flex
 
-from takanawa import fork_blocks, job, lapack, native_rows, reflections
+from takanawa import blas, job, lapack, native_rows, reflections
 from takanawa.dev import cifref, shelxl
 from takanawa.refine import Refinement
 from takanawa.shelx import build
@@ -23,6 +23,7 @@ DROP = {"ACTA", "EXTI", "TWIN", "BASF"}
 def test_the_library_is_there_where_it_must_be():
     if os.environ.get("TAKANAWA_REQUIRE_NATIVE"):
         assert native_rows.LIB is not None
+        assert blas.dsyrk() is not None and lapack.functions() is not None
 
 
 needs = pytest.mark.skipif(native_rows.LIB is None, reason="the C++ kernel is not built")
@@ -88,7 +89,7 @@ def test_the_sums_have_the_same_bits_with_any_number_of_threads():
     fo = r.ls.native["fo"]
     results = []
     for workers in (1, 2, 3, 8, 8):
-        with native_rows.one_blas_thread():
+        with blas.threads(1):
             def make_rows(start, end, design):
                 i = kernel.rows(start, end, design)[1]
                 return 1 / (1 + i), i
@@ -104,6 +105,20 @@ def test_the_structure_factors_are_those_of_cctbx():
     ms = miller.build_set(xs.crystal_symmetry(), True, d_min=1.2)
     expected = np.array(ms.structure_factors_from_scatterers(xs, algorithm="direct").f_calc().data())
     assert np.abs(native_rows.structure_factors(xs, ms.indices()) - expected).max() < 1e-12 * np.abs(expected).max()
+
+
+@needs
+def test_the_threads_of_the_blas_are_set_and_put_back():
+    if blas.dsyrk() is None:
+        pytest.skip("no OpenBLAS or MKL in the process")
+
+    def counts():
+        return [getattr(library, name)() for library in blas.libraries()
+                for name in ("openblas_get_num_threads", "MKL_Get_Max_Threads") if hasattr(library, name)]
+    before = counts()
+    with blas.threads(1):
+        assert counts() == [1] * len(before) != []
+    assert counts() == before
 
 
 @needs

@@ -298,4 +298,4 @@ TK_API void tk_add_upper(std::int64_t n, const double *part, double *sum) {
     }
 }
 
-TK_API std::int64_t tk_version() { return 2; }
+TK_API std::int64_t tk_version() { return 3; }

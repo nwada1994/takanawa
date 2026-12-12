@@ -21,10 +21,16 @@ from cctbx import xray
 from cctbx.array_family import flex
 from smtbx.refinement import least_squares
 
-from . import fork_blocks
+from . import blas, fork_blocks
 from . import swat as swat_module
 
-NAMES = {"darwin": "_rows.dylib", "win32": "_rows.dll"}
+try:
+    from numpy._core._multiarray_umath import __cpu_features__ as CPU_FEATURES
+except ImportError:
+    CPU_FEATURES = {}
+
+VERSION = 3                 # of the interface (tk_version): a library of another version is not used
+SUFFIXES = {"darwin": ".dylib", "win32": ".dll"}
 SPARE_BYTES = 2 ** 28       # the parts of the normal matrix that may wait for their turn
 P = ctypes.c_void_p
 I = ctypes.c_int64
@@ -39,12 +45,22 @@ class _Model(ctypes.Structure):
 
 
 def _load():
+    """The library beside this file (scripts/build_native.sh), its AVX2 form where the processor has it, or None."""
     if os.environ.get("TAKANAWA_NATIVE") == "0":
         return None
-    path = Path(__file__).resolve().parent / NAMES.get(sys.platform, "_rows.so")
-    try:
-        lib = ctypes.CDLL(str(path))
-    except OSError:
+    suffix = SUFFIXES.get(sys.platform, ".so")
+    folder = Path(__file__).resolve().parent
+    names = ["_rows" + suffix]
+    if CPU_FEATURES.get("AVX2"):
+        names.insert(0, "_rows_avx2" + suffix)
+    for name in names:
+        try:
+            lib = ctypes.CDLL(str(folder / name))
+            if lib.tk_version() == VERSION:
+                break
+        except (OSError, AttributeError):
+            continue
+    else:
         return None
     lib.tk_rows.argtypes = [P, I, P, P, P, P, P, P, P, P, P]
     lib.tk_weigh.argtypes = [I, I, P, P, P, P, P, P]
@@ -306,18 +322,12 @@ def normal_sums(p, fo, make_rows, workers, block):
 
 def syrk(design, out):
     """The upper triangle of design^T design into `out`."""
-    from . import lapack
-    function = lapack.cblas_dsyrk()
+    function = blas.dsyrk()
     if function is None:
         np.matmul(design.T, design, out=out)
         return
     n, p = design.shape
     function(101, 121, 112, p, n, 1.0, design.ctypes.data, p, 0.0, out.ctypes.data, p)      # row-major, upper, A^T A
-
-
-def one_blas_thread():
-    """Context: OpenBLAS with one thread, as each of our threads calls it for its own block."""
-    return _BlasThreads(1)
 
 
 class Lines:
@@ -540,7 +550,7 @@ def build(ls, objective_only):
             correction.chain(start, end, mixed[start:end], m[start:end], design)
             weights[start:end] = weigh(start, end, calculated[start:end], m[start:end])
             return weights[start:end], calculated[start:end]
-        with one_blas_thread():
+        with blas.threads(1):
             ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n, kernel.n_rows))
     if lines.hklf5 is not None and not np.all(np.isfinite(calculated)):
         ls.refuse_not_finite(calculated)
@@ -579,18 +589,3 @@ def reduced_equations(ls):
     packed = np.empty(p * (p + 1) // 2)
     LIB.tk_reduce(p, normal.ctypes.data, yc.ctypes.data, grad_k.ctypes.data, k, yc2, norm, packed.ctypes.data)
     return flex.double(packed), flex.double(rhs / norm)
-
-
-class _BlasThreads:
-    def __init__(self, n):
-        self.n = n
-
-    def __enter__(self):
-        self.functions = fork_blocks._find_thread_functions()
-        self.before = [get() for _, _, get in self.functions]
-        for _, put, _ in self.functions:
-            put(self.n)
-
-    def __exit__(self, *exc):
-        for (_, put, _), n in zip(self.functions, self.before):
-            put(n)

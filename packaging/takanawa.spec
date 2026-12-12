@@ -55,6 +55,12 @@ extensions = sorted(
     if os.path.basename(f).startswith(families))
 assert extensions, "no cctbx extension modules in " + extension_dir
 
+# takanawa's C++ kernel (scripts/build_native.sh, which scripts/build_binary.sh runs first); native_rows.py looks for it
+# beside itself
+kernel = sorted(f for suffix in ("dylib", "so", "dll")
+                for f in glob.glob(os.path.join(root, "src", "takanawa", "_rows*." + suffix)))
+assert kernel, "the C++ kernel is not built (scripts/build_native.sh)"
+
 a = Analysis(
     [os.path.join(here, "entry.py")],
     pathex=[os.path.join(root, "src")],
@@ -62,6 +68,7 @@ a = Analysis(
     # libtbx reads its environment from <prefix>/share/cctbx/libtbx_env
     # (<prefix>/Library/share/cctbx/libtbx_env on Windows)
     datas=[(libtbx_env, libtbx_env_dest)],
+    binaries=[(f, "takanawa") for f in kernel],
     # GPL/LGPL code that takanawa never loads stays out of the executable:
     # readline (GPL-3), ANN (LGPL-2.1), CMA-ES (LGPL-2.1), CCP4's MTZ library
     # (LGPL-3), and rstbx, which links ANN.
