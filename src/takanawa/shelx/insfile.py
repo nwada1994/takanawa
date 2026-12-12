@@ -388,8 +388,9 @@ def _atom(ins, record, index, state):
         raise ShelxError(record, BAD_ATOM)
     sfac = int(sfac_number)
     values = _floats(record, words[1:])
-    if record.kind == lexer.Q_PEAK and len(values) == 6:
-        # A Q line moved before HKLF is an atom; its old peak height is ignored.
+    if len(values) == 6:
+        # One number after Uiso is ignored, as SHELXL does it for every atom (docs/findings/syntax.md): the atom lines
+        # of SHELXT end with the peak height, and so does a Q line that was moved before HKLF.
         values = values[:5]
     if len(values) not in (3, 4, 5, 10):
         raise ShelxError(record, BAD_ATOM)

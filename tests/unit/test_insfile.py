@@ -518,3 +518,13 @@ def test_wpdb_exponents_are_rejected(value):
 
 def test_wpdb_integer_is_accepted():
     insfile.read(RES.replace("WGHT 0.05", "WPDB 2", 1))
+
+
+@pytest.mark.parametrize("height", ["42.50", "0.77", "-1.5"])
+def test_one_number_after_uiso_is_ignored_as_in_the_files_of_shelxt(height):
+    text = "TITL x\nCELL 0.71073 5 6 7 90 90 90\nZERR 1 0 0 0 0 0 0\nSFAC C H\nUNIT 1 1\nFVAR 1\n%s\nHKLF 4\nEND\n"
+    line = "C1 1 0.1 0.2 0.3 11.00000 0.05000 "
+    with_height, without = (insfile.read(text % (line + tail)).atoms[0] for tail in (height, ""))
+    assert (with_height.site, with_height.sof, with_height.u) == (without.site, without.sof, without.u)
+    with pytest.raises(insfile.ShelxError, match="^BAD ATOM OR UNKNOWN INSTRUCTION$"):
+        insfile.read(text % (line + height + " 2.0"))
