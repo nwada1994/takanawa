@@ -31,7 +31,7 @@ from scitbx.lstbx import normal_eqns_solving
 from smtbx.refinement import constraints, least_squares
 from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
 
-from . import adp, cycle_tables, dwcut, extinction, inverse, lapack, listing, native_rows, origin, reflections, restraints
+from . import adp, blas, cycle_tables, dwcut, extinction, inverse, lapack, listing, native_rows, origin, reflections, restraints
 from . import hklf5 as hklf5_module
 from . import swat as swat_module
 from . import fourier_data as fourier
@@ -1272,11 +1272,11 @@ class Refinement:
 
     def _linear_covariance(self, jacobian_transpose=None):
         normal, _ = self._linear_normal(self.ls.covariance_damped)
-        covariance = self._linear_transform.covariance(np.linalg.inv(normal))
+        with blas.threads(1):       # the same bits with any -t
+            covariance = self._linear_transform.covariance(np.linalg.inv(normal))
         covariance /= self.ls.sum_w_yo_sq()
         if jacobian_transpose is not None:
-            jac = np.asarray(jacobian_transpose.as_dense_matrix().as_numpy_array()).reshape(
-                jacobian_transpose.n_rows, jacobian_transpose.n_cols)
+            jac = native_rows.dense_matrix(jacobian_transpose)
             covariance = jac.T @ covariance @ jac
         dense = flex.double(covariance.ravel())
         dense.reshape(flex.grid(*covariance.shape))
@@ -1285,8 +1285,9 @@ class Refinement:
     def _linear_step(self):
         self.ls.build_up()
         normal, rhs = self._linear_normal(True)
-        covariance = np.linalg.inv(normal)
-        step = covariance @ rhs
+        with blas.threads(1):
+            covariance = np.linalg.inv(normal)
+            step = covariance @ rhs
         variance = np.diag(covariance) / self.ls.sum_w_yo_sq()
         variance *= self.ls.data_Q / (self.fo_sq.size() - self.reparametrisation.n_independents)
         scale = self.su_scale() if self._restrained else 1.0

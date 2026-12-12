@@ -96,8 +96,8 @@ As shelxl. In the folder of the structure (where name.ins and name.hkl are):
     C:\takanawa\@FOLDER@\takanawa.exe name -t4
 
 It writes name.res, name.lst and name.fcf from name.ins and name.hkl. shelxl's
-options -a -b -c -g -m -t are accepted. Whether -t also changes the number of
-MKL (BLAS) threads has not been checked.
+options -a -b -c -g -m -t are accepted. -t is the number of threads (without
+it, the number of processors).
 
 With the folder in PATH ("Environment Variables" in the settings: add
 C:\takanawa\@FOLDER@ to the user's Path), type takanawa.exe name from

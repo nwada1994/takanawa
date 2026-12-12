@@ -41,4 +41,5 @@ else
   "$mm" install -y -p ./env -f "$spec"
 fi
 ./env/bin/python -m pip install --no-deps --no-build-isolation -e .
-bash scripts/build_native.sh      # the C++ kernel (a C++ compiler: the command line tools of Xcode, or g++)
+# the C++ kernel (the command line tools of Xcode, or gcc); takanawa works without it, more slowly
+bash scripts/build_native.sh || echo 'bootstrap.sh: no C++ kernel (is there a compiler?); takanawa runs without it, up to about 2.5 times slower' >&2

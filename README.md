@@ -51,7 +51,7 @@ The bootstrap script is for Apple Silicon and Linux x86_64; on Linux arm64 and W
 `environment.yml` is made into an environment by micromamba, as in `.github/workflows/tests.yml`.
 
 The script also builds takanawa's C++ kernel (`scripts/build_native.sh`: one file, no dependencies), so a C++
-compiler is needed: the command line tools of Xcode, or g++. Without the kernel takanawa works, two to three times
+compiler is needed: the command line tools of Xcode, or gcc. Without the kernel takanawa works, up to about 2.5 times
 slower.
 
 ```sh

@@ -2,8 +2,12 @@
 tests/data/cod, which are in git; without the library (scripts/build_native.sh) the tests skip themselves, except
 where TAKANAWA_REQUIRE_NATIVE is set (GitHub Actions)."""
 
+import ctypes
+import hashlib
 import io
 import os
+import sys
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +28,14 @@ def test_the_library_is_there_where_it_must_be():
     if os.environ.get("TAKANAWA_REQUIRE_NATIVE"):
         assert native_rows.LIB is not None
         assert blas.dsyrk() is not None and lapack.functions() is not None
+
+
+def test_the_library_is_built_from_the_source_beside_it():
+    if native_rows.LIB is None:
+        pytest.skip("the C++ kernel is not built")
+    source = Path(native_rows.__file__).parent / "native" / "rows.cpp"
+    assert native_rows.LIB.tk_source().decode() == hashlib.sha256(source.read_bytes()).hexdigest()[:16], (
+        "run scripts/build_native.sh")
 
 
 needs = pytest.mark.skipif(native_rows.LIB is None, reason="the C++ kernel is not built")
@@ -147,6 +159,40 @@ def test_the_threads_are_fewer_where_the_memory_is_small(monkeypatch):
     assert native_rows.threads_that_fit(8, 40000, 2048) == 1
     monkeypatch.setattr(fork_blocks, "memory_limit", lambda: None)
     assert native_rows.threads_that_fit(8, 40000, 2048) == 8
+
+
+@needs
+def test_the_avx2_library_gives_the_bits_of_the_other(monkeypatch):
+    folder = Path(native_rows.__file__).parent
+    names = sorted(folder.glob("_rows*" + native_rows.SUFFIXES.get(sys.platform, ".so")))
+    if len(names) < 2 or not native_rows.CPU_FEATURES.get("AVX2"):
+        pytest.skip("one library only")
+    r = refinement("2022948")
+    r.ls.reparametrisation.linearise()
+    r.ls.reparametrisation.store()
+    kernel = native_rows._kernel(r.ls, True)
+    results = []
+    for features in ({"AVX2": True}, {}):
+        monkeypatch.setattr(native_rows, "CPU_FEATURES", features)
+        monkeypatch.setattr(native_rows, "LIB", native_rows._load())
+        design = np.empty((500, kernel.n_rows))
+        results.append((*kernel.rows(0, 500, design), design))
+    assert all(np.array_equal(a, b) for a, b in zip(*results))
+
+
+@needs
+def test_ctrl_c_ends_the_threads_before_it_is_raised():
+    main, ended, waiting = threading.main_thread().ident, [], threading.Event()
+
+    def work(block, state):
+        if block == 0:
+            ctypes.pythonapi.PyThreadState_SetAsyncExc(ctypes.c_ulong(main), ctypes.py_object(KeyboardInterrupt))
+        waiting.wait(0.3)
+        ended.append(block)
+    with pytest.raises(KeyboardInterrupt):
+        native_rows.run_blocks(work, 100, 4, waiting.set)
+    assert 0 < len(ended) < 100
+    assert not [t for t in threading.enumerate() if t.daemon and t.name.endswith("(loop)")]
 
 
 @needs

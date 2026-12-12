@@ -31,7 +31,7 @@ try:
 except ImportError:
     CPU_FEATURES = {}
 
-VERSION = 3                 # of the interface (tk_version): a library of another version is not used
+VERSION = 4                 # of the interface (tk_version): a library of another version is not used
 SUFFIXES = {"darwin": ".dylib", "win32": ".dll"}
 SPARE_BYTES = 2 ** 28       # the parts of the normal matrix that may wait for their turn
 P = ctypes.c_void_p
@@ -47,7 +47,8 @@ class _Model(ctypes.Structure):
 
 
 def _load():
-    """The library beside this file (scripts/build_native.sh), its AVX2 form where the processor has it, or None."""
+    """The library beside this file (scripts/build_native.sh), its AVX2 form where the processor has it, or None.  With
+    TAKANAWA_REQUIRE_NATIVE (the checks of GitHub Actions) its absence is an error."""
     if os.environ.get("TAKANAWA_NATIVE") == "0":
         return None
     suffix = SUFFIXES.get(sys.platform, ".so")
@@ -63,13 +64,17 @@ def _load():
         except (OSError, AttributeError):
             continue
     else:
+        if os.environ.get("TAKANAWA_REQUIRE_NATIVE"):
+            raise ImportError("the C++ kernel is not beside native_rows.py (scripts/build_native.sh)")
         return None
     lib.tk_rows.argtypes = [P, I, P, P, P, P, P, P, P, P, P]
     lib.tk_weigh.argtypes = [I, I, P, P, P, P, P, P]
     lib.tk_reduce.argtypes = [I, P, P, P, ctypes.c_double, ctypes.c_double, ctypes.c_double, P]
     lib.tk_pack.argtypes = lib.tk_unpack.argtypes = lib.tk_add_upper.argtypes = [I, P, P]
-    for function in (lib.tk_rows, lib.tk_weigh, lib.tk_reduce, lib.tk_pack, lib.tk_unpack, lib.tk_add_upper):
+    for function in (lib.tk_weigh, lib.tk_reduce, lib.tk_pack, lib.tk_unpack, lib.tk_add_upper):
         function.restype = None
+    lib.tk_rows.restype = ctypes.c_int
+    lib.tk_source.restype = ctypes.c_char_p
     return lib
 
 
@@ -181,21 +186,29 @@ class Kernel:
         s, n = self.s, end - start
         f = np.empty(n, dtype=complex)
         i = np.empty(n)
-        LIB.tk_rows(ctypes.addressof(self.model), n, _address(s.hkl[start:end]), _address(s.f0[start:end]),
-                    _address(s.d_star_sq[start:end]), _address(None if add is None else add[start:end]),
-                    f.ctypes.data, i.ctypes.data, _address(design), _address(target), _address(factor))
+        if LIB.tk_rows(ctypes.addressof(self.model), n, _address(s.hkl[start:end]), _address(s.f0[start:end]),
+                       _address(s.d_star_sq[start:end]), _address(None if add is None else add[start:end]),
+                       f.ctypes.data, i.ctypes.data, _address(design), _address(target), _address(factor)):
+            raise MemoryError("no memory for the rows of %d reflections" % n)
         return f, i
 
 
-def run_blocks(work, n_blocks, workers):
+def run_blocks(work, n_blocks, workers, stop=None):
     """`work(block, state)` for every block, in `workers` threads that take the next block when they are free;
-    `state` is a dictionary of the thread.  The first exception is raised when the threads have ended."""
+    `state` is a dictionary of the thread.  When a block raises, or Ctrl-C comes, no thread takes another block,
+    `stop()` is called (it ends what the threads wait for), and the first exception is raised when the threads have
+    ended the blocks they were in."""
     if workers <= 1 or n_blocks <= 1:
         state = {}
         for b in range(n_blocks):
             work(b, state)
         return
     lock, following, errors = threading.Lock(), iter(range(n_blocks)), []
+
+    def failed(error):
+        errors.append(error)        # before stop(): what the others raise then comes after it
+        if stop is not None:
+            stop()
 
     def loop():
         state = {}
@@ -207,16 +220,20 @@ def run_blocks(work, n_blocks, workers):
             try:
                 work(b, state)
             except BaseException as e:      # noqa: BLE001
-                errors.append(e)
+                failed(e)
     threads = [threading.Thread(target=loop, daemon=True) for _ in range(min(workers, n_blocks))]
-    for t in threads:
-        t.start()
-    try:
-        for t in threads:
-            t.join()
-    except BaseException as e:      # Ctrl-C: no thread takes another block
-        errors.append(e)
-        raise
+    waiting = iter(threads)
+    while True:                             # Ctrl-C can come anywhere in this, in this thread only
+        try:
+            if not errors:
+                for t in waiting:
+                    t.start()
+            for t in threads:
+                if t.ident is not None:
+                    t.join()
+            break
+        except BaseException as e:          # noqa: BLE001
+            failed(e)
     if errors:
         raise errors[0]
 
@@ -313,13 +330,6 @@ def normal_sums(p, fo, make_rows, workers, block):
     order = InOrder(add_part, lambda: (np.empty((p, p)), np.empty(p), np.empty(p)), threads + spare)
 
     def work(b, state):
-        try:
-            one_block(b, state)
-        except BaseException:
-            order.stop()
-            raise
-
-    def one_block(b, state):
         start, end = b * block, min((b + 1) * block, n)
         if "design" not in state:
             state["design"] = np.empty((block, p))
@@ -332,7 +342,7 @@ def normal_sums(p, fo, make_rows, workers, block):
                      part[1].ctypes.data, part[2].ctypes.data)
         syrk(design, part[0])
         order.put(b, part)
-    run_blocks(work, blocks, threads)
+    run_blocks(work, blocks, threads, order.stop)
     return normal, yo, yc
 
 

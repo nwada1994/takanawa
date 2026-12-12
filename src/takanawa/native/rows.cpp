@@ -1,7 +1,8 @@
 // Structure factors and intensity derivatives of blocks of reflections (takanawa's own kernel).
 //
-// A plain C interface over arrays: no cctbx, Boost or Python headers, so that any C++11 compiler of the
-// platform builds it, and ctypes calls it with the GIL released (the blocks run in threads on every platform).
+// A plain C interface over arrays: no cctbx, Boost or Python headers and nothing of the C++ library, so that any
+// compiler of the platform builds it and the result needs the C library only.  ctypes calls it with the GIL released
+// (the blocks run in threads on every platform).
 //
 // For a reflection h and the operations s = (R_s, t_s) that the inversion and the centring do not give,
 //     z_js = exp(2 pi i (h R_s x_j + h t_s)) exp(-2 pi^2 (h R_s) U_j (h R_s)^T),     S'_j = sum_s z_js,
@@ -13,10 +14,10 @@
 //
 // The loops over the atoms are written for the compiler's vectoriser: no calls of libm, no branches.
 
-#include <cmath>
-#include <cstdint>
-#include <cstring>
-#include <vector>
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
 #if defined(_WIN32)
 #define TK_API extern "C" __declspec(dllexport)
@@ -35,32 +36,43 @@ const double TWO_PI = 6.283185307179586476925286766559;
 const double TWO_PI_SQ = 19.739208802178717237668981999752;     // 2 pi^2
 const double ROUND = 6755399441055744.0;                        // 1.5 * 2^52: adding it rounds to an integer
 
-inline std::int64_t bits(double x) { std::int64_t i; std::memcpy(&i, &x, 8); return i; }
-inline double from_bits(std::int64_t i) { double x; std::memcpy(&x, &i, 8); return x; }
+inline int64_t bits(double x) { int64_t i; memcpy(&i, &x, 8); return i; }
+inline double from_bits(int64_t i) { double x; memcpy(&x, &i, 8); return x; }
 
 // cos and sin of 2 pi x (x: turns, |x| < 2^40), and exp(a), multiplied; a in [-708, 708]
 inline void wave(double x, double a, double &re, double &im) {
     // x = k / 4 + t, |t| <= 1/8 (exact subtraction), y = 2 pi t in [-pi/4, pi/4]
     double kr = 4.0 * x + ROUND;
-    std::int64_t k = bits(kr);
+    int64_t k = bits(kr);
     double t = x - 0.25 * (kr - ROUND);
     double y = TWO_PI * t, y2 = y * y;
-    // Cephes' minimax polynomials (sin.c; public domain coefficients), error below 1 ulp on this range
-    double s = ((((((1.58962301576546568060e-10 * y2 - 2.50507477628578072866e-8) * y2
-        + 2.75573136213857245213e-6) * y2 - 1.98412698295895385996e-4) * y2
-        + 8.33333333332211858878e-3) * y2 - 1.66666666666666307295e-1) * y2) * y + y;
-    double c = ((((((-1.13585365213876817300e-11 * y2 + 2.08757008419747316778e-9) * y2
-        - 2.75573141792967388112e-7) * y2 + 2.48015872888517045348e-5) * y2
-        - 1.38888888888730564116e-3) * y2 + 4.16666666666665929218e-2) * y2) * y2 - 0.5 * y2 + 1.0;
+    // the series of sin to y^17 and of cos to y^16 (what is left out is below 1e-17 on this range)
+    double s = 1.0 / 355687428096000.0;
+    s = s * y2 - 1.0 / 1307674368000.0;
+    s = s * y2 + 1.0 / 6227020800.0;
+    s = s * y2 - 1.0 / 39916800.0;
+    s = s * y2 + 1.0 / 362880.0;
+    s = s * y2 - 1.0 / 5040.0;
+    s = s * y2 + 1.0 / 120.0;
+    s = s * y2 - 1.0 / 6.0;
+    s = s * y2 * y + y;
+    double c = 1.0 / 20922789888000.0;
+    c = c * y2 - 1.0 / 87178291200.0;
+    c = c * y2 + 1.0 / 479001600.0;
+    c = c * y2 - 1.0 / 3628800.0;
+    c = c * y2 + 1.0 / 40320.0;
+    c = c * y2 - 1.0 / 720.0;
+    c = c * y2 + 1.0 / 24.0;
+    c = c * y2 * y2 - 0.5 * y2 + 1.0;
     // the quadrant: odd k swaps them, bit 1 of k (k + 1 for the cosine) changes the sign
-    std::int64_t odd = -(k & 1);
-    std::int64_t cb = bits(c), sb = bits(s);
-    std::int64_t co = (cb & ~odd) | (sb & odd), si = (sb & ~odd) | (cb & odd);
+    int64_t odd = -(k & 1);
+    int64_t cb = bits(c), sb = bits(s);
+    int64_t co = (cb & ~odd) | (sb & odd), si = (sb & ~odd) | (cb & odd);
     co ^= ((k + 1) & 2) << 62;
     si ^= (k & 2) << 62;
     // exp(a) = 2^n exp(r), |r| <= ln(2) / 2, by the series to r^13 (relative error 4e-18 before rounding)
     double nr = a * 1.4426950408889634073599 + ROUND;
-    std::int64_t n = bits(nr) - bits(ROUND);
+    int64_t n = bits(nr) - bits(ROUND);
     double nd = nr - ROUND;
     double r = (a - nd * 6.93145751953125e-1) - nd * 1.42860682030941723212e-6;
     double e = 1.0 / 6227020800.0;
@@ -89,23 +101,23 @@ inline double clamp(double a) { return a < -700.0 ? -700.0 : (a > 700.0 ? 700.0 
 // The structure as arrays.  Atoms are sorted by their scattering type; `n_grad` columns of derivatives, whose
 // column for each quantity of an atom is given by `c_*` (-1: not refined).
 struct Model {
-    std::int64_t n_atoms, n_ops, n_types;
-    std::int64_t centric, n_ltr;            // an inversion in the group; the number of centring translations
+    int64_t n_atoms, n_ops, n_types;
+    int64_t centric, n_ltr;            // an inversion in the group; the number of centring translations
     const double *x, *y, *z;                // [n_atoms]
     const double *u;                        // [6][n_atoms]: u* 11 22 33 12 13 23 (0 for an isotropic atom)
     const double *u_iso;                    // [n_atoms] (0 for an anisotropic one)
     const double *occ, *weight;             // occupancy; multiplicity / order of the group
-    const std::int64_t *type_start;         // [n_types + 1]: the atoms of each type
+    const int64_t *type_start;         // [n_types + 1]: the atoms of each type
     const double *fp, *fdp;                 // [n_types]
     const double *rot;                      // [n_ops][9]: R by rows
     const double *trans;                    // [n_ops][3]
     const double *t_inv;                    // [3]
-    const std::int32_t *c_site, *c_uiso, *c_uaniso, *c_occ;     // [n_atoms]: the first column
-    std::int64_t n_grad, n_rows;            // the full and the independent parameters
-    const std::int64_t *jac_start;          // [n_grad + 1]: the Jacobian (independent x full) by its columns
-    const std::int32_t *jac_row;
+    const int32_t *c_site, *c_uiso, *c_uaniso, *c_occ;     // [n_atoms]: the first column
+    int64_t n_grad, n_rows;            // the full and the independent parameters
+    const int64_t *jac_start;          // [n_grad + 1]: the Jacobian (independent x full) by its columns
+    const int32_t *jac_row;
     const double *jac_value;
-    std::int64_t any_iso;                   // an atom with an isotropic U
+    int64_t any_iso;                   // an atom with an isotropic U
 };
 
 // F (2 doubles per reflection), I = |F|^2 and, when `design` is not null, the rows dI/dp (n_rows columns, row-major)
@@ -113,23 +125,25 @@ struct Model {
 // to F (ABIN, the Debye-Waller correction), 2 doubles per reflection.
 // target: null (reflection i makes row i), or the row that factor[i] dI/dp is added to (the lines of a twin or of an
 // HKLF 5 measurement; the caller has set the rows to zero).
-TK_API void tk_rows(const Model *m, std::int64_t n, const std::int32_t *hkl, const double *f0,
+// Returns 0, or 1 when there is no memory for the work arrays.
+TK_API int tk_rows(const Model *m, int64_t n, const int32_t *hkl, const double *f0,
                     const double *d_star_sq, const double *add, double *f_out, double *i_out, double *design,
-                    const std::int64_t *target, const double *factor) {
-    const std::int64_t na = m->n_atoms, ns = m->n_ops, nt = m->n_types;
-    const std::int64_t pad = (na + 7) / 8 * 8;
-    std::vector<double> store(pad * (2 * ns + 12));
-    double *zr = store.data(), *zi = zr + pad * ns;
+                    const int64_t *target, const double *factor) {
+    const int64_t na = m->n_atoms, ns = m->n_ops, nt = m->n_types;
+    const int64_t pad = (na + 7) / 8 * 8;
+    double *store = static_cast<double *>(calloc(pad * (2 * ns + 12) + 3 * ns + m->n_grad + 1, sizeof(double)));
+    if (!store) return 1;
+    double *zr = store, *zi = zr + pad * ns;
     double *scale = zi + pad * ns, *g = scale + pad;        // g: [11][pad]: site 3, u* 6, sum, spare
-    std::vector<double> hr(ns * 3), grad(m->n_grad);
-    for (std::int64_t i = 0; i < n; i++) {
+    double *hr = g + 11 * pad, *grad = hr + 3 * ns;
+    for (int64_t i = 0; i < n; i++) {
         const double h = hkl[3 * i], k = hkl[3 * i + 1], l = hkl[3 * i + 2];
         // cctbx's factor (xray/hr_ht_cache.h): the number of centring translations, whatever the index, so an index that
         // the centring extinguishes does not give 0 (a general twin law can make one)
         const double centring = static_cast<double>(m->n_ltr);
         double c_re = 0.0, c_im = 0.0;
         if (m->centric) wave(h * m->t_inv[0] + k * m->t_inv[1] + l * m->t_inv[2], 0.0, c_re, c_im);
-        for (std::int64_t s = 0; s < ns; s++) {
+        for (int64_t s = 0; s < ns; s++) {
             const double *R = m->rot + 9 * s, *T = m->trans + 3 * s;
             const double h1 = h * R[0] + k * R[3] + l * R[6], h2 = h * R[1] + k * R[4] + l * R[7],
                          h3 = h * R[2] + k * R[5] + l * R[8];
@@ -139,7 +153,7 @@ TK_API void tk_rows(const Model *m, std::int64_t n, const std::int32_t *hkl, con
                          q12 = -2 * TWO_PI_SQ * h1 * h2, q13 = -2 * TWO_PI_SQ * h1 * h3, q23 = -2 * TWO_PI_SQ * h2 * h3;
             const double *RESTRICT x = m->x, *RESTRICT y = m->y, *RESTRICT z = m->z, *RESTRICT u = m->u;
             double *RESTRICT r = zr + pad * s, *RESTRICT q = zi + pad * s;
-            for (std::int64_t j = 0; j < na; j++) {
+            for (int64_t j = 0; j < na; j++) {
                 double a = q11 * u[j] + q22 * u[na + j] + q33 * u[2 * na + j] + q12 * u[3 * na + j]
                     + q13 * u[4 * na + j] + q23 * u[5 * na + j];
                 wave(h1 * x[j] + h2 * y[j] + h3 * z[j] + ht, clamp(a), r[j], q[j]);
@@ -150,26 +164,26 @@ TK_API void tk_rows(const Model *m, std::int64_t n, const std::int32_t *hkl, con
             const double *RESTRICT w = m->weight, *RESTRICT ui = m->u_iso;
             if (m->any_iso) {
                 const double b = -TWO_PI_SQ * d_star_sq[i];
-                for (std::int64_t j = 0; j < na; j++) {
+                for (int64_t j = 0; j < na; j++) {
                     double re, im;
                     wave(0.0, clamp(b * ui[j]), re, im);
                     scale[j] = centring * w[j] * re;
                 }
             } else {
-                for (std::int64_t j = 0; j < na; j++) scale[j] = centring * w[j];
+                for (int64_t j = 0; j < na; j++) scale[j] = centring * w[j];
             }
         }
         // F
         double fr = 0.0, fi = 0.0;
         double *RESTRICT sr = g + 9 * pad, *RESTRICT si = g + 10 * pad;
-        for (std::int64_t j = 0; j < na; j++) { sr[j] = zr[j]; si[j] = zi[j]; }
-        for (std::int64_t s = 1; s < ns; s++) {
+        for (int64_t j = 0; j < na; j++) { sr[j] = zr[j]; si[j] = zi[j]; }
+        for (int64_t s = 1; s < ns; s++) {
             const double *RESTRICT r = zr + pad * s, *RESTRICT q = zi + pad * s;
-            for (std::int64_t j = 0; j < na; j++) { sr[j] += r[j]; si[j] += q[j]; }
+            for (int64_t j = 0; j < na; j++) { sr[j] += r[j]; si[j] += q[j]; }
         }
-        for (std::int64_t t = 0; t < nt; t++) {
+        for (int64_t t = 0; t < nt; t++) {
             double a = 0.0, b = 0.0;
-            for (std::int64_t j = m->type_start[t]; j < m->type_start[t + 1]; j++) {
+            for (int64_t j = m->type_start[t]; j < m->type_start[t + 1]; j++) {
                 const double w = scale[j] * m->occ[j];
                 a += w * sr[j];
                 b += w * si[j];
@@ -189,8 +203,8 @@ TK_API void tk_rows(const Model *m, std::int64_t n, const std::int32_t *hkl, con
 
         // the derivatives: 2 scale occ Re(Q dS')
         const double ds = d_star_sq[i];
-        for (std::int64_t t = 0; t < nt; t++) {
-            const std::int64_t begin = m->type_start[t], end = m->type_start[t + 1];
+        for (int64_t t = 0; t < nt; t++) {
+            const int64_t begin = m->type_start[t], end = m->type_start[t + 1];
             const double ffr = f0[nt * i + t] + m->fp[t], ffi = m->fdp[t];
             double qr = fr * ffr + fi * ffi, qi = fr * ffi - fi * ffr;          // conj(F) ff
             if (m->centric) {       // + conj(conj(F) ff c)
@@ -198,8 +212,8 @@ TK_API void tk_rows(const Model *m, std::int64_t n, const std::int32_t *hkl, con
                 qr += pr; qi -= pi;
             }
             qr *= 2.0; qi *= 2.0;
-            for (int d = 0; d < 9; d++) std::memset(g + d * pad + begin, 0, (end - begin) * sizeof(double));
-            for (std::int64_t s = 0; s < ns; s++) {
+            for (int d = 0; d < 9; d++) memset(g + d * pad + begin, 0, (end - begin) * sizeof(double));
+            for (int64_t s = 0; s < ns; s++) {
                 const double h1 = hr[3 * s], h2 = hr[3 * s + 1], h3 = hr[3 * s + 2];
                 const double c1 = -TWO_PI * h1, c2 = -TWO_PI * h2, c3 = -TWO_PI * h3;
                 const double q11 = -TWO_PI_SQ * h1 * h1, q22 = -TWO_PI_SQ * h2 * h2, q33 = -TWO_PI_SQ * h3 * h3,
@@ -209,21 +223,21 @@ TK_API void tk_rows(const Model *m, std::int64_t n, const std::int32_t *hkl, con
                 double *RESTRICT g0 = g, *RESTRICT g1 = g + pad, *RESTRICT g2 = g + 2 * pad,
                        *RESTRICT g3 = g + 3 * pad, *RESTRICT g4 = g + 4 * pad, *RESTRICT g5 = g + 5 * pad,
                        *RESTRICT g6 = g + 6 * pad, *RESTRICT g7 = g + 7 * pad, *RESTRICT g8 = g + 8 * pad;
-                for (std::int64_t j = begin; j < end; j++) {
+                for (int64_t j = begin; j < end; j++) {
                     const double re = qr * r[j] - qi * q[j], im = qr * q[j] + qi * r[j];
                     g0[j] += c1 * im; g1[j] += c2 * im; g2[j] += c3 * im;
                     g3[j] += q11 * re; g4[j] += q22 * re; g5[j] += q33 * re;
                     g6[j] += q12 * re; g7[j] += q13 * re; g8[j] += q23 * re;
                 }
             }
-            for (std::int64_t j = begin; j < end; j++) {
+            for (int64_t j = begin; j < end; j++) {
                 const double w = scale[j] * m->occ[j];
                 if (m->c_site[j] >= 0) {
-                    double *o = grad.data() + m->c_site[j];
+                    double *o = grad + m->c_site[j];
                     o[0] = w * g[j]; o[1] = w * g[pad + j]; o[2] = w * g[2 * pad + j];
                 }
                 if (m->c_uaniso[j] >= 0) {
-                    double *o = grad.data() + m->c_uaniso[j];
+                    double *o = grad + m->c_uaniso[j];
                     for (int d = 0; d < 6; d++) o[d] = w * g[(3 + d) * pad + j];
                 }
                 if (m->c_uiso[j] >= 0 || m->c_occ[j] >= 0) {
@@ -234,24 +248,26 @@ TK_API void tk_rows(const Model *m, std::int64_t n, const std::int32_t *hkl, con
             }
         }
         double *RESTRICT row = design + (target ? target[i] : i) * m->n_rows;
-        if (!target) std::memset(row, 0, m->n_rows * sizeof(double));
+        if (!target) memset(row, 0, m->n_rows * sizeof(double));
         const double f = target ? factor[i] : 1.0;
-        for (std::int64_t c = 0; c < m->n_grad; c++) {
+        for (int64_t c = 0; c < m->n_grad; c++) {
             const double v = f * grad[c];
-            for (std::int64_t e = m->jac_start[c]; e < m->jac_start[c + 1]; e++) row[m->jac_row[e]] += m->jac_value[e] * v;
+            for (int64_t e = m->jac_start[c]; e < m->jac_start[c + 1]; e++) row[m->jac_row[e]] += m->jac_value[e] * v;
         }
     }
+    free(store);
+    return 0;
 }
 
 // Multiply row i of `design` (n x p) by sqrt(w_i), after adding w_i fo_i and w_i fc_i times it to yo and yc, in the
 // order of the rows (these two vectors nearly cancel in the right-hand side).
-TK_API void tk_weigh(std::int64_t n, std::int64_t p, const double *w, const double *fo, const double *fc,
+TK_API void tk_weigh(int64_t n, int64_t p, const double *w, const double *fo, const double *fc,
                      double *design, double *yo, double *yc) {
-    for (std::int64_t i = 0; i < n; i++) {
+    for (int64_t i = 0; i < n; i++) {
         double *RESTRICT row = design + i * p;
         double *RESTRICT a = yo, *RESTRICT b = yc;
-        const double wo = w[i] * fo[i], wc = w[i] * fc[i], root = std::sqrt(w[i]);
-        for (std::int64_t j = 0; j < p; j++) {
+        const double wo = w[i] * fo[i], wc = w[i] * fc[i], root = sqrt(w[i]);
+        for (int64_t j = 0; j < p; j++) {
             const double v = row[j];
             a[j] += v * wo;
             b[j] += v * wc;
@@ -262,40 +278,46 @@ TK_API void tk_weigh(std::int64_t n, std::int64_t p, const double *w, const doub
 
 // The normal equations with the scale factor eliminated (scitbx's reduced equations), as a packed upper triangle by
 // rows: (k^2 N + k (yc gk^T + gk yc^T) + yc2 gk gk^T) / norm, N the p x p matrix `normal` (its upper triangle is read).
-TK_API void tk_reduce(std::int64_t p, const double *normal, const double *yc, const double *gk, double k, double yc2,
+TK_API void tk_reduce(int64_t p, const double *normal, const double *yc, const double *gk, double k, double yc2,
                       double norm, double *packed) {
     const double kk = k * k;
-    for (std::int64_t i = 0; i < p; i++) {
+    for (int64_t i = 0; i < p; i++) {
         const double *RESTRICT row = normal + i * p;
         const double yi = yc[i], gi = gk[i];
-        for (std::int64_t j = i; j < p; j++)
+        for (int64_t j = i; j < p; j++)
             packed[j - i] = ((row[j] * kk + k * (yi * gk[j] + gi * yc[j])) + yc2 * (gi * gk[j])) / norm;
         packed += p - i;
     }
 }
 
 // A packed upper triangle by rows to and from the upper triangle of a row-major n x n matrix.
-TK_API void tk_unpack(std::int64_t n, const double *packed, double *dense) {
-    for (std::int64_t i = 0; i < n; i++) {
-        std::memcpy(dense + i * n + i, packed, (n - i) * sizeof(double));
+TK_API void tk_unpack(int64_t n, const double *packed, double *dense) {
+    for (int64_t i = 0; i < n; i++) {
+        memcpy(dense + i * n + i, packed, (n - i) * sizeof(double));
         packed += n - i;
     }
 }
 
-TK_API void tk_pack(std::int64_t n, const double *dense, double *packed) {
-    for (std::int64_t i = 0; i < n; i++) {
-        std::memcpy(packed, dense + i * n + i, (n - i) * sizeof(double));
+TK_API void tk_pack(int64_t n, const double *dense, double *packed) {
+    for (int64_t i = 0; i < n; i++) {
+        memcpy(packed, dense + i * n + i, (n - i) * sizeof(double));
         packed += n - i;
     }
 }
 
 // sum += part, both row-major n x n, the upper triangle only.
-TK_API void tk_add_upper(std::int64_t n, const double *part, double *sum) {
-    for (std::int64_t i = 0; i < n; i++) {
+TK_API void tk_add_upper(int64_t n, const double *part, double *sum) {
+    for (int64_t i = 0; i < n; i++) {
         const double *RESTRICT a = part + i * n;
         double *RESTRICT b = sum + i * n;
-        for (std::int64_t j = i; j < n; j++) b[j] += a[j];
+        for (int64_t j = i; j < n; j++) b[j] += a[j];
     }
 }
 
-TK_API std::int64_t tk_version() { return 3; }
+TK_API int64_t tk_version() { return 4; }
+
+// The first 16 digits of the SHA-256 of this file when the library was built (scripts/build_native.sh).
+#ifndef TK_SOURCE
+#define TK_SOURCE ""
+#endif
+TK_API const char *tk_source() { return TK_SOURCE; }

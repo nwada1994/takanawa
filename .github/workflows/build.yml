@@ -194,6 +194,8 @@ jobs:
           fi
           micromamba list | head -200
       - name: The C++ kernel
+        env:
+          VECTOR_REPORT: ${{ runner.os != 'macOS' && '1' || '' }}
         run: bash scripts/build_native.sh
       - name: Unit tests
         env:
@@ -211,6 +213,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           python scripts/dev/glibc_floor.py "bin/$FOLDER" --top 12
+          # a part built on the runner (the C++ kernel) must not ask for more than the conda-forge parts do
+          needed=$(python scripts/dev/glibc_floor.py "bin/$FOLDER" --summary)
+          if [ "$needed" != 2.17 ]; then echo "::error::the folder needs glibc $needed, not 2.17"; exit 1; fi
           # the same, read by objdump, for the files that ask for the most
           for f in $(python scripts/dev/glibc_floor.py "bin/$FOLDER" --top 3 | grep GLIBC_ | awk '{print $2}'); do
             echo "== $f"; objdump -p "bin/$FOLDER/$f" | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -3
@@ -226,15 +231,14 @@ jobs:
           done
           sw_vers
       - name: The executable against the env version on the COD inputs
+        env:
+          TAKANAWA_REQUIRE_NATIVE: "1"        # an executable that does not find the C++ kernel stops
         run: |
           EXE="bin/$FOLDER/takanawa"
           if [ "$RUNNER_OS" = Windows ]; then EXE="$EXE.exe"; fi
           "$EXE"
           python scripts/dev/compare_binary.py "$EXE" --list scripts/dev/ci_inputs.txt --work out/compare
-          # -t2 on 2023082 (7772 reflections, 571 parameters) meets the condition for the fork of the
-          # reflection blocks on Linux and the Mac (spec D-128). The output does not show whether the fork
-          # was taken, so this step checks only that the -t2 result equals the env version's
-          # (docs/findings/ci-build.md, 8). On Windows the blocks stay serial.
+          # the same with two threads
           python scripts/dev/compare_binary.py "$EXE" tests/data/cod/extra/2023082.cif -t 2 --work out/compare-t2
       - name: The .res of the executable says which version made it
         run: |

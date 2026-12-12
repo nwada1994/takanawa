@@ -167,12 +167,29 @@ def limit_blas_threads(count):
 # ---------------------------------------------------------------------------------------------------------
 # What the machine allows
 
+def _windows_memory():
+    """The bytes of physical memory on Windows, or None."""
+    if sys.platform != "win32":
+        return None
+
+    class Status(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+            (name, ctypes.c_ulonglong) for name in ("total", "free", "page_total", "page_free", "virtual_total",
+                                                    "virtual_free", "extended_free")]
+    status = Status(length=ctypes.sizeof(Status))
+    return status.total if ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(ctypes.byref(status)) else None
+
+
 def memory_limit():
     """The bytes that the workers may use: MEMORY_FRACTION of the physical memory, or of the limit of the
     control group (Linux containers) when that is smaller; None when the physical memory is not known."""
     try:
         physical = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
-    except (ValueError, OSError, AttributeError):
+    except AttributeError:
+        physical = _windows_memory()
+        if physical is None:
+            return None
+    except (ValueError, OSError):
         return None
     for path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
         try:
