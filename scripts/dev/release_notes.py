@@ -77,7 +77,7 @@ def write_checksums(version, directory):
 NOTES = """\
 takanawa @VERSION@ is a refinement program for small-molecule crystal structures. It reads SHELXL `.ins` and `.hkl` files as they are, refines with cctbx/smtbx, and writes `.res`, `.lst` and `.fcf` the way SHELXL does, so ShelXle can call it in place of shelxl while a structure is being built. It does not replace shelxl: the final refinement and the CIF stay with shelxl (an `.ins` with ACTA is refused). What it does not do yet stops with an error line. See the README of the repository for the details.
 
-### Which file
+@CHANGES@### Which file
 
 @TABLE@
 
@@ -125,10 +125,18 @@ def table(version, floors):
     return "\n".join(rows)
 
 
+def changes(version):
+    """The section "What is new" from packaging/changes.md; nothing for a version that has no text there."""
+    path = Path(__file__).resolve().parents[2] / "packaging" / "changes.md"
+    _, found, text = path.read_text(encoding="utf-8").partition("\n## %s\n" % version)
+    return "### What is new\n\n%s\n\n" % text.partition("\n## ")[0].strip() if found else ""
+
+
 def notes(version, floors=None, building=False):
     text = BUILDING if building else NOTES
     tested = TESTED + "\n\n" if floors else ""
     return (text.replace("@TABLE@", table(version, floors or {})).replace("@TESTED@", tested)
+            .replace("@CHANGES@", changes(version))
             .replace("@VCREDIST@", VCREDIST).replace("@VERSION@", version))
 
 

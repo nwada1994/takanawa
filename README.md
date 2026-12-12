@@ -38,7 +38,7 @@ library (libquadmath on macOS and Linux x86_64, libiconv on Windows), its comple
 `takanawa-<version>-<platform>-lgpl-sources.tar.gz`.
 
 The oldest macOS and glibc are the versions that the program files in each folder declare (macOS 11.0
-and glibc 2.17 for 0.1.0; the text of the release has them). Each folder has been tried only on the
+and glibc 2.17 for 0.1.0 and 0.2.0; the text of the release has them). Each folder has been tried only on the
 system it was built on (macOS 15 for Apple Silicon, Ubuntu 22.04 for Linux), not on the oldest one.
 
 ## Setup (from source)
