@@ -21,6 +21,8 @@ contact below 1.57 A is a bond for it), and raises an error when the number is w
 
 from __future__ import annotations
 
+from .pairs import operations
+
 # bonds to the parent that SHELXL needs, by AFIX m, where further bonds that are long enough
 # are ignored
 NEEDED = {1: 3, 2: 2, 4: 2, 16: 1}
@@ -67,7 +69,7 @@ def exclude_negative_symmetry(connectivity, parts):
     for i, row in enumerate(table):
         for j, ops in row.items():
             if parts[i] < 0 or parts[j] < 0:
-                remove.extend((i, j, op) for op in ops if not op.is_unit_mx())
+                remove.extend((i, j, op) for op in operations(ops) if not op.is_unit_mx())
     for i, j, op in remove:
         connectivity.remove_bond(i, j, op)
 
@@ -93,7 +95,7 @@ def prune(afix_groups, connectivity):
             for k, ops_k in table[j].items():
                 if is_hydrogen(k):
                     continue
-                for op_k in ops_k:
+                for op_k in operations(ops_k):
                     if k == i and op.multiply(op_k).is_unit_mx():
                         continue
                     n += 1
@@ -109,7 +111,7 @@ def prune(afix_groups, connectivity):
         for j, ops in table[i].items():
             if j in g.atoms:
                 continue
-            for op in ops:
+            for op in operations(ops):
                 if is_hydrogen(j):
                     hydrogens.append((j, op))
                 else:

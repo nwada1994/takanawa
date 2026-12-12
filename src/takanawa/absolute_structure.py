@@ -48,6 +48,8 @@ def ordinary_classical(refinement):
     from cctbx import miller
     from cctbx.array_family import flex
 
+    from . import native_rows
+
     # no classical fit for a twin (TWIN with BASF) or for HKLF 5 data (domain fractions, lines of components,
     # indices that repeat), whose absolute structure the job names instead (D-107, D-130)
     if refinement.twin_components or refinement.twin_fractions:
@@ -58,8 +60,10 @@ def ordinary_classical(refinement):
     if not fo.anomalous_flag() or not any(sc.fdp != 0 for sc in xs.scatterers()):
         return None
     opposite = flex.miller_index([tuple(-v for v in h) for h in fo.indices()])
+    native = native_rows.structure_factors(xs, opposite)
     inverted = (miller.set(xs.crystal_symmetry(), opposite, anomalous_flag=True)
-                .structure_factors_from_scatterers(xs, algorithm='direct').f_calc().norm().data())
+                .structure_factors_from_scatterers(xs, algorithm='direct').f_calc().norm().data() if native is None
+                else flex.double(np.abs(native) ** 2))
     scale = ls.scale_factor()
     weights = ls.weights
     if refinement.extinction is not None:

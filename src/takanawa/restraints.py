@@ -48,9 +48,14 @@ class Rows:
     def add_to(self, packed, rhs, factor):
         if not len(self.delta):
             return
-        weighted = self.design * np.sqrt(self.weights)[:, None]
+        # only the columns that the rows touch: a few hundred of the parameters of a large structure
+        n = self.design.shape[1]
+        columns = np.flatnonzero(self.design.any(axis=0))
+        weighted = self.design[:, columns] * np.sqrt(self.weights)[:, None]
         normal = factor * (weighted.T @ weighted)
-        packed += flex.double(normal[np.triu_indices(normal.shape[0])])
+        i, j = np.nonzero(np.triu(normal))
+        rows = columns[i]
+        packed.add_selected(flex.size_t(rows * (2 * n - rows - 1) // 2 + columns[j]), flex.double(normal[i, j]))
         rhs += flex.double(factor * (self.design.T @ (self.weights * self.delta)))
 
 

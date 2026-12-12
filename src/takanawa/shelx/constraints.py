@@ -9,6 +9,8 @@ import smtbx.refinement.constraints.geometrical.all as smtbx_geometrical
 import smtbx.refinement.constraints.geometrical.hydrogens as smtbx_hydrogens
 from smtbx.refinement.constraints.rigid import rigid_pivoted_rotatable_group, rigid_rotatable_expandable_group
 
+from .pairs import operations
+
 
 # the independent scalars that the groups below added in their last `add_to`, by constraint (kept out of the
 # constraint's attributes, which describe the model)
@@ -36,7 +38,7 @@ def bonded_atoms(connectivity, pivot, excluded):
     table = connectivity.pair_asu_table.extract_pair_sym_table(
         skip_j_seq_less_than_i_seq=False, all_interactions_from_inside_asu=True)
     return [(j, op) for j, ops in table[pivot].items() if j not in excluded
-            for op in ops]
+            for op in operations(ops)]
 
 
 class PlainConnectivity:
@@ -61,7 +63,7 @@ class PlainConnectivity:
         key = tuple(sorted(options.items()))
         if key not in self._kept:
             table = self._table.pair_asu_table.extract_pair_sym_table(**options)
-            self._kept[key] = [{j: list(ops) for j, ops in pairs.items()} for pairs in table]
+            self._kept[key] = [{j: list(operations(ops)) for j, ops in pairs.items()} for pairs in table]
         return self._kept[key]
 
 

@@ -14,6 +14,7 @@ from cctbx import sgtbx
 from cctbx.eltbx import covalent_radii
 
 from . import insfile, lexer, restraints
+from .pairs import operations
 from .restraints import AtomRef, IDENTITY
 
 COMMANDS = frozenset(('CONN', 'BIND', 'FREE'))
@@ -162,7 +163,7 @@ class Connectivity:
         self._neighbours = [dict() for _ in ins.atoms]
         for i, row in enumerate(table):
             for j, ops in row.items():
-                for op in ops:
+                for op in operations(ops):
                     # two atoms on one site (EXYZ or not, any PART) are not bonded: SHELXL's table and
                     # its ISOR end rule do not count the partner (docs/findings/differential-stage34-fixes.md)
                     if (self.bmax[i] and self.bmax[j] and self._allowed(i, j, op)

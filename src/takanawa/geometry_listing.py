@@ -15,6 +15,7 @@ from cctbx import geometry, sgtbx
 
 from . import bond_listing, listing
 from .shelx import insfile, restraints
+from .shelx.pairs import operations
 from .shelx.restraints import AtomRef, IDENTITY
 
 # a torsion angle of CONF is listed about a bond shorter than this (CONF d changes it), when neither of the angles
@@ -666,7 +667,7 @@ def contacts_of_hydrogens(graph, donors, reach):
         for j, ops in table[h].items():
             if insfile._is_hydrogen(graph.ins.atoms[j]):
                 continue
-            for op in ops:
+            for op in operations(ops):
                 row.append((j, op, uc.distance(graph.sites[h], op * graph.sites[j])))
         out[h] = row
     return out

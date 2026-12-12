@@ -22,6 +22,7 @@ from scitbx.matrix import col
 
 from . import bonds, hfix, hgeom
 from .insfile import OpenStars, ShelxMessages, display_name
+from .pairs import operations
 
 # smtbx treats an X-H distance of at most this as a dummy and takes the standard one
 DUMMY_DISTANCE = 0.4
@@ -82,7 +83,7 @@ class HeavyAtoms:
         centre = self.position(old_index)
         out = []
         for j, ops in self.table[k].items():
-            for op in ops:
+            for op in operations(ops):
                 if j == k and op.is_unit_mx():
                     continue
                 p = self.position(self.old[j], op)
@@ -106,7 +107,7 @@ class HeavyAtoms:
         for j, ops in self.environment[1][k].items():
             if scatterers[j].scattering_type not in elements:
                 continue
-            for op in ops:
+            for op in operations(ops):
                 if j == k and op.is_unit_mx():
                     continue
                 out.append((self.old[j], op, self.position(self.old[j], op)))

@@ -6,6 +6,7 @@ from cctbx.eltbx import covalent_radii
 
 from . import listing
 from .shelx import insfile
+from .shelx.pairs import operations
 from .shelx.restraints import IDENTITY
 
 
@@ -325,7 +326,7 @@ def hydrogen_neighbours(graph, images=None):
             b = graph.ins.atoms[j]
             if not insfile._is_hydrogen(b):
                 continue
-            for op in ops:
+            for op in operations(ops):
                 if a.part and b.part and abs(a.part) != abs(b.part):
                     continue
                 ref = AtomRef(j, op.as_xyz(), b.part)
