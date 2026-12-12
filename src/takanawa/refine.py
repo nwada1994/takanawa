@@ -36,7 +36,7 @@ from . import hklf5 as hklf5_module
 from . import swat as swat_module
 from . import fourier_data as fourier
 from . import stats as stats_module
-from .normal_eqns import data_normal_equations
+from .normal_eqns import _refuse_unsupported_corrections, data_normal_equations
 from .linear_constraints import site_transform, u_transform
 from .shelx.constraints import PlainConnectivity, listed_parameters
 from .shelx.write_res import WGHT_F_TOLERANCE
@@ -279,6 +279,8 @@ def _stable_least_squares(*args, **kwargs):
                 exti_scale = (self.scale_factor() if self.finalised
                               else self.initial_scale_factor)
             native = native_rows.usable(self)
+            if native and not objective_only:
+                _refuse_unsupported_corrections(self)
             try:
                 if native:
                     result = native_rows.build(self, objective_only)
@@ -286,9 +288,9 @@ def _stable_least_squares(*args, **kwargs):
                     result = super().build_up(objective_only=True)
             finally:
                 self.restraints_manager = manager
-            if isinstance(exti, xray.shelx_extinction_correction):
+            if not native and isinstance(exti, xray.shelx_extinction_correction):
                 self._extinction_weights(exti, exti_scale)
-            if self.swat is not None:
+            if not native and self.swat is not None:
                 self._swat_objective(exti_scale)
             diff = self.observations.fo_sq.data() - self.scale_factor() * self.fc_sq.data()
             self.data_Q = flex.sum(self.weights * diff * diff)
@@ -343,6 +345,15 @@ def _stable_least_squares(*args, **kwargs):
                         self.normal_matrix_packed_u(), self.opposite_of_gradient())
             return result
 
+        def refuse_not_finite(self, corrected):
+            # a negative mixed intensity (a negative BASF) with an EXTI that makes 1 + 0.001 x I lambda^3 / sin 2 theta
+            # negative: shelxl itself gives NaN (and stops); not verified
+            bad = int(np.flatnonzero(~np.isfinite(corrected))[0])
+            raise ValueError("takanawa does not support HKLF 5 data with EXTI when the extinction multiplier of a measurement "
+                             "is not a number: the mixed intensity of the measurement at %s is negative enough to make "
+                             "1 + 0.001 x I lambda^3 / sin 2 theta not positive; not verified"
+                             % (tuple(int(v) for v in self.hklf5.labels[bad]),))
+
         def _extinction_weights(self, exti, scale):
             """Keep the extinction multipliers m of this build (extinction_multipliers: the
             state of the build, before the shifts of the cycle) and replace the weights smtbx
@@ -372,13 +383,7 @@ def _stable_least_squares(*args, **kwargs):
                     corrected[moved] = m_label * raw
                     self.fc_sq = fo.array(data=flex.double(corrected), sigmas=None).set_observation_type_xray_intensity()
             if hklf5 is not None and not np.all(np.isfinite(corrected)):
-                # a negative mixed intensity (a negative BASF) with an EXTI that makes 1 + 0.001 x I lambda^3 / sin 2 theta
-                # negative: shelxl itself gives NaN (and stops); not verified
-                bad = int(np.flatnonzero(~np.isfinite(corrected))[0])
-                raise ValueError("takanawa does not support HKLF 5 data with EXTI when the extinction multiplier of a measurement "
-                                 "is not a number: the mixed intensity of the measurement at %s is negative enough to make "
-                                 "1 + 0.001 x I lambda^3 / sin 2 theta not positive; not verified"
-                                 % (tuple(int(v) for v in self.hklf5.labels[bad]),))
+                self.refuse_not_finite(corrected)
             m = extinction.multipliers(exti, self.xray_structure.unit_cell(), self.wavelength,
                                        indices, corrected)
             self.extinction_multipliers = m

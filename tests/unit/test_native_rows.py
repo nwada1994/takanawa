@@ -89,8 +89,11 @@ def test_the_sums_have_the_same_bits_with_any_number_of_threads():
     results = []
     for workers in (1, 2, 3, 8, 8):
         with native_rows.one_blas_thread():
-            normal, yo, yc, f, i, w = native_rows.normal_sums(kernel, fo, lambda a, b, i: 1 / (1 + i), workers, 300)
-        results.append((np.triu(normal), yo, yc, f, i, w))
+            def make_rows(start, end, design):
+                i = kernel.rows(start, end, design)[1]
+                return 1 / (1 + i), i
+            normal, yo, yc = native_rows.normal_sums(kernel.n_rows, fo, make_rows, workers, 300)
+        results.append((np.triu(normal), yo, yc))
     for result in results[1:]:
         assert all(np.array_equal(a, b) for a, b in zip(result, results[0]))
 
@@ -140,12 +143,13 @@ def test_a_block_that_fails_stops_the_sums_with_its_error(bad):
     kernel = native_rows._kernel(r.ls, True)
     fo = r.ls.native["fo"]
 
-    def weigh(start, end, intensity):
+    def make_rows(start, end, design):
+        i = kernel.rows(start, end, design)[1]
         if start == bad * 50:
             raise ValueError("the weights of block %d" % bad)
-        return np.ones(end - start)
+        return np.ones(end - start), i
     with pytest.raises(ValueError, match="the weights of block %d" % bad):
-        native_rows.normal_sums(kernel, fo, weigh, 4, 50)
+        native_rows.normal_sums(kernel.n_rows, fo, make_rows, 4, 50)
 
 
 @needs

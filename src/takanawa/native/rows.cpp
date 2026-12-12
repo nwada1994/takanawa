@@ -100,7 +100,6 @@ struct Model {
     const double *rot;                      // [n_ops][9]: R by rows
     const double *trans;                    // [n_ops][3]
     const double *t_inv;                    // [3]
-    const double *ltr;                      // [n_ltr][3]
     const std::int32_t *c_site, *c_uiso, *c_uaniso, *c_occ;     // [n_atoms]: the first column
     std::int64_t n_grad, n_rows;            // the full and the independent parameters
     const std::int64_t *jac_start;          // [n_grad + 1]: the Jacobian (independent x full) by its columns
@@ -109,11 +108,14 @@ struct Model {
     std::int64_t any_iso;                   // an atom with an isotropic U
 };
 
-// F (2 doubles per reflection), I = |F|^2 and, when `design` is not null, the rows dI/dp (n x n_rows, row-major)
+// F (2 doubles per reflection), I = |F|^2 and, when `design` is not null, the rows dI/dp (n_rows columns, row-major)
 // of the n reflections `hkl` (n x 3).  f0: [n][n_types]; d_star_sq: [n]; add: null or the complex numbers added
-// to F (a mask, ABIN), 2 doubles per reflection.
+// to F (ABIN, the Debye-Waller correction), 2 doubles per reflection.
+// target: null (reflection i makes row i), or the row that factor[i] dI/dp is added to (the lines of a twin or of an
+// HKLF 5 measurement; the caller has set the rows to zero).
 TK_API void tk_rows(const Model *m, std::int64_t n, const std::int32_t *hkl, const double *f0,
-                    const double *d_star_sq, const double *add, double *f_out, double *i_out, double *design) {
+                    const double *d_star_sq, const double *add, double *f_out, double *i_out, double *design,
+                    const std::int64_t *target, const double *factor) {
     const std::int64_t na = m->n_atoms, ns = m->n_ops, nt = m->n_types;
     const std::int64_t pad = (na + 7) / 8 * 8;
     std::vector<double> store(pad * (2 * ns + 12));
@@ -122,16 +124,9 @@ TK_API void tk_rows(const Model *m, std::int64_t n, const std::int32_t *hkl, con
     std::vector<double> hr(ns * 3), grad(m->n_grad);
     for (std::int64_t i = 0; i < n; i++) {
         const double h = hkl[3 * i], k = hkl[3 * i + 1], l = hkl[3 * i + 2];
-        double centring = 1.0;
-        if (m->n_ltr > 1) {
-            double sum = 0.0;
-            for (std::int64_t t = 0; t < m->n_ltr; t++) {
-                double re, im;
-                wave(h * m->ltr[3 * t] + k * m->ltr[3 * t + 1] + l * m->ltr[3 * t + 2], 0.0, re, im);
-                sum += re;
-            }
-            centring = std::floor(sum + 0.5);
-        }
+        // cctbx's factor (xray/hr_ht_cache.h): the number of centring translations, whatever the index, so an index that
+        // the centring extinguishes does not give 0 (a general twin law can make one)
+        const double centring = static_cast<double>(m->n_ltr);
         double c_re = 0.0, c_im = 0.0;
         if (m->centric) wave(h * m->t_inv[0] + k * m->t_inv[1] + l * m->t_inv[2], 0.0, c_re, c_im);
         for (std::int64_t s = 0; s < ns; s++) {
@@ -238,10 +233,11 @@ TK_API void tk_rows(const Model *m, std::int64_t n, const std::int32_t *hkl, con
                 }
             }
         }
-        double *RESTRICT row = design + i * m->n_rows;
-        std::memset(row, 0, m->n_rows * sizeof(double));
+        double *RESTRICT row = design + (target ? target[i] : i) * m->n_rows;
+        if (!target) std::memset(row, 0, m->n_rows * sizeof(double));
+        const double f = target ? factor[i] : 1.0;
         for (std::int64_t c = 0; c < m->n_grad; c++) {
-            const double v = grad[c];
+            const double v = f * grad[c];
             for (std::int64_t e = m->jac_start[c]; e < m->jac_start[c + 1]; e++) row[m->jac_row[e]] += m->jac_value[e] * v;
         }
     }
@@ -302,4 +298,4 @@ TK_API void tk_add_upper(std::int64_t n, const double *part, double *sum) {
     }
 }
 
-TK_API std::int64_t tk_version() { return 1; }
+TK_API std::int64_t tk_version() { return 2; }
