@@ -27,4 +27,7 @@ jobs:
           environment-name: takanawa
           cache-environment: true
       - run: python -m pip install --no-deps --no-build-isolation -e .
+      - run: scripts/build_native.sh      # the C++ kernel, with the runner's compiler (g++; MinGW's on Windows)
       - run: python -m pytest -q
+        env:
+          TAKANAWA_REQUIRE_NATIVE: "1"

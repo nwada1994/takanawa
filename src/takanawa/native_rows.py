@@ -197,14 +197,22 @@ class InOrder:
     def __init__(self, add, make, buffers):
         self._add, self._make, self._left = add, make, buffers
         self._free, self._parts, self._turn = [], {}, 0
-        self._busy = False
+        self._busy = self._stopped = False
         self._condition = threading.Condition()
+
+    def stop(self):
+        """A block failed, so its part will not come: let the threads that wait for a buffer end."""
+        with self._condition:
+            self._stopped = True
+            self._condition.notify_all()
 
     def buffer(self, block):
         """A buffer for the part of `block`; waits for one (the block whose turn it is always gets one)."""
         with self._condition:
-            while not self._free and self._left <= 0 and block != self._turn:
+            while not self._free and self._left <= 0 and block != self._turn and not self._stopped:
                 self._condition.wait()
+            if self._stopped:
+                raise RuntimeError("another block of reflections failed")
             if self._free:
                 return self._free.pop()
             self._left -= 1
@@ -265,6 +273,13 @@ def normal_sums(kernel, fo, weigh, workers, block, add=None):
     order = InOrder(add_part, lambda: (np.empty((p, p)), np.empty(p), np.empty(p)), threads + spare)
 
     def work(b, state):
+        try:
+            one_block(b, state)
+        except BaseException:
+            order.stop()
+            raise
+
+    def one_block(b, state):
         start, end = b * block, min((b + 1) * block, n)
         if "design" not in state:
             state["design"] = np.empty((block, p))

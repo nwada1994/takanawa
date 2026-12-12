@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import os
 
 import numpy as np
 from scitbx.array_family import flex
@@ -25,7 +26,10 @@ def cblas_dsyrk():
     global _syrk
     if _syrk is None:
         _syrk = ()
-        for path in fork_blocks.openblas_libraries():
+        paths = fork_blocks.openblas_libraries()
+        if os.environ.get("TAKANAWA_SYRK") == "accelerate":     # PROTOTYPE: a measurement, not for the product (D-128)
+            paths = ["/System/Library/Frameworks/Accelerate.framework/Accelerate"]
+        for path in paths:
             try:
                 function = ctypes.CDLL(path).cblas_dsyrk
             except (OSError, AttributeError):

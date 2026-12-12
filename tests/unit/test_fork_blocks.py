@@ -19,7 +19,7 @@ import pytest
 from cctbx import adptbx, xray
 from cctbx.array_family import flex
 
-from takanawa import dwcut, fork_blocks, job, normal_eqns, reflections
+from takanawa import dwcut, fork_blocks, job, native_rows, normal_eqns, reflections
 from takanawa import swat as swat_module
 from takanawa.dev import cifref, shelxl
 from takanawa.refine import Refinement
@@ -1015,7 +1015,9 @@ def structure():
 
 @pytest.fixture
 def small_blocks(monkeypatch):
-    """Blocks of 100 reflections: 28 blocks of this structure, as the tests of the blocks do not need 100000 rows."""
+    """Blocks of 100 reflections: 28 blocks of this structure, as the tests of the blocks do not need 100000 rows.
+    The C++ kernel (native_rows), which takes the plain path from the forked blocks, is put away."""
+    monkeypatch.setattr(native_rows, "LIB", None)
     monkeypatch.setattr(normal_eqns, "BLOCK_SIZE", 100)
     monkeypatch.setattr(fork_blocks, "MIN_WORK", 0)
 
