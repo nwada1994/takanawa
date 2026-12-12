@@ -33,7 +33,7 @@ def main():
                 for _ in range(repeats):
                     began = time.perf_counter()
                     subprocess.run([sys.executable, "-m", "takanawa.cli", name], cwd=d, check=True,
-                                   env=dict(os.environ, TAKANAWA_NATIVE=native), stdout=subprocess.DEVNULL)
+                                   env=dict(os.environ, TAKANAWA_NATIVE=native, PYTHONPATH=str(ROOT / "src")), stdout=subprocess.DEVNULL)
                     seconds.append(time.perf_counter() - began)
                 wall[native] = statistics.median(seconds)
                 text[native] = [line for s in (".res", ".fcf") if (d / (name + s)).exists()
