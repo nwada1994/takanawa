@@ -14,6 +14,9 @@ hash=$( (sha256sum "$src" 2>/dev/null || shasum -a 256 "$src") | cut -c1-16)
 flags="-x c++ -std=c++11 -O3 -ffp-contract=off -fno-trapping-math -fno-math-errno -fno-exceptions -fno-rtti"
 flags="$flags -fvisibility=hidden -shared -DTK_SOURCE=\"$hash\""
 avx2=-mavx2
+case "$(uname -m)" in
+  x86_64|amd64) flags="$flags -march=x86-64" ;;      # every x86_64 processor, whatever the compiler's own default is
+esac
 case "$(uname -s)" in
   Darwin)
     # the oldest macOS of Apple Silicon
