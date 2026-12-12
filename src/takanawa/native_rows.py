@@ -1,10 +1,12 @@
-"""The rows of the normal equations from takanawa's own C++ kernel (native/rows.cpp), in threads.
+"""The normal equations from takanawa's own C++ kernel (native/rows.cpp), in threads (docs/findings/native-kernel.md).
 
-`Kernel.build` makes, in one pass over the reflections, Fc^2, the weights and the sums of the normal equations.
-smtbx's route makes Fc twice (its objective pass, then the rows).  The library is optional: without it, and on the
-paths that the kernel does not have, the caller keeps the route of normal_eqns.
+`build` makes Fc^2, the weights and the sums of the normal equations in one pass over the reflections, where smtbx's
+route makes Fc twice (its objective pass, then the rows of normal_eqns).  A measurement is the sum of the intensities of
+its lines (`Lines`: one for ordinary data, more for a twin or HKLF 5), and the extinction or SWAT changes the sum
+(`Correction`).  The library is optional: without it, and for what `usable` refuses, the caller keeps the other route.
 
-The sums do not depend on the number of threads: each block's product is added in the order of the blocks.
+The sums do not depend on the number of threads: the product of each block of reflections is added in the order of the
+blocks, and what a block gives does not depend on the thread that makes it.
 """
 
 from __future__ import annotations
@@ -209,8 +211,12 @@ def run_blocks(work, n_blocks, workers):
     threads = [threading.Thread(target=loop, daemon=True) for _ in range(min(workers, n_blocks))]
     for t in threads:
         t.start()
-    for t in threads:
-        t.join()
+    try:
+        for t in threads:
+            t.join()
+    except BaseException as e:      # Ctrl-C: no thread takes another block
+        errors.append(e)
+        raise
     if errors:
         raise errors[0]
 
@@ -281,6 +287,16 @@ def intensities(kernel, n_reflections, workers, add=None, block=1024):
     return f, i
 
 
+def threads_that_fit(threads, p, block):
+    """`threads`, or as many as have their rows and their part of the normal matrix in the memory that takanawa may take
+    (fork_blocks.memory_limit: half of the physical memory)."""
+    limit = fork_blocks.memory_limit()
+    if limit is not None:
+        while threads > 1 and 8 * p * ((threads + 2) * p + threads * block) > limit:
+            threads -= 1
+    return threads
+
+
 def normal_sums(p, fo, make_rows, workers, block):
     """(normal, yo_grad, yc_grad): sum w g g^T, sum w fo g and sum w c g over the measurements, where
     `make_rows(start, end, design)` writes the rows g of start:end into `design` and returns (w, c)."""
@@ -292,7 +308,7 @@ def normal_sums(p, fo, make_rows, workers, block):
         LIB.tk_add_upper(p, part[0].ctypes.data, normal.ctypes.data)
         np.add(yo, part[1], out=yo)
         np.add(yc, part[2], out=yc)
-    threads = max(1, min(workers, blocks))
+    threads = threads_that_fit(max(1, min(workers, blocks)), p, block)
     spare = threads if 8 * p * p * threads < SPARE_BYTES else 1
     order = InOrder(add_part, lambda: (np.empty((p, p)), np.empty(p), np.empty(p)), threads + spare)
 
@@ -316,7 +332,7 @@ def normal_sums(p, fo, make_rows, workers, block):
                      part[1].ctypes.data, part[2].ctypes.data)
         syrk(design, part[0])
         order.put(b, part)
-    run_blocks(work, blocks, workers)
+    run_blocks(work, blocks, threads)
     return normal, yo, yc
 
 
@@ -533,7 +549,7 @@ def build(ls, objective_only):
             l0, l1 = int(lines.offsets[start]), int(lines.offsets[end])
             extra = None
             if ls.dw_correction is not None:
-                delta, extra = ls.dw_correction.differences(ls.native["structure"].indices[start:end], derivatives=True)
+                extra = ls.dw_correction.differences(ls.native["structure"].indices[start:end], derivatives=True)[1]
             if lines.single:
                 f, i = kernel.rows(l0, l1, design, add)
             else:
@@ -551,7 +567,7 @@ def build(ls, objective_only):
             weights[start:end] = weigh(start, end, calculated[start:end], m[start:end])
             return weights[start:end], calculated[start:end]
         with blas.threads(1):
-            ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n, kernel.n_rows))
+            ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n))
     if lines.hklf5 is not None and not np.all(np.isfinite(calculated)):
         ls.refuse_not_finite(calculated)
     ls.reset()
@@ -570,7 +586,7 @@ def build(ls, objective_only):
         ls.swat_state = (correction.a, correction.d_g, correction.d_u, np.array(mixed))
 
 
-def block_size(reflections, parameters):
+def block_size(reflections):
     """The reflections of a block: enough blocks for the threads to share, few enough for dsyrk to run at its speed."""
     return min(2048, max(256, -(-reflections // 16)))
 

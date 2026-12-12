@@ -11,7 +11,7 @@ import pytest
 from cctbx import miller
 from cctbx.array_family import flex
 
-from takanawa import blas, job, lapack, native_rows, reflections
+from takanawa import blas, fork_blocks, job, lapack, native_rows, reflections
 from takanawa.dev import cifref, shelxl
 from takanawa.refine import Refinement
 from takanawa.shelx import build
@@ -138,6 +138,15 @@ def test_lapack_solves_as_scitbx_does(n):
     assert np.allclose(inverse @ a, np.eye(n), atol=1e-8)
     a[n // 2] = a[:, n // 2] = 0.0
     assert lapack.factorise(flex.double(a[np.triu_indices(n)]), n) is None
+
+
+def test_the_threads_are_fewer_where_the_memory_is_small(monkeypatch):
+    monkeypatch.setattr(fork_blocks, "memory_limit", lambda: 2 ** 30)
+    assert native_rows.threads_that_fit(8, 500, 1000) == 8
+    assert 1 < native_rows.threads_that_fit(8, 4000, 2048) < 8
+    assert native_rows.threads_that_fit(8, 40000, 2048) == 1
+    monkeypatch.setattr(fork_blocks, "memory_limit", lambda: None)
+    assert native_rows.threads_that_fit(8, 40000, 2048) == 8
 
 
 @needs

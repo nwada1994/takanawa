@@ -50,6 +50,10 @@ are tried only on GitHub Actions (the unit tests, and the executable on COD inpu
 The bootstrap script is for Apple Silicon and Linux x86_64; on Linux arm64 and Windows the same
 `environment.yml` is made into an environment by micromamba, as in `.github/workflows/tests.yml`.
 
+The script also builds takanawa's C++ kernel (`scripts/build_native.sh`: one file, no dependencies), so a C++
+compiler is needed: the command line tools of Xcode, or g++. Without the kernel takanawa works, two to three times
+slower.
+
 ```sh
 scripts/bootstrap.sh                          # Python as in environment.yml
 TAKANAWA_PYTHON=3.12 scripts/bootstrap.sh     # another Python for the env
