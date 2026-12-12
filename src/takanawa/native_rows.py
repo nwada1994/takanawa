@@ -24,6 +24,7 @@ from smtbx.refinement import least_squares
 from . import fork_blocks
 
 NAMES = {"darwin": "_rows.dylib", "win32": "_rows.dll"}
+SPARE_BYTES = 2 ** 28       # the parts of the normal matrix that may wait for their turn
 P = ctypes.c_void_p
 I = ctypes.c_int64
 
@@ -47,11 +48,27 @@ def _load():
     lib.tk_rows.argtypes = [P, I, P, P, P, P, P, P, P]
     lib.tk_weigh.argtypes = [I, I, P, P, P, P, P, P]
     lib.tk_reduce.argtypes = [I, P, P, P, ctypes.c_double, ctypes.c_double, ctypes.c_double, P]
-    lib.tk_rows.restype = lib.tk_weigh.restype = lib.tk_reduce.restype = None
+    lib.tk_pack.argtypes = lib.tk_unpack.argtypes = lib.tk_add_upper.argtypes = [I, P, P]
+    for function in (lib.tk_rows, lib.tk_weigh, lib.tk_reduce, lib.tk_pack, lib.tk_unpack, lib.tk_add_upper):
+        function.restype = None
     return lib
 
 
 LIB = _load()
+
+
+def entries(column):
+    """(row, value) of a sparse vector.  Its own iteration ends with a C++ exception, which takes 0.1 ms."""
+    return itertools.islice(column, column.non_zeroes)
+
+
+def dense_matrix(sparse):
+    """A scitbx sparse matrix as a numpy array (its as_dense_matrix() takes 0.1 ms per column)."""
+    dense = np.zeros((sparse.n_rows, sparse.n_cols))
+    for j, column in enumerate(sparse.cols()):
+        for i, value in entries(column):
+            dense[i, j] = value
+    return dense
 
 
 def _address(a):
@@ -111,16 +128,15 @@ class Kernel:
             "weight": s.weight, "type_start": s.type_start, "fp": s.fp, "fdp": s.fdp, "rot": s.rot,
             "trans": s.trans, "t_inv": s.t_inv, "ltr": s.ltr}
         pm = xs.parameter_map()
-        entries = [pm[int(i)] for i in order]
+        maps = [pm[int(i)] for i in order]
         for name, field in (("c_site", "site"), ("c_uiso", "u_iso"), ("c_uaniso", "u_aniso"), ("c_occ", "occupancy")):
-            keep[name] = np.array([getattr(e, field) for e in entries], dtype=np.int32)
+            keep[name] = np.array([getattr(e, field) for e in maps], dtype=np.int32)
         self.n_rows = self.n_grad = 0
         if jacobian_transpose is not None:
             self.n_rows, self.n_grad = jacobian_transpose.n_rows, jacobian_transpose.n_cols
             starts, rows, values = [0], [], []
             for column in jacobian_transpose.cols():
-                # islice: the end of the iteration of a sparse vector is a C++ exception of 0.1 ms
-                for row, value in itertools.islice(column, column.non_zeroes):
+                for row, value in entries(column):
                     rows.append(row)
                     values.append(value)
                 starts.append(len(rows))
@@ -175,20 +191,50 @@ def run_blocks(work, n_blocks, workers):
 
 
 class InOrder:
-    """Lets the blocks add their parts one after another in the order of the blocks."""
+    """Adds the parts of the blocks to a sum in the order of the blocks, whatever the order they are made in: a part
+    that comes before its turn waits in a list, and its thread goes on, while there are free buffers."""
 
-    def __init__(self):
-        self.turn = 0
-        self.condition = threading.Condition()
+    def __init__(self, add, make, buffers):
+        self._add, self._make, self._left = add, make, buffers
+        self._free, self._parts, self._turn = [], {}, 0
+        self._busy = False
+        self._condition = threading.Condition()
 
-    def run(self, block, add):
-        with self.condition:
-            while self.turn != block:
-                self.condition.wait()
-        add()
-        with self.condition:
-            self.turn += 1
-            self.condition.notify_all()
+    def buffer(self, block):
+        """A buffer for the part of `block`; waits for one (the block whose turn it is always gets one)."""
+        with self._condition:
+            while not self._free and self._left <= 0 and block != self._turn:
+                self._condition.wait()
+            if self._free:
+                return self._free.pop()
+            self._left -= 1
+        return self._make()
+
+    def put(self, block, part):
+        with self._condition:
+            self._parts[block] = part
+            if self._busy:
+                return
+            self._busy = True
+        while True:
+            with self._condition:
+                part = self._parts.pop(self._turn, None)
+                if part is None:
+                    self._busy = False
+                    return
+            self._add(part)
+            with self._condition:
+                self._turn += 1
+                self._free.append(part)
+                self._condition.notify_all()
+
+
+def structure_factors(xs, indices, workers=None):
+    """F at the miller indices for the structure, or None without the library."""
+    if LIB is None:
+        return None
+    kernel = Kernel(Structure(xs, indices), xs, None)
+    return intensities(kernel, len(indices), fork_blocks.SETTINGS.workers if workers is None else workers)[0]
 
 
 def intensities(kernel, n_reflections, workers, add=None, block=1024):
@@ -208,25 +254,43 @@ def normal_sums(kernel, fo, weigh, workers, block, add=None):
     n, p = len(fo), kernel.n_rows
     normal, yo, yc = np.zeros((p, p)), np.zeros(p), np.zeros(p)
     f, i, w = np.empty(n, dtype=complex), np.empty(n), np.empty(n)
-    order = InOrder()
+    blocks = (n + block - 1) // block
+
+    def add_part(part):
+        LIB.tk_add_upper(p, part[0].ctypes.data, normal.ctypes.data)
+        np.add(yo, part[1], out=yo)
+        np.add(yc, part[2], out=yc)
+    threads = max(1, min(workers, blocks))
+    spare = threads if 8 * p * p * threads < SPARE_BYTES else 1
+    order = InOrder(add_part, lambda: (np.empty((p, p)), np.empty(p), np.empty(p)), threads + spare)
 
     def work(b, state):
         start, end = b * block, min((b + 1) * block, n)
-        design = state.setdefault("design", np.empty((block, p)))[:end - start]
+        if "design" not in state:
+            state["design"] = np.empty((block, p))
+        design = state["design"][:end - start]
         f[start:end], i[start:end] = kernel.rows(start, end, design, add)
         w[start:end] = weigh(start, end, i[start:end])
-        a, c = np.zeros(p), np.zeros(p)
+        part = order.buffer(b)
+        part[1].fill(0.0)
+        part[2].fill(0.0)
         LIB.tk_weigh(end - start, p, _address(w[start:end]), _address(fo[start:end]), _address(i[start:end]),
-                     design.ctypes.data, a.ctypes.data, c.ctypes.data)
-        product = np.matmul(design.T, design, out=state.setdefault("product", np.empty((p, p))))
-
-        def put():
-            np.add(normal, product, out=normal)
-            np.add(yo, a, out=yo)
-            np.add(yc, c, out=yc)
-        order.run(b, put)
-    run_blocks(work, (n + block - 1) // block, workers)
+                     design.ctypes.data, part[1].ctypes.data, part[2].ctypes.data)
+        syrk(design, part[0])
+        order.put(b, part)
+    run_blocks(work, blocks, workers)
     return normal, yo, yc, f, i, w
+
+
+def syrk(design, out):
+    """The upper triangle of design^T design into `out`."""
+    from . import lapack
+    function = lapack.cblas_dsyrk()
+    if function is None:
+        np.matmul(design.T, design, out=out)
+        return
+    n, p = design.shape
+    function(101, 121, 112, p, n, 1.0, design.ctypes.data, p, 0.0, out.ctypes.data, p)      # row-major, upper, A^T A
 
 
 def one_blas_thread():
@@ -309,7 +373,7 @@ def build(ls, objective_only):
 
 def block_size(reflections, parameters):
     """The reflections of a block: enough blocks for the threads to share, few enough for dsyrk to run at its speed."""
-    return min(2048, max(256, -(-reflections // 32)))
+    return min(2048, max(256, -(-reflections // 16)))
 
 
 def reduced_equations(ls):

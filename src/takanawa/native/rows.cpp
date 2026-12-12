@@ -278,4 +278,28 @@ TK_API void tk_reduce(std::int64_t p, const double *normal, const double *yc, co
     }
 }
 
+// A packed upper triangle by rows to and from the upper triangle of a row-major n x n matrix.
+TK_API void tk_unpack(std::int64_t n, const double *packed, double *dense) {
+    for (std::int64_t i = 0; i < n; i++) {
+        std::memcpy(dense + i * n + i, packed, (n - i) * sizeof(double));
+        packed += n - i;
+    }
+}
+
+TK_API void tk_pack(std::int64_t n, const double *dense, double *packed) {
+    for (std::int64_t i = 0; i < n; i++) {
+        std::memcpy(packed, dense + i * n + i, (n - i) * sizeof(double));
+        packed += n - i;
+    }
+}
+
+// sum += part, both row-major n x n, the upper triangle only.
+TK_API void tk_add_upper(std::int64_t n, const double *part, double *sum) {
+    for (std::int64_t i = 0; i < n; i++) {
+        const double *RESTRICT a = part + i * n;
+        double *RESTRICT b = sum + i * n;
+        for (std::int64_t j = i; j < n; j++) b[j] += a[j];
+    }
+}
+
 TK_API std::int64_t tk_version() { return 1; }

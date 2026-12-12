@@ -31,14 +31,14 @@ from scitbx.lstbx import normal_eqns_solving
 from smtbx.refinement import constraints, least_squares
 from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
 
-from . import adp, cycle_tables, dwcut, extinction, inverse, listing, native_rows, origin, reflections, restraints
+from . import adp, cycle_tables, dwcut, extinction, inverse, lapack, listing, native_rows, origin, reflections, restraints
 from . import hklf5 as hklf5_module
 from . import swat as swat_module
 from . import fourier_data as fourier
 from . import stats as stats_module
 from .normal_eqns import data_normal_equations
 from .linear_constraints import site_transform, u_transform
-from .shelx.constraints import listed_parameters
+from .shelx.constraints import PlainConnectivity, listed_parameters
 from .shelx.write_res import WGHT_F_TOLERANCE
 
 
@@ -249,7 +249,10 @@ def _stable_least_squares(*args, **kwargs):
     # smtbx evaluates the data objective and scale; numpy assembles data and
     # restraint equations, followed by origin fixing and regularization.
     class StableLeastSquares(least_squares.crystallographic_ls_class()):
+        _factor = _lapack_step = None       # LAPACK's, of the last `solve`
+
         def build_up(self, objective_only=False):
+            self._factor = self._lapack_step = None
             correction = self.dw_correction
             if correction is not None:
                 if (self.f_mask is not None
@@ -431,6 +434,17 @@ def _stable_least_squares(*args, **kwargs):
             self.chi_sq_data_only = self.chi_sq()
             self.swat_state = (a, d_g, d_u, raw)
 
+        def solve(self):
+            """The step, from LAPACK's Cholesky factor; scitbx's where LAPACK is not used or the matrix is not
+            positive definite (it raises the failure)."""
+            self._factor = lapack.factorise(self.normal_matrix_packed_u(), self.reparametrisation.n_independents)
+            if self._factor is None:
+                return super().solve()
+            self._lapack_step = self._factor.solve(self.opposite_of_gradient())
+
+        def step(self):
+            return self._lapack_step if self._factor is not None else super().step()
+
         def covariance_matrix(self, jacobian_transpose=None, normalised_by_goof=True):
             if getattr(self, 'linear_transform', None) is not None:
                 cov = self.linear_covariance(jacobian_transpose)
@@ -441,9 +455,12 @@ def _stable_least_squares(*args, **kwargs):
             # smtbx's covariance_matrix(normalised_by_goof=False) with the inverse of the normal matrix made
             # by LAPACK from the factor of the solver (inverse.py), and kept for the same factor: the
             # covariance matrix and the su of the final structure invert one matrix once
-            if not self.step_equations().solved:
+            if self._factor is None and not self.step_equations().solved:
                 self.solve()
-            cov = self._kept_inverse(self.step_equations().cholesky_factor_packed_u())
+            if self._factor is not None:
+                cov = self._factor.inverse()
+            else:
+                cov = self._kept_inverse(self.step_equations().cholesky_factor_packed_u())
             cov /= self.sum_w_yo_sq()
             if jacobian_transpose is not None:
                 cov = jacobian_transpose.self_transpose_times_symmetric_times_self(cov)
@@ -661,6 +678,7 @@ class Refinement:
         if swat is not None:
             self.constraints.append(swat)
         self.connectivity = model.connectivity_table()
+        self._plain_connectivity = PlainConnectivity(self.connectivity)
         self.scale = None
         self.cycle_scale = None
         self._covariance_ls = None
@@ -739,7 +757,7 @@ class Refinement:
         # smtbx's model.least_squares() does not pass the temperature on, so
         # riding X-H distances would be the room-temperature ones.
         self.reparametrisation = constraints.reparametrisation(
-            self.model.xray_structure, self.constraints, self.connectivity,
+            self.model.xray_structure, self.constraints, self._plain_connectivity,
             temperature=self.model.temperature, extinction=self.extinction,
             twin_fractions=self.basf_fractions)
         observations = (self.hklf5.as_xray_observations(self.twin_fractions) if self.twin_fractions
@@ -1490,8 +1508,7 @@ class Refinement:
             if e.occupancy >= 0:
                 owner[e.occupancy] = (i, "occ")
         jt = self.reparametrisation.jacobian_transpose_matching_grad_fc()
-        dense = np.asarray(jt.as_dense_matrix().as_numpy_array(), dtype=float)
-        return owner, dense.reshape(jt.n_rows, jt.n_cols)
+        return owner, native_rows.dense_matrix(jt)
 
     def _occupancy_jacobian(self):
         """(atoms, jacobian): each scatterer whose occupancy the solver refines (the base

@@ -47,6 +47,15 @@ def parse(argv):
     return name, flags
 
 
+def _know_the_memory():
+    """libtbx asks `system_profiler` for the size of the memory when cctbx is imported on a Mac, which takes 0.15 s of
+    every run; the answer is a system call away."""
+    if sys.platform == "darwin":
+        import libtbx.introspection
+        total = os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+        libtbx.introspection.get_mac_os_x_memory_total = lambda: total
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     # characters from the .ins that the terminal's encoding cannot show
@@ -67,6 +76,7 @@ def main(argv=None):
         # before numpy and cctbx are loaded
         for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
             os.environ[var] = str(threads)
+    _know_the_memory()
     from . import job
     return job.run(name, threads=threads, flags=flags)
 

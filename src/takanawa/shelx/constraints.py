@@ -39,6 +39,32 @@ def bonded_atoms(connectivity, pivot, excluded):
             for op in ops]
 
 
+class PlainConnectivity:
+    """A connectivity table whose pair table is made once, as Python lists of operations.
+
+    smtbx makes the pair table again for every reparametrisation (one per cycle), and each of its loops over the
+    operations of a pair ends with a C++ exception that takes 0.1 ms; the connectivity does not change over the
+    cycles."""
+
+    def __init__(self, table):
+        self._table = table
+        self._kept = {}
+
+    def __getattr__(self, name):
+        return getattr(self.__dict__["_table"], name)
+
+    @property
+    def pair_asu_table(self):
+        return self
+
+    def extract_pair_sym_table(self, **options):
+        key = tuple(sorted(options.items()))
+        if key not in self._kept:
+            table = self._table.pair_asu_table.extract_pair_sym_table(**options)
+            self._kept[key] = [{j: list(ops) for j, ops in pairs.items()} for pairs in table]
+        return self._kept[key]
+
+
 class rigid_rotatable_expandable_group_listed(rigid_rotatable_expandable_group):
     """AFIX n=6/9 with m=0 or a fitted m: smtbx's rigid group (the first atom is the centre, the other atoms ride
     on it, rotate by three small angles and expand by the size), which keeps the independent scalars it adds

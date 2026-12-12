@@ -8,7 +8,7 @@ The scattering registry and anomalous terms are those of the cctbx structure.
 import numpy as np
 from cctbx.array_family import flex
 
-from . import adp
+from . import adp, native_rows
 
 
 TWO_PI = 2 * np.pi
@@ -157,7 +157,9 @@ def structure_factors(ms, xs, held=None):
     """
     if held is None:
         xs, held = safe_structure(xs, ms.d_min())
-    full = ms.structure_factors_from_scatterers(xs, algorithm="direct").f_calc()
+    native = native_rows.structure_factors(xs, ms.indices())
+    full = (ms.structure_factors_from_scatterers(xs, algorithm="direct").f_calc() if native is None
+            else ms.array(data=flex.complex_double(native)))
     if not held:
         return full
     delta, _ = Correction(xs, held).differences(ms.indices())
