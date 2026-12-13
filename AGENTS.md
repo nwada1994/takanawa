@@ -15,7 +15,7 @@ SHELXL 互換の小分子の精密化プログラム（計算は cctbx/smtbx）�
 - 次にすることは GitHub の issue で管理する。ステップが済んだら、issue に結果を 2〜3 行書いて閉じる。新しいステップは、持ち主の了承を得てから issue にする（足す・分ける・順を替えるときは、選択肢とおすすめを添えて先に聞く）。
 - 分かったこと（SHELXL・cctbx/smtbx の挙動、調べの結果）は `docs/findings/`。作業者が書く。
 - `decisions.md`・`plan.md`・`spec-history.md`・`plan-history.md`・`sessions/` は 2026-11-25 に消した。spec・findings・コードの中の `decisions Dn` は、前身の非公開のリポジトリ `takanawa_private`（アーカイブ）の 14cc0c29 の `docs/decisions.md` を指す。2026-12 より前の issue は `takanawa_private#n` と書く。
-- README、使い方（`packaging/readme/`）、spec、GitHub の issue は英語。findings は日本語で書き、英語の索引 `docs/findings/README.md` に 1 ファイル 1 行を足す。持ち主への返答は日本語（途中の短い報告も）。コード、コメント、コミットメッセージは英語。restraint と constraint は、文書でも英語のまま書く（「拘束」は constraint と読めるため）。
+- README、`docs/development.md`（ソースからの準備、実行ファイルの作り方、試験）、使い方（`packaging/readme/`）、spec、GitHub の issue は英語。findings は日本語で書き、英語の索引 `docs/findings/README.md` に 1 ファイル 1 行を足す。持ち主への返答は日本語（途中の短い報告も）。コード、コメント、コミットメッセージは英語。restraint と constraint は、文書でも英語のまま書く（「拘束」は constraint と読めるため）。
 
 ## 約束事
 
@@ -38,7 +38,7 @@ env/bin/python -m pytest -m slow         # 遅い回帰
 env/bin/python scripts/compare_shelxl.py tests/data/cod/2243923.cif --cycles 10   # shelxl と比べる（tests/shelxl/test_cod.py と同じ形）
 scripts/build_binary.sh                  # bin/one_file/<platform>/takanawa（配る 1 個のファイル。中に詰める bin/takanawa_<platform>/ も残る。その OS の上で）
 env/bin/gh workflow run build.yml -f draft_release=true   # 4 つの OS の実行ファイルと LGPL のソースを、下書きの release v<版> に置く（D-141。持ち主が見て Publish する。macOS のランナーは高いので、起こす回数を絞る）
-env/bin/gh workflow run build.yml        # 試しの実行ファイルを artifact に置く（Mac は頼んだときだけ。README の手順で bin/ に取り、artifact を消す。人に渡すのは release のものだけ）
+env/bin/gh workflow run build.yml        # 試しの実行ファイルを artifact に置く（Mac は頼んだときだけ。`docs/development.md` の手順で bin/ に取り、artifact を消す。人に渡すのは release のものだけ）
 env/bin/gh run list --limit 3            # GitHub Actions（push のたびに Linux と Windows の単体テスト）
 env/bin/gh issue list                    # 次にすること
 ```

@@ -162,7 +162,7 @@ build した runner の macOS（15.8.2）はフォルダの下限に影響しな
 （4 つのアーカイブは 500 MB の artifact の置き場を超え、macOS の runner は 1 分が 10 倍に数えられるため）。`draft_release` のときは 4 つとも作り、`applesilicon` は見ない。
 どれを作るかは `plan` ジョブが `scripts/dev/ci_matrix.py` で決め、`build` の matrix に `fromJSON` で渡す。`tests/unit/test_build_workflow.py` が組み合わせを見る。
 artifact のとき `prepare`・`finalize` は走らない（`plan` と `build` だけ）。artifact は使い終わったら消す:
-`gh api -X DELETE repos/nwada1994/takanawa/actions/artifacts/<id>`（`README.md` に手順がある）。
+`gh api -X DELETE repos/nwada1994/takanawa/actions/artifacts/<id>`（`docs/development.md` に手順がある）。
 
 ## 6. まだ分かっていないこと
 
