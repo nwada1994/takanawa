@@ -14,34 +14,44 @@ Version: takanawa @VERSION@ (@COMMIT@), built @BUILD_DATE@, Python @PYTHON@
 1. Installing
 -------------
 
-Put this folder (@FOLDER@) as a whole wherever you like.
-Example: ~/@FOLDER@
+Put the file takanawa wherever you like. Example: ~/bin/takanawa. It needs no
+other file beside it.
 
-The executable is @FOLDER@/takanawa. It needs the _internal folder next to
-it, so do not take takanawa out on its own: move the whole folder.
+takanawa is one file. The first time it is started it unpacks itself (Python,
+cctbx and the rest, about 330 MB) into a folder of your cache
+(of $XDG_CACHE_HOME when that is set):
 
-To type takanawa from anywhere, add the folder to PATH. With bash, add this
-line to ~/.bashrc (with zsh, ~/.zshrc):
+    ~/.cache/takanawa/@VERSION@-<letters and digits>
 
-    echo 'export PATH="$HOME/@FOLDER@:$PATH"' >> ~/.bashrc
+and runs from there. That start takes some seconds; later ones start
+at once. This README.txt and the licenses are in that folder. You may delete
+the folder at any time, and should if takanawa no longer starts: the next start
+makes it again. A version that you have not started for 30 days is removed from
+there when a newer one is unpacked. To use another place, set the variable
+TAKANAWA_UNPACK_DIR to the full path of a folder that only you can write to
+(example: /scratch/me/takanawa), for example when the home folder is small.
+
+To type takanawa from anywhere, put it into a folder of your PATH. With bash,
+for ~/bin, add this line to ~/.bashrc (with zsh, ~/.zshrc):
+
+    echo 'export PATH="$HOME/bin:$PATH"' >> ~/.bashrc
 
 
 2. Which Linux it runs on
 -------------------------
 
-The end of the folder name is the kind of CPU (x86_64 is 64-bit Intel and
-AMD, arm64 is 64-bit ARM, also called aarch64). Use the one for your machine
-(uname -m tells x86_64 or aarch64).
+The end of the name of the archive is the kind of CPU (x86_64 is 64-bit Intel
+and AMD, arm64 is 64-bit ARM, also called aarch64). Use the one for your
+machine (uname -m tells x86_64 or aarch64).
 
-When the folder was built, the glibc versions required by the executable and
-the libraries in it were checked. The newest one is glibc @GLIBC@. It does not
-run on a Linux with an older glibc (ldd --version tells the version). Python,
-cctbx and the rest are inside the folder, so nothing else needs to be
-installed.
+When it was built, the glibc versions required by the executable and the
+libraries in it were checked. The newest one is glibc @GLIBC@. It does not
+run on a Linux with an older glibc (ldd --version tells the version). Nothing
+else needs to be installed.
 
-Once the folder is in place, run it once to check:
+Once it is in place, run it once to check:
 
-    ~/@FOLDER@/takanawa
+    ~/bin/takanawa
 
 If the usage line appears, it is ready.
 
@@ -51,14 +61,14 @@ If the usage line appears, it is ready.
 
 As shelxl. In the folder of the structure:
 
-    ~/@FOLDER@/takanawa name       # name.ins + name.hkl -> name.res, name.lst, name.fcf
-    ~/@FOLDER@/takanawa name -t4   # shelxl's options -a -b -c -g -m -t are accepted
+    ~/bin/takanawa name       # name.ins + name.hkl -> name.res, name.lst, name.fcf
+    ~/bin/takanawa name -t4   # shelxl's options -a -b -c -g -m -t are accepted
 
-With the folder in PATH, type takanawa name.
+With it in a folder of your PATH, type takanawa name.
 
-In ShelXle, set the path of the SHELXL executable in the settings to
-@FOLDER@/takanawa (the absolute path of where you put it). To go back to
-shelxl, set the path back.
+In ShelXle, set the path of the SHELXL executable in the settings to the
+file takanawa (the absolute path of where you put it). To go back to shelxl,
+set the path back.
 
 
 4. What it does and does not do
@@ -72,10 +82,11 @@ shelxl, set the path back.
 - Examples of what is supported: AFIX and HFIX, restraints (DFIX, SADI, SIMU,
   DELU, RIGU, FLAT, CHIV, SAME and others), PART and FVAR, EXTI, SWAT,
   inversion twins and the verified forms of general twins (TWIN/BASF),
-  HKLF 5, TWST, ABIN (alone, centrosymmetric), difference Fourier and Q peaks.
+  HKLF 5, TWST, ABIN (also with an inversion twin), difference Fourier and Q
+  peaks.
 - Examples of what is not supported: ACTA (no CIF is written), R_free (the
   second number of L.S.), FRAG fits (AFIX m > 16), SPEC, MOVE, BUMP, twins of
-  unverified forms, non-centrosymmetric ABIN.
+  unverified forms, ABIN with HKLF 5 or a general twin.
 
 
 5. What is inside

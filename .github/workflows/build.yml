@@ -1,6 +1,7 @@
-# Build the takanawa executables (PyInstaller folders) on GitHub's runners, for
+# Build the takanawa executables on GitHub's runners, for
 # Apple Silicon (an arm64 macOS runner), Linux x86_64, Linux arm64 and Windows x86_64
-# (spec §1.4, §11, D-139).  PyInstaller builds for the OS it runs on, so each platform has
+# (spec §1.4, §11, D-139, D-144): the folder of PyInstaller, and the one file that it is packed into, which is what
+# is handed out.  PyInstaller builds for the OS it runs on, so each platform has
 # its own runner.  Start it by hand, from the default branch or from another branch with
 # `-r <branch>` (the workflow file has to exist on the default branch too):
 #
@@ -20,8 +21,8 @@
 # env version on the COD inputs of scripts/dev/ci_inputs.txt (any difference
 # fails the job), the oldest glibc (Linux) or macOS (Mac) that the folder needs, the libraries and
 # their licenses, and then, without draft_release,
-#   takanawa_<platform>-<YYYYMMDD>              the folder, as a .tar.gz (.zip on Windows) in it:
-#                                               the file to hand out
+#   takanawa_<platform>-<YYYYMMDD>              the executable (one file), in a .tar.gz (.zip on Windows), which
+#                                               keeps its permission to run: the file to hand out
 # and always
 #   results-<platform>                          the env version's .res/.lst/.fcf and
 #                                               output on those inputs, for the
@@ -35,8 +36,8 @@
 # `v<version>` (scripts/dev/release_assets.py, by the REST API):
 #   prepare    makes the draft (stops when a published release with that tag exists; deletes a draft
 #              with that tag that an earlier run left), with a text that says it is being built
-#   build      per platform, after the checks: the executable of the packed folder must report the
-#              version; the archive takanawa-<version>-<platform>.tar.gz (.zip on Windows) and, for a
+#   build      per platform, after the checks: the executable in the archive must report the
+#              version; the archive takanawa-<version>-<platform>.tar.gz (.zip on Windows) with the one file and, for a
 #              folder with an LGPL library (libquadmath on Mac and Linux x86_64, libiconv on Windows),
 #              takanawa-<version>-<platform>-lgpl-sources.tar.gz (scripts/dev/lgpl_sources.py: the complete
 #              corresponding source of the conda-forge package that went in) are put in the draft
@@ -201,10 +202,10 @@ jobs:
         env:
           TAKANAWA_REQUIRE_NATIVE: "1"
         run: python -m pytest -q
-      - name: Build the folder
+      - name: Build the folder and the one file
         run: |
           PYTHON=python scripts/build_binary.sh
-          ls -la "bin/$FOLDER"
+          ls -la "bin/$FOLDER" "bin/one_file/$PLATFORM"
       - name: PyInstaller warnings
         if: always()
         run: |
@@ -216,6 +217,13 @@ jobs:
           # a part built on the runner (the C++ kernel) must not ask for more than the conda-forge parts do
           needed=$(python scripts/dev/glibc_floor.py "bin/$FOLDER" --summary)
           if [ "$needed" != 2.17 ]; then echo "::error::the folder needs glibc $needed, not 2.17"; exit 1; fi
+          # and so must the program that unpacks it not
+          launcher=$(python scripts/dev/glibc_floor.py "bin/one_file/$PLATFORM" --summary)
+          echo "the one file itself: glibc $launcher"
+          if [ "$(printf '%s\n2.17\n' "$launcher" | sort -V | tail -1)" != 2.17 ]; then
+            echo "::error::the one file needs glibc $launcher, not 2.17 or older"; exit 1
+          fi
+          objdump -p "bin/one_file/$PLATFORM/takanawa" | grep -E "NEEDED|GLIBC_"
           # the same, read by objdump, for the files that ask for the most
           for f in $(python scripts/dev/glibc_floor.py "bin/$FOLDER" --top 3 | grep GLIBC_ | awk '{print $2}'); do
             echo "== $f"; objdump -p "bin/$FOLDER/$f" | grep -oE "GLIBC_[0-9.]+" | sort -uV | tail -3
@@ -229,6 +237,11 @@ jobs:
           for f in $(python scripts/dev/macos_floor.py "bin/$FOLDER" --top 3 | grep '^  macOS ' | awk '{print $3}'); do
             echo "== $f"; otool -l "bin/$FOLDER/$f" | grep -A4 -E "LC_BUILD_VERSION|LC_VERSION_MIN_MACOSX" | head -12 || true
           done
+          python scripts/dev/macos_floor.py "bin/one_file/$PLATFORM"
+          if [ "$(python scripts/dev/macos_floor.py "bin/one_file/$PLATFORM" --summary)" != 11.0 ]; then
+            echo "::error::the one file does not declare macOS 11.0"; exit 1
+          fi
+          codesign --verify --strict --verbose "bin/one_file/$PLATFORM/takanawa"
           sw_vers
       - name: The executable against the env version on the COD inputs
         env:
@@ -240,6 +253,16 @@ jobs:
           python scripts/dev/compare_binary.py "$EXE" --list scripts/dev/ci_inputs.txt --work out/compare
           # the same with two threads
           python scripts/dev/compare_binary.py "$EXE" tests/data/cod/extra/2023082.cif -t 2 --work out/compare-t2
+      - name: The one file, started as a user starts it
+        env:
+          TAKANAWA_REQUIRE_NATIVE: "1"
+        run: |
+          EXE="bin/one_file/$PLATFORM/takanawa"
+          if [ "$RUNNER_OS" = Windows ]; then EXE="$EXE.exe"; fi
+          python scripts/dev/check_one_file.py "$EXE" "bin/$FOLDER" --version "$VERSION" --work out/one_file_check
+          # its output is that of the env version too (here from the default cache folder)
+          "$EXE" > /dev/null
+          python scripts/dev/compare_binary.py "$EXE" tests/data/cod/extra/2023082.cif --work out/compare-one
       - name: The .res of the executable says which version made it
         run: |
           count=0
@@ -268,7 +291,7 @@ jobs:
           else
             ls -l "takanawa-$VERSION-$PLATFORM-lgpl-sources.tar.gz"
           fi
-      - name: Pack the folder
+      - name: Pack the one file
         id: pack
         run: |
           if [ "$DRAFT" = true ]; then
@@ -278,16 +301,17 @@ jobs:
           fi
           file="$name.${{ matrix.archive }}"
           if [ "${{ matrix.archive }}" = zip ]; then
-            python -c "import shutil, sys; shutil.make_archive(sys.argv[1], 'zip', 'bin', sys.argv[2])" "$name" "$FOLDER"
+            python -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED).write(sys.argv[2], 'takanawa.exe')" \
+              "$file" "bin/one_file/$PLATFORM/takanawa.exe"
           else
             # no AppleDouble (._*) files from the Mac's tar
-            COPYFILE_DISABLE=1 tar -C bin -czf "$file" "$FOLDER"
+            COPYFILE_DISABLE=1 tar -C "bin/one_file/$PLATFORM" -czf "$file" takanawa
           fi
           ls -l "$file"
           if command -v sha256sum >/dev/null 2>&1; then sha256sum "$file"; else shasum -a 256 "$file"; fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "file=$file" >> "$GITHUB_OUTPUT"
-      - name: The packed folder runs and says which version it is
+      - name: The archive has one file, which runs and says which version it is
         env:
           FILE: ${{ steps.pack.outputs.file }}
         run: |
@@ -298,18 +322,20 @@ jobs:
           else
             tar -xzf "$FILE" -C out/unpacked
           fi
-          EXE="out/unpacked/$FOLDER/takanawa"
+          EXE="out/unpacked/takanawa"
           if [ "$RUNNER_OS" = Windows ]; then EXE="$EXE.exe"; fi
+          if [ "$(ls -A out/unpacked)" != "$(basename "$EXE")" ]; then echo "::error::$FILE has not only the executable"; ls -lA out/unpacked; exit 1; fi
+          export TAKANAWA_UNPACK_DIR="$PWD/out/unpacked_cache"
           "$EXE" > out/usage.txt
-          head -n 3 out/usage.txt
+          cat out/usage.txt
           if ! grep -q "^ takanawa $VERSION - " out/usage.txt; then
             echo "::error::the executable in $FILE does not report version $VERSION"; exit 1
           fi
-          if ! grep -q "takanawa $VERSION (" "out/unpacked/$FOLDER/README.txt"; then
-            echo "::error::README.txt in $FILE does not have 'takanawa $VERSION ('"; grep -n "Version" "out/unpacked/$FOLDER/README.txt"; exit 1
+          if ! grep -q "takanawa $VERSION (" out/unpacked_cache/*/README.txt; then
+            echo "::error::README.txt in $FILE does not have 'takanawa $VERSION ('"; grep -n "Version" out/unpacked_cache/*/README.txt; exit 1
           fi
-          grep -n "Version" "out/unpacked/$FOLDER/README.txt"
-      - name: Upload the folder (artifact)
+          grep -n "Version" out/unpacked_cache/*/README.txt
+      - name: Upload the archive (artifact)
         if: ${{ env.DRAFT != 'true' }}
         uses: actions/upload-artifact@v7
         with:
@@ -384,10 +410,12 @@ jobs:
           for platform in applesilicon linux_x86_64 linux_arm64; do
             mkdir -p "out/unpacked/$platform"
             tar -xzf "out/release/takanawa-$VERSION-$platform.tar.gz" -C "out/unpacked/$platform"
+            # the folder in the one file, read without running it (two of the three are for other systems), and the file itself
+            python3 packaging/onefile/pack.py unpack "out/unpacked/$platform/takanawa" "out/unpacked/$platform/takanawa_$platform"
           done
-          mac=$(python3 scripts/dev/macos_floor.py "out/unpacked/applesilicon/takanawa_applesilicon" --summary)
-          glibc_x86_64=$(python3 scripts/dev/glibc_floor.py "out/unpacked/linux_x86_64/takanawa_linux_x86_64" --summary)
-          glibc_arm64=$(python3 scripts/dev/glibc_floor.py "out/unpacked/linux_arm64/takanawa_linux_arm64" --summary)
+          mac=$(python3 scripts/dev/macos_floor.py "out/unpacked/applesilicon" --summary)
+          glibc_x86_64=$(python3 scripts/dev/glibc_floor.py "out/unpacked/linux_x86_64" --summary)
+          glibc_arm64=$(python3 scripts/dev/glibc_floor.py "out/unpacked/linux_arm64" --summary)
           echo "macOS $mac (Apple Silicon), glibc $glibc_x86_64 (Linux x86_64), glibc $glibc_arm64 (Linux arm64)"
           echo "mac=$mac" >> "$GITHUB_OUTPUT"
           echo "glibc_x86_64=$glibc_x86_64" >> "$GITHUB_OUTPUT"

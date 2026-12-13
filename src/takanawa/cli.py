@@ -33,6 +33,14 @@ class BadCommandLine(ValueError):
     pass
 
 
+def _beside_the_executable():
+    """The line of the usage text that says where README.txt and the license texts of an executable are: the one file
+    that is handed out holds them inside (packaging/onefile)."""
+    if not getattr(sys, "frozen", False):
+        return ""
+    return "\n README.txt and the licenses of the parts are in\n %s\n" % os.path.dirname(sys._MEIPASS)
+
+
 def parse(argv):
     """(name or None, {flag letter: value})."""
     name, flags = None, {}
@@ -69,7 +77,7 @@ def main(argv=None):
         print(" ** Bad command line **")
         return 1
     if name is None:
-        print(USAGE)
+        print(USAGE + _beside_the_executable())
         return 0
     threads = flags.get("t")
     if threads:

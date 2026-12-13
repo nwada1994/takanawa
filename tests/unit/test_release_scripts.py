@@ -40,8 +40,9 @@ def test_the_notes_name_every_archive_and_leave_no_placeholder():
     assert not re.search(r"@[A-Z]+@", text)
     assert "takanawa-0.1.0-<platform>-lgpl-sources.tar.gz" in text
     # the points of the owner's list: unsigned, the quarantine command, SmartScreen, the redistributable, BSD, SHELX
-    for needle in ("xattr -dr com.apple.quarantine", "SmartScreen", "Visual C++ Redistributable", "BSD 3-Clause",
-                   "not affiliated with", "SHA256SUMS.txt", "_internal"):
+    for needle in ("xattr -d com.apple.quarantine takanawa", "SmartScreen", "Visual C++ Redistributable", "BSD 3-Clause",
+                   "not affiliated with", "SHA256SUMS.txt", "Each archive has one file in it", "%LOCALAPPDATA%\\takanawa",
+                   "releases/download/v0.1.0/takanawa-0.1.0-applesilicon.tar.gz"):
         assert needle in text
 
 
@@ -514,7 +515,7 @@ def test_the_release_text_and_the_readmes_say_the_same_about_the_redistributable
     assert "does not contain Microsoft's Visual C++ run-time" in folder
     assert "Install the latest version even when an older one is installed" in folder
     # the oldest macOS is what the files declare, and the folder was tried on macOS 15 only
-    assert "what the program files in each folder declare" in notes and "macOS 15 for Apple Silicon" in notes
+    assert "what the program files in each archive declare" in notes and "macOS 15 for Apple Silicon" in notes
     assert "macOS 11.0 or later" in notes
     assert "declare" in readme and "macOS 15 for Apple Silicon" in readme
     mac = squeezed((ROOT / "packaging/readme/applesilicon.txt").read_text(encoding="utf-8"))

@@ -19,46 +19,56 @@ with Apple Silicon only (M1 or later), not on Intel Macs.
 1. Installing
 -------------
 
-Put this folder (@FOLDER@) as a whole wherever you like.
-Example: /Applications/@FOLDER@
+Put the file takanawa wherever you like. Example: /usr/local/bin/takanawa or
+~/bin/takanawa. It needs no other file beside it.
 
-The oldest macOS that the files in this folder declare is macOS @MACOS@: when
+takanawa is one file. The first time it is started it unpacks itself (Python,
+cctbx and the rest, about 200 MB) into a folder of your cache:
+
+    ~/Library/Caches/takanawa/@VERSION@-<letters and digits>
+
+and runs from there. That start takes 10 to 30 seconds, and the first
+refinement as long again (macOS checks the new files); later ones start
+at once. This README.txt and the licenses are in that folder. You may delete
+the folder at any time, and should if takanawa no longer starts: the next start
+makes it again. A version that you have not started for 30 days is removed from
+there when a newer one is unpacked. To use another place, set the variable
+TAKANAWA_UNPACK_DIR to the full path of a folder that only you can write to
+(example: /Volumes/data/takanawa), for example when the home folder is small.
+
+The oldest macOS that the program files in it declare is macOS @MACOS@: when
 it was built, the macOS versions that the executable and the libraries in it
 declare were read, and @MACOS@ is the highest of them. It was tried only on the
 macOS 15 of the build runner, so on an older macOS it may still not start.
-Python, cctbx and the rest are inside the folder, so nothing else needs to be
-installed.
+Nothing else needs to be installed.
 
-The executable is @FOLDER@/takanawa. It needs the _internal folder next to
-it, so do not take takanawa out on its own: move the whole folder.
+To type takanawa from anywhere, put it into a folder of your PATH. With zsh,
+for ~/bin, add this line to ~/.zshrc:
 
-To type takanawa from anywhere, add the folder to PATH. With zsh, add this
-line to ~/.zshrc:
-
-    echo 'export PATH="/Applications/@FOLDER@:$PATH"' >> ~/.zshrc
+    echo 'export PATH="$HOME/bin:$PATH"' >> ~/.zshrc
 
 
 2. The first time (the macOS check)
 -----------------------------------
 
-This executable is not signed (notarized) by Apple. For files received by a
-browser, mail or AirDrop, macOS stops with "cannot be opened because the
-developer cannot be verified". The parts inside the folder (the many libraries
-in _internal) carry the same mark, so the sure way is to remove the mark from
-the whole folder with this line in Terminal (change the path to where you put
-it):
+This executable is not signed (notarized) by Apple. A file that came by a
+browser, mail or AirDrop has a mark, and macOS refuses to start it. Remove the
+mark once, with this line in Terminal (with the path of where you put it):
 
-    xattr -dr com.apple.quarantine /Applications/@FOLDER@
+    xattr -d com.apple.quarantine ~/bin/takanawa
 
-A copy made with a USB stick or scp has no mark, and this step is not needed.
+That is all: the files that it unpacks have no mark, so macOS does not ask
+about them. Without the line, start it once, close the message, and press
+"Open Anyway" in System Settings, Privacy & Security.
+
+A copy that was fetched with curl, or that came on a USB stick or by scp, has
+no mark, and this step is not needed.
 
 Then run it once in Terminal to check:
 
-    /Applications/@FOLDER@/takanawa
+    ~/bin/takanawa
 
-If the usage line appears, it is ready. An executable put in a new place takes
-about 25 seconds to start the first time only (macOS checks its contents).
-From the second time it starts in less than a second.
+If the usage line appears, it is ready.
 
 
 3. Usage
@@ -66,14 +76,13 @@ From the second time it starts in less than a second.
 
 As shelxl. In the folder of the structure:
 
-    /Applications/@FOLDER@/takanawa name       # name.ins + name.hkl -> name.res, name.lst, name.fcf
-    /Applications/@FOLDER@/takanawa name -t4   # shelxl's options -a -b -c -g -m -t are accepted
+    ~/bin/takanawa name       # name.ins + name.hkl -> name.res, name.lst, name.fcf
+    ~/bin/takanawa name -t4   # shelxl's options -a -b -c -g -m -t are accepted
 
-With the folder in PATH, type takanawa name.
+With it in a folder of your PATH, type takanawa name.
 
-In ShelXle, set the path of the SHELXL executable in the settings to
-/Applications/@FOLDER@/takanawa (where you put it). To go back to shelxl,
-set the path back.
+In ShelXle, set the path of the SHELXL executable in the settings to the
+file takanawa where you put it. To go back to shelxl, set the path back.
 
 
 4. What it does and does not do
@@ -87,10 +96,11 @@ set the path back.
 - Examples of what is supported: AFIX and HFIX, restraints (DFIX, SADI, SIMU,
   DELU, RIGU, FLAT, CHIV, SAME and others), PART and FVAR, EXTI, SWAT,
   inversion twins and the verified forms of general twins (TWIN/BASF),
-  HKLF 5, TWST, ABIN (alone, centrosymmetric), difference Fourier and Q peaks.
+  HKLF 5, TWST, ABIN (also with an inversion twin), difference Fourier and Q
+  peaks.
 - Examples of what is not supported: ACTA (no CIF is written), R_free (the
   second number of L.S.), FRAG fits (AFIX m > 16), SPEC, MOVE, BUMP, twins of
-  unverified forms, non-centrosymmetric ABIN.
+  unverified forms, ABIN with HKLF 5 or a general twin.
 
 
 5. What is inside

@@ -16,6 +16,8 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 
 Twins, HKLF 5, EXTI, SWAT and ABIN use the same code. The results are those of 0.1.0; the small differences that the `.lst` had between values of `-t` (signed zeros, the atom named after convergence) are gone on the five structures checked (macOS).
 
+**One file.** The program is now one file, `takanawa` (`takanawa.exe`), instead of a folder with several hundred. On macOS the question about a downloaded program comes once, for this file, and no longer for the libraries in the folder.
+
 **Accepted now**
 
 - Atom lines as SHELXT writes them, with the peak height after Uiso.

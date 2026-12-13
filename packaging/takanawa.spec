@@ -11,8 +11,8 @@
 # Why a folder (onedir) and not one file (onefile): a onefile executable unpacks
 # its whole content to a temporary folder at every start, and macOS checks each
 # new file it finds there, which makes every start slow. The folder runs in
-# place. Move or ship the whole folder: the executable needs `_internal/` next
-# to it.
+# place. What is handed out is one file all the same: packaging/onefile packs the
+# folder into an executable that unpacks it once, into the user's cache.
 #
 # A conda environment on Windows is laid out differently from Mac and Linux:
 # cctbx's Boost.Python extensions are `Lib/*.pyd` (not `lib/pythonX.Y/lib-dynload/*.so`),

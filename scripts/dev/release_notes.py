@@ -6,8 +6,8 @@
 
 The names are fixed here once, so that the jobs that build, the job that adds the checksums and the
 test agree on them: `takanawa-<version>-<platform>.tar.gz` (`.zip` for Windows), and for the platforms
-whose folder has an LGPL library `takanawa-<version>-<platform>-lgpl-sources.tar.gz`.  The folder
-inside an archive keeps the name `takanawa_<platform>`.
+whose executable has an LGPL library `takanawa-<version>-<platform>-lgpl-sources.tar.gz`.  An archive has one
+file in it, the executable `takanawa` (`takanawa.exe`).
 
 `notes` writes the English text of the release.  Without --floor it does not state the oldest macOS
 and glibc; with --floor (as measured on the archives of the release, by macos_floor.py and
@@ -81,18 +81,21 @@ takanawa @VERSION@ is a refinement program for small-molecule crystal structures
 
 @TABLE@
 
-@TESTED@Unpack the whole archive and keep the folder together: the program (`takanawa`, `takanawa.exe` on Windows) needs the `_internal` folder beside it. `README.txt` in the folder says how to call it from ShelXle. `SHA256SUMS.txt` has the checksum of each file.
+@TESTED@Each archive has one file in it: the program `takanawa` (`takanawa.exe` on Windows). Put it anywhere and give ShelXle its path in place of shelxl. Started without a name it says where its `README.txt` is. `SHA256SUMS.txt` has the checksum of each file.
+
+The first start unpacks the program once into your cache folder (macOS `~/Library/Caches/takanawa`, Linux `~/.cache/takanawa`, Windows `%LOCALAPPDATA%\\takanawa`; the variable `TAKANAWA_UNPACK_DIR` names another place). That start and the first refinement can take half a minute each, while the system checks the new files; later ones start at once. You may delete that folder at any time (do so if the program no longer starts): the next start makes it again.
 
 ### Before the first run
 
-The folders are not signed.
+The program is not signed, so the system asks about it once.
 
-- macOS: a downloaded copy needs `xattr -dr com.apple.quarantine <folder>` once.
+- macOS: run `xattr -d com.apple.quarantine takanawa` in Terminal in the folder of the file, once for each download; nothing more is asked. (Without it macOS refuses the first start; then allow it in System Settings, Privacy & Security, "Open Anyway".) A file that Terminal fetched has no mark and needs nothing:
+  `curl -L https://github.com/nwada1994/takanawa/releases/download/v@VERSION@/takanawa-@VERSION@-applesilicon.tar.gz | tar xz`
 - Windows: SmartScreen asks once ("More info", then "Run"). @VCREDIST@
 
 ### License
 
-takanawa is under the BSD 3-Clause License. The folders also contain Python, cctbx/smtbx and other parts under their own licenses; their texts are in `licenses/` in each folder (`THIRD_PARTY_LICENSES.txt`). The macOS and Linux x86_64 folders contain libquadmath, and the Windows folder libiconv, shared libraries under the LGPL-2.1 that are separate, replaceable files. The complete corresponding source of the conda-forge package that each came from is attached to this release as `takanawa-@VERSION@-<platform>-lgpl-sources.tar.gz` (the Linux arm64 folder has no such library).
+takanawa is under the BSD 3-Clause License. The program also contains Python, cctbx/smtbx and other parts under their own licenses; their texts are in `licenses/` in the folder that it unpacks (`THIRD_PARTY_LICENSES.txt`). On macOS and Linux x86_64 it contains libquadmath, and on Windows libiconv, shared libraries under the LGPL-2.1 that are separate, replaceable files in that folder (a file that you replace there stays as long as the folder does). The complete corresponding source of the conda-forge package that each came from is attached to this release as `takanawa-@VERSION@-<platform>-lgpl-sources.tar.gz` (the Linux arm64 program has no such library).
 
 takanawa is a personal project and is not affiliated with, or endorsed by, the authors of SHELX. To compare with shelxl you need your own licensed copy; takanawa itself runs without it.
 """
@@ -109,8 +112,8 @@ VCREDIST = ("The Windows zip does not contain Microsoft's Visual C++ run-time: i
 
 # What the oldest macOS and glibc of the table are.  The Mac folder is built and run on a macOS 15 runner
 # (scripts/dev/ci_matrix.py: macos-15) and the Linux folders on Ubuntu 22.04 runners; nothing older was tried.
-TESTED = ("The oldest macOS and glibc in the table are what the program files in each folder declare (read from "
-          "the files when the folder was built). Each folder has been tried only on the system it was built on "
+TESTED = ("The oldest macOS and glibc in the table are what the program files in each archive declare (read from "
+          "the files when they were built). Each program has been tried only on the system it was built on "
           "(macOS 15 for Apple Silicon, Ubuntu 22.04 for Linux), not on the oldest one, so on an older "
           "system it may still not start.")
 

@@ -6,6 +6,10 @@
 # texts of packaging/licenses/ for that OS and THIRD_PARTY_LICENSES.txt for every
 # part of the folder (PyInstaller, from the project env; see packaging/).
 #
+# Then bin/one_file/<platform>/takanawa (takanawa.exe): that folder packed into one executable, which is the file that is
+# handed out.  It unpacks the folder into the user's cache at the first start and runs it there (packaging/onefile/).
+# ONE_FILE= (empty) leaves it out.
+#
 #   scripts/build_binary.sh                       the project env (env/bin/python)
 #   PYTHON=python scripts/build_binary.sh         the python of another env, as in
 #                                                 .github/workflows/build.yml
@@ -78,3 +82,8 @@ cp LICENSE "bin/$folder/licenses/LICENSE-takanawa.txt"
 du -sh "bin/$folder"
 echo "executable: bin/$folder/$exe"
 ls -l "bin/$folder/$exe"
+if [ -n "${ONE_FILE-1}" ]; then
+  one="bin/one_file/${folder#takanawa_}/$exe"
+  "$python" packaging/onefile/pack.py build "bin/$folder" "$one" --version "$version" --work out/onefile
+  ls -l "$one"
+fi
