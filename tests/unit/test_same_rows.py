@@ -1,4 +1,6 @@
 """SAME correspondence and native equivalent-distance rows."""
+import re
+
 import numpy as np
 import pytest
 from cctbx.array_family import flex
@@ -144,22 +146,74 @@ def test_special_position_is_rejected():
         refinement(text=text)
 
 
-def test_multiple_target_parts_are_rejected():
-    text, _ = weight.micro_inputs(SITES, None, 1)
-    text = text.replace('C4 1 ', 'SAME C1 > C3\nPART 1\nC4 1 ')
-    text = text.replace('C6 1 ', 'PART 2\nC6 1 ')
-    with pytest.raises(insfile.ShelxError, match='disorder parts'):
-        refinement(text=text)
+def groups(text):
+    from takanawa import restraints
+    from takanawa.shelx import build
+    model = build.build(text)
+
+    def name(ref):
+        atom = model.ins.atoms[ref.index]
+        return atom.name + ('^' + 'abc'[atom.part - 1] if atom.part else '')
+
+    return {frozenset(frozenset((name(a), name(b))) for a, b in group.pairs)
+            for group in restraints.compile_sadi(model.ins, model.xray_structure)}
 
 
-def test_reference_range_cannot_hide_a_second_part():
+def pairs_of(*lines):
+    return {frozenset(frozenset(pair.split('-')) for pair in line.split()) for line in lines}
+
+
+def test_atoms_of_two_parts_that_follow_are_matched_in_their_order():
     text, _ = weight.micro_inputs(SITES, None, 1)
-    text = text.replace('C1 1 ', 'PART 1\nC1 1 ')
-    text = text.replace('C2 1 ', 'PART 2\nC2 1 ')
-    text = text.replace('C3 1 ', 'PART 0\nC3 1 ')
-    text = text.replace('C4 1 ', 'SAME C1 > C3\nC4 1 ')
-    with pytest.raises(insfile.ShelxError, match='SAME across disorder parts'):
-        refinement(text=text)
+    plain = text.replace('C4 1 ', 'SAME C1 > C3\nC4 1 ')
+    split = text.replace('C4 1 ', 'SAME C1 > C3\nPART 1\nC4 1 ').replace('C6 1 ', 'PART 2\nC6 1 ')
+
+    def tag(name):
+        return name + '^a' if name in ('C4', 'C5') else name
+
+    # C6 in another PART has no distance to C4 and C5; the rest is as without the PARTs
+    assert groups(split) == {frozenset(frozenset(tag(n) for n in pair) for pair in g) for g in groups(plain) if not any('C6' in pair for pair in g)} != set()
+
+
+def test_the_atoms_after_one_without_a_bond_are_not_matched():
+    # shelxl: the component behind it keeps its own bonds, but has no distance in the SAME (docs/findings/same.md)
+    text, _ = weight.micro_inputs(SITES, None, 1)
+    one = groups(text.replace('C4 1 ', 'SAME C1 > C3\nC4 1 '))
+    assert one and groups(text.replace('C4 1 ', 'SAME C1 > C3\nCONN 0 C4\nC4 1 ')) == set()
+    between = groups(text.replace('C4 1 ', 'SAME C1 C2 C3 C2\nC4 1 ').replace('C5 1 ', 'C7 1 .6 .6 .6 11 .04\nC5 1 '))
+    assert not any('C5' in pair or 'C6' in pair for g in between for pair in g)
+
+
+def disordered(reference, names):
+    """C1 C2 and C5 in PART 0, the third and fourth atom in PART 1 and 2 with the given names, then five plain atoms."""
+    site = [(2, 2, 2), (3.45, 2.2, 2), (4.1, 3.5, 2.1), (5.5, 3.6, 2.3), (6.2, 4.9, 2.2)]
+    shifted = [(x + .1, y - .2, z + .75) for x, y, z in site]
+    a, b, c, d = names
+    atoms = [('C1', 0, site[0]), ('C2', 0, site[1]), (a, 1, site[2]), (b, 1, site[3]), (c, 2, shifted[2]), (d, 2, shifted[3]), ('C5', 0, site[4])]
+    lines, part = [], 0
+    for name, p, xyz in atoms + [('C1%d' % (i + 1), 0, (x + 6, y + 7, z + 7)) for i, (x, y, z) in enumerate(site)]:
+        if name == 'C11':
+            lines.append('SAME ' + reference)
+        if p != part:
+            lines.append('PART %d' % p)
+            part = p
+        lines.append('%s 1 %.5f %.5f %.5f 11 .04' % (name, xyz[0] / 16, xyz[1] / 17, xyz[2] / 18))
+    return '\n'.join(['TITL t', 'CELL 0.71073 16 17 18 90 90 90', 'ZERR 2 0 0 0 0 0 0', 'LATT 1', 'SFAC C', 'UNIT 60', 'L.S. 2', 'FVAR 1',
+                      *lines, 'HKLF 4', 'END', ''])
+
+
+def test_the_same_names_in_two_parts_make_a_list_for_each():
+    # shelxl's groups of `SAME C1 > C5` with C3 and C4 in PART 1 and 2
+    expected = pairs_of('C1-C2 C11-C12', 'C2-C3^a C2-C3^b C12-C13', 'C3^a-C4^a C3^b-C4^b C13-C14', 'C4^a-C5 C4^b-C5 C14-C15',
+                        'C1-C3^a C1-C3^b C11-C13', 'C2-C4^a C2-C4^b C12-C14', 'C3^a-C5 C3^b-C5 C13-C15')
+    for reference in ('C1 > C5', 'C1 C2 C3 C4 C5'):
+        assert groups(disordered(reference, ['C3', 'C4', 'C3', 'C4'])) == expected, reference
+
+
+def test_names_of_their_own_make_one_list_over_the_parts():
+    # `SAME C1 > C5` with C3A C4A in PART 1 and C3B C4B in PART 2: seven atoms, matched with C11 to C15 and no more
+    found = groups(disordered('C1 > C5', ['C3A', 'C4A', 'C3B', 'C4B']))
+    assert found == pairs_of('C1-C2 C11-C12', 'C2-C3A^a C12-C13', 'C3A^a-C4A^a C13-C14', 'C1-C3A^a C11-C13', 'C2-C4A^a C12-C14')
 
 
 def test_display_order_matches_observed_tail_swap_and_overlap():
@@ -205,15 +259,6 @@ def test_sadi_hydrogen_in_same_display_group_warns(tmp_path):
     for output in (stream.getvalue(), (tmp_path/'x.lst').read_text()):
         assert output.count(warning) == 1
     assert 'SAME/SADI C1 H3 C1 C2' in (tmp_path/'x.lst').read_text()
-
-
-def test_reference_range_with_incompatible_endpoints_is_rejected():
-    text, _ = weight.micro_inputs(SITES, None, 1)
-    text = text.replace('C1 1 ', 'PART 1\nC1 1 ')
-    text = text.replace('C3 1 ', 'PART 2\nC3 1 ')
-    text = text.replace('C4 1 ', 'PART 0\nSAME C1 > C3 C2\nC4 1 ')
-    with pytest.raises(insfile.ShelxError, match='SAME across disorder parts'):
-        refinement(text=text)
 
 
 @pytest.mark.parametrize('special', ['reference', 'target'])

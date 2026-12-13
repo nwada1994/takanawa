@@ -2,6 +2,17 @@
 
 The text under a version goes into the notes of its GitHub release (scripts/dev/release_notes.py).
 
+## 0.4.0
+
+**Accepted now**
+
+- `SAME` with atoms of several PARTs, in its list or among the atoms that follow it (a disordered guest). A range whose end is a name in two PARTs needs the PART written: `C3^a > C6^b`.
+
+**Corrected**
+
+- `SAME` goes along the atoms that follow only up to the first that has no bond, as in SHELXL; before, atoms behind it were restrained too.
+- The same atom name in PART 1 and PART -1 of a residue, or in PART 0 and another PART, now stops with `DUPLICATE ATOM`, as in SHELXL.
+
 ## 0.3.0
 
 **Flack x by Parsons' method.** The `.lst` and the terminal now have the second value of the Flack parameter, as SHELXL writes it: `-0.006(2) from 652 selected quotients (Parsons' method)`, and the remarks that go with it (too few quotients or Friedel pairs, which of the two values has the lower s.u., absolute structure not reliable, probably wrong, or a possible inversion twin). On 14 COD structures that were not used to find the rules, the number of quotients, the values and the remarks are those of SHELXL. General twins and HKLF 5 data have no value yet; a warning says so.

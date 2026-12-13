@@ -1,0 +1,231 @@
+"""SAME with atoms in several PARTs: random disordered fragments, the distance groups of shelxl and of takanawa (docs/findings/same.md).
+
+    PYTHONPATH=src env/bin/python scripts/dev/probe_same_parts.py KIND FIRST LAST     KIND: plain, ends or residues
+
+`plain`: `SAME` with a range, a list or names with a PART before the second of two fragments; `ends`: ranges whose ends are any two
+atoms, named with their PART; `residues`: `SAME_TOL` and `SAME_*` over two or three residues.  A fragment is a branched chain of carbon
+atoms in which a run of atoms has positions in two or three PARTs, with names of their own, the same names, or both.  The groups are
+read from `Sigma and equivalent (non)bonds for SAME, SADI and NCSY` of name.lst (L.S. 0, MORE 3).
+"""
+from __future__ import annotations
+
+import random
+import re
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+from takanawa import restraints  # noqa: E402
+from takanawa.dev import shelxl  # noqa: E402
+from takanawa.shelx import build  # noqa: E402
+
+CELL = (16., 17., 18.)
+SOF = {0: "11", 1: "21", 2: "-21", 3: "10.3", -1: "21", -2: "-21"}
+
+
+def ins_text(items, extra=(), cycles=0, more=3, osf=0.9, shake=0.0, seed=1):
+    """`items`: (name, part, xyz in A), or a string for lines as they are."""
+    rng = random.Random(seed)
+    lines = ["TITL same", "CELL 0.71073 16 17 18 90 90 90", "ZERR 2 0 0 0 0 0 0", "LATT 1", "SFAC C", "DISP C 0 0 0", "UNIT 60",
+             "L.S. %d" % cycles, "MORE %d" % more, *extra, "WGHT .1", "FVAR %g .6" % osf]
+    part = 0
+    for item in items:
+        if isinstance(item, str):
+            lines.append(item)
+            part = 0 if "PART 0" in item else part
+            continue
+        name, p, xyz = item
+        if p != part:
+            lines.append("PART %d" % p)
+            part = p
+        xyz = (np.array(xyz) + [rng.gauss(0, shake) for _ in range(3)]) / CELL
+        lines.append("%-4s 1 %.5f %.5f %.5f %s .04" % (name, *xyz, SOF[p]))
+    return "\n".join(lines + ["PART 0", "HKLF 4", "END", ""])
+
+
+def noise_hkl():
+    rng = np.random.default_rng(1)
+    lines = ["%4d%4d%4d%8.2f%8.2f" % (h, k, l, rng.uniform(1, 500), 5.) for h in range(-6, 7) for k in range(7) for l in range(7)
+             if (h, k, l) > (0, 0, 0)]
+    return "\n".join(lines) + "\n   0   0   0    0.00    0.00\n"
+
+
+def model_hkl(ins):
+    """The data of the model of `ins`, with noise."""
+    xs = build.build(ins).xray_structure
+    ms = xs.build_miller_set(anomalous_flag=False, d_min=.95)
+    f = ms.structure_factors_from_scatterers(xs, algorithm="direct").f_calc().norm().data()
+    k, rng = 9000 / max(f), np.random.default_rng(3)
+    lines = ["%4d%4d%4d%8.2f%8.2f" % (*h, v * k + rng.normal(0, .02 * v * k + 1), .02 * v * k + 1) for h, v in zip(ms.indices(), f)]
+    return "\n".join(lines) + "\n   0   0   0    0.00    0.00\n"
+
+
+def fragment(rng, origin, n, prefix, parts, style, disordered):
+    sites = [np.zeros(3)]
+    for i in range(1, n):
+        back = sites[i - 1] if i % 4 != 3 or i < 2 else sites[i - 2]
+        for _ in range(200):
+            v = np.array([rng.gauss(0, 1) for _ in range(3)])
+            site = back + v / np.linalg.norm(v) * 1.48
+            if all(np.linalg.norm(site - s) > 2.15 for s in sites if s is not back):
+                break
+        sites.append(site)
+    out, k = [], 0
+    while k < n:
+        if k not in disordered:
+            out.append(("%s%d" % (prefix, k + 1), 0, sites[k] + origin))
+            k += 1
+            continue
+        end = k
+        while end < n and end in disordered:
+            end += 1
+        for q, part in enumerate(parts):
+            shift = np.array((.12, -.2, .62)) * q if q < 2 else np.array((-.5, .45, -.1))
+            for m in range(k, end):
+                letter = "ABD"[q] if style == "letters" or (style == "mixed" and m % 2) else ""
+                out.append(("%s%d%s" % (prefix, m + 1, letter), part, sites[m] + origin + shift))
+        k = end
+    return out
+
+
+def run_of(rng, n):
+    start = rng.randint(0, n - 1)
+    return set(range(start, min(n, start + rng.randint(1, 3))))
+
+
+def clear(atoms):
+    """No two atoms at a distance where the bond radii of the programs could differ (spec D-22), and no name twice in PART n and -n."""
+    if len({(name, abs(part)) for name, part, _ in atoms}) < len(atoms):
+        return False
+    return not any(1.9 < np.linalg.norm(np.array(a[2]) - np.array(b[2])) < 2.16 for i, a in enumerate(atoms) for b in atoms[:i]
+                   if not (a[1] and b[1] and abs(a[1]) != abs(b[1])))
+
+
+def tag(atom):
+    return atom[0] + ("^" + "abcd"[abs(atom[1]) - 1] if atom[1] else "")
+
+
+def two_fragments(seed, ends):
+    rng = random.Random(seed)
+    n = rng.randint(4, 7)
+    parts = rng.choice([(1, 2), (1, 2), (2, 1), (-1, -2), (1, 2, 3), (1, -1)])
+    style = rng.choice(["names", "mixed"] if ends else ["letters", "names", "mixed"])
+    first = fragment(rng, (4, 4, 4), n, "C", parts, style, set() if rng.random() < .2 else run_of(rng, n))
+    second = fragment(rng, (9.5, 12, 13), n, "C1", rng.choice([parts, (1, 2)]), rng.choice(["letters", "names", "mixed"]),
+                      set() if rng.random() < .25 else run_of(rng, n))
+    names = [a[0] for a in first]
+    unique = list(dict.fromkeys(names))
+    single = [x for x in unique if names.count(x) == 1]
+    form = "ends" if ends else rng.choice(["range", "range", "list", "partial", "back", "parts"])
+    if form == "ends":
+        i, j = sorted(rng.sample(range(len(first)), 2))
+        words = "%s > %s" % (tag(first[i]), tag(first[j])) if rng.random() < .75 else "%s < %s" % (tag(first[j]), tag(first[i]))
+    elif form in ("range", "back") and len(single) >= 2:
+        i, j = sorted(rng.sample(range(len(single)), 2))
+        words = "%s > %s" % (single[i], single[j]) if form == "range" else "%s < %s" % (single[j], single[i])
+    elif form == "parts" and any(a[1] for a in first):
+        part = abs(rng.choice([a[1] for a in first if a[1]]))
+        words = " ".join(x if names.count(x) == 1 else x + "^" + "abcd"[part - 1] for x in unique)
+    else:
+        words = " ".join(rng.sample(unique, max(2, len(unique) - 1)) if form == "partial" else unique)
+    # atoms after the second fragment, one of them without a bond
+    rest = [("C2%d" % i, 0, (13. + 1.45 * (i % 2), 3. + 2.9 * (i // 2), 9.)) for i in range(1 if rng.random() < .5 else 2, 6)]
+    return first + ["SAME " + words] + second + rest
+
+
+def residues(seed):
+    rng = random.Random(seed)
+    n, count, style = rng.randint(3, 6), rng.choice([2, 2, 3]), rng.choice(["names", "names", "letters"])
+    parts, shared, alike = rng.choice([(1, 2), (2, 1), (1, 2, 3)]), run_of(rng, n), rng.random() < .6
+    every = [fragment(rng, [(3.5, 3.5, 4), (9.5, 11.5, 13), (4, 13, 9.5)][r], n, "C", parts, style,
+                      shared if alike else set() if rng.random() < .3 else set(range(rng.randint(0, n - 1), n))) for r in range(count)]
+    common = [x for x in dict.fromkeys(a[0] for a in every[-1]) if all(x in [a[0] for a in one] for one in every)]
+    single = [x for x in common if all([a[0] for a in one].count(x) == 1 for one in every)]
+    if len(common) < 2:
+        return None
+    words = " ".join(common)
+    if len(single) >= 2 and rng.random() < .6:
+        i, j = sorted(rng.sample(range(len(single)), 2))
+        words = "%s > %s" % (single[i], single[j])
+    out = ["SAME%s %s" % (rng.choice(["_TOL", "_*"]), words)]
+    for r, one in enumerate(every):
+        out += ["PART 0\nRESI %d TOL" % (r + 1), *one]
+    return out
+
+
+def case(kind, seed):
+    """The items of the input of this number: the first that `clear` takes of those made from it."""
+    for k in range(600):
+        items = residues(seed * 1000 + k) if kind == "residues" else two_fragments(seed * 1000 + k, kind == "ends")
+        if items is None:
+            continue
+        atoms = [i for i in items if not isinstance(i, str)]
+        if kind == "residues":          # names are those of a residue
+            atoms = [(name + str(i), part, xyz) for i, (name, part, xyz) in enumerate(atoms)]
+        if clear(atoms):
+            return items
+    raise ValueError("no input for %s %d" % (kind, seed))
+
+
+def product_groups(ins):
+    """[(sigma, the pairs of names)] of takanawa, groups of one distance left out."""
+    model = build.build(ins)
+
+    def name(ref):
+        atom = model.ins.atoms[ref.index]
+        return (atom.name.upper() + ("_%d" % atom.residue_number if atom.residue_number else "")
+                + ("^" + "abcd"[abs(atom.part) - 1] if atom.part else ""))
+
+    groups = [("%.4f" % g.sigma, tuple(sorted(tuple(sorted((name(a), name(b)))) for a, b in g.pairs)))
+              for g in restraints.compile_sadi(model.ins, model.xray_structure)]
+    return sorted(g for g in groups if len(g[1]) > 1)
+
+
+def shelxl_groups(lst):
+    section = re.search(r"Sigma and equivalent \(non\)bonds for SAME, SADI and NCSY(.*?)\n\n\n", lst, re.S)
+    out = []
+    for line in section[1].splitlines() if section else []:
+        start = re.match(r"\s+(\d\.\d{4})\s+(.*)", line)
+        if start:
+            out.append((start[1], []))
+            line = start[2]
+        for pair in re.findall(r"(\w+(?:\^[a-z])?) - (\w+(?:\^[a-z])?)", line):
+            out[-1][1].append(tuple(sorted(re.sub(r"^\w+", lambda m: m[0].upper(), x) for x in pair)))
+    return sorted((sigma, tuple(sorted(pairs))) for sigma, pairs in out)
+
+
+def compare_groups(kind, seed, folder):
+    """(the SAME line, shelxl's groups, takanawa's groups) of an input."""
+    items = case(kind, seed)
+    ins = ins_text(items)
+    folder = Path(folder) / ("%s%d" % (kind, seed))
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "x.ins").write_text(ins)
+    (folder / "x.hkl").write_text(noise_hkl())
+    shelxl.run(folder, "x", flags=("-t1",), mem="2g")
+    lst = (folder / "x.lst").read_text(encoding="latin-1")
+    if "restraints" not in lst:
+        raise RuntimeError("shelxl stopped: %s" % folder)
+    return next(i for i in items if isinstance(i, str) and i.startswith("SAME")), shelxl_groups(lst), product_groups(ins)
+
+
+def main(argv):
+    if len(argv) != 3:
+        raise SystemExit(__doc__)
+    kind, first, last = argv[0], int(argv[1]), int(argv[2])
+    same = 0
+    with ThreadPoolExecutor(2) as pool:
+        for seed, (line, theirs, ours) in zip(range(first, last), pool.map(
+                lambda s: compare_groups(kind, s, ROOT / "out" / "same-parts"), range(first, last))):
+            same += theirs == ours
+            if theirs != ours:
+                print(kind, seed, line, "| only shelxl", [g for g in theirs if g not in ours], "| only takanawa", [g for g in ours if g not in theirs])
+    print("%s: %d of %d the same" % (kind, same, last - first))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

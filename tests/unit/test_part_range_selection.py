@@ -73,11 +73,22 @@ def test_range_backwards_is_an_error(names):
         labels(None, 'ISOR .01 ' + names, 'repeated' if 'B' in names and 'C' not in names else 'distinct')
 
 
-@pytest.mark.parametrize('names', ['B1 > C2', 'B3 > D2', 'B2 > C3'])
-def test_same_over_two_parts_is_refused_by_name(names):
-    ins = read('SAME .02 ' + names + '\n')
-    with pytest.raises(insfile.ShelxError, match='SAME across disorder parts is not supported'):
-        restraints.resolve_instructions(ins)
+@pytest.mark.parametrize('names,layout,expected', [
+    ('B1 > C2', 'distinct', [['B1'], ['B2'], ['B3'], ['B4'], ['C1'], ['C2']]),
+    ('B3 > D2', 'distinct', [['B3'], ['B4'], ['C1'], ['C2'], ['C3'], ['C4'], ['D1'], ['D2']]),
+    ('C2 < B3', 'distinct', [['C2'], ['C1'], ['B4'], ['B3']]),
+    # the atoms of one name are one entry
+    ('B1^a > B4^b', 'repeated', [['B1^a', 'B1^b'], ['B2^a', 'B2^b'], ['B3^a', 'B3^b'], ['B4^a', 'B4^b']])])
+def test_same_takes_a_range_over_two_parts(names, layout, expected):
+    ins = read('SAME .02 ' + names + '\n', layout)
+    result, = restraints.resolve_instructions(ins)
+    found = [[ins.atoms[ref.index].label for ref in entry] for entry in result.selections]
+    assert [[label.partition('^')[0] for label in entry] for entry in found] == [[label.partition('^')[0] for label in entry] for entry in expected]
+
+
+def test_same_with_an_end_in_two_parts_is_refused_by_name():
+    with pytest.raises(insfile.ShelxError, match=r'whose end is a name of several PARTs \(B1, B4\)'):
+        restraints.resolve_instructions(read('SAME .02 B1 > B4\n', 'repeated'))
 
 
 @pytest.mark.parametrize('command', ['DFIX 1.5 B1 > B4', 'DANG 2.5 A1 > B2', 'SADI A1 > D3'])

@@ -389,47 +389,27 @@ class Resolver:
                     # subset of atoms in the current residue. Interior H are skipped.
                     step = 1 if tokens[i+1] == '>' else -1
                     expanded = {}
-                    if instruction.keyword != 'SAME':
-                        # shelxl takes every atom from the first start to the last end in the file, whatever its PART
-                        # (starts and ends in no PART or in one or two, with atoms of other PARTs between them: found
-                        # with ISOR, SIMU, DELU, RIGU and EADP, docs/findings/owner-reports.md).  `<` is only for SAME.
-                        a, b = min(ref.index for ref in start), max(ref.index for ref in end)
-                        if b < a:
-                            raise insfile.ShelxError(r, 'BAD ATOM RANGE')
-                        for k in range(a, b+1):
-                            atom = self.ins.atoms[k]
-                            if k not in (a, b) and insfile._is_hydrogen(atom):
-                                continue
-                            group = expanded.setdefault((atom.residue_number, atom.name.upper()), [])
-                            group.append(AtomRef(k, part=atom.part))
-                    # Each compatible pair bounds its own PART sequence. Merge
-                    # equal logical names, retaining each site exactly once.
-                    for first, last in (product(start, end) if instruction.keyword == 'SAME' else ()):
-                        a, b = first.index, last.index
-                        if (b-a)*step < 0:
-                            raise insfile.ShelxError(r, 'BAD ATOM RANGE')
-                        # Filtering a range by its endpoints can otherwise hide
-                        # a second PART before SAME checks its correspondence.
-                        parts = {self.ins.atoms[k].part for k in range(a, b+step, step)
-                                 if not insfile._is_hydrogen(self.ins.atoms[k])
-                                 and self.ins.atoms[k].part}
-                        if len(parts) > 1:
-                            raise insfile.ShelxError(r,
-                                'SAME across disorder parts is not supported')
-                        if not compatible_parts(first, last):
-                            # never drop a SAME range for its ends: a start and an end in PART n and -n or in two PARTs
-                            raise insfile.ShelxError(r, 'SAME across disorder parts is not supported')
-                        for k in range(a, b+step, step):
-                            atom = self.ins.atoms[k]
-                            ref = AtomRef(k, part=atom.part)
-                            if (k not in (a, b) and insfile._is_hydrogen(atom)
-                                    or not compatible_parts(first, ref)
-                                    or not compatible_parts(last, ref)):
-                                continue
-                            key = (atom.residue_number, atom.name.upper())
-                            group = expanded.setdefault(key, [])
-                            if ref not in group:
-                                group.append(ref)
+                    if instruction.keyword == 'SAME' and any(
+                            len({ref.index for ref in matched}) > 1 for matched in (start, end)):
+                        # (shelxl lines the atoms up in an order of its own then: docs/findings/same.md, the PARTs)
+                        raise insfile.ShelxError(r, 'SAME with a range whose end is a name of several PARTs (%s) is not supported: '
+                            'write the PART, as C1^%s' % (', '.join(
+                                token_ for token_, matched in ((token, start), (tokens[i+2], end))
+                                if len({ref.index for ref in matched}) > 1), 'a'))
+                    # shelxl takes every atom from the first start to the last end in the file, whatever its PART (starts and
+                    # ends in no PART or in one or two, with atoms of other PARTs between them: found with ISOR, SIMU, DELU,
+                    # RIGU and EADP, docs/findings/owner-reports.md, and with SAME, docs/findings/same.md).  The atoms of one
+                    # name are one selection.  `<` is only for SAME.
+                    a, b = min(ref.index for ref in start), max(ref.index for ref in end)
+                    if step < 0:
+                        a, b = max(ref.index for ref in start), min(ref.index for ref in end)
+                    if (b-a)*step < 0:
+                        raise insfile.ShelxError(r, 'BAD ATOM RANGE')
+                    for k in range(a, b+step, step):
+                        atom = self.ins.atoms[k]
+                        if k not in (a, b) and insfile._is_hydrogen(atom):
+                            continue
+                        expanded.setdefault((atom.residue_number, atom.name.upper()), []).append(AtomRef(k, part=atom.part))
                     selections.extend(tuple(group) for group in expanded.values())
                     ordered_atoms.extend(sorted(
                         (ref for group in expanded.values() for ref in group),

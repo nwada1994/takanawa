@@ -896,6 +896,10 @@ def merge_equivalent_distances(groups):
 def same_correspondences(ins, instruction, resolver):
     """(reference refs, target refs) of each correspondence of a SAME instruction.
 
+    The target is the atoms that follow, whatever their PART.  The reference is one list, whatever the PARTs of its atoms,
+    unless a name in it is that of atoms in several PARTs: then each PART has a list of its own, with its atoms and those of
+    PART 0, against the same target (docs/findings/same.md, the PARTs; FLAT makes its planes by the same rule).
+
     A plain SAME, and a SAME with a residue number, match the names it lists to the atoms other than H and D that
     follow the line.  A SAME with a class or `*` expands to every pair of residues that have the names: the
     residues are taken in the order of their first atom other than H and D in the file, and for each pair the
@@ -924,16 +928,15 @@ def same_correspondences(ins, instruction, resolver):
                   for j in range(1, len(resolved)) for i in range(j)]
     result = []
     for item, start in starts:
-        if any(len(selection) != 1 for selection in item.selections):
-            several = [', '.join(insfile.display_name(ins.atoms[ref.index]) for ref in selection)
-                       for selection in item.selections if len(selection) > 1]
-            raise insfile.ShelxError(instruction.record,
-                'Ambiguous SAME atom selector: %s name atoms of several PARTs (write the PART, as C1^a, or C1^a > C6^a)'
-                % '; '.join(several))
-        reference = item.ordered_atoms or item.atoms
-        following = [a for a in heavy if a.index >= start][:len(reference)]
-        target = tuple(source.AtomRef(a.index, part=a.part) for a in following)
-        result.append((reference[:len(target)], target))
+        ordered = item.ordered_atoms or item.atoms
+        references = [ordered]
+        if any(len(selection) > 1 for selection in item.selections):
+            references = [tuple(ref for ref in ordered if ref.part in (0, part))
+                          for part in dict.fromkeys(ref.part for ref in ordered if ref.part)]
+        for reference in references:
+            following = [a for a in heavy if a.index >= start][:len(reference)]
+            target = tuple(source.AtomRef(a.index, part=a.part) for a in following)
+            result.append((reference[:len(target)], target))
     return result
 
 
@@ -997,11 +1000,9 @@ def _same_pair_groups(ins, instruction, graph, sigmas, reference, target, displa
             labels = ', '.join(ins.atoms[ref.index].label for ref in special_refs)
             raise insfile.ShelxError(instruction.record,
                 'SAME at a special position is not supported: ' + labels)
-    if any(len({ref.part for ref in group if ref.part}) > 1
-           for group in (reference, target)):
-        raise insfile.ShelxError(instruction.record, 'SAME across disorder parts is not supported')
-    if not target or not graph.neighbours(target[0].index):
-        return ()
+    # shelxl goes along the atoms that follow up to the first one that has no bond at all, and leaves the rest
+    bonded = next((i for i, ref in enumerate(target) if not graph.neighbours(ref.index)), len(target))
+    reference, target = reference[:bonded], target[:bonded]
     result = []
     # Build paths using the whole graph: a 1,3 intermediate can lie outside
     # the target sequence. Restrict only the endpoints to the correspondence.
@@ -1013,7 +1014,9 @@ def _same_pair_groups(ins, instruction, graph, sigmas, reference, target, displa
     for i, j, depth in indices:
         if not display and reference[i] == reference[j]:
             continue
-        if frozenset((target[i].index, target[j].index)) in by_depth[depth]:
+        # a distance between two PARTs is none (PART n and -n too, which the table bonds), here and in the reference
+        if (frozenset((target[i].index, target[j].index)) in by_depth[depth]
+                and source.compatible_parts(target[i], target[j]) and source.compatible_parts(reference[i], reference[j])):
             result.append(EquivalentDistances(((reference[i], reference[j]),
                                                (target[i], target[j])),
                                               sigmas[depth], instruction.record))

@@ -695,11 +695,13 @@ def resolve(records, apply_shared=True):
         if record.kind in (lexer.ATOM, lexer.Q_PEAK):
             check_unit(record)
             atom = _atom(ins, record, len(ins.atoms), state)
-            key = (atom.name.upper(), atom.residue_number, atom.part)
-            if key in seen_atom_keys:
-                raise ShelxError(record, "DUPLICATE ATOM %s IN RESIDUE %d WITH PART NUMBER %d"
-                                 % (atom.name.upper(), atom.residue_number, atom.part))
-            seen_atom_keys[key] = record.first_line
+            # shelxl: one atom of a name in each PART n or -n of a residue, and no other beside one in PART 0
+            parts = seen_atom_keys.setdefault((atom.name.upper(), atom.residue_number), set())
+            part = abs(atom.part)
+            if part in parts or (parts and (part == 0 or 0 in parts)):
+                raise ShelxError(record, "DUPLICATE ATOM %s IN RESIDUE %d %s PART NUMBER %d"
+                                 % (atom.name.upper(), atom.residue_number, "WITH" if part in parts else "HAS", part if part in parts else 0))
+            parts.add(part)
             atom.generated = getattr(record, "generated", False)
             if atom.afix_group is not None:
                 ins.afix_groups[atom.afix_group].atoms.append(atom.index)
