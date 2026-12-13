@@ -38,9 +38,9 @@ def test_unverified_shape_is_refused_with_atom_name(m, count):
     assert any('AFIX %d' % (m * 10 + 6) in e and 'C1' in e for e in result.errors)
 
 
-def test_restraint_combination_is_refused_with_atom_name():
-    result = policy.check(insfile.read(ins(prefix='DFIX 1.4 C1 C2')))
-    assert any('AFIX 66' in e and 'C1' in e for e in result.errors)
+def test_restraint_on_the_ring_is_accepted():
+    # the restraints on the atoms of a rigid ring (tests/shelxl/test_afix_rings_owner.py compares them with shelxl)
+    assert not policy.check(insfile.read(ins(prefix='DFIX 1.4 C1 C2'))).errors
 
 
 def test_missing_target_is_refused_instead_of_fitting_origin():
@@ -109,18 +109,35 @@ def test_expandable_fitted_group_is_not_refitted_on_reread(m):
 
 
 @pytest.mark.parametrize('edit', [
+    lambda s: s.replace('AFIX 66', 'EXYZ C1 C2\nAFIX 66'),
+    lambda s: '\n'.join(line for line in s.split('\n') if not line.startswith('C6 ')),
+    lambda s: s.replace(' 11 .04\n', ' 11 10.04\n', 1),
+])
+def test_unverified_combinations_are_refused_with_names(edit):
+    errors = policy.check(insfile.read(edit(ins()))).errors
+    assert errors and any('C1' in e for e in errors), errors
+
+
+def test_a_hydrogen_atom_among_the_atoms_of_the_ring_is_named():
+    lines = ins().split('\n')
+    at = next(i for i, line in enumerate(lines) if line.startswith('C3 '))
+    lines[at] = lines[at].replace('C3 1', 'H3 2', 1)
+    errors = policy.check(insfile.read('\n'.join(lines))).errors
+    assert any('hydrogen atoms among the atoms of the ring (H3)' in e for e in errors), errors
+
+
+@pytest.mark.parametrize('edit', [
     lambda s: s.replace('AFIX 66', 'ANIS C1\nAFIX 66'),
     lambda s: s.replace(' 11 .04\n', ' 11 .04 .04 .04 0 0 0\n', 1),
     lambda s: s.replace('AFIX 66', 'PART 1\nAFIX 66'),
     lambda s: s.replace('AFIX 66', 'EADP C1 C2\nAFIX 66'),
-    lambda s: s.replace('AFIX 66', 'EXYZ C1 C2\nAFIX 66'),
     lambda s: s.replace('AFIX 66', 'CONN 0 C1\nAFIX 66'),
     lambda s: s.replace('FVAR 1', 'FVAR 1 .5').replace(' 11 .04\n', ' 21 .04\n', 1),
-    lambda s: '\n'.join(line for line in s.split('\n') if not line.startswith('C6 ')),
+    lambda s: s.replace('AFIX 66', 'AFIX 66 0 11 0.05'),
 ])
-def test_unverified_combinations_are_refused_with_names(edit):
-    errors = policy.check(insfile.read(edit(ins()))).errors
-    assert any('AFIX 66' in e and 'C1' in e for e in errors), errors
+def test_forms_of_the_owner_are_accepted(edit):
+    # anisotropic atoms, PART, EADP, free-variable sof, sof and U on the AFIX line (tests/shelxl/test_afix_rings_owner.py)
+    assert not policy.check(insfile.read(edit(ins()))).errors
 
 
 @pytest.mark.parametrize('n,independents', [(6, 12), (9, 13)])
@@ -146,33 +163,31 @@ def test_fitted_ring_rejects_nonfree_hydrogen_position(coordinates):
 
 
 @pytest.mark.parametrize('n', [6, 9])
-def test_fitted_pentagon_with_hydrogen_is_refused(n):
+def test_fitted_pentagon_with_hydrogen_is_accepted(n):
     text = ins(5, n).replace('AFIX 0', 'AFIX 43\nH5 2 0 0 0 11 -1.2\nAFIX 0')
-    assert any('AFIX %d' % (50 + n) in e for e in policy.check(insfile.read(text)).errors)
+    assert not policy.check(insfile.read(text)).errors
 
 
-def test_explicit_distance_with_trailing_hydrogen_is_refused():
+def test_explicit_distance_with_hydrogen_is_accepted_for_n9_and_refused_for_n6():
     text = ins(6, 9)
-    with_distance = text.replace('AFIX 69', 'AFIX 69 1.39')
     with_hydrogen = text.replace('AFIX 0', 'AFIX 43\nH6 2 0 0 0 11 -1.2\nAFIX 0')
-    assert not policy.check(insfile.read(with_distance)).errors
-    assert not policy.check(insfile.read(with_hydrogen)).errors
-    errors = policy.check(insfile.read(with_hydrogen.replace('AFIX 69', 'AFIX 69 1.39'))).errors
-    assert any('AFIX 69' in e and 'C1' in e for e in errors), errors
+    assert not policy.check(insfile.read(with_hydrogen.replace('AFIX 69', 'AFIX 69 1.39'))).errors
+    n6 = ins(6, 6).replace('AFIX 66', 'AFIX 66 1.39')
+    errors = policy.check(insfile.read(n6)).errors
+    assert any('AFIX 66' in e and 'C1' in e for e in errors), errors
 
 
-def test_hydrogen_inside_fitted_group_is_refused():
+def test_hydrogen_inside_fitted_group_is_accepted():
     text = ins().replace('C3 1', 'AFIX 43\nH2 2 0 0 0 11 -1.2\nAFIX 65\nC3 1')
-    assert any('AFIX 66' in e for e in policy.check(insfile.read(text)).errors)
+    assert not policy.check(insfile.read(text)).errors
 
 
-def test_two_fitted_groups_are_refused():
+def test_two_fitted_groups_are_accepted():
     second = ins().split('AFIX 66\n', 1)[1].split('AFIX 0', 1)[0]
     second = '\n'.join('D' + line[1:] if line.startswith('C') else line
                        for line in second.splitlines())
     text = ins().replace('AFIX 0', 'AFIX 66\n' + second + '\nAFIX 0')
-    errors = policy.check(insfile.read(text)).errors
-    assert any('AFIX 66' in e and 'C1' in e for e in errors), errors
+    assert not policy.check(insfile.read(text)).errors
 
 
 def external_parent_case(two_groups=False, first_vertex=False):
@@ -291,9 +306,9 @@ def symmetry_clashes(text):
 ])
 def test_group_overlapping_a_symmetry_image_is_refused(m, n, sites, atoms):
     near, image_of = atoms
-    assert symmetry_clashes(group_text(m, n, sites)) == [
-        'takanawa does not support AFIX %d with %s within 0.5 A of a symmetry image of %s '
-        '(line 9): shelxl cannot fit such a group' % (10 * m + n, near, image_of)]
+    (clash,) = symmetry_clashes(group_text(m, n, sites))
+    assert clash.startswith('takanawa does not support AFIX %d with %s within 0.5 A of a symmetry image of %s '
+                            '(line 9): what shelxl does with such a group is not verified' % (10 * m + n, near, image_of))
 
 
 @pytest.mark.parametrize('distance,refused', [(0.49, True), (0.51, False)])
@@ -315,7 +330,30 @@ def test_centring_translation_is_a_symmetry_image():
     sites = planar_ring(6, 1.39, (3., 4., 5.))
     x, y, z = sites[0]
     sites[3] = (x + 7, y + 7.5, z + 8)           # C1 + (1/2, 1/2, 1/2): the I translation
-    assert symmetry_clashes(group_text(6, 6, sites, latt=-2)) == [
-        'takanawa does not support AFIX 66 with C4 within 0.5 A of a symmetry image of C1 '
-        '(line 9): shelxl cannot fit such a group']
+    (clash,) = symmetry_clashes(group_text(6, 6, sites, latt=-2))
+    assert clash.startswith('takanawa does not support AFIX 66 with C4 within 0.5 A of a symmetry image of C1 '
+                            '(line 9): what shelxl does with such a group is not verified')
     assert symmetry_clashes(group_text(6, 6, sites, latt=-1)) == []
+
+
+@pytest.mark.parametrize('m,n', [(6, 6), (6, 9), (5, 6), (5, 9)])
+def test_hfix_inside_a_fitted_ring_continues_the_ring(m, n):
+    # shelxl writes AFIX 66, C1, C2, AFIX 43, H2, AFIX 65, C3 ... for a ring with HFIX 43 (tests/shelxl/test_afix_rings_owner.py)
+    text = ins(m, n, prefix='HFIX 43 ' + ' '.join('C%d' % k for k in range(2, m + 1)))
+    parsed = insfile.read(text)
+    ring = parsed.afix_groups[0]
+    assert ring.mn == m * 10 + n and len(ring.atoms) == m
+    assert [g.mn for g in parsed.afix_groups[1:]] == [43] * (m - 1)
+    assert not policy.check(parsed).errors
+    model = build.build(text)
+    result = write_res.write(model.ins, model.xray_structure, model.free_variables, res_name='job.res')
+    lines = [line.split()[1] for line in result.splitlines() if line.startswith('AFIX')]
+    # n = 9 is written AFIX 9 (docs/findings/afix-shapes.md); the ring continues with AFIX 65 or 55 as shelxl writes it
+    assert lines == [str(m * 10 + n) if n == 6 else '9'] + ['43', str(m * 10 + 5)] * (m - 2) + ['43', '0']
+
+
+def test_a_ring_without_all_its_atoms_still_closes_at_afix_0():
+    # HFIX after the last atom of the ring ends the group with AFIX 0
+    text = ins(6, 6, prefix='HFIX 43 C6')
+    parsed = insfile.read(text)
+    assert [g.mn for g in parsed.afix_groups] == [66, 43]

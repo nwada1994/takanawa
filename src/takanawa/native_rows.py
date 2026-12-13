@@ -470,8 +470,8 @@ class Correction:
 
 def usable(ls):
     """Whether the kernel has the path of this least-squares object.  What is left out: a mask of F that is not
-    takanawa's own, the Debye-Waller correction or ABIN on the lines of a twin (refused by the rows of normal_eqns too),
-    a weighting that is not SHELXL's, and extinction corrections of other programs."""
+    takanawa's own, the Debye-Waller correction on the lines of a twin or the lines of HKLF 5 data and ABIN with HKLF 5
+    data (refused by the rows of normal_eqns too), a weighting that is not SHELXL's, and extinction corrections of other programs."""
     if LIB is None or ls.native is None or type(ls.weighting_scheme) is not least_squares.mainstream_shelx_weighting:
         return False
     if ls.f_mask is not None and ls.f_mask.size() and ls.f_mask is not getattr(ls, "_dw_f_mask", None):
@@ -485,7 +485,10 @@ def usable(ls):
         return False
     if bool(len(ls.observations.twin_fractions)) != (ls.hklf5 is not None) or (twin and ls.hklf5 is not None):
         return False
-    return not ((twin or ls.hklf5 is not None) and (ls.dw_correction is not None or ls.abin_f is not None))
+    if ls.hklf5 is not None and ls.abin_f is not None:
+        return False
+    # (ABIN on the lines of a twin: A + iB of each line's own index, `abin_lines`; the Debye-Waller correction is not)
+    return not ((twin or ls.hklf5 is not None) and ls.dw_correction is not None)
 
 
 def _kernel(ls, derivatives):
@@ -499,6 +502,18 @@ def _kernel(ls, derivatives):
         native["sigma"] = np.array(ls.observations.fo_sq.sigmas().as_numpy_array(), dtype=float)
     jacobian = ls.reparametrisation.jacobian_transpose_matching_grad_fc() if derivatives else None
     return Kernel(native["structure"], ls.xray_structure, jacobian)
+
+
+def abin_lines(ls, lines):
+    """A + iB of ABIN at the index of every line of a twin (the index that the twin law makes of the measurement's: F(-h) of the
+    second component of an inversion twin takes A + iB of -h, docs/findings/sponge-combinations.md, B), kept for the
+    refinement; None for data without a twin or without ABIN, whose lines have the A + iB of the least squares' own mask."""
+    if getattr(ls, "abin", None) is None or lines.single:
+        return None
+    native = ls.native
+    if "abin_lines" not in native:
+        native["abin_lines"] = np.asarray(ls.abin.at(lines.hkl), dtype=complex)
+    return native["abin_lines"]
 
 
 def _line_intensities(ls, kernel, add, workers):
@@ -528,8 +543,11 @@ def build(ls, objective_only):
     n = lines.n
     scales, refined = lines.scales(ls)
     correction = Correction(ls, lines)
-    # the complex number added to F: the Debye-Waller correction or A + iB of ABIN (never both)
-    add = None if ls.f_mask is None or not ls.f_mask.size() else np.array(ls.f_mask.data().as_numpy_array(), dtype=complex)
+    # the complex number added to F: the Debye-Waller correction or A + iB of ABIN (never both); for each line, so that the
+    # lines of a twin have A + iB of their own index
+    add = abin_lines(ls, lines)
+    if add is None:
+        add = None if ls.f_mask is None or not ls.f_mask.size() else np.array(ls.f_mask.data().as_numpy_array(), dtype=complex)
     a, b = ls.weighting_scheme.a, ls.weighting_scheme.b
 
     def mix(start, end, i):

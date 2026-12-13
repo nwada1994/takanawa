@@ -84,10 +84,9 @@ workflow that is started by hand (`.github/workflows/build.yml`: the unit tests,
 and the executable against the env version on COD inputs; any difference fails
 the job). `-f draft_release=true` makes a draft release `v<version>` (the version of
 `pyproject.toml`, which `src/takanawa/__init__.py` has too) with the four archives, the LGPL sources
-and `SHA256SUMS.txt`, to be looked at and published by hand. Without it the archives are artifacts
-(a private repository on the Free plan has 500 MB for them, which four folders exceed, and a macOS
-runner minute counts ten times), so only the Linux and Windows folders are built, and the Apple Silicon
-one with `-f applesilicon=true` as well:
+and `SHA256SUMS.txt`, to be looked at and published by hand. Without it the archives are artifacts,
+and only the Linux and Windows folders are built, the Apple Silicon one with `-f applesilicon=true` as
+well:
 
 ```sh
 env/bin/gh workflow run build.yml -f draft_release=true    # a draft release (the archives are not artifacts)
@@ -101,16 +100,15 @@ env/bin/gh api repos/<owner>/<repo>/actions/runs/<run id>/artifacts --jq '.artif
 ```
 
 (The workflow file has to be on the default branch to be started this way; from another branch add
-`-r <branch>`. The four archives come to more than 500 MB, the storage of a private repository on the
-Free plan, so a release is the way to hand them out; delete the artifacts of the other way once they
-are taken.)
+`-r <branch>`. A release is the way to hand the archives out; delete the artifacts of the other way once
+they are taken.)
 The runs on the Mac and on the runners are compared in `docs/findings/ci-build.md`, and the release
 in `docs/findings/ci-release.md`.
 
 What it does not do yet stops with an error line (`** ... **`) rather than
 giving a different result: among others ACTA, R_free (the second number of
 L.S.), AFIX m > 16 (a FRAG fit), SPEC, MOVE, BUMP, twins of forms not compared with shelxl, and ABIN
-other than alone with centrosymmetric HKLF 4 data. `docs/spec.md` section 5
+with HKLF 5 data or a twin other than an inversion twin. `docs/spec.md` section 5
 lists every instruction and its state.
 
 Development:

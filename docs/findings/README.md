@@ -108,6 +108,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 - [`exti.md`](exti.md): The EXTI extinction parameter: its weights, the accepted forms, and the checks on .lst and .fcf. (step 27a, D-100)
 - [`hklf5-abin-twst.md`](hklf5-abin-twst.md): Survey of HKLF 5, ABIN and TWST: takanawa's current code, smtbx parts, and SHELXL's behaviour. (D-129, step T-0)
 - [`inversion-twin.md`](inversion-twin.md): Inversion twins (TWIN and BASF): the accepted forms, the comparison method, and the open differences. (step 28a)
+- [`sponge-combinations.md`](sponge-combinations.md): TWIN and BASF, ABIN without a centre of symmetry, and EXTI with the restraints, riding groups and free occupancies of crystal-sponge inputs. (sponge combinations A, B and C)
 - [`stage4-survey.md`](stage4-survey.md): The survey at the start of stage 4 (EXTI, SWAT, TWIN and BASF): observations and proposed steps, not decisions. (step 26-0)
 - [`swat.md`](swat.md): The SWAT solvent correction: its formula, the least-squares cycles, the weights and the accepted forms. (step 27b)
 - [`twin.md`](twin.md): General HKLF 4 twins with non-inversion matrices, and the comparison set registered before the checks. (step 28b)
@@ -165,3 +166,4 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 
 - [`dispersion.md`](dispersion.md): The f' and f'' values: the order of sources (DISP, the caller, the Sasaki table), and the wavelength warning.
 - [`iotbx-shelx.md`](iotbx-shelx.md): Problems found in iotbx.shelx that bear on whether takanawa builds its own model layer.
+- [`owner-reports.md`](owner-reports.md): Inputs of a crystalline-sponge refinement that takanawa stopped on (issue #6): SAME, FLAT and CHIV with a residue number, a class or `*`; residues together with PART; AFIX 66 and the other fitted rings; ranges `A > B` over PARTs, the sof and U on an AFIX line, AFIX 6 and 9 with EADP and HFIX, COD 2023025 as it is. What now runs, what was compared with shelxl, what is still refused.

@@ -384,7 +384,6 @@ def document(refinement, ins, name, list_code):
                                    f_sq_meas=float(value) / (k * multiplier),
                                    f_sq_sigma=float(sig) / (k * multiplier)))
     components = getattr(refinement, "twin_components", ())
-    inversion = (-1, 0, 0, 0, -1, 0, 0, 0, -1)
     if refinement.hklf5 is not None:
         # the header maximum of HKLF 5 data is the square root of the largest mixed intensity, LIST 6 as well as LIST 4
         # (before the extinction correction)
@@ -392,9 +391,11 @@ def document(refinement, ins, name, list_code):
         if refinement.extinction is not None:
             mixed = mixed / refinement.ls.extinction_multipliers
         magnitudes = [math.sqrt(max(float(mixed.max(initial=0.0)), 0.0))]
-    elif components and (len(components) != 1 or tuple(components[0].twin_law.num()) != inversion):
+    elif components:
         # In the compared general-twin LIST 4 and 6 the header maximum is
-        # the square root of the maximum mixed intensity, including LIST 6.
+        # the square root of the maximum mixed intensity, including LIST 6; the inversion twin has it too (the maximum of
+        # |F| over both opposites, which this had for it, is the same only where F(-h) is the conjugate of F(h): a structure
+        # with anomalous scattering, or ABIN, has a larger one; docs/findings/sponge-combinations.md, B)
         corrected = np.asarray(refinement.ls.fc_sq.data())
         if refinement.extinction is not None:
             corrected = corrected / refinement.ls.extinction_multipliers

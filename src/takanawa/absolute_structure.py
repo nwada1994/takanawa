@@ -61,9 +61,19 @@ def ordinary_classical(refinement):
         return None
     opposite = flex.miller_index([tuple(-v for v in h) for h in fo.indices()])
     native = native_rows.structure_factors(xs, opposite)
-    inverted = (miller.set(xs.crystal_symmetry(), opposite, anomalous_flag=True)
-                .structure_factors_from_scatterers(xs, algorithm='direct').f_calc().norm().data() if native is None
-                else flex.double(np.abs(native) ** 2))
+    # ABIN: the structure factor at -h is F(-h) + A + iB of -h, as the one at h is (docs/findings/sponge-combinations.md, B)
+    partial = getattr(xs, '_takanawa_abin', None)
+    added = (partial.at(np.array([tuple(h) for h in opposite], dtype=np.int64).reshape(-1, 3))
+             if partial is not None else None)
+    if added is None:
+        inverted = (miller.set(xs.crystal_symmetry(), opposite, anomalous_flag=True)
+                    .structure_factors_from_scatterers(xs, algorithm='direct').f_calc().norm().data() if native is None
+                    else flex.double(np.abs(native) ** 2))
+    else:
+        f = (np.asarray(miller.set(xs.crystal_symmetry(), opposite, anomalous_flag=True)
+                        .structure_factors_from_scatterers(xs, algorithm='direct').f_calc().data()) if native is None
+             else np.asarray(native))
+        inverted = flex.double(np.abs(f + added) ** 2)
     scale = ls.scale_factor()
     weights = ls.weights
     if refinement.extinction is not None:

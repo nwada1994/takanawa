@@ -79,20 +79,27 @@ def test_isotropic_intermediate_removes_paths():
     assert r.ls.delu_rows.reported_count == 2
 
 
-@pytest.mark.parametrize('form', ['part', 'eqiv', 'special'])
+@pytest.mark.parametrize('form', ['eqiv', 'special', 'special in a PART'])
 def test_unverified_forms_rejected(form):
     import re
     text = probe.micro()
-    if form == 'part':
-        text = text.replace('C2 1', 'PART 1\nC2 1')
-        command, reason = 'DELU C1 C2', 'PART'
-    elif form == 'eqiv':
+    if form == 'eqiv':
         command, reason = 'EQIV $1 -X,-Y,-Z\nDELU C1 C2_$1', 'symmetry reference'
     else:
         text = re.sub(r'^(C1 1) \S+ \S+ \S+', r'\1 0 0 0', text, flags=re.M)
         command, reason = 'DELU C1 C2 C3', 'special position'
+        if form.endswith('PART'):
+            # two atoms with one on the centre are accepted in PART 0 only (what was compared)
+            command, text = 'DELU C1 C2', re.sub(r'^(C1 1)', r'PART 1\n\1', text, flags=re.M)
     with pytest.raises(ShelxError, match=reason):
         refinement(command, text=text)
+
+
+def test_part_is_accepted():
+    # the pairs of the table, with the PART rule of the connectivity (two disordered guests: tests/shelxl/test_residue_restraints.py)
+    text = probe.micro().replace('C2 1', 'PART 1\nC2 1')
+    r = refinement('DELU C1 C2', text=text)
+    assert r.ls.delu_rows.reported_count == 1
 
 
 @pytest.mark.parametrize(('first', 'second', 'expected'), [

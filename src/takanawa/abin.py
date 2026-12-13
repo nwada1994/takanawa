@@ -11,8 +11,11 @@ of the data (the opposite one too); how A and B are carried to the other indices
 they are anchored at (the one name.fcf shows), is `PartialFactors`' own rule.  A class that the file has twice has the values
 of its last line.
 
-Only centrosymmetric space groups with the centre at the origin (LATT > 0): what shelxl does with a group that has no centre, or
-with a centre away from the origin, was not verified.
+A group with its centre at the origin and a group with no centre are read (docs/findings/hklf5-abin-twst.md, T-3, and
+docs/findings/sponge-combinations.md, B); one with a centre away from the origin (I4(1)/a and P4/n of the first setting) was not
+compared.  For a group with no centre a Friedel pair is two classes: a line gives A + iB at its index (carried to the equivalent
+indices of the class by the phase of the operation) and the conjugate at the opposite index, and of the lines of a pair the later
+counts, as shelxl's does (the lines at -h and at h are both used when the file has both).
 """
 
 from __future__ import annotations
@@ -83,7 +86,10 @@ def read(text):
 
 
 class PartialFactors:
-    """A + iB of the classes of the data, from the lines of a name.fab for `crystal_symmetry` (centrosymmetric).
+    """A + iB of the classes of the data, from the lines of a name.fab for `crystal_symmetry` (with the centre at the origin, or with no
+    centre: `centric`; for a group with no centre read the rules below with "the representative index" and "the opposite index" as the
+    index of the class and its Friedel opposite, which is another class: A + iB at an index of the data is that of its class, moved by
+    the phase of the operation, and the line at the opposite index gives the conjugate to the other).
 
     What shelxl does with the numbers of a line (docs/findings/hklf5-abin-twst.md, T-3; the lines of COD 2023116 and 2023343
     have B different from 0, where the Friedel law and the inversion of the group give different values).  Two steps, which read
@@ -105,11 +111,15 @@ class PartialFactors:
 
     def __init__(self, indices, values, crystal_symmetry):
         group = crystal_symmetry.space_group()
-        if not group.is_centric() or not group.is_origin_centric():
-            raise FabError("ABIN with a space group that has no centre of symmetry at the origin is not verified")
+        # a group with a centre that is not at the origin (I41/a:1, P4/n:1) was not compared; a group with no centre is
+        # (sponge-combinations.md, B)
+        self.centric = bool(group.is_centric())
+        if self.centric and not group.is_origin_centric():
+            raise FabError("ABIN with a space group whose centre of symmetry is not at the origin is not verified")
         self.crystal_symmetry = crystal_symmetry
         self.n_lines = len(values)
-        # the proper operations only: the classes that the Friedel law (the complex conjugate) joins in pairs
+        # the proper operations only: the classes that the Friedel law (the complex conjugate) joins in pairs (for a group with no
+        # centre they are the group's own operations, and a Friedel pair is two classes)
         self._proper = crystal.symmetry(unit_cell=crystal_symmetry.unit_cell(), space_group=group.build_derived_acentric_group())
         self._table = {}
         self._images = {}
@@ -155,6 +165,10 @@ class PartialFactors:
         if token not in self._images:
             if len(self._images) >= self.CACHE:
                 self._images.pop(next(iter(self._images)))
+            if not self.centric:
+                keys, phases = self._classes(indices)
+                self._images[token] = (keys, np.asarray(phases, dtype=complex))
+                return self._images[token]
             group = self.crystal_symmetry.space_group()
             reps = [representative(tuple(int(v) for v in h), group, friedel=True) for h in indices]
             key_h, phase_h = self._classes(indices)

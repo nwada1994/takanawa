@@ -71,9 +71,11 @@ def test_weight_and_derivatives():
         np.array([.0005,.0005,.001]), rows.delta)**2)
 
 
-def test_unverified_suffix():
-    with pytest.raises(insfile.ShelxError, match='residue suffix'):
-        same_refinement('SAME_* C1 C2')
+def test_star_without_residues_makes_nothing():
+    # `*` is every residue but 0, and there is none here (tests/unit/test_same_residue_pairs.py has the residues)
+    r = same_refinement('SAME_* C1 C2')
+    assert r.model.sadi_restraints == ()
+    assert r.ls.sadi_rows.reported_count == 0
 
 
 @pytest.mark.parametrize('command,message', [

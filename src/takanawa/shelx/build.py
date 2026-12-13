@@ -275,6 +275,28 @@ def _restraints_on_one_site(ins, xs, model):
     return sorted(messages)
 
 
+def _controls_reach_riding(ins, xs, groups):
+    """Labels of the atoms whose neighbours CONN, BIND and FREE change and that a riding or idealised group uses.
+
+    A group uses the neighbours of its parent, and for AFIX m = 3, 8 and 9 (the staggered CH3, OH and =CH2, which are placed
+    against the other bonds of the neighbour X) those of X too."""
+    edited = connectivity.build(ins, xs)
+    plain = connectivity.Connectivity(ins, xs, controls=())
+
+    def neighbours(graph, i):
+        return {(n.index, n.operation) for n in graph.neighbours(i)}
+
+    used = set()
+    for g in groups:
+        if g.pivot is None or not (g.kind in ('riding_h', 'rotating') or g.placed):
+            continue
+        used.add(g.pivot)
+        if g.m in (3, 8, 9) or g.m == 0:
+            for graph in (edited, plain):
+                used |= {n.index for n in graph.neighbours(g.pivot)}
+    return sorted(ins.atoms[i].label for i in used if neighbours(edited, i) != neighbours(plain, i))
+
+
 def _afix_groups(ins, notes):
     groups = []
     riding = set()
@@ -380,7 +402,8 @@ def build(res_text, disp_defaults=None):
                 near, image_of = (insfile.display_name(ins.atoms[i]) for i in pair)
                 unsupported.append(
                     "takanawa does not support AFIX %d with %s within %g A of a symmetry image of "
-                    "%s (line %d): shelxl cannot fit such a group"
+                    "%s (line %d): what shelxl does with such a group is not verified (it stopped on one ring that lay on a centre "
+                    "with GROUP ... CANNOT BE FITTED, and fitted another that was tilted a little)"
                     % (g.mn, near, afix_shapes.MIN_IMAGE_DISTANCE, image_of, g.record.first_line))
     for g in ins.afix_groups:
         if (g.m in (5, 6) and g.n in (6, 9) and len(g.atoms) == g.m
@@ -444,8 +467,15 @@ def build(res_text, disp_defaults=None):
                          % atom.label)
     if connectivity.read_controls(ins) and any(
             g.kind in ('riding_h', 'rotating') or g.placed for g in groups):
-        unsupported.append('CONN/BIND/FREE with riding or idealised AFIX/HFIX groups '
-                           'or AFIX 7/8 rotation axes is not supported yet')
+        # shelxl places a riding hydrogen atom with the connectivity table that CONN, BIND and FREE edit (FREE of a bond of
+        # the parent stops it with BAD HFIX/AFIX, BIND adds a bond that it ignores and says so); takanawa places it with
+        # the table of smtbx.  The edits that leave the neighbours of every parent and of their neighbours as they are
+        # do not reach the hydrogen atoms: those are accepted, the others are not verified
+        moved = _controls_reach_riding(ins, xs, groups)
+        if moved:
+            unsupported.append('CONN/BIND/FREE with riding or idealised AFIX/HFIX groups or AFIX 7/8 rotation axes '
+                               'is not supported yet when it changes the bonds of %s (a parent or a neighbour of a parent)'
+                               % ', '.join(moved))
     site_symmetry = xs.site_symmetry_table()
     tied_u = {i for group in ins.shared_u for i in group}
     tied_site = {i for group in ins.shared_sites for i in group}

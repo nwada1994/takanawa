@@ -35,15 +35,19 @@ def synth(symbol="P 1 21/c 1", seed=7, d_min=0.9, cell=t.CELL, anomalous=False):
     return hs.structure(symbol, seed=seed, d_min=d_min, cell=None if cell is None else cell, anomalous=anomalous)
 
 
-def case(s, ls=0, extra=("ABIN",), keep=KEEP, noise=1.0, seed=1, lists=("LIST 6",), fmap=False, layout="3I4-2F10.4", edit=None):
+def case(s, ls=0, extra=("ABIN",), keep=KEEP, noise=1.0, seed=1, lists=("LIST 6",), fmap=False, layout="3I4-2F10.4", edit=None, twin=0.0):
     """(.ins, hkl lines, .fab text): the data are those of the whole structure (k^2 |F_kept + F_omitted|^2, k = 0.99, noise of 3 % and
     2 counts), the model has the atoms `keep`, the .fab has A and B of the others, one line for each class (at the index of the
-    asymmetric unit of cctbx).  `edit(indices)` may change the indices written in the .fab."""
+    asymmetric unit of cctbx).  `edit(indices)` may change the indices written in the .fab.  `twin`: the fraction of an inversion twin,
+    whose data are k^2 ((1 - x) |F + A + iB|^2 (h) + x |F + A + iB|^2 (-h))."""
     import random
     rng = random.Random(seed)
     indices = [tuple(int(v) for v in h) for h in s.indices]
     f_keep, f_omit = hs.partial_factors(s, list(keep), indices)
     values = K * K * np.abs(f_keep + f_omit) ** 2
+    if twin:
+        f_keep_m, f_omit_m = hs.partial_factors(s, list(keep), [tuple(-v for v in h) for h in indices])
+        values = K * K * ((1 - twin) * np.abs(f_keep + f_omit) ** 2 + twin * np.abs(f_keep_m + f_omit_m) ** 2)
     lines = []
     for h, x in zip(indices, values):
         sigma = 0.03 * abs(float(x)) + 2.0
@@ -82,11 +86,14 @@ def fcf_agrees(report, known=None):
 
 
 def agree(tmp_path, ins, lines, fab, name="cmp", known=(), known_format=(), known_check=(), known_fcf=None, peaks=20, table=True, check=True,
-          weak_peak=False, exact_grid=False, known_table=None):
+          weak_peak=False, exact_grid=False, known_table=None, flat=0.0):
     """shelxl and takanawa on the input: the statistics and the parameters (compare), the sections of the reflections, the format of
     name.lst and of the standard output, the lines that listing_check pairs, the table of the most disagreeable reflections, the .fcf
     and (with an FMAP in the .ins) the difference map and the Q peaks; every difference is named in the assertion.  `known_table`:
-    the relative difference of Fc^2 that a row of the table (the same index in both) may have, beyond the listing check's own."""
+    the relative difference of Fc^2 that a row of the table (the same index in both) may have, beyond the listing check's own.
+    `flat`: a map whose highest peak in shelxl is at most this height (e/A^3) is noise, where the position of a maximum 0.05 high moves with
+    the last digit of the map: the peaks that the lists do not pair are not held against takanawa (their lines, the heights of the
+    highest peak and the deepest hole, and the REM line still are)."""
     hkl = "\n".join(lines) + "\n"
     problems = []
     result = compare.compare(ins, hkl, tmp_path / "compare", name=name, mem="2g", fab_text=fab)
@@ -126,11 +133,11 @@ def agree(tmp_path, ins, lines, fab, name="cmp", known=(), known_format=(), know
                 if differing:
                     problems.append("rows of the table: %s" % [(r.key, r.note) for r in differing][:6])
     if "FMAP" in ins:
-        problems += map_problems(tmp_path / "map", ins, hkl, fab, name, peaks, weak_peak, exact_grid)
+        problems += map_problems(tmp_path / "map", ins, hkl, fab, name, peaks, weak_peak, exact_grid, flat)
     assert not problems, "\n".join(problems)
 
 
-def map_problems(directory, ins, hkl, fab, name, peaks, weak_peak, exact_grid):
+def map_problems(directory, ins, hkl, fab, name, peaks, weak_peak, exact_grid, flat=0.0):
     """The lines Highest peak and Deepest hole and the Q peaks, on the grid takanawa sets; where that is not shelxl's, on the grid shelxl
     printed (the automatic grid is a known difference for some groups: spec §8.6, D-108)."""
     rows, xs, out = fc.run(ins, hkl, directory, name, fab_text=fab)
@@ -151,7 +158,9 @@ def map_problems(directory, ins, hkl, fab, name, peaks, weak_peak, exact_grid):
     if not all(r.ok for r in rows):
         problems.append("lines of the map:\n" + fc.format_rows(name, rows))
     result = fc.compare_peak_lists(a, fc.q_lines(taken), xs, count=peaks)
-    if weak_peak and not result.misordered and len(result.only_shelxl) <= 1 and len(result.only_takanawa) <= 1:
+    if flat and not result.misordered and max(q.height for q in result.shelxl) <= flat:
+        pass
+    elif weak_peak and not result.misordered and len(result.only_shelxl) <= 1 and len(result.only_takanawa) <= 1:
         # one weak peak of the noise (0.53 e/A^3, the 16th of the list in shelxl, the 17th in takanawa, 0.1 A apart) that the matching of
         # the lists does not pair: limited to a height of 0.6 e/A^3 and a rank of 10 or more, so that a strong peak that is missing is not excused
         unpaired = [(i, result.shelxl[i]) for i in result.only_shelxl] + [(i, result.takanawa[i]) for i in result.only_takanawa]

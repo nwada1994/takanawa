@@ -484,6 +484,7 @@ def _stable_least_squares(*args, **kwargs):
     ls._kept_inverse = inverse.KeptInverse()
     ls.dw_correction = None
     ls.abin_f = None
+    ls.abin = None
     ls.hklf5 = None
     ls.wavelength = None
     ls.extinction_multipliers = None
@@ -531,8 +532,12 @@ class Refinement:
         # mask of the least squares (the Debye-Waller correction is added through it too); the Fourier and .fcf
         # calculations read it from the structure (fourier_data.structure_factors)
         self.abin = abin
-        if abin is not None and (hklf5 is not None or twin_components):
-            raise NotImplementedError("ABIN with HKLF 5 data or a TWIN is not verified")
+        if abin is not None and hklf5 is not None:
+            raise NotImplementedError("ABIN with HKLF 5 data is not verified")
+        if abin is not None and twin_components and native_rows.LIB is None:
+            # the lines of a twin take A + iB of their own index in the C++ kernel only (native_rows.build; the rows of
+            # normal_eqns have one A + iB for each measurement)
+            raise NotImplementedError("ABIN with a TWIN needs takanawa's C++ kernel (scripts/build_native.sh)")
         self.abin_f = abin.at(fo_sq.indices()) if abin is not None else None
         model.xray_structure._takanawa_abin = abin
         self.twin_fractions = tuple(hklf5.twin_fractions(basf)) if hklf5 is not None else ()
@@ -782,6 +787,7 @@ class Refinement:
         self.ls.native = self._native
         if self.abin_f is not None:
             self.ls.abin_f = self.abin_f
+            self.ls.abin = self.abin
             self.ls.f_mask = observations.fo_sq.array(data=flex.complex_double(self.abin_f))
             self.ls._dw_f_mask = self.ls.f_mask
         # HKLF 5: the set that the rows of the measurements take the lines of their components from

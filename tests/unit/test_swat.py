@@ -140,9 +140,17 @@ def test_refused_forms(line, part):
     assert any(part in e for e in errors), errors
 
 
-@pytest.mark.parametrize("correction", ["SWAT 0.3 2", "EXTI .1"])
+def test_hfix_13_with_extinction_takes_its_pairs_with_33_147_163():
+    """HFIX 13 with HFIX 33, 83, 147 or 163 and EXTI (HKLF 4 data: docs/findings/sponge-combinations.md, C; SWAT keeps the refusal)."""
+    assert verdict("EXTI .1\nHFIX 13 C1\n").errors == []
+    for other in ("HFIX 33 C1", "HFIX 83 C1", "HFIX 147 C1", "HFIX 163 C1"):
+        errors = verdict("EXTI .1\nHFIX 13 C1\n" + other + "\n").errors
+        assert not any("EXTI with AFIX 13" in e for e in errors), other
+
+
+@pytest.mark.parametrize("correction", ["SWAT 0.3 2"])
 def test_hfix_13_is_accepted_and_its_pairs_with_33_147_163_are_refused(correction):
-    """HFIX 13 was compared with EXTI (five deposits, step 27b second round) and with SWAT.  A
+    """HFIX 13 was compared with SWAT (and with EXTI: five deposits, step 27b second round).  A
     HFIX 13 reaches the test of the pair through the AFIX 13 record that the reading of the
     HFIX leaves in ins.records, so HFIX 13 with HFIX 33, 147 or 163 is refused as AFIX 13 is."""
     name = correction.split()[0]

@@ -19,3 +19,15 @@ Twins, HKLF 5, EXTI, SWAT and ABIN use the same code. The results are those of 0
 **Accepted now**
 
 - Atom lines as SHELXT writes them, with the peak height after Uiso.
+- Residue names on restraints in structures with several molecules of the same class: `SAME_TOL`, `FLAT_TOL`, `CHIV_TOL`, the same with `*` or a residue number, and these with PART. `CONN`, `BIND` and `FREE` together with riding hydrogen atoms.
+- `AFIX 66` (and 56, 59, 69) in the forms of a disordered guest: hydrogen atoms between the ring atoms or from `HFIX 43`, PART, anisotropic U, free-variable occupancies, restraints and `EADP` on the ring.
+- Twins by inversion (`TWIN` and `BASF`) and extinction (`EXTI`), alone or together, with the restraints, constraints, AFIX, HFIX, PART and free occupancies of an ordinary refinement.
+- `ABIN` for space groups without a centre of symmetry, and together with an inversion twin.
+
+**Corrected**
+
+- A range `A > B` in ISOR, SIMU, DELU, RIGU, EADP or FLAT whose ends are in different PARTs lost atoms or the whole restraint without a message in 0.1.0. It now takes the same atoms as SHELXL. If you refined such an input with 0.1.0, run it again.
+- `CONN` with a name that is in two PARTs changed both atoms; SHELXL changes the first one only.
+- `_shelx_F_calc_maximum` in the `.fcf` of an inversion twin was slightly too large for structures with anomalous scattering.
+- HFIX inside a rigid group `AFIX 6` or `AFIX 9` freed the atoms after it; the group now stays rigid.
+- Two forms that 0.1.0 took now stop with an error: `CHIV` with a range `A > B`, as in SHELXL, and `SAME` with a range from PART n to PART -n, which 0.1.0 left out without a message.

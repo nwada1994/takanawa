@@ -760,9 +760,13 @@ def test_partly_fixed_coordinate_branches_that_were_not_compared_are_refused():
 
 def test_extinction_rejects_unverified_combinations():
     base = RES.replace("L.S. 0", "L.S. 5")
-    for extra in ("SUMP 1 .01 1 2", "EXYZ CO1 O1", "FMAP 3", "CGLS 5"):
+    for extra in ("FMAP 3", "CGLS 5"):
         errors = verdict(base.replace("FVAR 1.0", "EXTI .1\n" + extra + "\nFVAR 1.0")).errors
         assert any("EXTI with" in error and extra.split()[0] in error for error in errors)
+    # (SUMP, SAME and EXYZ with HKLF 4 data were compared: tests/shelxl/test_sponge_combinations.py, C)
+    for extra in ("SUMP 1 .01 1 2", "EXYZ CO1 O1", "SAME CO1 O1"):
+        errors = verdict(base.replace("FVAR 1.0", "EXTI .1\n" + extra + "\nFVAR 1.0")).errors
+        assert not any("EXTI with" in error and extra.split()[0] in error for error in errors), extra
 
 
 def test_extinction_accepts_zero_cycles():
@@ -796,13 +800,21 @@ def test_extinction_accepts_noncentrosymmetric_latt():
         assert not any("LATT" in error for error in verdict(ins).errors)
 
 
-def test_extinction_allows_verified_hfix_but_rejects_other_forms():
+def test_extinction_takes_the_hfix_of_the_plain_path_with_hklf4_data():
+    """EXTI with HKLF 4 data takes every HFIX that the plain path takes (docs/findings/sponge-combinations.md, C; the forms with HKLF 5
+    data are those of test_hklf5_reading.py)."""
     base = RES.replace('L.S. 0', 'L.S. 5').replace('FVAR 1.0', 'EXTI .1\nFVAR 1.0')
-    for line in ('HFIX 23 C1', 'HFIX 33 C1', 'HFIX 43 C1', 'HFIX 137 C1',
-                 'HFIX 147 C1', 'HFIX 163 C1', 'HFIX 83 C1'):     # 83: step 27b, exti.md
-        assert not any('EXTI with HFIX' in e for e in verdict(base.replace('FVAR 1.0', line + '\nFVAR 1.0')).errors)
-    for line in ('HFIX 43 C1 C2',):
-        assert any('EXTI with HFIX' in e for e in verdict(base.replace('FVAR 1.0', line + '\nFVAR 1.0')).errors)
+    for line in ('HFIX 23 C1', 'HFIX 33 C1', 'HFIX 43 C1', 'HFIX 137 C1', 'HFIX 147 C1', 'HFIX 163 C1', 'HFIX 83 C1', 'HFIX 93 C1',
+                 'HFIX 43 C1 C2'):
+        assert not any('EXTI with HFIX' in e for e in verdict(base.replace('FVAR 1.0', line + '\nFVAR 1.0')).errors), line
+
+
+def test_extinction_takes_an_fmap_with_the_axis_and_nl_with_hklf4_data():
+    """`FMAP 2 53` (deposits write it): the grid is set automatically, as without EXTI (docs/findings/sponge-combinations.md, C); FMAP 3
+    stays refused."""
+    base = RES.replace('L.S. 0', 'L.S. 5').replace('FVAR 1.0', 'EXTI .1\nFVAR 1.0')
+    assert not any('EXTI with FMAP' in e for e in verdict(base.replace('FVAR 1.0', 'FMAP 2 53\nFVAR 1.0')).errors)
+    assert any('EXTI with FMAP 3' in e for e in verdict(base.replace('FVAR 1.0', 'FMAP 3\nFVAR 1.0')).errors)
 
 
 def test_extinction_accepts_hfix_13():
@@ -814,29 +826,24 @@ def test_extinction_accepts_hfix_13():
     assert not any('HFIX' in e or 'AFIX 13' in e for e in verdict(alone).errors)
 
 
-def test_extinction_accepts_afix_83_and_rejects_the_unverified_ones():
-    """AFIX 83 with EXTI (step 27b, docs/findings/exti.md: three deposits with hydroxyl groups)."""
+def test_extinction_takes_the_afix_of_the_plain_path_with_hklf4_data():
+    """AFIX 83 and 93 and the rest with EXTI (step 27b, docs/findings/exti.md: three deposits with hydroxyl groups; the forms of the plain
+    path with HKLF 4 data: docs/findings/sponge-combinations.md, C), AFIX 13 with the pairs 33, 83, 147 and 163 too."""
     base = RES.replace('L.S. 0', 'L.S. 5').replace('FVAR 1.0', 'EXTI .1\nFVAR 1.0')
-    accepted = base.replace('HKLF 4', 'AFIX 83\nAFIX 0\nHKLF 4')
-    assert not any('EXTI with AFIX 83' in e for e in verdict(accepted).errors)
-    for code in ('93', '103', '12', '53'):
-        refused = base.replace('HKLF 4', 'AFIX %s\nAFIX 0\nHKLF 4' % code)
-        assert any('EXTI with AFIX %s' % code in e for e in verdict(refused).errors), code
-
-
-def test_extinction_rejects_unverified_mixed_afix():
-    base = RES.replace('L.S. 0', 'L.S. 5').replace('FVAR 1.0', 'EXTI .1\nFVAR 1.0')
+    for code in ('83', '93', '103', '12', '53'):
+        accepted = base.replace('HKLF 4', 'AFIX %s\nAFIX 0\nHKLF 4' % code)
+        assert not any('EXTI with AFIX' in e for e in verdict(accepted).errors), code
     ins = base.replace('HKLF 4', 'AFIX 13\nAFIX 0\nAFIX 33\nAFIX 0\nHKLF 4')
+    assert not any('EXTI with AFIX 13 and' in e for e in verdict(ins).errors)
+    ins = base.replace('FVAR 1.0', 'HFIX 33 C1\nFVAR 1.0').replace('HKLF 4', 'AFIX 13\nAFIX 0\nHKLF 4')
+    assert not any('EXTI with AFIX 13 and' in e for e in verdict(ins).errors)
+
+
+def test_extinction_with_hklf5_data_keeps_the_forms_that_were_compared():
+    """The forms with HKLF 5 data (a compared list: tests/unit/test_hklf5_reading.py has the others) are not those of the plain path."""
+    base = RES.replace('L.S. 0', 'L.S. 5').replace('FVAR 1.0', 'EXTI .1\nFVAR 1.0')
+    ins = base.replace('HKLF 4', 'AFIX 13\nAFIX 0\nAFIX 33\nAFIX 0\nHKLF 5')
     assert any('EXTI with AFIX 13 and AFIX/HFIX 33/83/147/163' in e for e in verdict(ins).errors)
-    # the same pair with the second one written as HFIX
-    ins = base.replace('FVAR 1.0', 'HFIX 33 C1\nFVAR 1.0').replace(
-        'HKLF 4', 'AFIX 13\nAFIX 0\nHKLF 4')
-    assert any('EXTI with AFIX 13 and AFIX/HFIX 33/83/147/163' in e for e in verdict(ins).errors)
-    # AFIX 13 alone, and HFIX 33 alone, stay accepted
-    only13 = base.replace('HKLF 4', 'AFIX 13\nAFIX 0\nHKLF 4')
-    only33 = base.replace('FVAR 1.0', 'HFIX 33 C1\nFVAR 1.0')
-    for text in (only13, only33):
-        assert not any('AFIX 13 and' in e for e in verdict(text).errors)
 
 
 def test_extinction_rejects_partly_fixed_anisotropic_u():

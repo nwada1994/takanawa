@@ -132,6 +132,64 @@ def test_a_line_at_any_index_of_a_class_gives_the_true_factor_at_every_index_of_
     assert partial.missing(np.array([h for h, _ in classes])) == []
 
 
+ACENTRIC_GROUPS = ["P 1", "P 21", "C 2", "P 21 21 21", "P n a 21", "P 41 21 2", "R 3 :H", "P 61", "P 21 3"]
+
+
+def acentric_classes(xs, d_min=1.6):
+    """One index of each class of the data of a group with no centre (the Friedel opposite is another class, except in a centric
+    zone) and the indices of the class, and those of its Friedel opposite too."""
+    symmetry = xs.crystal_symmetry()
+    group = symmetry.space_group()
+    asu = miller.build_set(symmetry, anomalous_flag=True, d_min=d_min)
+    asu = asu.select(~asu.sys_absent_flags().data())
+    out = []
+    for h in asu.indices():
+        members = {tuple(int(v) for v in e.h()) for e in miller.sym_equiv_indices(group, tuple(h)).indices()}
+        members |= {tuple(-v for v in m) for m in members}
+        out.append((tuple(h), sorted(members)))
+    return out
+
+
+@pytest.mark.parametrize("symbol", ACENTRIC_GROUPS)
+def test_a_line_at_any_index_of_a_class_or_of_its_friedel_opposite_gives_the_true_factor_in_a_group_with_no_centre(symbol):
+    """The lines are the true F of an atom set that has the symmetry of the group (no anomalous scattering, as the density of
+    SQUEEZE: F(-h) is the conjugate of F(h)), written at one index of each class of the data, or at the opposite of it; A + iB at
+    every index of the class and of its opposite is the true F there (the Friedel law gives the opposite, the phase of the translation
+    of a screw axis or a glide the equivalents).  docs/findings/sponge-combinations.md, B."""
+    xs = structure(symbol)
+    symmetry = xs.crystal_symmetry()
+    assert not symmetry.space_group().is_centric()
+    rng = random.Random(2)
+    classes = acentric_classes(xs)
+    chosen = [rng.choice(members) for _, members in classes]
+    truth = f_at(xs, chosen)
+    text = "".join("%d %d %d %.6f %.6f\n" % (*h, z.real, z.imag) for h, z in zip(chosen, truth)) + "0 0 0 0 0\n"
+    indices, values = abin.read(text)
+    partial = abin.PartialFactors(indices, values, symmetry)
+    assert not partial.centric
+    everything = [m for _, members in classes for m in members]
+    expected = f_at(xs, everything)
+    assert np.max(np.abs(partial.at(everything) - expected)) < 1e-4 * max(1.0, np.max(np.abs(expected)))
+    assert partial.missing(np.array([h for h, _ in classes])) == []
+
+
+def test_a_line_of_a_friedel_pair_gives_the_conjugate_to_the_other_and_the_later_line_counts_in_a_group_with_no_centre():
+    """P2(1)2(1)2(1): the line at h gives A + iB at h as written and at -h the conjugate; a line at -h that comes later counts at -h
+    (and so the conjugate of it at h), one that comes earlier does not (shelxl, tests/shelxl/test_sponge_combinations.py and
+    scripts/dev/probe_sponge_abin.py, `exp_order`)."""
+    symmetry = crystal.symmetry(unit_cell=(7, 8, 9, 90, 90, 90), space_group_symbol="P 21 21 21")
+    h, minus = (1, 2, 3), (-1, -2, -3)
+    only = abin.PartialFactors(np.array([h]), np.array([3 + 4j]), symmetry)
+    assert only.at(np.array([h]))[0] == pytest.approx(3 + 4j)
+    assert only.at(np.array([minus]))[0] == pytest.approx(3 - 4j)
+    later = abin.PartialFactors(np.array([h, minus]), np.array([3 + 4j, 1 + 1j]), symmetry)
+    assert later.at(np.array([minus]))[0] == pytest.approx(1 + 1j)
+    assert later.at(np.array([h]))[0] == pytest.approx(1 - 1j)
+    earlier = abin.PartialFactors(np.array([minus, h]), np.array([1 + 1j, 3 + 4j]), symmetry)
+    assert earlier.at(np.array([h]))[0] == pytest.approx(3 + 4j)
+    assert earlier.at(np.array([minus]))[0] == pytest.approx(3 - 4j)
+
+
 def test_a_class_without_a_line_is_missing_and_the_last_line_of_a_class_counts():
     xs = structure("P 21/c")
     symmetry = xs.crystal_symmetry()
@@ -185,15 +243,14 @@ def test_a_class_whose_proper_operations_carry_h_to_minus_h_takes_the_conjugate_
     assert partial.at(np.array([general]))[0] == pytest.approx(value) or partial.at(np.array([general]))[0] == pytest.approx(-value)
 
 
-def test_the_factors_of_a_group_without_a_centre_at_the_origin_are_refused():
-    for symbol in ("P 21", "P 21 21 21"):
-        symmetry = crystal.symmetry(unit_cell=(7, 8, 9, 90, 90, 90), space_group_symbol=symbol)
-        with pytest.raises(abin.FabError, match="centre of symmetry"):
-            abin.PartialFactors(np.zeros((0, 3)), np.zeros(0), symmetry)
-    # a centrosymmetric group with the centre away from the origin (the inversion has a translation)
+def test_the_factors_of_a_group_with_the_centre_away_from_the_origin_are_refused():
+    # the inversion has a translation: not compared (a group with no centre at all is: sponge-combinations.md, B)
     symmetry = crystal.symmetry(unit_cell=(7, 7, 11, 90, 90, 90), space_group_symbol="I 41/a :1")
     with pytest.raises(abin.FabError, match="centre of symmetry"):
         abin.PartialFactors(np.zeros((0, 3)), np.zeros(0), symmetry)
+    for symbol in ("P 21", "P 21 21 21"):
+        symmetry = crystal.symmetry(unit_cell=(7, 8, 9, 90, 90, 90), space_group_symbol=symbol)
+        assert not abin.PartialFactors(np.zeros((0, 3)), np.zeros(0), symmetry).centric
 
 
 # ---- policy ----------------------------------------------------------------------------------------------------------------
@@ -219,16 +276,30 @@ def test_the_forms_with_free_variables_are_refused(line, part):
 
 def test_the_combinations_that_were_not_compared_are_refused():
     cases = {"two ABIN": (["ABIN", "ABIN"], dict(), "more than one ABIN"),
-             "LATT -1": (["ABIN"], dict(latt=-1), "not centrosymmetric"),
              "HKLF 5": (["ABIN"], dict(hklf="HKLF 5"), "HKLF 5"),
-             "TWIN": (["ABIN", "TWIN", "BASF 0.2"], dict(), "TWIN"),
+             "TWIN not the inversion": (["ABIN", "TWIN 0 1 0 1 0 0 0 0 -1 2", "BASF 0.2"], dict(latt=-1), "TWIN other than the inversion twin"),
              "SWAT": (["ABIN", "SWAT"], dict(), "SWAT"),
              "CGLS": (["ABIN", "CGLS 3"], dict(), "CGLS")}
     for name, (lines, kw, text) in cases.items():
         errors = [e for e in policy.check(ins_of(*lines, **kw)).errors if text in e]
         assert errors, name
+    # (and none for a group with no centre, LATT -1: sponge-combinations.md, B; nor for the inversion twin of it, with its BASF)
+    assert not [e for e in policy.check(ins_of("ABIN", latt=-1)).errors if "ABIN" in e]
+    for twin in (["TWIN", "BASF 0.2"], ["TWIN -1 0 0 0 -1 0 0 0 -1 2", "BASF 0.2"], ["TWIN"]):
+        assert not [e for e in policy.check(ins_of("ABIN", *twin, latt=-1)).errors if "ABIN" in e or "BASF" in e], twin
     # (and no ABIN error for a refinement with EXTI: compared, tests/shelxl/test_abin.py)
     assert not [e for e in policy.check(ins_of("ABIN", "EXTI 0.1")).errors if "ABIN" in e]
+
+
+def test_a_centre_that_symm_gives_is_refused_with_abin(tmp_path):
+    # LATT -1 with SYMM -X, -Y, -Z is P-1; whether shelxl takes A + iB there as for LATT 1 was not compared
+    from takanawa import job
+    (tmp_path / "t.ins").write_text("\n".join(["TITL t", "CELL 0.71073 7 9 11 90 90 90", "ZERR 2 0 0 0 0 0 0", "LATT -1", "SYMM -X, -Y, -Z",
+                                              "SFAC C", "UNIT 2", "L.S. 2", "ABIN", "FVAR 1", "C1 1 0.1 0.2 0.3 11 0.05", "HKLF 4", "END", ""]))
+    (tmp_path / "t.hkl").write_text("   1   0   0   10.00    1.00\n   0   1   0   10.00    1.00\n   0   0   0    0.00    0.00\n")
+    (tmp_path / "t.fab").write_text("    1    0    0      1.00      0.00\n    0    0    0      0.00      0.00\n")
+    job.run(str(tmp_path / "t"), threads=1)
+    assert "takanawa does not support ABIN with a centre of symmetry that SYMM gives (LATT < 0) yet" in (tmp_path / "t.lst").read_text()
 
 
 def test_an_abin_after_hklf_is_not_read():
@@ -435,3 +506,56 @@ def test_the_difference_map_of_a_model_with_the_partial_factors_has_no_peak_wher
     (tmp_path / "u.hkl").write_text((tmp_path / "t.hkl").read_text())
     plain = job.refine_files(tmp_path / "u.ins", tmp_path / "u.hkl", tmp_path / "u.res", strict=True)
     assert with_fab.difference.highest.height < 0.5 < plain.difference.highest.height
+
+
+# ---- ABIN with an inversion twin ---------------------------------------------------------------------------------------------
+
+def twin_synthetic(tmp_path, fraction=0.3, symbol="P 21 21 21", seed=20, ls=12, extra=("ABIN", "TWIN", "BASF 0.2"), d_min=1.1):
+    """The data of an inversion twin of the whole structure, k^2 ((1 - x) |F + A + iB|^2 (h) + x |F + A + iB|^2 (-h)), a model that lacks the
+    last two atoms and a name.fab that has their A + iB for every index (no anomalous scattering for these two: a density from SQUEEZE has none)."""
+    s = hs.structure(symbol, seed=seed, d_min=d_min, cell=None, anomalous=True)
+    indices = [tuple(int(v) for v in h) for h in s.indices]
+    keep = (0, 1, 2, 3, 4)
+    f_keep, f_omit = hs.partial_factors(s, list(keep), indices)
+    f_keep_m, f_omit_m = hs.partial_factors(s, list(keep), [tuple(-v for v in h) for h in indices])
+    k = 0.99
+    values = k * k * ((1 - fraction) * np.abs(f_keep + f_omit) ** 2 + fraction * np.abs(f_keep_m + f_omit_m) ** 2)
+    lines = [hs.hklf_line(h, float(v), 0.03 * float(v) + 2.0) for h, v in zip(indices, values)] + [hs.hklf_line((0, 0, 0), 0.0, 0.0)]
+    (tmp_path / "t.ins").write_text(hs.subset_ins(s, list(keep), ls=ls, extra_lines=list(extra), fvar="%g" % k, lists=("LIST 4",)))
+    (tmp_path / "t.hkl").write_text("\n".join(lines) + "\n")
+    (tmp_path / "t.fab").write_text(fab_of(indices, f_omit))
+    return s, indices
+
+
+def test_abin_with_an_inversion_twin_gives_the_second_line_the_a_plus_ib_of_its_own_index(tmp_path):
+    """Fc^2 of the least squares is (1 - x) |F + A + iB|^2 (h) + x |F + A + iB|^2 (-h), the A + iB of -h at the second (shelxl:
+    tests/shelxl/test_sponge_combinations.py), and the refinement finds BASF and the atoms of noise-free data back."""
+    twin_synthetic(tmp_path)
+    r = job.refine_files(tmp_path / "t.ins", tmp_path / "t.hkl", tmp_path / "t.res", strict=True).refinement
+    assert r.abin is not None and r.ls.abin is r.abin
+    x = r.twin_components[0].value
+    assert x == pytest.approx(0.3, abs=2e-3)
+    xs = r.model.xray_structure
+    indices = r.ls.observations.fo_sq.indices()
+    opposite = flex.miller_index([tuple(-v for v in h) for h in indices])
+
+    def moduli(hkl):
+        f = miller.set(xs.crystal_symmetry(), hkl, anomalous_flag=True).structure_factors_from_scatterers(xs, algorithm="direct").f_calc().data()
+        return np.abs(np.asarray(f) + r.abin.at(np.array([tuple(h) for h in hkl]))) ** 2
+    expected = (1 - x) * moduli(indices) + x * moduli(opposite)
+    assert np.max(np.abs(np.asarray(r.ls.fc_sq.data()) - expected)) < 1e-4 * np.max(expected)
+    assert r.ls.wR2() < 0.05
+
+
+def test_abin_with_an_inversion_twin_needs_the_kernel_and_the_other_twins_stay_refused(tmp_path, monkeypatch):
+    from takanawa import native_rows
+    twin_synthetic(tmp_path, ls=2)
+    monkeypatch.setattr(native_rows, "LIB", None)
+    with pytest.raises(NotImplementedError, match="needs takanawa's C"):
+        job.refine_files(tmp_path / "t.ins", tmp_path / "t.hkl", tmp_path / "t.res", strict=True)
+    ins = (tmp_path / "t.ins").read_text().replace("TWIN\n", "TWIN 0 1 0 1 0 0 0 0 -1 2\n")
+    (tmp_path / "g.ins").write_text(ins)
+    with pytest.raises(policy.Refused, match="other than the inversion twin"):
+        job.refine_files(tmp_path / "g.ins", tmp_path / "t.hkl", tmp_path / "g.res", strict=True)
+    with pytest.raises(ValueError, match="other than the inversion twin"):          # (a development tool that skips the policy)
+        job.refine_files(tmp_path / "g.ins", tmp_path / "t.hkl", tmp_path / "g.res", strict=False)

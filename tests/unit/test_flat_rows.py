@@ -41,14 +41,27 @@ def test_sigma_display_and_duplicate():
     assert len(rows.display_rows[0].atoms) == 4
 
 
-def test_unverified_part_rejected():
+def test_part_makes_a_plane_for_each_part():
+    # PART 0 atoms are in every plane, the atoms of a PART only in the plane of that PART (tests/shelxl/test_flat_residues.py
+    # and the comparisons of two disordered guests with shelxl)
     text = probe.micro().replace('C2 1', 'PART 1\nC2 1')
-    with pytest.raises(ShelxError, match='FLAT PART'):
-        refinement('FLAT C1 C2 C3 C4', text)
+    r = refinement('FLAT C1 C2 C3 C4', text)
+    assert len(r.model.flat_restraints) == 1
+
+
+def test_names_in_two_parts_make_two_planes_and_a_range_over_them_is_refused():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shelxl'))
+    from residue_synth import disordered_guests
+    for layout, flat in (('one_residue', 'FLAT_TOL'), ('no_residues', 'FLAT')):
+        text = disordered_guests(layout, shake=.04, latt=1).text([flat + ' C1 C2 C3 C4 C5 C6'])
+        assert len(refinement(text=text).model.flat_restraints) == 2
+        with pytest.raises(ShelxError, match='several PARTs'):
+            refinement(text=disordered_guests(layout, shake=.04, latt=1).text([flat + ' C1 > C6']))
 
 
 @pytest.mark.parametrize('command,atoms,reason', [
-    ('FLAT_LIG C1 C2 C3 C4', 'RESI 1 LIG\n{atoms}RESI 2 LIG\n{atoms}', 'multiple residue'),
     ('FLAT C1_1 > C4_2', 'RESI 1 LIG\n{atoms}RESI 2 LIG\n{atoms}', 'cross-residue'),
     ('FLAT C1 C2 C3 C4_$1', 'PART 1\n{atoms}PART 2\n{atoms}', 'PART'),
     ('FLAT $C', '{atoms}', 'atom selector'),

@@ -77,8 +77,6 @@ def test_verified_twin_shapes_pass_policy(instructions):
     ('TWIN\nTWIN', 'only the inversion twin'),
     ('TWIN 1 0 0 0 1 0 0 0 1', 'only the inversion twin'),
     ('TWIN -1 0 0 0 -1 0 0 0 -1 -2', 'only the inversion twin'),
-    ('TWIN\nAFIX 83', 'TWIN with AFIX'),
-    ('TWIN\nHFIX 83 C1', 'TWIN with HFIX'),
     ('TWIN\nEXTI 0.1', 'TWIN with EXTI'),
     ('TWIN\nSUMP 0.3 0.05 1 2', 'TWIN with this SUMP'),
 ])
@@ -86,9 +84,26 @@ def test_unsupported_twin_shapes_are_refused(instructions, message):
     assert any(message in e for e in errors(instructions))
 
 
-def test_twin_sump_with_free_variable_is_still_refused():
-    assert any("TWIN with this SUMP" in e for e in errors(
-        "TWIN\nBASF 0.2\nSUMP 0.3 0.05 1 2", **{"FVAR 1\n": "FVAR 1 0.5\n"}))
+@pytest.mark.parametrize("instructions", [
+    "TWIN\nBASF 0.2\nSUMP 0.3 0.05 1 2",          # FVAR 2 is an occupancy variable here
+    "TWIN\nBASF 0.2\nSUMP 1 0.01 1 2 1 3",
+    "TWIN\nBASF 0.2\nSUMP 1.1 0.01 1 2 1 3 1 4",   # 4 is the BASF number after FVAR 1 to 3
+    "TWIN\nSUMP 1 0.01 1 2 1 3",                    # BASF fixed: only the free variables are terms
+    "TWIN\nBASF 0.2\nSUMP 1 0.01 2 2 -1 3",         # any coefficient on a free variable
+])
+def test_twin_sump_of_free_variables_passes_policy(instructions):
+    """The inversion twin without EXTI takes the SUMP of the plain path, on free variables and with the BASF number (the number
+    after the free variables) at coefficient 1 (docs/findings/sponge-combinations.md, A)."""
+    assert not any("TWIN with" in e for e in errors(instructions, **{"FVAR 1\n": "FVAR 1 0.5 0.5\n"})), instructions
+
+
+@pytest.mark.parametrize("instructions", [
+    "TWIN\nBASF 0.2\nSUMP 1 0.01 2 4",             # BASF with the coefficient 2
+    "TWIN\nBASF 0.2\nSUMP 1 0.01 1 2 0.5 4",
+    "TWIN\nSUMP 1 0.01 1 2 1 4",                    # the BASF number without a BASF: not a variable
+])
+def test_twin_sump_with_the_basf_number_other_than_at_one_is_refused(instructions):
+    assert any("TWIN with this SUMP" in e for e in errors(instructions, **{"FVAR 1\n": "FVAR 1 0.5 0.5\n"})), instructions
 
 
 @pytest.mark.parametrize("code", ["13", "23", "33", "43", "93", "137", "147"])
@@ -136,10 +151,6 @@ def test_basf_starting_values_outside_zero_to_one_are_refused(value):
 
 @pytest.mark.parametrize('instructions, message', [
     ('TWIN\nCGLS 5', 'TWIN with CGLS'),
-    ('TWIN\nAFIX 13\nAFIX 0\nAFIX 33\nAFIX 0', 'TWIN with AFIX 13 and AFIX/HFIX 33/147'),
-    ('TWIN\nAFIX 13\nAFIX 0\nAFIX 147\nAFIX 0', 'TWIN with AFIX 13 and AFIX/HFIX 33/147'),
-    ('TWIN\nHFIX 13 C1\nHFIX 33 C1', 'TWIN with AFIX 13 and AFIX/HFIX 33/147'),
-    ('TWIN\nHFIX 13 C1\nAFIX 147\nAFIX 0', 'TWIN with AFIX 13 and AFIX/HFIX 33/147'),
     ('TWIN\nBASF 0.2\nSUMP 0.3 0.05 -1 2', 'TWIN with this SUMP'),
     ('TWIN\nBASF 0.2\nSUMP 0.6 0.05 2 2', 'TWIN with this SUMP'),
     ('TWIN\nBASF 0.2\nSUMP 0.3 0.05 0.5 2', 'TWIN with this SUMP'),
@@ -154,9 +165,25 @@ def test_twin_refuses_combinations_that_were_not_compared(instructions, message)
     'TWIN\nHFIX 13 C1\nAFIX 23\nAFIX 0',
     'TWIN\nHFIX 33 C1\nAFIX 147\nAFIX 0',
     'TWIN\nBASF 0.2\nSUMP 0.3 0.05 1 2',
+    # (sponge combinations, A: the pairs that were refused for an inversion twin, the codes the plain path takes, and the
+    # restraints and constraints that were not compared with a twin)
+    'TWIN\nAFIX 13\nAFIX 0\nAFIX 33\nAFIX 0',
+    'TWIN\nAFIX 13\nAFIX 0\nAFIX 147\nAFIX 0',
+    'TWIN\nHFIX 13 C1\nHFIX 33 C1',
+    'TWIN\nHFIX 13 C1\nAFIX 147\nAFIX 0',
+    'TWIN\nBASF 0.2\nAFIX 83\nAFIX 0\nHFIX 163 C1\nHFIX 93 C1\nAFIX 66\nAFIX 0',
+    'TWIN\nBASF 0.2\nSAME C1 C1\nCHIV 2.5 0.1 C1\nEADP C1 C1',
+    'TWIN -1 0 0 0 -1 0 0 0 -1 2\nBASF 0.2\nSAME 0.02 C1 > C1\nHFIX 83 C1',
 ])
-def test_twin_accepts_the_riding_codes_and_the_sump_that_were_compared_alone(instructions):
+def test_twin_accepts_the_riding_codes_and_the_sump_that_were_compared(instructions):
     assert not any('TWIN with' in e for e in errors(instructions)), errors(instructions)
+
+
+def test_twin_exyz_passes_policy_and_the_general_twin_still_refuses_it():
+    assert not any('TWIN with' in e for e in errors('TWIN\nBASF 0.2\nEXYZ C1 C1'))
+    ins, _ = probe_twin_three.make_input()
+    ins = ins.replace('TWIN ', 'SAME C1 C1\nTWIN ')
+    assert any('TWIN with SAME' in e for e in policy.check(insfile.read(ins)).errors)
 
 
 def test_extinction_twin_requires_refined_fractions_and_no_sump():

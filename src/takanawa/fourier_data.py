@@ -62,9 +62,10 @@ def structure_factors(indices, symmetry, xs, held=None, parts="both"):
         held = getattr(xs, "_takanawa_dw_held", None)
     ms = miller.set(symmetry, indices, anomalous_flag=True)
     full = zero = None
-    # ABIN: the structure factor of the least squares is F + A + iB, and F0 of LIST 6 and of the map is F0 + A (the real part
-    # of A + iB only: shelxl's F0 of a centrosymmetric group is real, the phase of its LIST 6 is 0 or 180 degrees whatever
-    # the B of the .fab; docs/findings/hklf5-abin-twst.md, T-3).  The structure carries the A + iB (Refinement)
+    # ABIN: the structure factor of the least squares is F + A + iB, and F0 of LIST 6 and of the map is F0 + A for a group with a
+    # centre (the real part of A + iB only: shelxl's F0 of a centrosymmetric group is real, the phase of its LIST 6 is 0 or 180
+    # degrees whatever the B of the .fab; docs/findings/hklf5-abin-twst.md, T-3) and F0 + A + iB for one without.  The structure
+    # carries the A + iB (Refinement)
     partial = getattr(xs, "_takanawa_abin", None)
     added = partial.at(np.array([tuple(h) for h in indices], dtype=np.int64)) if partial is not None else None
     if parts in ("both", "F"):
@@ -77,7 +78,9 @@ def structure_factors(indices, symmetry, xs, held=None, parts="both"):
             scatterer.fdp = 0.0
         zero = np.array(dwcut.structure_factors(ms, xs0, held).data(), dtype=complex)
         if added is not None:
-            zero = zero + np.real(added)
+            # (a group with no centre: F0 of the .fcf and of the map is F0 + A + iB, B included: the phases of its LIST 6 are
+            # not 0 or 180 degrees, sponge-combinations.md, B)
+            zero = zero + (np.real(added) if partial.centric else added)
     return full, zero
 
 

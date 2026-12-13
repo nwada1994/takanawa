@@ -106,6 +106,9 @@ def read_controls(ins):
                             raise insfile.ShelxError(r, 'Explicit _0 in CONN is not supported')
                         try:
                             selected = resolver._select(token, instruction, number)
+                            if not selector.name.startswith('$'):
+                                # a name in several PARTs is the first of them (shelxl; the others keep their connections)
+                                selected = selected[:1]
                         except insfile.ShelxError as error:
                             if not str(error).startswith('No match for '):
                                 raise

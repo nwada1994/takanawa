@@ -68,15 +68,19 @@ def test_bad_coordination_is_warned_and_ignored(control):
     assert any('CHIV centres ignored: 1' in note for note in r.model.notes)
 
 
-def test_unverified_special_position_and_part_are_rejected():
+def test_unverified_special_position_is_rejected():
     from takanawa.shelx.insfile import ShelxError
     special = probe.micro().replace('LATT 1', 'LATT 1\nSYMM -x,y,-z').replace(
         'C3 1 0.303571429 0.213333333 0.136250000', 'C3 1 0 0.213333333 0')
     with pytest.raises(ShelxError, match='special-position centre'):
         refinement('CHIV C3', special)
+
+
+def test_a_part_in_the_structure_does_not_stop_a_centre():
+    # the centre and its partners are in PART 1 or PART 0 (tests/unit/test_chiv_residue_rows.py, tests/shelxl/test_chiv_residues.py)
     part = probe.micro().replace('C2 1', 'PART 1\nC2 1')
-    with pytest.raises(ShelxError, match='PART'):
-        refinement('CHIV C3', part)
+    r = refinement('CHIV C3', part)
+    assert r.ls.chiv_rows.reported_count == 1
 
 
 def test_atom_names_choose_the_sign():

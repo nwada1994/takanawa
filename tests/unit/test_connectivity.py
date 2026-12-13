@@ -102,6 +102,10 @@ def test_conn_current_residue_and_element_global_scope():
     assert len(graph(atoms=atoms.replace('C2 1', 'CONN 0 C3\nC2 1')).pairs()) == 2
     assert len(graph(atoms=atoms.replace('C2 1', 'CONN 0 $C\nC2 1')).pairs()) == 0
     assert len(graph('CONN_LIG 0 C3', atoms).pairs()) == 2
+    # $C with a residue stands for every carbon atom of it, not for the first one
+    everyone = ATOMS.replace('C1 1', 'RESI 1 LIG\nC1 1')
+    for control in ('CONN_LIG 0 $C', 'CONN_1 0 $C', 'CONN 0 $C_1', 'CONN_* 0 $C'):
+        assert len(graph(control, everyone).pairs()) == 0, control
 
 
 @pytest.mark.parametrize('command', ['BIND_1 C1 C3', 'BIND_LIG C1 C3'])
@@ -172,16 +176,25 @@ def test_simu_guard_checks_the_full_pair_set_even_for_noop_control():
     assert not model('SIMU .004 .008 2').unsupported
 
 
-def test_hfix_with_controls_is_explicitly_guarded_until_geometry_uses_them():
-    m = model('HFIX 33 C1\nCONN 12 C1')
+def test_hfix_with_controls_that_change_the_bonds_of_a_parent_is_guarded():
+    # shelxl places the hydrogen atoms with the table that these edit, takanawa with the table of smtbx
+    m = model('HFIX 33 C1\nFREE C1 C2')
     assert any('CONN/BIND/FREE with riding or idealised' in s for s in m.unsupported)
+    assert any('C1' in s and 'C2' in s for s in m.unsupported)
+
+
+@pytest.mark.parametrize('control', ['CONN 12 C1', 'FREE C4 C5', 'CONN 2 C5'])
+def test_hfix_with_controls_that_leave_the_bonds_of_the_parents_alone_is_accepted(control):
+    # C1 and its neighbours keep their bonds (the edit is further off, or no edit at all)
+    m = model('HFIX 33 C1\n' + control)
+    assert not any('CONN/BIND/FREE' in s for s in m.unsupported)
 
 
 @pytest.mark.parametrize('mn', [7, 8])
 @pytest.mark.parametrize('control', ['CONN 0 O1', 'FREE CO1 O1', 'BIND CO1 O2'])
 def test_rotating_axis_with_controls_cannot_silently_use_old_connectivity(mn, control):
     from test_build import RES
-    text = RES.replace('AFIX 7\n', f'AFIX {mn}\n').replace('HKLF 4', control+'\nHKLF 4')
+    text = RES.replace('AFIX 7\n', f'AFIX {mn}\n').replace('HKLF 4', 'RESI 0\n'+control+'\nHKLF 4')
     m = build.build(text)
     assert any('AFIX 7/8 rotation axes' in message for message in m.unsupported)
 

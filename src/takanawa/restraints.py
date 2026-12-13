@@ -124,6 +124,26 @@ class ChiralVolume:
     record: object
 
 
+def _chiv_neighbour_sets(ins, instruction, graph, centre):
+    """The partners of a chiral centre, one list for each PART the volume is made in.
+
+    An atom without a PART has the partners of its table.  With PART, shelxl makes a volume for each PART that
+    the centre or its partners are in: the centre and the partners in PART 0 and in that PART (a centre in PART 0
+    with a partner in PART 1 and one in PART 2 has two volumes, each with its own).  Partners that are not 3 in
+    every volume are not verified."""
+    neighbours = graph.neighbours(centre.index)
+    parts = sorted({abs(n.part) for n in neighbours if n.part} | ({abs(centre.part)} if centre.part else set()))
+    if not parts:
+        return [neighbours]
+    return [tuple(n for n in neighbours if not n.part or abs(n.part) == p) for p in parts]
+
+
+def _chiv_names(ins, neighbours):
+    """The partners of a chiral centre by name, with their PART."""
+    return ', '.join(insfile.display_name(ins.atoms[n.index]) + (' (PART %d)' % ins.atoms[n.index].part if ins.atoms[n.index].part < 0 else '')
+                     for n in neighbours)
+
+
 def compile_chiv(ins, xs, notes):
     from .shelx import connectivity
     instructions = [i for i in source.read_instructions(ins) if i.keyword == 'CHIV']
@@ -135,6 +155,9 @@ def compile_chiv(ins, xs, notes):
     explicit_eqiv = any(r.keyword == 'EQIV' for r in ins.records)
     resolver = source.Resolver(ins)
     result, bad = [], 0
+    first_atom = {}
+    for a in ins.atoms:
+        first_atom.setdefault(a.residue_number, a.index)
     for instruction in instructions:
         written, sigma = instruction.parameters
         if abs(written) >= 15:
@@ -147,16 +170,29 @@ def compile_chiv(ins, xs, notes):
             target = Target(written)
         if not instruction.tokens:
             raise insfile.ShelxError(instruction.record, 'Unverified CHIV without atom names')
-        for resolved in resolver.resolve(instruction):
-            for centre in resolved.atoms:
-                if centre.symmetry is not None or centre.part or any(a.part for a in ins.atoms):
-                    raise insfile.ShelxError(instruction.record, 'Unverified CHIV PART or centre symmetry for %s' % ins.atoms[centre.index].label)
-                if len(xs.site_symmetry_table().get(centre.index).matrices()) != 1:
-                    raise insfile.ShelxError(instruction.record, 'Unverified CHIV special-position centre %s' % ins.atoms[centre.index].label)
-                neighbours = graph.neighbours(centre.index)
+        resolved_items = resolver.resolve(instruction)
+        if instruction.suffix and not instruction.suffix.isdigit():
+            # a class or `*`: the residues in the order of the file, as for FLAT (shelxl)
+            resolved_items = sorted(resolved_items, key=lambda item: first_atom.get(item.residue, len(ins.atoms)))
+        # shelxl takes the names in turn and, for each, the residues of a class or `*` (C1 in every residue, then C2
+        # in every residue)
+        depth = max((len(item.selections) for item in resolved_items), default=0)
+        centres = [centre for k in range(depth) for item in resolved_items
+                   if k < len(item.selections) for centre in item.selections[k]]
+        for centre in centres:
+            if centre.symmetry is not None:
+                raise insfile.ShelxError(instruction.record, 'Unverified CHIV symmetry equivalent centre %s' % ins.atoms[centre.index].label)
+            if len(xs.site_symmetry_table().get(centre.index).matrices()) != 1:
+                raise insfile.ShelxError(instruction.record, 'Unverified CHIV special-position centre %s' % ins.atoms[centre.index].label)
+            for neighbours in _chiv_neighbour_sets(ins, instruction, graph, centre):
                 if len(neighbours) != 3:
-                    if len(neighbours) not in (2, 4):
-                        raise insfile.ShelxError(instruction.record, 'Unverified CHIV coordination number for %s' % ins.atoms[centre.index].label)
+                    if len(neighbours) not in (2, 4) or any(n.part for n in neighbours) or centre.part:
+                        raise insfile.ShelxError(instruction.record,
+                            'Unverified CHIV coordination number for %s: %d partners (%s)%s' % (
+                                insfile.display_name(ins.atoms[centre.index]), len(neighbours), _chiv_names(ins, neighbours),
+                                ', in the PART of the centre or the partners (only 3 partners in a PART are verified)'
+                                if any(n.part for n in neighbours) or centre.part else
+                                ' (only 3 partners, or 2 or 4 that shelxl ignores in PART 0, are verified)'))
                     labels = ' '.join(ins.atoms[n.index].label for n in neighbours)
                     notes.append('** CHIV centre %s ignored; neighbours: %s **' % (ins.atoms[centre.index].label, labels))
                     bad += 1
@@ -175,8 +211,11 @@ def compile_chiv(ins, xs, notes):
                             'Unverified CHIV special-position neighbour ' + labels)
                 names = [ins.atoms[n.index].name.upper() for n in neighbours]
                 if len(set(names)) != 3 or len({ins.atoms[n.index].residue_number for n in neighbours}) > 1:
-                    raise insfile.ShelxError(instruction.record, 'Unverified CHIV neighbour ordering for %s' % ins.atoms[centre.index].label)
-                neighbours = tuple(n for _, n in sorted(zip(names, neighbours)))
+                    raise insfile.ShelxError(instruction.record,
+                        'Unverified CHIV neighbour ordering for %s: the partners %s have the same name or are in different '
+                        'residues (shelxl orders them by name)' % (
+                            insfile.display_name(ins.atoms[centre.index]), _chiv_names(ins, neighbours)))
+                neighbours = tuple(n for _, n in sorted(zip(names, neighbours), key=lambda t: t[0]))
                 if len(operations) == 1 and not explicit_eqiv:
                     neighbours = tuple(replace(n, symmetry=1) if n.operation in operations else n
                                        for n in neighbours)
@@ -247,8 +286,6 @@ def compile_delu(ins, xs):
             refs = selection.atoms
             if any(ref.symmetry is not None for ref in refs):
                 raise insfile.ShelxError(instruction.record, 'Unverified DELU symmetry reference: ' + ', '.join(ins.atoms[r.index].label for r in refs if r.symmetry is not None))
-            if any(ref.part for ref in refs):
-                raise insfile.ShelxError(instruction.record, 'Unverified DELU PART selection: ' + ', '.join(ins.atoms[r.index].label for r in refs if r.part))
             selected = {ref.index for ref in refs if not insfile._is_hydrogen(ins.atoms[ref.index])
                         and not ins.atoms[ref.index].is_isotropic}
             special = [i for i in sorted(selected)
@@ -260,6 +297,7 @@ def compile_delu(ins, xs):
                 rotations = frozenset(tuple(op.r().as_double()) for op in
                     xs.site_symmetry_table().get(special[0]).matrices())
                 verified = (len(special) == 1 and len(refs) == len(selected) == 2
+                            and not any(ins.atoms[ref.index].part for ref in refs)
                             and rotations in (frozenset((identity, axis)),
                                               frozenset((identity, inversion))))
                 if not verified:
@@ -594,57 +632,74 @@ def compile_flat(ins, xs):
                      if t not in ('>', '<')]
         if any(s.name == 'LAST' or s.name.startswith('$') for s in selectors):
             raise insfile.ShelxError(instruction.record, 'Unverified FLAT atom selector')
-        if instruction.suffix:
-            residues = insfile.residues_of(ins, instruction.record)
-            if instruction.suffix == '*':
-                residues = [n for n in residues if n != 0]
-            if len(residues) > 1:
-                raise insfile.ShelxError(instruction.record, 'Unverified FLAT multiple residue expansion')
         resolved_groups = resolver.resolve(instruction)
-        if len(resolved_groups) > 1:
-            raise insfile.ShelxError(instruction.record, 'Unverified FLAT multiple residue expansion')
+        if instruction.suffix and not instruction.suffix.isdigit():
+            # a class or `*`: one plane for each residue, in the order of the residues in the file (shelxl, class
+            # and * over 4 residues numbered 30, 10, 40, 20, with the line before and inside the residues).  It
+            # ignores a residue number written on an atom name, which takanawa does not; those are refused
+            if any(s.residue is not None for s in selectors):
+                raise insfile.ShelxError(instruction.record,
+                    'Unverified FLAT residue number on an atom of a class or * instruction')
+            first = {}
+            for a in ins.atoms:
+                first.setdefault(a.residue_number, a.index)
+            resolved_groups = sorted(resolved_groups, key=lambda item: first.get(item.residue, len(ins.atoms)))
         for resolved in resolved_groups:
-            atoms = resolved.ordered_atoms or resolved.atoms
-            if len({ins.atoms[a.index].residue_number for a in atoms}) > 1:
+            everything = resolved.ordered_atoms or resolved.atoms
+            if len({ins.atoms[a.index].residue_number for a in everything}) > 1:
                 raise insfile.ShelxError(instruction.record, 'Unverified FLAT cross-residue selection: ' +
-                                         ', '.join(ins.atoms[a.index].label for a in atoms))
-            ambiguous = [a for a in atoms if len(resolver.by_name[(
-                ins.atoms[a.index].residue_number, ins.atoms[a.index].name.upper())]) > 1]
-            if ambiguous:
-                raise insfile.ShelxError(instruction.record, 'Unverified FLAT PART expansion: ' +
-                                         ', '.join(ins.atoms[a.index].label for a in ambiguous))
-            parted = [a for a in atoms if a.part]
-            if parted:
-                raise insfile.ShelxError(instruction.record, 'Unverified FLAT PART expansion: ' +
-                                         ', '.join(ins.atoms[a.index].label for a in parted))
-            special_refs = [a for a in atoms
-                            if len(xs.site_symmetry_table().get(a.index).matrices()) != 1]
-            if special_refs:
-                identity = (1., 0., 0., 0., 1., 0., 0., 0., 1.)
-                axis = (-1., 0., 0., 0., 1., 0., 0., 0., -1.)
-                mirror = (1., 0., 0., 0., -1., 0., 0., 0., 1.)
-                rotations = [frozenset(tuple(op.r().as_double()) for op in
-                             xs.site_symmetry_table().get(a.index).matrices())
-                             for a in special_refs]
-                one_axis = (len(special_refs) == 1 and special_refs[0] == atoms[0]
-                            and rotations[0] == frozenset((identity, axis)))
-                same_mirror = (len(special_refs) == 4 and all(
-                    r == frozenset((identity, mirror)) for r in rotations) and len({
-                    tuple(op.as_xyz() for op in xs.site_symmetry_table().get(a.index).matrices())
-                    for a in special_refs}) == 1)
-                verified = (len(atoms) == 4 and len({a.index for a in atoms}) == 4
-                            and not any(a.symmetry is not None for a in atoms)
-                            and (one_axis or same_mirror))
-                if not verified:
-                    labels = ', '.join(ins.atoms[a.index].label for a in special_refs)
-                    raise insfile.ShelxError(instruction.record,
-                        'Unverified FLAT special position for ' + labels)
-            hydrogens = [a for a in atoms if insfile._is_hydrogen(ins.atoms[a.index])]
-            if hydrogens:
-                raise insfile.ShelxError(instruction.record, 'Unverified FLAT hydrogen: ' +
-                                         ', '.join(ins.atoms[a.index].label for a in hydrogens))
-            groups.append(Flat(atoms, max(instruction.parameters[0], .0001), instruction.record))
+                                         ', '.join(ins.atoms[a.index].label for a in everything))
+            if any(a.symmetry is not None for a in everything) and any(a.part for a in everything):
+                raise insfile.ShelxError(instruction.record, 'Unverified FLAT PART expansion with a symmetry equivalent: ' +
+                                         ', '.join(ins.atoms[a.index].label for a in everything if a.part))
+            if resolved.ambiguous_ends:
+                # shelxl puts the atoms of such a range in an order of its own (the end of the first PART in the middle of
+                # the list, atoms after the end), which takanawa does not follow
+                raise insfile.ShelxError(instruction.record, 'Unverified FLAT range with an end that is in several PARTs: ' +
+                                         ', '.join(resolved.ambiguous_ends) + ' (write the PART, as C1^a > C6^a)')
+            # a plane for each PART that the selection has atoms in (the atoms of PART 0 are in every plane) when a name stands
+            # for atoms of several PARTs; otherwise one plane of all the atoms, in the order of the list or the file (shelxl:
+            # ranges and lists across PARTs with no name in two of them)
+            names = {}
+            for a in everything:
+                names.setdefault((ins.atoms[a.index].residue_number, ins.atoms[a.index].name.upper()), set()).add(a.index)
+            repeated = any(len(v) > 1 for v in names.values())
+            for atoms in (resolved.atom_groups if repeated else (everything,)):
+                groups.extend(_flat_plane(ins, xs, instruction, atoms))
     return tuple(groups)
+
+
+def _flat_plane(ins, xs, instruction, atoms):
+    special_refs = [a for a in atoms
+                    if len(xs.site_symmetry_table().get(a.index).matrices()) != 1]
+    if special_refs:
+        identity = (1., 0., 0., 0., 1., 0., 0., 0., 1.)
+        axis = (-1., 0., 0., 0., 1., 0., 0., 0., -1.)
+        mirror = (1., 0., 0., 0., -1., 0., 0., 0., 1.)
+        rotations = [frozenset(tuple(op.r().as_double()) for op in
+                     xs.site_symmetry_table().get(a.index).matrices())
+                     for a in special_refs]
+        one_axis = (len(special_refs) == 1 and special_refs[0] == atoms[0]
+                    and rotations[0] == frozenset((identity, axis)))
+        same_mirror = (len(special_refs) == 4 and all(
+            r == frozenset((identity, mirror)) for r in rotations) and len({
+            tuple(op.as_xyz() for op in xs.site_symmetry_table().get(a.index).matrices())
+            for a in special_refs}) == 1)
+        verified = (len(atoms) == 4 and len({a.index for a in atoms}) == 4
+                    and not any(a.symmetry is not None for a in atoms)
+                    and (one_axis or same_mirror))
+        if any(a.part for a in special_refs):
+            raise insfile.ShelxError(instruction.record, 'Unverified FLAT PART expansion: ' +
+                                     ', '.join(ins.atoms[a.index].label for a in special_refs if a.part))
+        if not verified:
+            labels = ', '.join(ins.atoms[a.index].label for a in special_refs)
+            raise insfile.ShelxError(instruction.record,
+                'Unverified FLAT special position for ' + labels)
+    hydrogens = [a for a in atoms if insfile._is_hydrogen(ins.atoms[a.index])]
+    if hydrogens:
+        raise insfile.ShelxError(instruction.record, 'Unverified FLAT hydrogen: ' +
+                                 ', '.join(ins.atoms[a.index].label for a in hydrogens))
+    return [Flat(atoms, max(instruction.parameters[0], .0001), instruction.record)]
 
 
 def evaluate_flat(groups, xs, rp):
@@ -823,6 +878,50 @@ def merge_equivalent_distances(groups):
     return tuple(merged)
 
 
+def same_correspondences(ins, instruction, resolver):
+    """(reference refs, target refs) of each correspondence of a SAME instruction.
+
+    A plain SAME, and a SAME with a residue number, match the names it lists to the atoms other than H and D that
+    follow the line.  A SAME with a class or `*` expands to every pair of residues that have the names: the
+    residues are taken in the order of their first atom other than H and D in the file, and for each pair the
+    later residue j gives the reference (its names are resolved in j) and the earlier residue i the target, the
+    atoms other than H and D from the first of i.  Names written with an explicit residue number resolve to the
+    same atoms for every pair (docs/findings/same-order.md, class and * expansion, 147 inputs compared with
+    shelxl)."""
+    resolved = resolver.resolve(instruction)
+    heavy = [a for a in ins.atoms if not insfile._is_hydrogen(a)]
+    if not (instruction.suffix and not instruction.suffix.isdigit()):
+        if len(resolved) != 1 or not instruction.tokens:
+            raise insfile.ShelxError(instruction.record, 'SAME requires a verified atom list')
+        starts = [(resolved[0], instruction.atom_position)]
+    else:
+        if not instruction.tokens:
+            raise insfile.ShelxError(instruction.record, 'SAME requires a verified atom list')
+        first = {}
+        for a in heavy:
+            first.setdefault(a.residue_number, a.index)
+        try:
+            resolved = sorted(resolved, key=lambda item: first[item.residue])
+        except KeyError:
+            raise insfile.ShelxError(instruction.record,
+                                     'SAME with a residue that has only hydrogen atoms is not supported')
+        starts = [(resolved[j], first[resolved[i].residue])
+                  for j in range(1, len(resolved)) for i in range(j)]
+    result = []
+    for item, start in starts:
+        if any(len(selection) != 1 for selection in item.selections):
+            several = [', '.join(insfile.display_name(ins.atoms[ref.index]) for ref in selection)
+                       for selection in item.selections if len(selection) > 1]
+            raise insfile.ShelxError(instruction.record,
+                'Ambiguous SAME atom selector: %s name atoms of several PARTs (write the PART, as C1^a, or C1^a > C6^a)'
+                % '; '.join(several))
+        reference = item.ordered_atoms or item.atoms
+        following = [a for a in heavy if a.index >= start][:len(reference)]
+        target = tuple(source.AtomRef(a.index, part=a.part) for a in following)
+        result.append((reference[:len(target)], target))
+    return result
+
+
 def same_element_warnings(ins):
     """Describe element mismatches in each verified SAME correspondence."""
     resolver = source.Resolver(ins)
@@ -830,22 +929,17 @@ def same_element_warnings(ins):
     for instruction in source.read_instructions(ins):
         if instruction.keyword != 'SAME':
             continue
-        item, = resolver.resolve(instruction)
-        reference = item.ordered_atoms or item.atoms
-        following = [a for a in ins.atoms[instruction.atom_position:]
-                     if not insfile._is_hydrogen(a)]
-        for ref, atom in zip(reference, following):
-            other = ins.atoms[ref.index]
-            if other.element.upper() != atom.element.upper():
-                warnings.append('Warning: SAME matches %s (%s) with %s (%s), different elements'
-                                % (other.name, other.element, atom.name, atom.element))
+        for reference, target in same_correspondences(ins, instruction, resolver):
+            for ref, atom in zip(reference, target):
+                other, atom = ins.atoms[ref.index], ins.atoms[atom.index]
+                if other.element.upper() != atom.element.upper():
+                    warnings.append('Warning: SAME matches %s (%s) with %s (%s), different elements'
+                                    % (other.name, other.element, atom.name, atom.element))
     return warnings
 
 
 def _same_groups(ins, instruction, resolver, graph, display=False):
     """Build corresponding distance pairs from the following atoms' bond table."""
-    if instruction.suffix:
-        raise insfile.ShelxError(instruction.record, 'SAME residue suffix is not supported')
     sigmas = instruction.parameters
     # shelxl drops the 1,2 or 1,3 distances for a zero or negative sigma and
     # raises small positive ones to .0001; the owner chose errors (decisions D70).
@@ -856,17 +950,24 @@ def _same_groups(ins, instruction, resolver, graph, display=False):
         if value < .0001:
             raise insfile.ShelxError(instruction.record,
                 f'{prefix} is below .0001 (positive sigmas under .0001 are not supported)')
-    resolved = resolver.resolve(instruction)
-    if len(resolved) != 1 or not instruction.tokens:
-        raise insfile.ShelxError(instruction.record, 'SAME requires a verified atom list')
-    item = resolved[0]
-    if any(len(selection) != 1 for selection in item.selections):
-        raise insfile.ShelxError(instruction.record, 'Ambiguous SAME atom selector')
-    reference = item.ordered_atoms or item.atoms
-    following = [a for a in ins.atoms[instruction.atom_position:]
-                 if not insfile._is_hydrogen(a)][:len(reference)]
-    target = tuple(source.AtomRef(a.index, part=a.part) for a in following)
-    reference = reference[:len(target)]
+    result = []
+    for reference, target in same_correspondences(ins, instruction, resolver):
+        result.extend(_same_pair_groups(ins, instruction, graph, sigmas, reference, target, display))
+    return tuple(result)
+
+
+def _same_edges(graph):
+    """Index pairs of the 1,2 and 1,3 relations by an identity operation, of the whole structure (kept on the
+    graph, because a SAME with a class makes many correspondences)."""
+    cached = getattr(graph, '_same_edge_sets', None)
+    if cached is None:
+        cached = graph._same_edge_sets = [
+            {frozenset((a.index, b.index)) for a, b in graph.pairs(depth)
+             if b.operation == source.IDENTITY} for depth in (1, 2)]
+    return cached
+
+
+def _same_pair_groups(ins, instruction, graph, sigmas, reference, target, display):
     special_refs = [ref for ref in reference + target if len(graph._site_ops[ref.index]) > 1]
     if special_refs:
         identity = (1., 0., 0., 0., 1., 0., 0., 0., 1.)
@@ -889,13 +990,7 @@ def _same_groups(ins, instruction, resolver, graph, display=False):
     result = []
     # Build paths using the whole graph: a 1,3 intermediate can lie outside
     # the target sequence. Restrict only the endpoints to the correspondence.
-    selected = {a.index for a in target}
-    by_depth = []
-    for depth in (1, 2):
-        edges = graph.pairs(depth)
-        by_depth.append({frozenset((a.index, b.index)) for a, b in edges
-                         if a.index in selected and b.index in selected
-                         and b.operation == source.IDENTITY})
+    by_depth = _same_edges(graph)
     indices = ([(i, j, depth) for j in range(1, len(target)) for i in range(j)
                 for depth in (0, 1)] if display else
                [(i, j, depth) for depth in (0, 1)
@@ -908,6 +1003,8 @@ def _same_groups(ins, instruction, resolver, graph, display=False):
                                                (target[i], target[j])),
                                               sigmas[depth], instruction.record))
     return tuple(result)
+
+
 
 
 def _same_display_order(raw):

@@ -377,12 +377,15 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
         raise policy.Refused(["TWIN with centrosymmetric symmetry is not verified yet"])
     abin_wanted = policy.abin_used(parsed)
     if abin_wanted:
-        if hklf5_mode or any(id(record) not in ignored for record in ins.by_keyword("TWIN")):
+        if hklf5_mode or any(id(record) not in ignored and not policy.is_inversion_twin(record.words)
+                             for record in ins.by_keyword("TWIN")):
             # (the policy refuses these in the takanawa command; a development tool that skips it must not give them
-            # one A + iB for the index of the measurement)
-            raise ValueError("ABIN with HKLF 5 data or a TWIN is not supported")
-        if strict and not model.xray_structure.space_group().is_centric():
-            raise policy.Refused(["takanawa does not support ABIN with a space group that has no centre of symmetry yet"])
+            # one A + iB for the index of the measurement.  The lines of an inversion twin have the A + iB of their own
+            # index: native_rows.abin_lines)
+            raise ValueError("ABIN with HKLF 5 data or a TWIN other than the inversion twin is not supported")
+        if strict and model.xray_structure.space_group().is_centric() and ins.latt is not None and ins.latt < 0:
+            # (a centre written as SYMM with LATT -n: whether shelxl takes A + iB as for LATT n was not compared)
+            raise policy.Refused(["takanawa does not support ABIN with a centre of symmetry that SYMM gives (LATT < 0) yet"])
         if strict and model.torsion_groups:
             raise policy.Refused(["takanawa does not place the hydrogen atoms of CH3 and OH groups without coordinates "
                                   "(HFIX 137, 147, ...) with a difference map from data with ABIN yet"])

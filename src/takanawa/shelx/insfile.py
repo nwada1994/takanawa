@@ -362,6 +362,10 @@ def _check_group_open(ins, state, record):
     whatever else is wrong with the line (an unknown SFAC number, too few values, a name used
     twice) except a word that is not a number (docs/findings/hfix.md §8).  The name is as
     written, in capitals."""
+    if state.get("ring_open"):
+        # the ring has all its atoms and the AFIX 0 that follows the hydrogen atoms of HFIX is not a line of the input: shelxl stops
+        # on the next atom as it does without HFIX (tests/shelxl/test_afix_rings_owner.py, HFIX 43 C6 and C7 without AFIX 0)
+        raise ShelxError(record, "MISSING AFIX 0 (OR OTHER AFIX) BEFORE ATOM %-6s" % record.keyword.upper())
     k = state["afix_group"]
     if k is None:
         return
@@ -645,7 +649,7 @@ def resolve(records, apply_shared=True):
     ins = InsFile(records=out)
     state = {
         "part": 0, "part_sof": None, "residue": (0, None),
-        "afix": 0, "afix_group": None, "afix_overrides": {},
+        "afix": 0, "afix_group": None, "afix_overrides": {}, "rigid_overrides": {},
         "open_rigid": None, "u_reference": None,
         "rules": [], "all_rules": [], "names": {}, "anis_count": 0,
     }
@@ -704,7 +708,21 @@ def resolve(records, apply_shared=True):
             lines = _apply_rules(ins, state, atom) if state["rules"] or state[
                 "anis_count"] else []
             if lines:
-                # the hydrogen atoms HFIX makes follow the atom, as if they were typed there
+                # the hydrogen atoms HFIX makes follow the atom, as if they were typed there.  In a ring that AFIX 5n or 6n
+                # (n = 6, 9) fits they go between its atoms, and shelxl continues the ring after them with AFIX 5n+5 or 6n+5
+                # (the .res of a ring with HFIX 43 reads AFIX 66, C1, C2, AFIX 43, H2, AFIX 65, C3 ...), until the ring has
+                # all its atoms
+                k = atom.afix_group
+                if k is not None:
+                    ring = ins.afix_groups[k]
+                    # (and the AFIX 6 and 9 with m = 0, a rigid group of the atoms up to the next AFIX line of the input, which shelxl
+                    # also keeps rigid after the hydrogen atoms of HFIX: the .res of takanawa writes AFIX 69 and 59 as AFIX 9)
+                    if (((ring.m in (5, 6) and len(ring.atoms) < ring.m) or ring.m == 0) and ring.n in (6, 9)
+                            and lines[-1].split()[:1] == ["AFIX"] and float(lines[-1].split()[1]) == 0):
+                        lines = lines[:-1] + ["AFIX %d" % (ring.mn // 10 * 10 + 5)]
+                    elif (ring.m in (5, 6) and ring.n in (6, 9) and len(ring.atoms) == ring.m
+                            and lines[-1].split()[:1] == ["AFIX"] and float(lines[-1].split()[1]) == 0):
+                        state["ring_closed_by_hfix"] = True
                 made = lexer.lex("\n".join(lines) + "\n")
                 for r in made:
                     r.first_line = record.first_line
@@ -849,12 +867,26 @@ def resolve(records, apply_shared=True):
             v = _floats(record, words)
             mn = int(v[0]) if v else 0
             m, n = divmod(mn, 10)
+            if getattr(record, "generated", False):
+                if mn == 0 and state.get("ring_closed_by_hfix"):
+                    state["ring_closed_by_hfix"], state["ring_open"] = False, True
+            else:
+                state["ring_open"] = False      # an AFIX line of the input: the ring is closed, or another group begins
             if n != 5:
                 _close_group(ins, state, record)
             state["afix"] = mn
             # sof and U on AFIX apply until the next AFIX instruction
             state["afix_overrides"] = {"sof": v[2] if len(v) > 2 else None,
                                        "u": v[3] if len(v) > 3 else None}
+            if n == 5 and state["open_rigid"] is not None:
+                if getattr(record, "generated", False):
+                    # the AFIX 5n or 6n that HFIX puts after its hydrogen atoms in a ring is not a line of the input: the ring
+                    # goes on with the sof and U of the last AFIX line that the input has for it (shelxl: AFIX 66 0 21 0.07
+                    # with atoms written 11, HFIX 43; the atoms after a hydrogen atom that the file has itself, with AFIX 43
+                    # and AFIX 65 lines, take their own, or those of the AFIX 65 line, and keep them after a HFIX)
+                    state["afix_overrides"] = state["rigid_overrides"][state["open_rigid"]]
+                else:
+                    state["rigid_overrides"][state["open_rigid"]] = state["afix_overrides"]
             if n == 5:
                 # dependent atoms of the rigid group that riding (n=3,4) or
                 # rotating (n=7,8) atoms interrupted, e.g. AFIX 35 for the H
@@ -875,6 +907,7 @@ def resolve(records, apply_shared=True):
             state["afix_group"] = len(ins.afix_groups) - 1
             if n in (6, 9):
                 state["open_rigid"] = state["afix_group"]
+                state["rigid_overrides"][state["open_rigid"]] = state["afix_overrides"]
     _drop_empty_afix_groups(ins)
     _check_free_variables(ins)
     _no_match_warnings(ins, state)

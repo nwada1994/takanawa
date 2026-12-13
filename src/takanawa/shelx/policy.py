@@ -370,13 +370,18 @@ def _check_twin(ins, verdict, after_hklf):
         verdict.errors.append("TWIN with centrosymmetric symmetry is not verified yet")
     if not ins.ls_cycles or ins.merg != 2:
         verdict.errors.append("TWIN requires L.S. 1 or more and MERG 2")
-    blocked = {"EXTI", "SWAT", "EXYZ",
-               "SAME", "CHIV", "XNPD", "CGLS"}
+    blocked = {"EXTI", "SWAT", "XNPD", "CGLS"}
     has_exti = any(id(r) not in after_hklf for r in ins.by_keyword("EXTI"))
+    if general:
+        # the inversion twin takes these (sponge-combinations.md, A and C); the general twins were not compared with them
+        blocked |= {"EXYZ", "SAME", "CHIV"}
     if has_exti and (general or is_inversion_twin(twins[0].words)):
         blocked.discard("EXTI")
-        blocked |= {"DFIX", "DANG", "SADI", "FLAT", "DELU", "SIMU", "RIGU", "ISOR",
-                    "AFIX", "HFIX", "EADP", "FMAP", "PART", "DAMP", "SUMP"}
+        if general:
+            # the inversion twin with EXTI takes what it takes without EXTI (sponge-combinations.md, C); the general twins with
+            # EXTI were compared with BASF alone
+            blocked |= {"DFIX", "DANG", "SADI", "FLAT", "DELU", "SIMU", "RIGU", "ISOR",
+                        "AFIX", "HFIX", "EADP", "FMAP", "PART", "DAMP", "SUMP"}
         if not fractions:
             verdict.errors.append("TWIN with EXTI and fixed fractions is not verified yet")
     if general:
@@ -391,23 +396,27 @@ def _check_twin(ins, verdict, after_hklf):
         if id(r) not in after_hklf and (not r.words or not insfile.is_number(r.words[0])
                                          or abs(_number(r.words[0])) != 2):
             verdict.errors.append("TWIN with this FMAP is not verified yet (%s)" % _at(r))
-    for r in ins.by_keyword("HFIX"):
-        if id(r) not in after_hklf and (len(r.words) != 2 or r.words[0] not in ("13", "23", "33", "43", "93", "137", "147")):
-            verdict.errors.append("TWIN with HFIX %s is not verified yet (%s)" %
-                                  (" ".join(r.words), _at(r)))
-    for r in ins.by_keyword("AFIX"):
-        if id(r) not in after_hklf and (len(r.words) != 1 or r.words[0] not in ("0", "13", "23", "33", "43", "93", "137", "147")):
-            verdict.errors.append("TWIN with AFIX %s is not verified yet (%s)" %
-                                  (" ".join(r.words), _at(r)))
-    afix_codes = {r.words[0] for r in ins.by_keyword("AFIX")
-                  if id(r) not in after_hklf and r.words}
-    hfix_codes = {r.words[0] for r in ins.by_keyword("HFIX")
-                  if id(r) not in after_hklf and r.words}
-    if "13" in afix_codes and (afix_codes | hfix_codes).intersection({"33", "147"}):
-        # each of them was compared alone, not the pair.  A HFIX 13 is in afix_codes through the
-        # AFIX 13 record that the reading of the HFIX puts into ins.records (insfile.py); see
-        # the note in _check_correction
-        verdict.errors.append("TWIN with AFIX 13 and AFIX/HFIX 33/147 is not verified yet")
+    # the inversion twin, with EXTI or without, takes every AFIX and HFIX that the plain path takes (the checks of _check_afix and of
+    # the model builder stay; sponge-combinations.md, A and C); the general twins keep the forms that were compared
+    plain_inversion = not general
+    if not plain_inversion:
+        for r in ins.by_keyword("HFIX"):
+            if id(r) not in after_hklf and (len(r.words) != 2 or r.words[0] not in ("13", "23", "33", "43", "93", "137", "147")):
+                verdict.errors.append("TWIN with HFIX %s is not verified yet (%s)" %
+                                      (" ".join(r.words), _at(r)))
+        for r in ins.by_keyword("AFIX"):
+            if id(r) not in after_hklf and (len(r.words) != 1 or r.words[0] not in ("0", "13", "23", "33", "43", "93", "137", "147")):
+                verdict.errors.append("TWIN with AFIX %s is not verified yet (%s)" %
+                                      (" ".join(r.words), _at(r)))
+        afix_codes = {r.words[0] for r in ins.by_keyword("AFIX")
+                      if id(r) not in after_hklf and r.words}
+        hfix_codes = {r.words[0] for r in ins.by_keyword("HFIX")
+                      if id(r) not in after_hklf and r.words}
+        if "13" in afix_codes and (afix_codes | hfix_codes).intersection({"33", "147"}):
+            # each of them was compared alone, not the pair.  A HFIX 13 is in afix_codes through the
+            # AFIX 13 record that the reading of the HFIX puts into ins.records (insfile.py); see
+            # the note in _check_correction
+            verdict.errors.append("TWIN with AFIX 13 and AFIX/HFIX 33/147 is not verified yet")
     if any(c.kind in ("fv", "fv_minus_1") for a in ins.atoms for c in [*a.site, *a.u]):
         verdict.errors.append("TWIN with free variables in coordinates or U is not verified yet")
     if general and any(a.sof.kind in ("fv", "fv_minus_1") for a in ins.atoms):
@@ -436,6 +445,17 @@ def _check_twin(ins, verdict, after_hklf):
     for r in ins.by_keyword("SUMP"):
         if id(r) in after_hklf:
             continue
+        if plain_inversion:
+            # the inversion twin without EXTI takes the SUMP of the plain path (free variables: sponge-combinations.md, A).
+            # BASF is the number after the free variables: a term with it was compared with the coefficient 1 only, and a
+            # number beyond the free variables with no BASF is not a variable (compile_sump stops it)
+            first_basf = max(len(ins.fvar), 1) + 1
+            numbers = [_number(w) for w in r.words] if all(insfile.is_number(w) for w in r.words) else []
+            terms = list(zip(numbers[2::2], numbers[3::2]))
+            if (not numbers or len(numbers) % 2 or len(numbers) < 4
+                    or any(number >= first_basf and (not fractions or coefficient != 1) for coefficient, number in terms)):
+                verdict.errors.append("TWIN with this SUMP is not verified yet (%s)" % _at(r))
+            continue
         allowed_sump = (len(r.words) == 4 and all(insfile.is_number(w) for w in r.words)
                         and _number(r.words[2]) == 1 and _number(r.words[3]) == 2)
         if general and count != 2:
@@ -450,7 +470,8 @@ def _check_twin(ins, verdict, after_hklf):
 
 # ABIN (step T-3, D-130; docs/findings/hklf5-abin-twst.md): the partial structure factors of name.fab, added to F of every
 # reflection before the scale.  Only `ABIN` alone (the coefficient 1 and no damping: `ABIN`, `ABIN 1`, `ABIN 1 1`, `ABIN -1`,
-# `ABIN 1 0` are the same for shelxl), centrosymmetric, HKLF 4 and no TWIN.  `ABIN 0` does not use the file.
+# `ABIN 1 0` are the same for shelxl), HKLF 4, with no TWIN or the inversion twin; centrosymmetric or not (docs/findings/sponge-combinations.md, B).
+# `ABIN 0` does not use the file.
 ABIN_ACCEPTED_AT = ("n1 in -1, 0, 1 and n2 an integer of 1 or below: a coefficient of FVAR n1 (n1 of 2 or more) and a damping of "
                     "FVAR n2 (n2 of 2 or more) are not supported")
 
@@ -499,22 +520,21 @@ def _check_abin(ins, verdict, after_hklf):
             verdict.errors.append("takanawa does not support ABIN n1 n2 with n2 of 2 or more (FVAR n2 is the damping of A and B) "
                                   "or with a number that is not an integer (%s)" % _at(r))
     if abin_used(ins):
-        if ins.latt is not None and ins.latt < 0:
-            verdict.errors.append("takanawa does not support ABIN with a lattice that is not centrosymmetric (LATT %d) (%s)"
-                                  % (ins.latt, _at(first)))
         if is_hklf5(ins):
             verdict.errors.append("takanawa does not support ABIN with HKLF 5 yet (%s)" % _at(first))
-        if any(id(r) not in after_hklf for r in ins.by_keyword("TWIN")):
-            verdict.errors.append("takanawa does not support ABIN with TWIN yet (%s)" % _at(first))
+        twins = [r for r in ins.by_keyword("TWIN") if id(r) not in after_hklf]
+        if any(not is_inversion_twin(r.words) for r in twins):
+            # (the inversion twin: A + iB of each line's own index, docs/findings/sponge-combinations.md, B)
+            verdict.errors.append("takanawa does not support ABIN with a TWIN other than the inversion twin yet (%s)" % _at(first))
         if ins.hklf is not None and ins.hklf_format not in (4, 5):
             verdict.errors.append("takanawa does not support ABIN with HKLF %s (%s)" % (ins.hklf_format, _at(first)))
         for r in ins.records:
-            if r.kind == lexer.INSTRUCTION and r.keyword in ABIN_NOT_YET and id(r) not in after_hklf:
+            if r.kind == lexer.INSTRUCTION and r.keyword in ABIN_NOT_YET and id(r) not in after_hklf and not (r.keyword == "BASF" and twins):
                 verdict.errors.append("takanawa does not support ABIN with %s yet (%s)" % (r.keyword, _at(r)))
 
 
 # the instructions that change F or the way it is turned into Fc^2 that were not compared with ABIN (EXTI was: tests/shelxl/test_abin.py;
-# SWAT agreed at L.S. 0, but a refinement of its g and U with the data made for it was not compared; BASF is for TWIN and HKLF 5; CGLS)
+# SWAT agreed at L.S. 0, but a refinement of its g and U with the data made for it was not compared; BASF is for TWIN (taken) and HKLF 5; CGLS)
 ABIN_NOT_YET = ("SWAT", "BASF", "CGLS")
 
 
@@ -526,11 +546,14 @@ def is_osf_one(osf):
 
 def _check_extinction(ins, verdict, after_hklf):
     """Refuse extinction combinations whose behaviour has not been checked."""
-    # (with HKLF 5 data an FMAP 2 may carry an axis and nl, as without EXTI: the grid is set automatically then, with the
-    # warning of `_check_fourier`; COD 2023478 and 2022814 have `fmap 2 53`, docs/findings/hklf5-abin-twst.md, `T-1c`)
+    # (an FMAP 2 may carry an axis and nl, as without EXTI: the grid is set automatically then, with the warning of
+    # `_check_fourier`; COD 2023478 and 2022814 have `fmap 2 53`, docs/findings/hklf5-abin-twst.md, `T-1c`; HKLF 4 data too,
+    # docs/findings/sponge-combinations.md, C)
+    # (HKLF 4 data take the restraints, constraints, AFIX and HFIX and free occupancies of the plain path: sponge-combinations.md, C;
+    # the forms that HKLF 5 data were compared with are those of `_check_hklf5` and the lists below)
     _check_correction(ins, verdict, after_hklf, "EXTI", 1,
                       ("0", "13", "23", "33", "43", "83", "137", "147", "163"),
-                      ("13", "23", "33", "43", "83", "137", "147", "163"), fmap_numbers=is_hklf5(ins))
+                      ("13", "23", "33", "43", "83", "137", "147", "163"), fmap_numbers=True, plain_path=not is_hklf5(ins))
 
 
 def _check_swat(ins, verdict, after_hklf):
@@ -561,9 +584,11 @@ def _check_swat(ins, verdict, after_hklf):
         verdict.errors.append("SWAT: U must be positive (%s)" % _at(records[0]))
 
 
-def _check_correction(ins, verdict, after_hklf, name, n_numbers, afix_codes, hfix_codes, fmap_numbers=False):
+def _check_correction(ins, verdict, after_hklf, name, n_numbers, afix_codes, hfix_codes, fmap_numbers=False, plain_path=False):
     """The checks that EXTI and SWAT share: the corrections of the calculated intensity that
-    add parameters (the comparisons with shelxl are in docs/findings/exti.md and swat.md)."""
+    add parameters (the comparisons with shelxl are in docs/findings/exti.md and swat.md).  `plain_path`: the restraints and
+    constraints (SAME, SUMP, EXYZ), every AFIX and HFIX that the plain path takes, the pairs of AFIX 13 with 33, 83, 147 and 163, and
+    free variables in the occupancies are accepted (EXTI, HKLF 4: docs/findings/sponge-combinations.md, C)."""
     records = [r for r in ins.by_keyword(name) if id(r) not in after_hklf]
     if not records:
         return
@@ -580,15 +605,15 @@ def _check_correction(ins, verdict, after_hklf, name, n_numbers, afix_codes, hfi
             verdict.errors.append("%s with L.S. 0 and an overall scale factor (first FVAR) of "
                                   "1.0 in single precision or not positive: shelxl estimates "
                                   "it, not verified yet" % name)
-    blocked = {"SUMP", "SAME", "XNPD", "EXYZ", "CGLS"}
+    blocked = {"XNPD", "CGLS"} if plain_path else {"SUMP", "SAME", "XNPD", "EXYZ", "CGLS"}
     for r in ins.records:
         if r.kind == lexer.INSTRUCTION and r.keyword in blocked and id(r) not in after_hklf:
             verdict.errors.append("%s with %s is not verified yet (%s)" % (name, r.keyword, _at(r)))
-    for r in ins.by_keyword("HFIX"):
+    for r in ([] if plain_path else ins.by_keyword("HFIX")):
         if id(r) not in after_hklf and (len(r.words) != 2 or r.words[0] not in hfix_codes):
             verdict.errors.append("%s with HFIX %s is not verified yet (%s)" %
                                   (name, " ".join(r.words), _at(r)))
-    for r in ins.by_keyword("AFIX", "FMAP"):
+    for r in ins.by_keyword("FMAP") if plain_path else ins.by_keyword("AFIX", "FMAP"):
         if id(r) in after_hklf:
             continue
         allowed = afix_codes if r.keyword == "AFIX" else ("2",)
@@ -607,11 +632,16 @@ def _check_correction(ins, verdict, after_hklf, name, n_numbers, afix_codes, hfi
     # used_hfix for the 13.  The 83 (OH or SH with a torsion, like 147) is in the set because no
     # input had a 13 and an 83 together (the 83 was compared without the 13 groups of COD
     # 2244034; review of step 27b).
-    if "13" in used_afix and (used_afix | used_hfix).intersection({"33", "83", "147", "163"}):
+    if (not plain_path and "13" in used_afix
+            and (used_afix | used_hfix).intersection({"33", "83", "147", "163"})):
         verdict.errors.append("%s with AFIX 13 and AFIX/HFIX 33/83/147/163 is not verified yet"
                               % name)
-    if len(ins.fvar) > 1 or any(c.kind in ("fv", "fv_minus_1")
-                                 for a in ins.atoms for c in [a.sof, *a.site, *a.u]):
+    if plain_path:
+        # (the free variables of the occupancies, and the extra FVAR of PART and SUMP; not the ones of the coordinates and U)
+        free = any(c.kind in ("fv", "fv_minus_1") for a in ins.atoms for c in [*a.site, *a.u])
+    else:
+        free = len(ins.fvar) > 1 or any(c.kind in ("fv", "fv_minus_1") for a in ins.atoms for c in [a.sof, *a.site, *a.u])
+    if free:
         verdict.errors.append("%s with free variables is not verified yet" % name)
     for a in ins.atoms:
         # some of the U of an anisotropic atom fixed (10.xxx) or zero: the linear-transform
@@ -913,6 +943,10 @@ def _check_shared(ins, v):
     atom whose U is not tied to the first atom of its group by EADP is refused too: SHELXL does
     not refine that U (docs/findings/exyz-without-eadp.md)."""
     in_afix = {i for g in ins.afix_groups for i in g.atoms}
+    # the atoms of a fitted ring (AFIX 5n, 6n with n = 6 or 9) move as a body, and their U are their own: EADP on them is
+    # compared with shelxl (tests/shelxl/test_residue_restraints.py), EXYZ is not
+    # (and the AFIX 6 and 9 with m = 0 that takanawa writes for them in a .res: AFIX 66 stays, AFIX 69 and 59 become AFIX 9)
+    in_ring = {i for g in ins.afix_groups if g.m in (0, 5, 6) and g.n in (6, 9) for i in g.atoms}
     for keyword, group in ins.shared_refused:
         for i in group:
             atom = ins.atoms[i]
@@ -948,7 +982,7 @@ def _check_shared(ins, v):
             for i in group:
                 atom = ins.atoms[i]
                 name = insfile.display_name(atom)
-                if i in in_afix:
+                if i in in_afix and not (keyword == "EADP" and i in in_ring):
                     v.errors.append("takanawa does not support %s for an atom of an AFIX group "
                                     "(%s, %s)" % (keyword, name, _at(atom.record)))
     # the first atom of an EXYZ group is the one first in the file (its index is the lowest).
@@ -990,6 +1024,41 @@ def _verified_circular_input(ins, group):
             and max(edges) < min(diagonals))
 
 
+def _fitted_ring_problems(ins, g):
+    """Why takanawa does not fit the AFIX 5n or 6n group g (n = 6 or 9): the forms that were not compared with shelxl."""
+    reasons = []
+    if g.m not in (5, 6):
+        reasons.append("only the rings AFIX 5n and 6n are fitted")
+    elif len(g.atoms) != g.m:
+        reasons.append("the group has %d atoms, not %d" % (len(g.atoms), g.m))
+    if g.n == 6 and g.d is not None:
+        reasons.append("an explicit d with n = 6")
+
+    def names(indices):
+        return ", ".join(insfile.display_name(ins.atoms[i]) for i in indices)
+
+    hydrogen = [i for i in g.atoms if insfile._is_hydrogen(ins.atoms[i])]
+    if hydrogen:
+        reasons.append("hydrogen atoms among the atoms of the ring (%s)" % names(hydrogen))
+    fixed = [i for i in g.atoms if not (all(c.kind == "free" for c in ins.atoms[i].site)
+                                        and any(c.written != 0 for c in ins.atoms[i].site))]
+    if fixed:
+        reasons.append("atoms with fixed coordinates or with coordinates 0 (%s)" % names(fixed))
+    elif g.m in (5, 6) and len(g.atoms) == g.m and not _verified_circular_input(ins, g):
+        reasons.append("the atoms are not in the cyclic order of a ring of about the ideal size")
+    odd_u = [i for i in g.atoms if any(c.kind != "free" for c in ins.atoms[i].u) or ins.atoms[i].riding_u_factor]
+    if odd_u:
+        reasons.append("a U that is fixed, tied to a free variable or riding (%s)" % names(odd_u))
+    if len(g.record.words) > 4:
+        reasons.append("more than d, sof and U on the AFIX line")
+    on_ring = set(g.atoms)
+    riders = [i for h in ins.afix_groups if h is not g and h.pivot in on_ring for i in h.atoms
+              if any(c.kind != "free" for c in ins.atoms[i].site)]
+    if riders:
+        reasons.append("an atom that rides on the ring with fixed coordinates (%s)" % names(riders))
+    return reasons
+
+
 def _check_afix(ins, v):
     for g in ins.afix_groups:
         if g.m == 12:
@@ -1000,39 +1069,10 @@ def _check_afix(ins, v):
                             % (g.mn, _at(g.record)))
         elif g.m in FITTED_SHAPES and g.n in (6, 9):
             names = ", ".join(insfile.display_name(ins.atoms[i]) for i in g.atoms)
-            restraints = ins.by_keyword("DFIX", "DANG", "SADI", "SAME", "CHIV", "FLAT",
-                                        "DELU", "SIMU", "RIGU", "ISOR", "SUMP")
-            hydrogen_atoms = [a for a in ins.atoms if a.element.upper() in ("H", "D")]
-            other_groups = [other for other in ins.afix_groups if other is not g]
-            no_hydrogen = not other_groups and not hydrogen_atoms
-            trailing_hydrogen = False
-            if (g.m == 6 and g.d is None and len(g.atoms) == 6
-                    and len(other_groups) == 1 and len(hydrogen_atoms) == 1):
-                h_group, h_atom = other_groups[0], hydrogen_atoms[0]
-                trailing_hydrogen = (
-                    h_group.mn == 43 and h_group.pivot == g.atoms[-1]
-                    and h_group.atoms == [h_atom.index] and len(h_group.record.words) == 1
-                    and h_atom.element.upper() == 'H' and h_atom.is_isotropic
-                    and all(c.kind == 'free' for c in h_atom.site)
-                    and h_atom.sof.kind == 'fixed' and h_atom.sof.p == 1.0
-                    and h_atom.riding_u_factor == 1.2)
-            supported = (g.m in (5, 6) and len(g.atoms) == g.m
-                         and not (g.n == 6 and g.d is not None)
-                         and (no_hydrogen or trailing_hydrogen) and not restraints
-                         and not ins.shared_u and not ins.shared_sites
-                         and not ins.by_keyword("PART", "HFIX", "CONN", "BIND", "FREE")
-                         and all(all(c.kind == "free" for c in ins.atoms[i].site)
-                                 and any(c.written != 0 for c in ins.atoms[i].site)
-                                 for i in g.atoms)
-                         and _verified_circular_input(ins, g)
-                         and all(ins.atoms[i].sof.kind == "fixed"
-                                 and ins.atoms[i].is_isotropic
-                                 and ins.atoms[i].u[0].kind == "free"
-                                 and not ins.atoms[i].riding_u_factor for i in g.atoms)
-                         and len(g.record.words) <= 2)
-            if not supported:
+            reasons = _fitted_ring_problems(ins, g)
+            if reasons:
                 v.errors.append("takanawa does not fit this AFIX %d group yet "
-                                "(%s; %s)" % (g.mn, names, _at(g.record)))
+                                "(%s; %s; %s)" % (g.mn, names, _at(g.record), "; ".join(reasons)))
         elif (g.m in hfix.H_PER_GROUP and g.m != 12 and g.atoms
               and hfix.partly_without_coordinates([ins.atoms[i] for i in g.atoms])
               and (g.n in (0, 1, 2) or (g.m == 13 and not hfix.has_no_coordinates(

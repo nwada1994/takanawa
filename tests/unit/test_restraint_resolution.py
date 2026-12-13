@@ -149,8 +149,11 @@ def test_part_ranges_keep_unique_sites_and_separate_ordered_groups(parts):
     item, = resolved('FLAT C1 > C3\n', part_atoms(*parts))
     assert len(item.atoms) == len(set(item.atoms)) == 5
     assert [indices(group) for group in item.atom_groups] == [(0,1,4), (2,3,4)]
+    # a tag chooses the start, not the atoms between: shelxl takes every atom from the first start to the last end
     tagged, = resolved('FLAT C1^a > C3\n', part_atoms(*parts))
-    assert [indices(group) for group in tagged.atom_groups] == [(0,1,4)]
+    assert [indices(group) for group in tagged.atom_groups] == [(0,1,4), (2,3,4)]
+    assert tagged.ambiguous_ends == ()
+    assert item.ambiguous_ends == ('C1',)
 
 
 def test_part_range_groups_keep_each_parts_file_order_between_explicit_selectors():
