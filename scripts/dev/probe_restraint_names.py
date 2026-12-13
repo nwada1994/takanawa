@@ -9,6 +9,7 @@ import re
 
 import probe_restraints_survey as survey
 from takanawa.dev import shelxl, cifref
+from takanawa.restraints import _lists_of_parts
 from takanawa.shelx import build, insfile, restraints
 from collections import Counter
 
@@ -396,7 +397,7 @@ def verify_synthetic(name, ins, observed):
     instructions = restraints.read_instructions(parsed)
     if any(item.keyword=='FLAT' for item in instructions):
         groups = [group for item in resolved if item.instruction.keyword=='FLAT'
-                  for group in item.atom_groups]
+                  for group in _lists_of_parts(parsed, item.ordered_atoms or item.atoms)]
         count = sum(max(0,len(group)-3) for group in groups)
         if (observed['counts'] or [0]*12)[6] != count:
             raise AssertionError((name,'FLAT count',count,(observed['counts'] or [0]*12)[6]))
