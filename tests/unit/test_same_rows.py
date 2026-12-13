@@ -175,13 +175,51 @@ def test_atoms_of_two_parts_that_follow_are_matched_in_their_order():
     assert groups(split) == {frozenset(frozenset(tag(n) for n in pair) for pair in g) for g in groups(plain) if not any('C6' in pair for pair in g)} != set()
 
 
-def test_the_atoms_after_one_without_a_bond_are_not_matched():
-    # shelxl: the component behind it keeps its own bonds, but has no distance in the SAME (docs/findings/same.md)
-    text, _ = weight.micro_inputs(SITES, None, 1)
-    one = groups(text.replace('C4 1 ', 'SAME C1 > C3\nC4 1 '))
-    assert one and groups(text.replace('C4 1 ', 'SAME C1 > C3\nCONN 0 C4\nC4 1 ')) == set()
-    between = groups(text.replace('C4 1 ', 'SAME C1 C2 C3 C2\nC4 1 ').replace('C5 1 ', 'C7 1 .6 .6 .6 11 .04\nC5 1 '))
-    assert not any('C5' in pair or 'C6' in pair for g in between for pair in g)
+def chain_after(reference, *between):
+    """Five bonded atoms, SAME with the reference, and five more with `between` = (position, line) put among them."""
+    lines = ['C%d 1 %.5f %.5f %.5f 11 .04' % (i + 1, x / 16, y / 17, z / 18) for i, (x, y, z) in enumerate(CHAIN)]
+    after = ['C1%d 1 %.5f %.5f %.5f 11 .04' % (i + 1, (x + 6) / 16, (y + 7) / 17, (z + 7) / 18) for i, (x, y, z) in enumerate(CHAIN)]
+    for position, line in between:
+        after.insert(position, line)
+    return '\n'.join([*CHAIN_HEAD, *lines, 'SAME ' + reference, *after, 'HKLF 4', 'END', ''])
+
+
+CHAIN = [(2, 2, 2), (3.45, 2.2, 2), (4.1, 3.5, 2.1), (5.5, 3.6, 2.3), (6.2, 4.9, 2.2)]
+CHAIN_HEAD = ['TITL t', 'CELL 0.71073 16 17 18 90 90 90', 'ZERR 2 0 0 0 0 0 0', 'LATT 1', 'SFAC C H', 'UNIT 60 10', 'L.S. 2', 'FVAR 1']
+
+
+def test_the_distances_from_atoms_behind_one_without_a_bond_are_left_out():
+    # shelxl goes along the atoms that follow up to the first without a bond; a distance from one before it to one behind it stays
+    water = 'O1 1 .8 .2 .2 11 .04'
+    assert groups(chain_after('C1 > C5', (0, water))) == set()
+    assert groups(chain_after('C1 > C5', (2, water))) == pairs_of('C1-C2 C11-C12', 'C2-C4 C12-C13', 'C2-C5 C12-C14', 'C1-C4 C11-C13')
+    assert len(groups(chain_after('C1 > C5'))) == 7
+
+
+def test_a_hydrogen_atom_counts_at_the_start_of_a_range_and_not_at_its_end():
+    text = chain_after('H1 > C3').replace('C2 1 0.2', 'H1 2 .11 .09 .15 11 .04\nC2 1 0.2', 1)
+    assert groups(text) >= pairs_of('H1-C2 C11-C12', 'C2-C3 C12-C13')
+    assert groups(text.replace('SAME H1 > C3', 'SAME C1 > H1')) == set()
+
+
+@pytest.mark.parametrize('reference,head,message', [
+    ('$C', '', r'\$C NOT ALLOWED HERE'), ('C1 $C', '', r'\$C NOT ALLOWED HERE'),
+    ('C1 C2 C3_$1 C4', 'EQIV $1 -X+1,-Y,-Z\n', r'SAME with a symmetry equivalent \(C3'),
+    ('C3 > C4', '', 'whose end is a name of several PARTs')])
+def test_forms_that_shelxl_stops_on_or_that_were_not_compared_are_refused(reference, head, message):
+    text = disordered(reference, ['C3', 'C4', 'C3', 'C4']).replace('FVAR 1\n', head + 'FVAR 1\n')
+    with pytest.raises(insfile.ShelxError, match=message):
+        groups(text)
+
+
+def test_names_with_their_parts_and_linked_parts():
+    names = ['C3', 'C4', 'C3', 'C4']
+    # the PARTs written for both: two lists, as with the names alone
+    assert groups(disordered('C1 C2 C3^a C4^a C3^b C4^b C5', names)) == groups(disordered('C1 C2 C3 C4 C5', names))
+    # BIND 1 2: one list of seven atoms
+    linked = groups(disordered('C1 C2 C3^a C4^a C3^b C4^b C5', names).replace('FVAR 1\n', 'BIND 1 2\nFVAR 1\n'))
+    assert linked == pairs_of('C1-C2 C11-C12', 'C2-C3^a C12-C13', 'C3^a-C4^a C13-C14', 'C4^a-C3^b C14-C15', 'C1-C3^a C11-C13', 'C2-C4^a C12-C14',
+                              'C3^a-C3^b C13-C15')
 
 
 def disordered(reference, names):

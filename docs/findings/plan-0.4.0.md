@@ -9,7 +9,7 @@ issue #9。持ち主の決定（2026-12-13）: 始めていないものは調べ
 **shelxl の規則: 行ごとに、その行の指数の A + iB を足す**（反転双晶と同じ）。Fc² = k² Σ xₖ |F(hₖ) + A(hₖ) + iB(hₖ)|²。
 
 - 確かめ（L.S. 0、合成、雑音なし）: 全構造から作ったデータを、原子を 2 つ抜いたモデルと、その 2 原子の `name.fab` で計算させた。P2₁/c・P-1・P2₁・P4 の 2 領域とも、R1 = 0.0000〜0.0001（ABIN を外すと 0.25〜0.37）。
-- **takanawa の計算はもうできている**: 止めている検査（下の 4 か所）を外しただけの写しで、4 つとも R1 が shelxl と同じ。`native_rows.abin_lines` が行ごとの指数で A + iB を取る。
+- **takanawa の計算はもうできている**: 止めている検査（下に挙げる）を外しただけの写しで、4 つとも R1 が shelxl と同じ。`native_rows.abin_lines` が行ごとの指数で A + iB を取る。
 - 外す検査: `policy._check_abin`（HKLF 5）、`ABIN_NOT_YET` の `BASF`、`job.refine_files` の `ValueError`、`refine.py` の `NotImplementedError`、`native_rows.usable` の `hklf5 and abin_f`。HKLF 5 の policy にも同じ文の検査がもう 1 つある。
 - 残る仕事: L.S. ≥ 1 の比べ（微分。反転双晶の ABIN と同じ式なので合う見込み）、`.fcf`（LIST 4・6）、差フーリエの F0 + A + iB、EXTI・TWST との組、`.fab` に無い指数の扱い、調整外の COD。試験は `test_abin.py` と `test_hklf5.py` の入力を合わせれば作れる。
 
@@ -44,7 +44,7 @@ issue #9。持ち主の決定（2026-12-13）: 始めていないものは調べ
 | C. OpenBLAS に替える | → 約 60 | 大。EPYC 9V45（Zen 5）で落ちた原因が未解明（`ci-build.md` 4 節。`OPENBLAS_CORETYPE=Haswell` でも落ちた） |
 | D. ICU と sqlite3 を抜く（**4 つの OS とも**）。`icudt79.dll` 33.6 MB などは sqlite3 が引き込む。takanawa は sqlite3 を使わない | 約 19 MB（Mac・Linux も 13〜19 MB 小さくなる） | 小さい。`takanawa.spec` の `excludes` に `sqlite3` を足し、ICU の DLL が残らないか見る |
 
-おすすめは **D と A を先に**（254 → 約 180 MB。落ちる心配が無い）。C を試すなら、まだ試していない仮説は、(1) スレッドを 1 本にする（0.2.0 からは takanawa のカーネルが BLAS を 1 スレッドずつ呼ぶので、落ちた `A.T @ A` の形はもう主な道ではない）、(2) OpenMP 版の libopenblas、(3) 新しい版。ランナーの CPU は選べないので、Zen 5 を引くまで何度か回す。
+おすすめは **D と A を先に**（254 → 約 180 MB。計算の部品は替えないので、危なさは小さい）。C を試すなら、まだ試していない仮説は、(1) スレッドを 1 本にする（0.2.0 からは takanawa のカーネルが BLAS を 1 スレッドずつ呼ぶので、落ちた `A.T @ A` の形はもう主な道ではない）、(2) OpenMP 版の libopenblas、(3) 新しい版。ランナーの CPU は選べないので、Zen 5 を引くまで何度か回す。
 
 ## 4. ABIN と一般の双晶（ABIN の分は小さいが、その前の壁が大きい）
 

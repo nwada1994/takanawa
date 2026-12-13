@@ -114,26 +114,11 @@ class ResolvedInstruction:
     selections: tuple[tuple[AtomRef, ...], ...]  # matches of each expanded selector
     ordered_atoms: tuple[AtomRef, ...] = ()  # range sites in their own file order
     ambiguous_ends: tuple[str, ...] = ()     # range ends (names) that match atoms in several PARTs
+    part_links: frozenset = frozenset()      # the PARTs that `BIND m n` links
 
     @property
     def atoms(self):
         return tuple(ref for selected in self.selections for ref in selected)
-
-    @property
-    def atom_groups(self):
-        """Ordered lists for each signed PART, sharing PART-zero atoms.
-
-        List restraints such as FLAT consume these groups separately. Pair
-        restraints instead use the logical selector positions in ``pairs``.
-        ``atoms`` contains each selected site once; shared sites occur once in
-        each applicable group here.
-        """
-        atoms = self.ordered_atoms or self.atoms
-        parts = tuple(dict.fromkeys(a.part for a in atoms if a.part))
-        if not parts:
-            return (atoms,)
-        return tuple(tuple(a for a in atoms if a.part in (0, part))
-                     for part in parts)
 
     @property
     def pairs(self):
@@ -150,12 +135,20 @@ class ResolvedInstruction:
                                     ('_'+r.suffix if r.suffix else ''))
         return tuple((a, b) for i in range(0, len(self.selections), 2)
                      for a, b in product(self.selections[i], self.selections[i+1])
-                     if compatible_parts(a, b))
+                     if compatible_parts(a, b, self.part_links))
 
 
-def compatible_parts(a, b):
-    """Explicit geometric restraints require equal signed PARTs, or PART zero."""
-    return not a.part or not b.part or a.part == b.part
+def part_links(ins):
+    """The pairs of PART numbers that `BIND m n` links, as sets."""
+    after = {id(r) for r in ins.after_hklf}
+    return frozenset(frozenset(int(float(w)) for w in r.words) for r in ins.by_keyword('BIND')
+                     if id(r) not in after and len(r.words) == 2 and all(insfile.is_number(w) for w in r.words))
+
+
+def compatible_parts(a, b, links=frozenset()):
+    """Geometric restraints require equal signed PARTs, PART zero, or PARTs that `BIND m n` links (`links`: part_links; PART m and n
+    themselves, not -m and -n, which it links in the connectivity table only; docs/findings/same.md)."""
+    return not a.part or not b.part or a.part == b.part or frozenset((a.part, b.part)) in links
 
 
 def read_instructions(ins, commands=COMMANDS):
@@ -309,6 +302,10 @@ class Resolver:
             for token in tokens:
                 if token == '>' or parse_selector(token, r).name.startswith('$'):
                     raise insfile.ShelxError(r, token+' NOT ALLOWED HERE')
+        if instruction.keyword == 'SAME':
+            for token in tokens:
+                if token not in ('>', '<') and parse_selector(token, r).name.startswith('$'):
+                    raise insfile.ShelxError(r, token+' NOT ALLOWED HERE')
         if '<' in tokens and instruction.keyword != 'SAME':
             raise insfile.ShelxError(r, '< NOT ALLOWED HERE')
         if '>' in tokens and instruction.keyword == 'CHIV':
@@ -407,8 +404,8 @@ class Resolver:
                         raise insfile.ShelxError(r, 'BAD ATOM RANGE')
                     for k in range(a, b+step, step):
                         atom = self.ins.atoms[k]
-                        if k not in (a, b) and insfile._is_hydrogen(atom):
-                            continue
+                        if insfile._is_hydrogen(atom) and k != a and (k != b or instruction.keyword == 'SAME'):
+                            continue        # (a hydrogen atom at the end of the range is left out by SAME only)
                         expanded.setdefault((atom.residue_number, atom.name.upper()), []).append(AtomRef(k, part=atom.part))
                     selections.extend(tuple(group) for group in expanded.values())
                     ordered_atoms.extend(sorted(
@@ -428,7 +425,7 @@ class Resolver:
                             instruction.keyword in ADP_COMMANDS and not instruction.suffix)
                         and not insfile._is_hydrogen(a)]
                 result = ResolvedInstruction(instruction, residue, tuple(selections),
-                                             tuple(ordered_atoms), tuple(ambiguous_ends))
+                                             tuple(ordered_atoms), tuple(ambiguous_ends), part_links(self.ins))
                 if instruction.keyword in PAIR_COMMANDS:
                     result.pairs  # Reject odd lists even without a downstream adapter.
                 results.append(result)

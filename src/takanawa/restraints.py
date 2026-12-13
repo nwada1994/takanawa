@@ -635,6 +635,38 @@ class Flat:
     record: object
 
 
+def _linked_parts(ins):
+    """A function of a PART number: a number of its own for every PART, but the same for PARTs that `BIND m n` links (the PARTs m and n
+    themselves, not -m and -n)."""
+    links = source.part_links(ins)
+
+    def group(part):
+        found, new = {part}, {part}
+        while new:
+            new = {n for link in links if link & found for n in link} - found
+            found |= new
+        return min(found)
+
+    return group
+
+
+def _lists_of_parts(ins, atoms):
+    """The atom lists that shelxl makes of the atoms of a FLAT or SAME, in their order: one of all of them, whatever their PARTs, unless
+    atoms of one name are in several PARTs, by the name alone or with the PARTs written; then one for each PART, of its atoms and those
+    of PART 0.  PARTs that `BIND m n` links count as one (docs/findings/same.md and owner-reports.md)."""
+    if len({ref.part for ref in atoms if ref.part}) < 2:
+        return (tuple(atoms),)
+    group = _linked_parts(ins)
+    names = {}
+    for ref in atoms:
+        atom = ins.atoms[ref.index]
+        names.setdefault((atom.residue_number, atom.name.upper()), set()).add(group(ref.part))
+    if all(len(groups) == 1 for groups in names.values()):
+        return (tuple(atoms),)
+    return tuple(tuple(ref for ref in atoms if not ref.part or group(ref.part) == one)
+                 for one in dict.fromkeys(group(ref.part) for ref in atoms if ref.part))
+
+
 def compile_flat(ins, xs):
     resolver = source.Resolver(ins)
     groups = []
@@ -672,14 +704,8 @@ def compile_flat(ins, xs):
                 # the list, atoms after the end), which takanawa does not follow
                 raise insfile.ShelxError(instruction.record, 'Unverified FLAT range with an end that is in several PARTs: ' +
                                          ', '.join(resolved.ambiguous_ends) + ' (write the PART, as C1^a > C6^a)')
-            # a plane for each PART that the selection has atoms in (the atoms of PART 0 are in every plane) when a name stands
-            # for atoms of several PARTs; otherwise one plane of all the atoms, in the order of the list or the file (shelxl:
-            # ranges and lists across PARTs with no name in two of them)
-            names = {}
-            for a in everything:
-                names.setdefault((ins.atoms[a.index].residue_number, ins.atoms[a.index].name.upper()), set()).add(a.index)
-            repeated = any(len(v) > 1 for v in names.values())
-            for atoms in (resolved.atom_groups if repeated else (everything,)):
+            # (the planes: one, or one for each PART)
+            for atoms in _lists_of_parts(ins, everything):
                 groups.extend(_flat_plane(ins, xs, instruction, atoms))
     return tuple(groups)
 
@@ -897,8 +923,9 @@ def same_correspondences(ins, instruction, resolver):
     """(reference refs, target refs) of each correspondence of a SAME instruction.
 
     The target is the atoms that follow, whatever their PART.  The reference is one list, whatever the PARTs of its atoms,
-    unless a name in it is that of atoms in several PARTs: then each PART has a list of its own, with its atoms and those of
-    PART 0, against the same target (docs/findings/same.md, the PARTs; FLAT makes its planes by the same rule).
+    unless it has atoms of one name in several PARTs, by the name alone or with the PARTs written: then each PART has a list of
+    its own, with its atoms and those of PART 0, against the same target (docs/findings/same.md, the PARTs; FLAT makes its
+    planes by the same rule).  PARTs that `BIND m n` links count as one.
 
     A plain SAME, and a SAME with a residue number, match the names it lists to the atoms other than H and D that
     follow the line.  A SAME with a class or `*` expands to every pair of residues that have the names: the
@@ -930,9 +957,13 @@ def same_correspondences(ins, instruction, resolver):
     for item, start in starts:
         ordered = item.ordered_atoms or item.atoms
         references = [ordered]
-        if any(len(selection) > 1 for selection in item.selections):
-            references = [tuple(ref for ref in ordered if ref.part in (0, part))
-                          for part in dict.fromkeys(ref.part for ref in ordered if ref.part)]
+        if any(ref.part for ref in ordered):
+            equivalents = [insfile.display_name(ins.atoms[ref.index]) for ref in ordered if ref.symmetry is not None]
+            if equivalents:
+                # (shelxl leaves out distances between an equivalent and an atom of a PART: docs/findings/same.md)
+                raise insfile.ShelxError(instruction.record, 'SAME with a symmetry equivalent (%s) and atoms of a PART is not supported'
+                                         % ', '.join(equivalents))
+            references = _lists_of_parts(ins, ordered)
         for reference in references:
             following = [a for a in heavy if a.index >= start][:len(reference)]
             target = tuple(source.AtomRef(a.index, part=a.part) for a in following)
@@ -953,7 +984,7 @@ def same_element_warnings(ins):
                 if other.element.upper() != atom.element.upper():
                     warnings.append('Warning: SAME matches %s (%s) with %s (%s), different elements'
                                     % (other.name, other.element, atom.name, atom.element))
-    return warnings
+    return list(dict.fromkeys(warnings))        # (the atoms of PART 0 are in the list of every PART)
 
 
 def _same_groups(ins, instruction, resolver, graph, display=False):
@@ -1000,9 +1031,9 @@ def _same_pair_groups(ins, instruction, graph, sigmas, reference, target, displa
             labels = ', '.join(ins.atoms[ref.index].label for ref in special_refs)
             raise insfile.ShelxError(instruction.record,
                 'SAME at a special position is not supported: ' + labels)
-    # shelxl goes along the atoms that follow up to the first one that has no bond at all, and leaves the rest
+    # shelxl goes along the atoms that follow up to the first one that has no bond (to another atom than hydrogen), and takes the
+    # distances from each to the atoms after it, behind that one too
     bonded = next((i for i, ref in enumerate(target) if not graph.neighbours(ref.index)), len(target))
-    reference, target = reference[:bonded], target[:bonded]
     result = []
     # Build paths using the whole graph: a 1,3 intermediate can lie outside
     # the target sequence. Restrict only the endpoints to the correspondence.
@@ -1011,12 +1042,14 @@ def _same_pair_groups(ins, instruction, graph, sigmas, reference, target, displa
                 for depth in (0, 1)] if display else
                [(i, j, depth) for depth in (0, 1)
                 for i, j in combinations(range(len(target)), 2)])
+    # a distance between two PARTs is none (PART n and -n too, which the table bonds), unless `BIND m n` links them
+    links = source.part_links(ins)
     for i, j, depth in indices:
-        if not display and reference[i] == reference[j]:
+        if i >= bonded or (not display and reference[i] == reference[j]):
             continue
-        # a distance between two PARTs is none (PART n and -n too, which the table bonds), here and in the reference
         if (frozenset((target[i].index, target[j].index)) in by_depth[depth]
-                and source.compatible_parts(target[i], target[j]) and source.compatible_parts(reference[i], reference[j])):
+                and source.compatible_parts(target[i], target[j], links)
+                and source.compatible_parts(reference[i], reference[j], links)):
             result.append(EquivalentDistances(((reference[i], reference[j]),
                                                (target[i], target[j])),
                                               sigmas[depth], instruction.record))

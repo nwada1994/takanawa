@@ -1,9 +1,11 @@
 """SAME with atoms in several PARTs: random disordered fragments, the distance groups of shelxl and of takanawa (docs/findings/same.md).
 
-    PYTHONPATH=src env/bin/python scripts/dev/probe_same_parts.py KIND FIRST LAST     KIND: plain, ends or residues
+    PYTHONPATH=src env/bin/python scripts/dev/probe_same_parts.py KIND FIRST LAST     KIND: plain, ends, residues or more
 
 `plain`: `SAME` with a range, a list or names with a PART before the second of two fragments; `ends`: ranges whose ends are any two
-atoms, named with their PART; `residues`: `SAME_TOL` and `SAME_*` over two or three residues.  A fragment is a branched chain of carbon
+atoms, named with their PART; `residues`: `SAME_TOL` and `SAME_*` over two or three residues; `more`: hydrogen atoms (named in the list too), an atom without
+a bond among those that follow, `BIND 1 2`, names with the PARTs written for both, and the first fragment in a residue (`SAME_2 C1 > C5`,
+`SAME C1_2 > C5_2`).  A fragment is a branched chain of carbon
 atoms in which a run of atoms has positions in two or three PARTs, with names of their own, the same names, or both.  The groups are
 read from `Sigma and equivalent (non)bonds for SAME, SADI and NCSY` of name.lst (L.S. 0, MORE 3).
 """
@@ -30,7 +32,8 @@ SOF = {0: "11", 1: "21", 2: "-21", 3: "10.3", -1: "21", -2: "-21"}
 def ins_text(items, extra=(), cycles=0, more=3, osf=0.9, shake=0.0, seed=1):
     """`items`: (name, part, xyz in A), or a string for lines as they are."""
     rng = random.Random(seed)
-    lines = ["TITL same", "CELL 0.71073 16 17 18 90 90 90", "ZERR 2 0 0 0 0 0 0", "LATT 1", "SFAC C", "DISP C 0 0 0", "UNIT 60",
+    lines = ["TITL same", "CELL 0.71073 16 17 18 90 90 90", "ZERR 2 0 0 0 0 0 0", "LATT 1", "SFAC C H", "DISP C 0 0 0", "DISP H 0 0 0",
+             "UNIT 60 40",
              "L.S. %d" % cycles, "MORE %d" % more, *extra, "WGHT .1", "FVAR %g .6" % osf]
     part = 0
     for item in items:
@@ -43,7 +46,7 @@ def ins_text(items, extra=(), cycles=0, more=3, osf=0.9, shake=0.0, seed=1):
             lines.append("PART %d" % p)
             part = p
         xyz = (np.array(xyz) + [rng.gauss(0, shake) for _ in range(3)]) / CELL
-        lines.append("%-4s 1 %.5f %.5f %.5f %s .04" % (name, *xyz, SOF[p]))
+        lines.append("%-4s %d %.5f %.5f %.5f %s .04" % (name, 2 if name[0] == "H" else 1, *xyz, SOF[p]))
     return "\n".join(lines + ["PART 0", "HKLF 4", "END", ""])
 
 
@@ -97,12 +100,12 @@ def run_of(rng, n):
     return set(range(start, min(n, start + rng.randint(1, 3))))
 
 
-def clear(atoms):
+def clear(atoms, linked=False):
     """No two atoms at a distance where the bond radii of the programs could differ (spec D-22), and no name twice in PART n and -n."""
     if len({(name, abs(part)) for name, part, _ in atoms}) < len(atoms):
         return False
     return not any(1.9 < np.linalg.norm(np.array(a[2]) - np.array(b[2])) < 2.16 for i, a in enumerate(atoms) for b in atoms[:i]
-                   if not (a[1] and b[1] and abs(a[1]) != abs(b[1])))
+                   if linked or not (a[1] and b[1] and abs(a[1]) != abs(b[1])))
 
 
 def tag(atom):
@@ -157,16 +160,62 @@ def residues(seed):
     return out
 
 
+def more(seed):
+    """`two_fragments` with what the first three kinds do not have."""
+    rng = random.Random(seed * 7 + 1)
+    items = two_fragments(seed, False)
+    at = next(i for i, item in enumerate(items) if isinstance(item, str))
+    first, rest = items[:at], items[at + 1:]
+    names = [a[0] for a in first]
+    single = [a for a in first if names.count(a[0]) == 1]
+    form = rng.choice(["tagged", "tagged", "range", "list"])
+    if form == "range" and len(single) >= 2:
+        i, j = sorted(rng.sample(range(len(single)), 2))
+        words = [single[i][0], ">", single[j][0]]
+    elif form == "tagged":
+        chosen = [a for a in first if rng.random() < .85] or first
+        words = [tag(a) for a in chosen] if rng.random() < .5 else [tag(a) for a in sorted(chosen, key=lambda a: a[0])]
+    else:
+        words = list(dict.fromkeys(names))
+    if rng.random() < .5:
+        def with_hydrogen(atoms):
+            out = []
+            for name, part, xyz in atoms:
+                out.append((name, part, xyz))
+                if rng.random() < .4:
+                    out.append(("H" + name[1:], part, np.array(xyz) + np.array((.3, -.5, .75))))
+            return out
+
+        first, rest = with_hydrogen(first), with_hydrogen(rest[:-4]) + rest[-4:]
+        hydrogens = [a for a in first if a[0][0] == "H"]
+        if hydrogens and form != "range" and rng.random() < .5:
+            words.insert(rng.randint(1, len(words)), tag(rng.choice(hydrogens)))
+        elif hydrogens and form == "range" and [a[0] for a in first].count(hydrogens[-1][0]) == 1 and first.index(hydrogens[-1]) > 0:
+            words = [first[0][0], ">", hydrogens[-1][0]] if names.count(first[0][0]) == 1 else words
+    if rng.random() < .4:
+        rest.insert(rng.randint(0, 5), ("C30", 0, (13., 3., 4.5)))
+    line = "SAME"
+    if rng.random() < .35:
+        first = ["PART 0\nRESI 2 TOL", *first, "PART 0\nRESI 1 TOL"]
+        if rng.random() < .5:
+            line = "SAME_2"
+        else:
+            words = [w if w == ">" else w.split("^")[0] + "_2" + ("^" + w.split("^")[1] if "^" in w else "") for w in words]
+    bind = ["BIND 1 2"] if rng.random() < .3 else []
+    return [*bind, *first, line + " " + " ".join(words), *rest]
+
+
 def case(kind, seed):
     """The items of the input of this number: the first that `clear` takes of those made from it."""
     for k in range(600):
-        items = residues(seed * 1000 + k) if kind == "residues" else two_fragments(seed * 1000 + k, kind == "ends")
+        items = (residues(seed * 1000 + k) if kind == "residues" else more(seed * 1000 + k) if kind == "more"
+                 else two_fragments(seed * 1000 + k, kind == "ends"))
         if items is None:
             continue
-        atoms = [i for i in items if not isinstance(i, str)]
+        atoms = [i for i in items if not isinstance(i, str) and i[0][0] != "H"]
         if kind == "residues":          # names are those of a residue
             atoms = [(name + str(i), part, xyz) for i, (name, part, xyz) in enumerate(atoms)]
-        if clear(atoms):
+        if clear(atoms, linked=any(isinstance(i, str) and i.startswith("BIND") for i in items)):
             return items
     raise ValueError("no input for %s %d" % (kind, seed))
 
@@ -198,10 +247,16 @@ def shelxl_groups(lst):
     return sorted((sigma, tuple(sorted(pairs))) for sigma, pairs in out)
 
 
+def input_text(items, **keywords):
+    """The .ins of the items of `case`: a BIND goes before the atoms."""
+    bind = [i for i in items if isinstance(i, str) and i.startswith("BIND")]
+    return ins_text([i for i in items if not (isinstance(i, str) and i.startswith("BIND"))], extra=bind, **keywords)
+
+
 def compare_groups(kind, seed, folder):
     """(the SAME line, shelxl's groups, takanawa's groups) of an input."""
     items = case(kind, seed)
-    ins = ins_text(items)
+    ins = input_text(items)
     folder = Path(folder) / ("%s%d" % (kind, seed))
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "x.ins").write_text(ins)

@@ -10,7 +10,8 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 
 **Corrected**
 
-- `SAME` goes along the atoms that follow only up to the first that has no bond, as in SHELXL; before, atoms behind it were restrained too.
+- `SAME` leaves out the distances from atoms that follow one without a bond, as SHELXL does.
+- `BIND m n` with two PART numbers acts on `DFIX`, `DANG`, `SADI` and `FLAT` as in SHELXL: distances between the two PARTs are restrained as well, and `FLAT` makes one plane.
 - The same atom name in PART 1 and PART -1 of a residue, or in PART 0 and another PART, now stops with `DUPLICATE ATOM`, as in SHELXL.
 
 ## 0.3.0

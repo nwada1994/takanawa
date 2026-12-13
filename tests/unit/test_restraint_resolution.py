@@ -144,16 +144,42 @@ def test_eqiv_range_bounds(kw):
         resolved(prefix+'C1_$1 > C5\n')
 
 
+def lists(atoms, item, commands=''):
+    """The atom lists that FLAT and SAME make of the atoms of a resolved instruction."""
+    from takanawa.restraints import _lists_of_parts
+    ins = insfile.read(HEADER + commands + atoms + 'HKLF 4\nEND\n')
+    return [indices(group) for group in _lists_of_parts(ins, item.ordered_atoms or item.atoms)]
+
+
 @pytest.mark.parametrize('parts', [(1,2), (-1,-2)])
 def test_part_ranges_keep_unique_sites_and_separate_ordered_groups(parts):
+    parts_input = part_atoms(*parts)
     item, = resolved('FLAT C1 > C3\n', part_atoms(*parts))
     assert len(item.atoms) == len(set(item.atoms)) == 5
-    assert [indices(group) for group in item.atom_groups] == [(0,1,4), (2,3,4)]
+    assert lists(parts_input, item) == [(0,1,4), (2,3,4)]
     # a tag chooses the start, not the atoms between: shelxl takes every atom from the first start to the last end
     tagged, = resolved('FLAT C1^a > C3\n', part_atoms(*parts))
-    assert [indices(group) for group in tagged.atom_groups] == [(0,1,4), (2,3,4)]
+    assert lists(parts_input, tagged) == [(0,1,4), (2,3,4)]
     assert tagged.ambiguous_ends == ()
     assert item.ambiguous_ends == ('C1',)
+
+
+def test_parts_that_bind_links_are_one_list():
+    # shelxl: BIND 1 2 links PART 1 and 2, not PART -1 and -2, which BIND -1 -2 does (docs/findings/same.md)
+    item, = resolved('FLAT C1 > C3\n', part_atoms(1, 2))
+    assert lists(part_atoms(1, 2), item, 'BIND 1 2\n') == [(0, 1, 2, 3, 4)]
+    item, = resolved('FLAT C1 > C3\n', part_atoms(-1, -2))
+    assert lists(part_atoms(-1, -2), item, 'BIND 1 2\n') == [(0, 1, 4), (2, 3, 4)]
+    assert lists(part_atoms(-1, -2), item, 'BIND -1 -2\n') == [(0, 1, 2, 3, 4)]
+
+
+@pytest.mark.parametrize('links,parts,expected', [
+    ('', (1, 2), 2), ('BIND 1 2\n', (1, 2), 4), ('BIND 1 2\n', (-1, -2), 2), ('BIND -1 -2\n', (-1, -2), 4), ('BIND 1 3\n', (1, 2), 2)])
+def test_pairs_over_two_parts_need_a_bind_of_the_parts(links, parts, expected):
+    # shelxl's number of restraints of DFIX 1.5 C1 C2 with both names in both PARTs
+    atoms = 'PART %d\nC1 1 .1 .2 .3 11 .03\nC2 1 .2 .2 .3 11 .03\nPART %d\nC1 1 .1 .4 .3 11 .03\nC2 1 .2 .4 .3 11 .03\nPART 0\n' % parts
+    item, = resolved(links + 'DFIX 1.5 C1 C2\n', atoms)
+    assert len(item.pairs) == expected
 
 
 def test_part_range_groups_keep_each_parts_file_order_between_explicit_selectors():
@@ -161,8 +187,9 @@ def test_part_range_groups_keep_each_parts_file_order_between_explicit_selectors
              'C3 1 .3 .3 .3 11 .03\nPART 2\nC1 1 .1 .4 .3 11 .03\n'
              'C3 1 .3 .4 .3 11 .03\nC2 1 .2 .4 .3 11 .03\n'
              'PART 0\nC4 1 .4 .5 .3 11 .03\nC5 1 .5 .5 .3 11 .03\n')
+    parts_input = atoms
     item, = resolved('FLAT C5 C1 > C4\n', atoms)
-    assert [indices(group) for group in item.atom_groups] == [(7,0,1,2,6), (7,3,4,5,6)]
+    assert lists(parts_input, item) == [(7,0,1,2,6), (7,3,4,5,6)]
 
 
 def test_eqiv_is_per_reference_and_allows_forward_definition():
