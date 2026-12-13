@@ -85,7 +85,7 @@ def test_defs_and_omitted_arguments():
 
 
 @pytest.mark.parametrize('angles', ['75 105 80', '90 110 90'])
-@pytest.mark.parametrize('mixed', [False, True])
+@pytest.mark.parametrize('mixed', ['', 'C1', 'C2'])
 @pytest.mark.parametrize('kind', ['SIMU', 'ISOR'])
 def test_independent_similar_adp_derivatives(angles, mixed, kind):
     from cctbx.array_family import flex
@@ -94,7 +94,8 @@ def test_independent_similar_adp_derivatives(angles, mixed, kind):
 
     text = probe.micro().replace('90 90 90', angles, 1)
     if mixed:
-        text = text.replace('11 0.025000 0.035000 =\n 0.045000 0.002000 0.003000 -0.001000', '11 0.04')
+        import re
+        text = re.sub(r'(?m)^(%s 1 \S+ \S+ \S+ 11) .*=\n.*$' % mixed, r'\1 0.04', text)
     command = 'SIMU .01 .02 2 C1 C2' if kind == 'SIMU' else 'ISOR .01 .02 C1 C2'
     r = refinement(command, text=text)
     xs, rp = r.model.xray_structure, r.reparametrisation
@@ -111,6 +112,14 @@ def test_independent_similar_adp_derivatives(angles, mixed, kind):
             rp.linearise(); rp.store()
             values.append(-restraints.evaluate_similar_adp(compiled, xs, rp).delta)
         numerical[:, k] = (values[0] - values[1])/(2*eps)
+    if kind == 'SIMU' and mixed == 'C1':
+        # the isotropic atom comes first: the values of U12, U13 and U23 have its U, their derivatives the isotropic tensor, as
+        # shelxl's (docs/findings/simu-isor.md)
+        from cctbx import adptbx
+        column, = [k for k in range(numerical.shape[1]) if np.allclose(numerical[:, k], 1., atol=1e-6)]
+        cell = xs.unit_cell()
+        assert rows.design[:, column] == pytest.approx(adptbx.u_star_as_u_cif(cell, adptbx.u_iso_as_u_star(cell, 1.)), abs=1e-12)
+        numerical[:, column] = rows.design[:, column]
     assert rows.design == pytest.approx(numerical, abs=1e-7)
 
 
@@ -236,3 +245,26 @@ def test_threefold_isor_rejected():
     text = re.sub(r'^(C1 1) \S+ \S+ \S+', r'\1 0 0 .125', text, flags=re.M)
     with pytest.raises(insfile.ShelxError, match='ISOR special position for C1'):
         refinement('ISOR C1', text=text)
+
+
+@pytest.mark.parametrize('isotropic,names', [((), 6), (('C1',), 6), (('C1', 'C2'), 1)])
+def test_two_isotropic_atoms_have_one_row_and_a_mixed_pair_six(isotropic, names):
+    """`SIMU Uiso C1 C2` in shelxl's table; U11 to U12 as soon as one of the two is anisotropic (tests/shelxl/test_simu_isor.py)."""
+    import re
+    from takanawa import restraints
+    from test_distance_restraints import refinement
+    import probe_restraints_survey as survey
+    text = survey.micro()
+    for k, name in enumerate(isotropic):
+        text = re.sub(r'(?m)^(%s 1 \S+ \S+ \S+ 11) .*=\n.*$' % name, r'\1 %.3f' % (.03 + .01 * k), text)
+    r = refinement('SIMU .02 .04 2 C1 C2', text=text)
+    rows = r.ls.similar_adp_rows
+    display = rows.display_rows
+    assert rows.reported_count == names and len(display) == names
+    labels = [restraints.ADP_COMPONENTS[row.group] for row in display]
+    if names == 1:
+        assert labels == ['Uiso'] and display[0].value == pytest.approx(-.01)
+        derivatives = np.asarray(rows.design)[0]
+        assert sorted(derivatives[derivatives != 0]) == pytest.approx([-1, 1])
+    else:
+        assert labels == ['U11', 'U22', 'U33', 'U12', 'U13', 'U23']

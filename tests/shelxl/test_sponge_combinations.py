@@ -259,7 +259,6 @@ ACENTRIC_GROUPS = [("P 21 21 21", 20), ("P 1 21 1", 5), ("C 1 2 1", 5), ("P 1", 
 # the polar groups: the origin along the polar axis is fixed by a row that is shelxl's up to the weight of the heavy atom (D-127)
 POLAR = {r"^\S+ [xyz]( su)?$": 2e-5}
 POLAR_GROUPS = {"P 1 21 1", "C 1 2 1", "P 1", "P n a 21", "R 3 :H", "P 61"}
-KNOWN_PARSONS = {"Parsons x": None}                             # (takanawa does not write the Parsons line: spec 9.3, L-5)
 
 
 @pytest.mark.parametrize("ls", [0, 6])
@@ -270,7 +269,7 @@ def test_abin_without_a_centre_agrees_with_shelxl(tmp_path, symbol, seed, ls):
     classical fit, the difference map and the Q peaks are shelxl's (L.S. 0 and 6)."""
     s = ta.synth(symbol, seed, anomalous=True, cell=None)
     ins, lines, fab = ta.case(s, ls=ls, extra=["ABIN"], fmap=True, lists=("LIST 6",))
-    ta.agree(tmp_path, ins, lines, fab, known=POLAR if symbol in POLAR_GROUPS else (), known_check=KNOWN_PARSONS, weak_peak=True, table=ls == 0, flat=0.1)
+    ta.agree(tmp_path, ins, lines, fab, known=POLAR if symbol in POLAR_GROUPS else (), weak_peak=True, table=ls == 0, flat=0.1)
 
 
 def _friedel_edit(mode, s):
@@ -312,7 +311,7 @@ def test_a_line_at_any_index_or_at_one_member_of_a_friedel_pair_agrees_with_shel
     the true A + iB written at that index; every Fc^2 is shelxl's."""
     s = ta.synth(symbol, seed, anomalous=True, cell=None)
     ins, lines, fab = ta.case(s, ls=0, extra=["ABIN"], fmap=True, lists=("LIST 6",), edit=_friedel_edit(mode, s))
-    ta.agree(tmp_path, ins, lines, fab, known_check=KNOWN_PARSONS, weak_peak=True, table=False, flat=0.1)
+    ta.agree(tmp_path, ins, lines, fab, weak_peak=True, table=False, flat=0.1)
 
 
 @pytest.mark.parametrize("extra", [["MERG 3"], ["SHEL 20 1.1"], ["OMIT 1 0 0", "OMIT -3"], ["DAMP 2 5"], ["WGHT 0.05 1.2"], ["EXTI 0.03"]],
@@ -320,7 +319,7 @@ def test_a_line_at_any_index_or_at_one_member_of_a_friedel_pair_agrees_with_shel
 def test_the_commands_that_go_with_abin_agree_with_shelxl_without_a_centre(tmp_path, extra):
     s = ta.synth("P 21 21 21", 20, anomalous=True, cell=None)
     ins, lines, fab = ta.case(s, ls=6, extra=["ABIN"] + extra, fmap=True, lists=("LIST 6",))
-    ta.agree(tmp_path, ins, lines, fab, known_check=KNOWN_PARSONS, weak_peak=True, table=False, flat=0.1)
+    ta.agree(tmp_path, ins, lines, fab, weak_peak=True, table=False, flat=0.1)
 
 
 @pytest.mark.parametrize("what", ["no file", "3 classes", "20 percent"])
@@ -347,7 +346,7 @@ def test_abin_on_cod_with_the_hydrogen_atoms_in_name_fab_agrees_with_shelxl(cod,
     ins, fab = si.abin_input(deposit.res_text, deposit.hkl_text)
     lines = deposit.hkl_text.splitlines()
     zero = shelxl.edited(ins, ls_cycles=0, add=["LIST 6"] + ([] if cod == "2244034" else ["FMAP 2", "PLAN 20"]))
-    ta.agree(tmp_path / "ls0", zero, lines, fab, known_check=KNOWN_PARSONS, weak_peak=True)
+    ta.agree(tmp_path / "ls0", zero, lines, fab, weak_peak=True)
     restraints = si.restraint_lines(deposit.res_text, KINDS)
     refined = shelxl.edited(ins, add=restraints)
     abin = si.compare_converged(refined, deposit.hkl_text, tmp_path / "abin", cycles_before=30, fab_text=fab)
@@ -390,7 +389,7 @@ def test_abin_with_an_inversion_twin_agrees_with_shelxl(tmp_path, symbol, seed, 
     without, the steps of BASF of the first one differ), the .fcf of LIST 6 and the sections of name.lst."""
     s = ta.synth(symbol, seed, anomalous=True, cell=None)
     ins, lines, fab = ta.case(s, ls=ls, extra=["ABIN", "TWIN", "BASF 0.2"], lists=("LIST 6",), twin=0.3)
-    ta.agree(tmp_path, ins, lines, fab, known=POLAR if symbol in POLAR_GROUPS else (), known_check=KNOWN_PARSONS, table=False)
+    ta.agree(tmp_path, ins, lines, fab, known=POLAR if symbol in POLAR_GROUPS else (), table=False)
 
 
 @pytest.mark.parametrize("symbol,seed", [("P 21 21 21", 20), ("P 1 21 1", 5)], ids=["P 21 21 21", "P 1 21 1"])
@@ -398,7 +397,7 @@ def test_abin_with_twin_alone_agrees_with_shelxl(tmp_path, symbol, seed):
     """TWIN without BASF (the two components have half of the crystal each)."""
     s = ta.synth(symbol, seed, anomalous=True, cell=None)
     ins, lines, fab = ta.case(s, ls=8, extra=["ABIN", "TWIN"], lists=("LIST 6",), twin=0.5)
-    ta.agree(tmp_path, ins, lines, fab, known=POLAR if symbol in POLAR_GROUPS else (), known_check=KNOWN_PARSONS, table=False)
+    ta.agree(tmp_path, ins, lines, fab, known=POLAR if symbol in POLAR_GROUPS else (), table=False)
 
 
 @pytest.mark.parametrize("extra", [["EXTI 0.03"], ["WGHT 0.05 1.2"], ["DAMP 2 5"]], ids=["exti", "wght", "damp"])
@@ -406,7 +405,7 @@ def test_the_commands_that_go_with_abin_and_an_inversion_twin_agree_with_shelxl(
     """EXTI, WGHT with a b term and DAMP with the twin and ABIN; the .fcf of LIST 4 (the mixed Fc^2 of every reflection and its header)."""
     s = ta.synth("P 21 21 21", 20, anomalous=True, cell=None)
     ins, lines, fab = ta.case(s, ls=8, extra=["ABIN", "TWIN", "BASF 0.2"] + extra, lists=("LIST 4",), twin=0.3)
-    ta.agree(tmp_path, ins, lines, fab, known_check=KNOWN_PARSONS, table=False)
+    ta.agree(tmp_path, ins, lines, fab, table=False)
 
 
 @pytest.mark.parametrize("symbol,seed", [("P 21 21 21", 20), ("P 1 21 1", 5), ("R 3 :H", 20)], ids=lambda v: str(v))

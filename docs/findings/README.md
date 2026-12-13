@@ -115,7 +115,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 
 ## Output (.lst, .res, .fcf, standard output)
 
-- [`absolute-structure.md`](absolute-structure.md): Flack and Parsons lines in .lst: the classical fit, the accepted forms, and the warnings written instead of Parsons. (D-107, step L-5)
+- [`absolute-structure.md`](absolute-structure.md): Flack and Parsons lines in .lst: the classical fit, the accepted forms, and, since 0.3.0, the selection, weights and su of Parsons' method and the conditions of shelxl's remarks. (D-107, D-145, issue #8)
 - [`bond-listing.md`](bond-listing.md): The bond distance and angle table in .lst, with su rules, the connectivity table and the operator legend. (step L-3)
 - [`fcf.md`](fcf.md): The .fcf file (LIST 4 and 6): its format, symmetry operators, phases, F(000) and comparison with SHELXL.
 - [`listing.md`](listing.md): The standard-output and .lst lines that the GUI reads, and how their values are formed. (D-90)

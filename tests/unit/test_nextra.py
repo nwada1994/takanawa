@@ -131,8 +131,8 @@ def test_the_classical_flack_su_has_p_plus_nextra(tmp_path):
     base, _ = run(tmp_path, "base", probe.with_extra(ins, "0"), hkl)
     extra, _ = run(tmp_path, "extra", probe.with_extra(ins, "100"), hkl)
     from takanawa import absolute_structure
-    x0, su0 = absolute_structure.ordinary_classical(base.refinement)
-    x1, su1 = absolute_structure.ordinary_classical(extra.refinement)
+    x0, su0 = absolute_structure.ordinary(base.refinement).classical
+    x1, su1 = absolute_structure.ordinary(extra.refinement).classical
     n_friedel = base.refinement.fo_sq.size() - base.refinement.fo_sq.n_bijvoet_pairs()
     p = base.refinement.n_parameters
     assert x1 == pytest.approx(x0)

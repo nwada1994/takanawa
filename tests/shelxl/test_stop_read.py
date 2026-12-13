@@ -70,8 +70,8 @@ def run_both(tmp_path, text, hkl=None):
                               "correction advice condition not verified",
                               "excessive weight parameters warning condition and values not verified",
                               "classical absolute-structure x and su are not verified for this model",
-                              "Parsons x, su and quotient selection are not verified",
-                              "absolute structure reliability, Friedel pair sufficiency and method selection warnings are not verified",
+                              "Parsons x, su and quotient selection are not verified for this model",
+                              "Friedel pair sufficiency and method selection warnings are not verified for this model",
                               # the statistics of the reflections near the limits that SHELXL counts
                               # otherwise (the synthetic cells have integer edges, so a reflection with
                               # d = 5/6 A is in most of them; docs/findings/listing-reflections.md, section 4)

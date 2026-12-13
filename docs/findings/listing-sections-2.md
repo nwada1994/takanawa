@@ -49,7 +49,7 @@
 | 24 | ATOM 表（su つき） | 無 | 済（L-6c） | 1 列目だけ takanawa の見積もり（名指し） |
 | 25 | Final Structure Factor Calculation、Total number of l.s. parameters | 差 | 同 | 総数・メモリの行は済（L-2）。見出しの行の末尾の空白埋め（shelxl は 116 文字まで埋める）は別の項目（§1.4） |
 | 26 | wR2/GooF、R1 | 同 | 同 | |
-| 27 | Flack・Parsons | 無 | 済（L-5） | classical は書く。Parsons と 3 種の警告は書かずに名指す（決定済） |
+| 27 | Flack・Parsons | 無 | 済（L-5） | classical は書く。Parsons と 3 種の警告は書かずに名指す（決定済）。0.3.0 で書くようにした（D-145） |
 | 28 | R.m.s. bond length・angle | 無 | 済（L-2） | |
 | 29 | Occupancy sum | 無 | 無 | |
 | 30 | Principal mean square atomic displacements U、split・NPD | 差 | 差 | 主値と NPD・split（L-4）は済。見出しが違う。全部等方性・MORE 0 では shelxl は主値の節を書かない。L-0 の 30 が含んでいた EXTI・SWAT の助言（`** Extinction (EXTI) or solvent water (SWAT) correction may be required **`）は、L-4 の決定（D-106）で書かずに名指す。`Final diffuse solvent parameters (SWAT) are …` の行（Final の節の R1 の行の後）は済（D-104） |

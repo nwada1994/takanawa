@@ -138,7 +138,7 @@ k は尺度（Fo^2 ≒ k|F|^2）、F は f' と f'' を含む構造因子、F0 �
 | `Highest peak … at … [ d A from atom ]`（語 2、4–6、括弧の中の語 0、3。6 語以上） | listfile.cpp:1164 | 標準出力・.lst | §9.2、§2 | 書く | listing_check `highest peak`（layout）、fourier_check、test_fourier_compare.py |
 | `Deepest hole …`（同じ形。12 語以上） | listfile.cpp:1188 | 標準出力・.lst | §9.2、§2 | 書く | listing_check `deepest hole`（layout）、fourier_check |
 | `Flack x = … by classical fit to all intensities`（語 3） | listfile.cpp:1212 | 標準出力 | §9.2、D-107 | 書く | listing_check `Flack x`（x と su） |
-| `Flack x = … selected quotients (Parsons' method)` と続きの `… Parsons' method`（語 3、語 0） | listfile.cpp:1212 | 標準出力 | §9.2（名指すだけ。D-107） | 書かない（既知。D-107） | listing_check `Parsons x`（NOT_YET） |
+| `Flack x = … selected quotients (Parsons' method)` と続きの `… Parsons' method`（語 3、語 0） | listfile.cpp:1212 | 標準出力 | §9.2・§9.3 の 5（D-145） | 書く（0.3.0 から。一般の双晶と HKLF 5 は名指す） | listing_check `Parsons x` |
 | `finished at … Total elapsed time: … secs`（`time:` の次） | listfile.cpp:1241 | 標準出力・.lst | §9.2 | 書く | listing_check `total elapsed`（layout） |
 | `**` を含む行（警告）、`CANNOT OPEN FILE` | listfile.cpp:1110、window.cpp:2555 | 標準出力・.lst | §9.2、§5 | 書く（CANNOT OPEN FILE は job.py:1969） | `**` は listing_basics_check、listing_format_check、test_warning_split.py。CANNOT OPEN FILE は比べていない（抜け D） |
 | ` Final Structure Factor …`（最後の構造因子の印） | listfile.cpp:89 | .lst | §9.3 | 書く | listing_check `final structure factor`（layout） |
@@ -154,7 +154,7 @@ k は尺度（Fo^2 ≒ k|F|^2）、F は f' と f'' を含む構造因子、F0 �
 
 ### 抜け（spec に無い、takanawa が書かない、比べていない行）
 
-- **抜け A（Parsons）**: takanawa は書かず名指す（D-107）。GUI の Parsons の欄は空になる。試験は `NOT_YET`（`tests/shelxl/test_listing_compare.py`）。直していない。
+- **抜け A（Parsons）**: takanawa は書かず名指す（D-107）。GUI の Parsons の欄は空になる。試験は `NOT_YET`（`tests/shelxl/test_listing_compare.py`）。**0.3.0 で直した**（`absolute-structure.md`、D-145）。
 - **抜け B（版）**: GUI は `Version n/n` を拾うが、takanawa の版は `0.0.1` で斜線が無く、拾われない。比べていない。記録だけ。
 - **抜け C（Running の桁）**: GUI の `\d` は 1 桁だけ。takanawa の 2 桁の数（10 以上）は拾われない。比べていない。記録だけ。
 - **抜け D（CANNOT OPEN FILE）**: takanawa は書く（job.py:1969）が、比べる試験が無い。

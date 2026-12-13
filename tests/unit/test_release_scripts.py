@@ -527,5 +527,7 @@ def test_the_release_text_and_the_readmes_say_the_same_about_the_redistributable
 def test_the_notes_have_the_changes_of_their_version_only():
     import takanawa
     text = release_notes.notes(takanawa.__version__)
-    assert "### What is new" in text and "**Faster.**" in text and not re.search(r"@[A-Z]+@", text)
+    assert "### What is new" in text and not re.search(r"@[A-Z]+@", text)
+    assert "**Faster.**" in release_notes.notes("0.2.0") and "Parsons" not in release_notes.notes("0.2.0")
+    assert "Parsons' method" in release_notes.notes("0.3.0") and "**Faster.**" not in release_notes.notes("0.3.0")
     assert "### What is new" not in release_notes.notes("0.1.0")

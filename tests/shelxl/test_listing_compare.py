@@ -24,10 +24,10 @@ pytestmark = [
     pytest.mark.skipif(shelxl.find() is None, reason="shelxl not installed"),
 ]
 
-# Classical x and su are checked; Parsons remains explicitly unverified in L-5.
+# Both values of Flack x, the number of quotients and shelxl's remarks on them are checked (0.3.0).
 # Native restraint table comparisons are in test_restraint_table_compare.py.  Highest peak and Deepest hole are written for an .ins with
 # FMAP 2 (their values are compared in test_fourier_compare.py, the layout here)
-NOT_YET = {"Parsons x"}
+NOT_YET = set()
 # the names where the last row of the table may be one of the reflections that print the same
 # Error/esd as the last row of the other table.  2244034 (docs/findings/hfix.md §9): the 50th and
 # 51st have Error/esd 2.900498 and 2.900483 (print 2.90 and 2.90), and shelxl keeps the second

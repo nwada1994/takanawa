@@ -30,6 +30,7 @@ from . import swat as swat_module
 
 gl = geometry_listing       # the tables of the geometry (CONF, RTAB, MPLA, HTAB)
 from .refine import NegativeOccupancyError
+from .restraints import ADP_COMPONENTS
 from .shelx import insfile, lexer, policy
 from .shelx.restraints import IDENTITY
 
@@ -1091,10 +1092,6 @@ class _RestraintTables:
             summary_at = len(lines)
         # In MORE 0 intermediate cycles there is no Summary delimiter. Put
         # the warning before the table so it cannot be mistaken for a row.
-        adp_components = {}
-        for kind in ('SIMU', 'ISOR'):
-            for i, row in enumerate(row for row in rows if row.kind == kind):
-                adp_components[id(row)] = ('U11', 'U22', 'U33', 'U12', 'U13', 'U23')[i % 6]
 
         def warning():
             if not uncertain:
@@ -1109,7 +1106,7 @@ class _RestraintTables:
                     if id(row) not in seen:
                         seen.add(id(row))
                         rows_named.append(row)
-                labels = _distinct_labels([_row_label(row, self.ins, adp_components.get(id(row)))
+                labels = _distinct_labels([_row_label(row, self.ins)
                                            for row in rows_named])
                 shown = ', '.join(labels[:3]) or '(no rows)'
                 if len(labels) > 3:
@@ -1569,6 +1566,28 @@ def _print_missing_partial_factors(out, stop, tables):
         out.line(line)
 
 
+def _absolute_structure(out, absolute, statistics):
+    """The two values of the Flack parameter and what shelxl says about them.  `statistics` (`Reflection statistics`) has the
+    Friedel pairs that are possible; without it the remarks cannot be made and are named."""
+    from . import absolute_structure
+    out.gap(1)
+    out.line(listing.classical_flack(*absolute.classical))
+    stdout_line, lst_line = listing.parsons_flack(*absolute.parsons, absolute.pairs)
+    out.stdout_only(stdout_line)
+    out.lst_only(lst_line)
+    if statistics is None or statistics.friedel_possible is None:
+        out.stars('Warning: absolute structure reliability, Friedel pair sufficiency and method selection warnings are not verified')
+        return
+    remarks = absolute_structure.remarks(absolute.classical, absolute.parsons, absolute.pairs, statistics.friedel_possible[0])
+    if remarks.classical_preferred:
+        out.line(listing.CLASSICAL_PREFERRED)
+    if remarks.too_few_pairs:
+        out.line(listing.TOO_FEW_FRIEDEL_PAIRS)
+    if remarks.verdict is not None:
+        out.gap(1)
+        out.line(listing.ABSOLUTE_STRUCTURE[remarks.verdict])
+
+
 def _final(out, result, tables=None):
     """The statistics of the final structure-factor calculation, and the
     table of the most disagreeable reflections (name.lst only)."""
@@ -1600,20 +1619,19 @@ def _final(out, result, tables=None):
     out.line(listing.final_wr2(s.wr2, s.goof, restrained))
     out.line(listing.final_r1(s.r1_gt, s.n_gt, s.r1_all, s.n_all))
     from . import absolute_structure
-    classical = absolute_structure.ordinary_classical(refinement)
-    if classical is not None:
-        out.gap(1)
-        out.line(listing.classical_flack(*classical))
-    if absolute_structure.may_report(refinement):
-        if classical is None:
-            out.stars('Warning: classical absolute-structure x and su are not verified for this model')
-        out.stars('Warning: Parsons x, su and quotient selection are not verified')
-        out.stars('Warning: absolute structure reliability, Friedel pair sufficiency and method selection warnings are not verified')
+    absolute = absolute_structure.ordinary(refinement)
+    if absolute is not None:
+        _absolute_structure(out, absolute, getattr(result.reflection_report, "statistics", None))
+    elif absolute_structure.may_report(refinement):
+        out.stars('Warning: classical absolute-structure x and su are not verified for this model')
+        out.stars('Warning: Parsons x, su and quotient selection are not verified for this model')
+        out.stars('Warning: absolute structure reliability, Friedel pair sufficiency and method selection warnings are not verified '
+                  'for this model')
     rms_lines = _rms_lines(refinement)
     if rms_lines:
         # a blank line before the rms lines, except that SHELXL leaves none before the angle line
         # when it stands alone right under R1 (the DANG-only input of the survey)
-        out.gap(0 if classical is None and rms_lines[0].startswith(" R.m.s. bond angle") else 1)
+        out.gap(0 if absolute is None and rms_lines[0].startswith(" R.m.s. bond angle") else 1)
         for line in rms_lines:
             out.line(line)
     variables = refinement.free_variables()
@@ -1974,7 +1992,7 @@ def _named_rows(named, ins):
     return messages
 
 
-def _row_label(row, ins, adp_component=None, centre=None):
+def _row_label(row, ins, centre=None):
     """A restraint row as the warnings name it: the kind (with the RIGU zz, xz or yz group, the SIMU or
     ISOR component, the SUMP FVAR numbers), the atoms with their residue, PART and symmetry numbers, the
     central atom when there is one, and value, target and sigma (D-93).  The restraint table and the rms
@@ -1987,7 +2005,7 @@ def _row_label(row, ins, adp_component=None, centre=None):
     if kind == 'RIGU' and row.group in (1, 2, 3):
         kind += ' ' + ('zz', 'xz', 'yz')[row.group - 1]
     elif kind in ('SIMU', 'ISOR'):
-        kind += ' ' + adp_component
+        kind += ' ' + ADP_COMPONENTS[row.group]
     if row.kind == 'SUMP' and row.variables:
         kind += ' [FVAR ' + ','.join(str(number) for _, number in row.variables) + ']'
     return (kind + (' ' + names if names else '')

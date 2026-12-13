@@ -239,11 +239,34 @@ def final_r1(r1_gt, n_gt, r1_all, n_all):
             % (r1_gt, n_gt, r1_all, n_all))
 
 
+def _flack_value(x, su, lowest):
+    return "%8.3f(%d)" % (max(lowest, min(999.999, x)), min(999, int(su * 1000 + 0.5)))
+
+
 def classical_flack(x, su):
     """Post-refinement classical absolute-structure estimate."""
-    x = max(-99.999, min(99.999, x))
-    digits = min(999, int(su * 1000 + 0.5))
-    return ' Flack x = %8.3f(%d) by classical fit to all intensities' % (x, digits)
+    return ' Flack x = %s by classical fit to all intensities' % _flack_value(x, su, -99.999)
+
+
+def parsons_flack(x, su, n_quotients, found_pairs):
+    """(line of the terminal, line of name.lst) after the classical value: x from the quotients, or why there is none."""
+    if not found_pairs:
+        line = ' No quotients, so Flack x determined by classical fit to all intensities'
+    elif x is None:
+        line = " ** Only %d quotients: too few to estimate Flack x by Parsons' method **" % n_quotients
+    else:
+        text = "%s from %d selected quotients (Parsons' method)" % (_flack_value(x, su, -999.0), n_quotients)
+        return ' Flack x = ' + text, ' ' * 11 + text
+    return line, line
+
+
+CLASSICAL_PREFERRED = " ** Classical Flack determination preferred because s.u. lower **"
+TOO_FEW_FRIEDEL_PAIRS = " ** Warning: too few Friedel pairs to determine Flack parameter reliably **"
+ABSOLUTE_STRUCTURE = {
+    "unreliable": " ** Absolute structure cannot be determined reliably **",
+    "wrong": " ** Absolute structure probably wrong - invert and repeat refinement **",
+    "twin": " ** Possible inversion twin or centrosymmetric space group **",
+}
 
 
 def r1_merged(r1, n):
@@ -447,6 +470,8 @@ def restraint_table(rows, ins, cycle, more=0):
     """Format the restraints evaluated for a single set of coordinates."""
     import math
 
+    from .restraints import ADP_COMPONENTS
+
     def atom(ref):
         return restraint_atom(ref, ins)
 
@@ -494,16 +519,20 @@ def restraint_table(rows, ins, cycle, more=0):
         else:
             kind_rows = [r for r in rows if r.kind == kind]
         if style == 'adp':
-            groups = [kind_rows[i:i+6] for i in range(0, len(kind_rows), 6)]
+            adp_groups = []          # the rows of one pair (SIMU) or atom (ISOR): 6, or 1 for two isotropic atoms
+            for row in kind_rows:
+                if row.group in (0, 1):
+                    adp_groups.append([])
+                adp_groups[-1].append(row)
             if kind == 'ISOR':
-                groups.sort(key=lambda g: (g[0].sigma, g[0].atoms[0].index))
-            kind_rows = [group[i] for group in groups for i in (0, 1, 2, 5, 4, 3)]
-        for index, row in enumerate(kind_rows):
+                adp_groups.sort(key=lambda g: (g[0].sigma, g[0].atoms[0].index))
+            kind_rows = [group[i] for group in adp_groups for i in ((0, 1, 2, 5, 4, 3) if len(group) == 6 else (0,))]
+        for row in kind_rows:
             error = row.value - row.target
             if more == 3 or abs(error) > 3 * row.sigma:
                 names = ' '.join(atom(a) for a in row.atoms)
                 if style == 'adp':
-                    component = ('U11', 'U22', 'U33', 'U23', 'U13', 'U12')[index % 6]
+                    component = ADP_COMPONENTS[row.group]
                     selected.append(' ' * 20 + _restraint_number(error, 10)
                                     + _restraint_number(row.sigma, 10)
                                     + '    %s %s %s' % (kind, component, names))

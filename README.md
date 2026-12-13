@@ -17,6 +17,7 @@ Use it for
   forms that were checked)
 - disordered structures: PART, free variables, and the restraints DFIX, DANG, SADI, SAME, FLAT, CHIV, DELU, SIMU, RIGU, ISOR and SUMP
 - riding hydrogen atoms (AFIX, HFIX), EADP and EXYZ, inversion twins (TWIN, BASF), EXTI, SWAT, and solvent masks (ABIN)
+- a first look at the absolute structure: the Flack parameter by the classical fit and by Parsons' method
 - large structures such as crystalline sponges, where the time of a run matters (see the times below)
 - scripts and pipelines that need a refinement program whose source can be read and changed
 
@@ -92,7 +93,7 @@ library (libquadmath on macOS and Linux x86_64, libiconv on Windows), its comple
 `takanawa-<version>-<platform>-lgpl-sources.tar.gz`.
 
 The oldest macOS and glibc are the versions that the program files declare (macOS 11.0
-and glibc 2.17 for 0.1.0 and 0.2.0; the text of the release has them). Each program has been tried only on the
+and glibc 2.17 for 0.1.0 to 0.3.0; the text of the release has them). Each program has been tried only on the
 system it was built on (macOS 15 for Apple Silicon, Ubuntu 22.04 for Linux), not on the oldest one.
 
 ## Usage

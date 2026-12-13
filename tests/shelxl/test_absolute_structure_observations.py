@@ -113,7 +113,7 @@ def test_unpaired_friedel_observation_and_merging_line(tmp_path):
 
 def test_weak_dispersion_classical_printing_limits_match_shelxl(tmp_path):
     from takanawa import job
-    from takanawa.absolute_structure import ordinary_classical
+    from takanawa.absolute_structure import ordinary
     from takanawa.dev import listing_check
 
     ins, hkl = case(79, 0, cycles=0)
@@ -121,7 +121,7 @@ def test_weak_dispersion_classical_printing_limits_match_shelxl(tmp_path):
     out = listing_check.run_both(ins, hkl, tmp_path, 'x')
     values = assert_classical_boundary(out, (-99.999, 999))
     assert values[1] == (-99.999, 999)
-    raw_x, raw_su = ordinary_classical(job.refine_files(tmp_path / 'takanawa/x.ins').refinement)
+    raw_x, raw_su = ordinary(job.refine_files(tmp_path / 'takanawa/x.ins').refinement).classical
     assert raw_x < -99.999 and raw_su > 1.0
 
 
@@ -206,3 +206,38 @@ def test_coarse_warning_observations(tmp_path, variant, quotient_warning, pair_w
             assert quotient_warning in text
         else:
             assert '-9.379(446)' in text
+
+
+@pytest.mark.parametrize('name,expected', [
+    ('x 0, su .03', None), ('x .3, su .01', 'Possible inversion twin'), ('x .5, su .01', 'Possible inversion twin'),
+    ('x .5, su .1', 'cannot be determined reliably'), ('x 1, su .03', 'probably wrong'), ('x .85, su .2', 'probably wrong'),
+    ('9 quotients', None), ('10 quotients', None), ('0 pairs', None)])
+def test_both_values_and_the_remarks_on_made_up_data_are_those_of_shelxl(tmp_path, name, expected):
+    """Data with the part x of the other hand (scripts/dev/probe_parsons_weights.py): every line from the first value of x to the next
+    section of name.lst, and the lines of the standard output."""
+    import sys
+    from pathlib import Path
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/dev'))
+    import probe_parsons_weights as probe
+    from takanawa.dev import listing_check
+
+    if 'quotients' in name:
+        data = probe.strong_pairs(int(name.split()[0]))
+    else:
+        words = name.replace(',', '').split()
+        data = probe.mixture(*((float(words[1]), float(words[3])) if words[0] == 'x' else (0.0, 0.03)))
+    hkl = probe.hkl_text(*data)
+    if name == '0 pairs':
+        lines = hkl.splitlines(keepends=True)
+        hkl = ''.join(lines[:-1:2] + lines[-1:])
+    out = listing_check.run_both(probe.ins_text(probe.MIXTURE_FDP), hkl, tmp_path, 'x')
+    report = listing_check.check(out['shelxl'][0], out['shelxl'][1], out['takanawa'][0], out['takanawa'][1])
+    differing = [p for p in report.pairs if p.kind in listing_check.ABSOLUTE and not (p.layout_ok and p.values_ok)]
+    if 'quotients' in name:
+        # (data without noise: the su of the classical value is that of the rounding of the file)
+        differing = [p for p in differing if p.kind != 'Flack x']
+    assert not differing and not set(report.missing) & set(listing_check.ABSOLUTE), differing
+    assert not set(report.extra) & set(listing_check.ABSOLUTE), report.extra
+    block = listing_check.absolute_block(out['shelxl'][1])
+    assert len(block) >= 2 and (any(expected in line for line in block) if expected else len(block) == 2), block

@@ -142,7 +142,7 @@ class Prefixes(tuple):
 def test_nextra_with_an_inversion_twin_exti_and_swat_agrees_with_shelxl(tmp_path, variant):
     """nextra 100 with the corrections whose su it goes through (review of issue takanawa_private#16, M2).  The inversion twin and EXTI are the
     P2(1)2(1)2(1) structure of probe_twin_synth (L.S. 6), SWAT the P-1 case t-p-1-14b of probe_swat.  The differences named here
-    are the same with nextra 0: with EXTI takanawa does not write the Parsons line and one cycle line of wR2 differs, with SWAT one
+    are the same with nextra 0: with EXTI one cycle line of wR2 differs, with SWAT one
     blank line of name.lst."""
     from probe_twin_synth import case
     import probe_swat as ps
@@ -155,6 +155,6 @@ def test_nextra_with_an_inversion_twin_exti_and_swat_agrees_with_shelxl(tmp_path
         ins, hkl = case(79, 0, cycles=6)
         if variant == "EXTI":
             ins = ins.replace("TWIN\nBASF 0.2\n", "").replace("FVAR 1.0", "EXTI 0.02\nFVAR 1.0")
-            known_check = ("Parsons x", "cycle wR2")
+            known_check = ("cycle wR2",)
     ab.agree(tmp_path, probe.with_extra(ins, "100"), hkl.rstrip("\n").split("\n"), None, name="x",
              known_check=known_check, known_format=known_format)

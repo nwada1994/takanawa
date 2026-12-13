@@ -2,6 +2,15 @@
 
 The text under a version goes into the notes of its GitHub release (scripts/dev/release_notes.py).
 
+## 0.3.0
+
+**Flack x by Parsons' method.** The `.lst` and the terminal now have the second value of the Flack parameter, as SHELXL writes it: `-0.006(2) from 652 selected quotients (Parsons' method)`, and the remarks that go with it (too few quotients or Friedel pairs, which of the two values has the lower s.u., absolute structure not reliable, probably wrong, or a possible inversion twin). On 14 COD structures that were not used to find the rules, the number of quotients, the values and the remarks are those of SHELXL. General twins and HKLF 5 data have no value yet; a warning says so.
+
+**Corrected**
+
+- `SIMU` between isotropic atoms was six restraints in place of SHELXL's one, so it pulled too hard (about three times the weight), and the number of restraints and the restrained GooF were wrong. Between an isotropic and an anisotropic atom the values now follow SHELXL as well. If you refined isotropic atoms with `SIMU` with 0.1.0 or 0.2.0, run them again.
+- The s.u. of the classical Flack x was too small when x is far from 0 (a wrong hand, a twin refined without `TWIN`). For x near 0 it was right.
+
 ## 0.2.0
 
 **Faster.** The structure factors, their derivatives and the normal equations are now made in one pass over the reflections by takanawa's own C++ code, in threads on every system. On the author's Mac (Apple M1, 8 threads), wall time in seconds; SHELXL 2025/1 runs there in a virtual machine, whose start (about 1 s) is included:

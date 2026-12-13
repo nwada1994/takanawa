@@ -24,7 +24,7 @@ class DisplayRow:
     value: float
     sigma: float
     record: object
-    group: int | None = None
+    group: int | None = None        # SIMU and ISOR: the component, see ADP_COMPONENTS
     pair_indices: tuple = ()
     zero_target: bool = False
     variables: tuple = ()
@@ -479,6 +479,10 @@ def evaluate_delu(compiled, xs, rp):
     return _rows(deltas, design, sigmas, jac.n_rows, display)
 
 
+# the names of the components of the SIMU and ISOR rows (DisplayRow.group)
+ADP_COMPONENTS = ('Uiso', 'U11', 'U22', 'U33', 'U12', 'U13', 'U23')
+
+
 @dataclass(frozen=True)
 class SimilarAdp:
     kind: str
@@ -586,7 +590,18 @@ def evaluate_similar_adp(compiled, xs, rp):
     deltas, design, sigmas, display = [], [], [], []
     for item in compiled:
         matrix = cif if item.kind == 'SIMU' else cif - np.outer(isotropic, ueq)
-        for coeff, iso_coeff in zip(matrix, isotropic if item.kind == 'SIMU' else np.zeros(6)):
+        components = [(number, coeff, u, u) for number, coeff, u in zip(range(1, 7), matrix, isotropic if item.kind == 'SIMU' else np.zeros(6))]
+        if item.kind == 'SIMU':
+            first, second = (xs.scatterers()[index].flags.use_u_aniso() for index in sorted(ref.index for ref in item.atoms))
+            if not first and not second:
+                # two isotropic atoms: one row, the difference of their U (`SIMU Uiso C1 C2` of shelxl)
+                components = [(0, np.zeros(6), 1., 1.)]
+            elif not first:
+                # an isotropic atom before an anisotropic one in the file: shelxl takes its U for the value of all six components, U23,
+                # U13 and U12 too, and the isotropic tensor for their derivatives; after one, the isotropic tensor for both
+                # (docs/findings/simu-isor.md)
+                components = [(number, coeff, 1., slope) for number, coeff, _, slope in components]
+        for component, coeff, iso_coeff, iso_slope in components:
             full, value = np.zeros(xs.parameter_map().n_parameters), 0.
             for sign, ref in zip((1, -1), item.atoms):
                 scatterer = xs.scatterers()[ref.index]
@@ -598,7 +613,7 @@ def evaluate_similar_adp(compiled, xs, rp):
                 else:
                     value += sign * iso_coeff * scatterer.u_iso
                     if pm.u_iso >= 0:
-                        full[pm.u_iso] += sign * iso_coeff
+                        full[pm.u_iso] += sign * iso_slope
             deltas.append(-value)
             design.append(adp_independent_gradient(full, jac))
             sigmas.append(item.sigma)
@@ -607,7 +622,7 @@ def evaluate_similar_adp(compiled, xs, rp):
             if item.kind == 'SIMU' and atoms[0].index > atoms[1].index:
                 atoms = atoms[::-1]
                 displayed = -displayed
-            display.append(DisplayRow(item.kind, atoms, 0., displayed, item.sigma, item.record))
+            display.append(DisplayRow(item.kind, atoms, 0., displayed, item.sigma, item.record, group=component))
     sigmas = np.array(sigmas, float)
     return Rows(np.array(deltas, float), np.array(design).reshape(len(deltas), jac.n_rows),
                 1 / sigmas**2, len(deltas), tuple(display), 1 / sigmas**2)

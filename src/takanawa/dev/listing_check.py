@@ -21,12 +21,13 @@ kind are paired in order and checked:
   index the program gives): the values of Fo^2, Fc^2, Error/esd, Fc/Fc(max)
   and d must agree to the printed digits (with a small allowance for the scale
   factor of the last cycle).
-- classical: x agrees within spec section 2 including printed rounding, and
-  the printed su differs by at most one unit. Its absence is a failure.
+- classical: the two values of Flack x: x agrees within spec section 2 including
+  printed rounding, the printed su differs by at most one unit, and the number of
+  quotients (Parsons' method) is the same (but for two pairs at 3 sigma). The absence of a line is a failure.
 
 The absolute-structure methods below are selected from standard output only.
-In name.lst Parsons is a continuation line without the "Flack x =" prefix;
-"missing: Parsons x" therefore describes the standard-output comparison.
+In name.lst Parsons is a continuation line without the "Flack x =" prefix, which
+listing_format_check compares.
 
 Development tool (needs shelxl through dev.shelxl.run).  Run it on a CIF:
     env/bin/python -m takanawa.dev.listing_check tests/data/cod/1573263.cif
@@ -125,10 +126,20 @@ KINDS = (
     ("Flack x", lambda s: s.lstrip().startswith("Flack x =")
      and "by classical fit to all intensities" in s, "classical", "out"),
     ("Parsons x", lambda s: s.lstrip().startswith("Flack x =")
-     and "selected quotients (Parsons' method)" in s, "layout", "out"),
+     and "selected quotients (Parsons' method)" in s, "classical", "out"),
+    ("no quotients", lambda s: s.startswith(" No quotients, so Flack x"), "final", "out"),
+    ("too few quotients", lambda s: "too few to estimate Flack x by Parsons' method" in s, "final", "out"),
+    ("classical preferred", lambda s: "Classical Flack determination preferred" in s, "final", "out"),
+    ("too few Friedel pairs", lambda s: "too few Friedel pairs to determine Flack" in s, "final", "out"),
+    ("absolute structure", lambda s: s.startswith(" ** Absolute structure ") or s.startswith(" ** Possible inversion twin"), "final", "out"),
     ("disagreeable restraints", lambda s: "Disagreeable restraints" in s, "layout", "lst"),
     ("total elapsed", _is_total, "layout", "out"),
 )
+
+
+# the lines of the absolute structure: one of them that is missing is a failure
+ABSOLUTE = ("Flack x", "Parsons x", "no quotients", "too few quotients", "classical preferred", "too few Friedel pairs",
+            "absolute structure", "absolute structure block")
 
 
 @dataclass
@@ -161,12 +172,11 @@ class Report:
 
     @property
     def failures(self):
-        """Differing pairs, including missing classical results.
+        """Differing pairs, including missing lines of the absolute structure (ABSOLUTE).
 
-        Other missing kinds remain explicitly listed in missing, including
-        Parsons, whose numerical result is not implemented yet.
+        Other missing kinds remain explicitly listed in missing.
         """
-        return [p for p in self.pairs if (p.kind == "Flack x" or p.kind not in self.missing)
+        return [p for p in self.pairs if (p.kind in ABSOLUTE or p.kind not in self.missing)
                 and (not p.layout_ok or p.values_ok is False)]
 
     @property
@@ -373,7 +383,7 @@ def _final_r1_values(sa, sb, ties):
 
 
 CLASSICAL = re.compile(
-    r'^\s*Flack x =\s*([-+]?\d+\.\d{3})\((\d+)\) by classical fit to all intensities\s*$')
+    r"^\s*Flack x =\s*([-+]?\d+\.\d{3})\((\d+)\) (?:by classical fit to all intensities|from (\d+) selected quotients \(Parsons' method\))\s*$")
 
 
 def _classical_values(sa, sb):
@@ -386,13 +396,31 @@ def _classical_values(sa, sb):
     x_limit = Decimal(su_a) * Decimal('0.00005') + Decimal('0.001')
     x_ok = abs(Decimal(a.group(1)) - Decimal(b.group(1))) < x_limit
     su_ok = abs(su_a - su_b) <= 1
-    failed = [name for name, ok in (("x", x_ok), ("su", su_ok)) if not ok]
-    return not failed, ("classical %s outside tolerance" % ", ".join(failed)) if failed else ""
+    # pairs at 3 sigma may fall on the other side: data of two decimals have some at exactly 3 sigma (COD 1571068 has three)
+    n_a, n_b = int(a.group(3) or 0), int(b.group(3) or 0)
+    quotients_ok = bool(a.group(3)) == bool(b.group(3)) and abs(n_a - n_b) <= 2
+    failed = [name for name, ok in (("x", x_ok), ("su", su_ok), ("quotients", quotients_ok)) if not ok]
+    return not failed, ("%s outside tolerance" % ", ".join(failed)) if failed else ""
 
 
 def _classical_layout(line):
     """Do not treat an allowed su digit-count change (99 to 100) as a word shift."""
-    return layout(re.sub(r'\(\d+\)(?= by classical fit)', '(SU)', line))
+    return layout(re.sub(r'\(\d+\)(?= by classical fit| from \d+ selected)', '(SU)', line))
+
+
+def absolute_block(lst, own_warnings=False):
+    """What name.lst says from the line of the classical Flack x to the next section, whatever the kinds of the lines are: the
+    lines with their numbers as '#'; [] without the line.  `own_warnings`: the listing is takanawa's, whose warnings of its own
+    are left out."""
+    lines = lst.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith(" Flack x = ")), None)
+    out = []
+    for line in lines[start:] if start is not None else []:
+        if line.startswith((" Occupancy sum", " R.m.s.", " Extinction")):
+            break
+        if line.strip() and not (own_warnings and "Warning:" in line and "too few Friedel pairs" not in line):
+            out.append(" ".join(NUMBER.sub("#", line).split()))
+    return out
 
 
 def check(shelxl_stdout, shelxl_lst, takanawa_stdout, takanawa_lst, name="case",
@@ -404,6 +432,9 @@ def check(shelxl_stdout, shelxl_lst, takanawa_stdout, takanawa_lst, name="case",
             "takanawa": {"out": takanawa_stdout, "lst": takanawa_lst}}
     blocks = {"shelxl": _statistics_blocks(shelxl_stdout),
               "takanawa": _statistics_blocks(takanawa_stdout)}
+    block = [absolute_block(text[program]["lst"], own_warnings=program == "takanawa") for program in ("shelxl", "takanawa")]
+    if block[0] != block[1]:
+        report.pairs.append(Pair("absolute structure block", " | ".join(block[0]), " | ".join(block[1]), False, False, "lines differ"))
     for kind_name, test, how, where in KINDS:
         a = [line for line in text["shelxl"][where].splitlines() if test(line)]
         b = [line for line in text["takanawa"][where].splitlines() if test(line)]

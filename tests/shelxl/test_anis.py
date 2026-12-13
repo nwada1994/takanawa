@@ -252,8 +252,7 @@ def test_anis_names_with_residues(tmp_path, case):
     line, where = case
     ins, hkl = residue_base()
     r = run_both(tmp_path, with_residue_line(ins, line, where), hkl)
-    assert r["takanawa"]["stars"] == [s for s in r["shelxl"]["stars"] if "Extinction" not in s
-                                      and "Friedel" not in s and "Absolute" not in s]
+    assert r["takanawa"]["stars"] == [s for s in r["shelxl"]["stars"] if "Extinction" not in s]
     assert labelled(r["takanawa"]["res"]) == labelled(r["shelxl"]["res"])
 
 
@@ -275,6 +274,5 @@ def test_anis_names_in_residues_with_classes(tmp_path, variant, case):
     ins, hkl = residue_base()
     text = CLASS_VARIANTS[variant](with_residue_line(ins, line, where))
     r = run_both(tmp_path, text, hkl)
-    assert r["takanawa"]["stars"] == [s for s in r["shelxl"]["stars"] if "Extinction" not in s
-                                      and "Friedel" not in s and "Absolute" not in s]
+    assert r["takanawa"]["stars"] == [s for s in r["shelxl"]["stars"] if "Extinction" not in s]
     assert labelled(r["takanawa"]["res"]) == labelled(r["shelxl"]["res"])

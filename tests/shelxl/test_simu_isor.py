@@ -35,6 +35,61 @@ def test_against_shelxl(angles, command, cycles, tmp_path, monkeypatch):
         assert result['converged']
 
 
+@pytest.mark.parametrize('angles', ['90 90 90', '90 110 90', '75 105 80'])
+@pytest.mark.parametrize('isotropic', ['C1 C2 C3 C4 C5', 'C2 C3'])
+@pytest.mark.parametrize('cycles', [0, 100])
+def test_isotropic_atoms_against_shelxl(angles, isotropic, cycles, tmp_path, monkeypatch):
+    """A pair of isotropic atoms has one row (`SIMU Uiso C1 C2`), one with an anisotropic atom six; the rows pull (the U of the data differ
+    by much more than the sigma), so the weight of a row shows in the U and in their su."""
+    import re
+    import probe_sadi_final
+    monkeypatch.setattr(compare, '_parameters', probe_sadi_final.checked_parameters)
+    text = probe.micro('centric', 2).replace('90 90 90', angles, 1)
+    for k, name in enumerate(isotropic.split()):
+        text = re.sub(r'(?m)^(%s +1 +\S+ +\S+ +\S+ +\S+) .*=\n.*$' % name, r'\1 %.3f' % (.03 + .012 * (k % 3)), text)
+    hkl = probe.data(text, dmin=1.1)
+    _, eq = probe.state(text, hkl)
+    text = probe.base.scenarios.with_osf(text, np.sqrt(eq['k']))
+    text = shelxl.edited(text, ls_cycles=cycles, add=['SIMU .004 .008 1.7 C1 > C5', 'MORE 3'])
+    if angles == '75 105 80':
+        text = shelxl.edited(text, add=['BIND C4 C5'])
+    result = final.run_case(tmp_path, 'adp', text, hkl, statistics_only=cycles == 0)
+    assert result['n_restraints'] == result['shelxl']['n_restraints'] > 0
+    assert not result['failures']
+    if cycles:
+        assert result['converged']
+        return
+    from takanawa import job
+    folder = tmp_path / 'takanawa' / 'adp'
+    job.run(str(folder / 't'), threads=1)
+    table = [re.findall(r'(?m)^ +(-?\d\.\d{4} +\d\.\d{4} +SIMU \S+ \S+ \S+) *$', (d / 't.lst').read_text(encoding='latin-1'))
+             for d in (tmp_path / 'shelxl' / 'adp', folder)]
+    # (the order of the pairs may differ: a warning says so)
+    assert sorted(table[0]) == sorted(table[1]) and any('Uiso' in row for row in table[0]), table
+
+
+@pytest.mark.parametrize('names', ['C1 > C5', 'C5 C4 C3 C2 C1'])
+@pytest.mark.parametrize('riding', ['', 'C3'])
+@pytest.mark.parametrize('cycles', [0, 100])
+def test_order_of_the_names_and_a_riding_u_against_shelxl(names, riding, cycles, tmp_path, monkeypatch):
+    """The order of the two atoms that counts is that of the file, not that of the instruction; an isotropic atom may have a U that rides
+    on the atom before it (-1.3)."""
+    import re
+    import probe_sadi_final
+    monkeypatch.setattr(compare, '_parameters', probe_sadi_final.checked_parameters)
+    text = probe.micro('centric', 2).replace('90 90 90', '90 110 90', 1)
+    for name, u in (('C2', '0.03'), ('C3', '-1.3' if riding else '0.045')):
+        text = re.sub(r'(?m)^(%s +1 +\S+ +\S+ +\S+ +\S+) .*=\n.*$' % name, r'\1 ' + u, text)
+    hkl = probe.data(text, dmin=1.1)
+    _, eq = probe.state(text, hkl)
+    text = probe.base.scenarios.with_osf(text, np.sqrt(eq['k']))
+    text = shelxl.edited(text, ls_cycles=cycles, add=['SIMU .004 .008 1.7 ' + names, 'MORE 3'])
+    result = final.run_case(tmp_path, 'adp', text, hkl, statistics_only=cycles == 0)
+    assert result['n_restraints'] == result['shelxl']['n_restraints'] > 0
+    assert not result['failures']
+    assert not cycles or result['converged']
+
+
 @pytest.mark.parametrize('cycles', [0, 100])
 def test_triclinic_isor_boundary_connectivity(cycles, tmp_path):
     import re
@@ -185,8 +240,12 @@ def test_positive_part_special_adp(command, count, cycles, tmp_path, monkeypatch
         assert result['converged']
 
 
+@pytest.mark.parametrize('angles', ['90 90 90', '90 110 90'])
+@pytest.mark.parametrize('first', ['anisotropic', 'isotropic'])
 @pytest.mark.parametrize('cycles', [0, 100])
-def test_simu_special_mixed_adp(cycles, tmp_path, monkeypatch):
+def test_simu_special_mixed_adp(cycles, first, angles, tmp_path, monkeypatch):
+    """An anisotropic atom on a twofold axis and an isotropic one beside it, in either order in the file (the isotropic atom first has the
+    rows of its own: docs/findings/simu-isor.md)."""
     import re
     import probe_restraints_survey as survey
     import probe_sadi_final
@@ -195,6 +254,12 @@ def test_simu_special_mixed_adp(cycles, tmp_path, monkeypatch):
     text = re.sub(r'^(C1 1) \S+ \S+ \S+', r'\1 0 .133333333 0', text, flags=re.M)
     text = re.sub(r'^(C2 1) \S+ \S+ \S+ 11 [^\n]+\n [^\n]+',
                   r'\1 .100000 .133333333 .020000 11 .035', text, flags=re.M)
+    text = text.replace('90 90 90', angles, 1)
+    if first == 'isotropic':
+        lines = text.split('\n')
+        at = next(i for i, line in enumerate(lines) if line.startswith('C1 1'))
+        lines[at:at + 3] = [lines[at + 2], lines[at], lines[at + 1]]
+        text = '\n'.join(lines)
     hkl = survey.probe.hkl_text(text, d_min=1.0, seed=54)
     text = shelxl.edited(text, ls_cycles=cycles, add=['SIMU .02 .02 2 C1 C2', 'MORE 3'])
     result = final.run_case(tmp_path, 'special', text, hkl, statistics_only=cycles == 0)

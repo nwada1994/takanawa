@@ -221,7 +221,7 @@ SHELXL 2025/1、鍵付き逐次、`-t1`、2 GB。合成の直交・単斜・三�
 
 | 項目 | 観察 |
 |---|---|
-| 行 | Observed・Target は空欄、Error と Sigma は各幅10、小数４桁。`SIMU U11 C1 C2`、`ISOR U11 C1` の形。各組・原子について U11、U22、U33、U23、U13、U12 の順。SIMU の Error は表示順の第１原子−第２原子、ISOR は等方性テンソル−Ucif。等方性を含む SIMU も同じ。|
+| 行 | Observed・Target は空欄、Error と Sigma は各幅10、小数４桁。`SIMU U11 C1 C2`、`ISOR U11 C1` の形。各組・原子について U11、U22、U33、U23、U13、U12 の順。SIMU の Error は表示順の第１原子−第２原子、ISOR は等方性テンソル−Ucif。等方性を含む SIMU も同じ（等方性どうしは 1 行。`simu-isor.md` の最後の節、0.3.0）。|
 | 選択と順 | dmax 未満・超でそれぞれ組あり・なし。末端の組・原子は第２ σ。ISOR は観察例で σ の昇順、同じ σ は原子順。入力の原子順を反転してもこの順で、大小を逆にした σ でも同じ。入力を ISOR、SIMU の順にしても SIMU、ISOR の順。SUMP、BUMP、DFIX、DANG、SADI、FLAT、CHIV との混在ではその後に SIMU、ISOR。|
 | 閾値 | SIMU の |error|/σ = 2.95、3、3.05 では MORE 0/1 は最後のみ、MORE 2 は後２つ、MORE 3 は３つとも表示。境界近傍は省略するため、MORE 2 の等号の実装上の違いはその範囲では露出しない。ISOR の個別の境界は未測定。|
 | Summary | SIMU・ISOR は別欄、各組・各原子につき６行。rms sigma と rms deviation はそれぞれ６成分ずつの二乗平均平方根。|

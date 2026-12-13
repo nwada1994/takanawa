@@ -1,10 +1,22 @@
 """Post-refinement absolute-structure calculations.
 
 The classical fit is verified for selected noncentrosymmetric models without
-twin components, including EXTI and SWAT (step L-5).
+twin components, including EXTI and SWAT (step L-5).  Parsons' method (quotients
+of Friedel pairs) and the remarks that follow the two values are those of shelxl,
+found from its output (docs/findings/absolute-structure.md, 0.3.0).
 """
 
+from typing import NamedTuple
+
 import numpy as np
+
+# a quotient is used when Fo^2 and Fc^2 of both members of the pair are this many sigma or more (data of two decimals have pairs at exactly
+# 3 sigma, which shelxl's single precision puts on either side; here they are used)
+QUOTIENT_SIGMAS = 3.0 * (1 - 1e-9)
+# shelxl gives no value from fewer quotients
+FEWEST_QUOTIENTS = 10
+# the part of the squared residual of a quotient that is added to its variance (an outlier loses its weight)
+RESIDUAL_SHARE = 0.2
 
 
 def classical_x(observed, calculated, inverted, weights, scale):
@@ -30,21 +42,113 @@ def classical_x(observed, calculated, inverted, weights, scale):
 
 
 def classical_fit(observed, calculated, inverted, weights, scale, n_friedel, n_parameters):
-    """Fit x and its residual-scaled uncertainty with Friedel degrees of freedom."""
+    """Fit x and its uncertainty with Friedel degrees of freedom, as shelxl prints them.
+
+    The scale is made again for the mixture of the two hands until both stay (no difference near x = 0).  The su is that of x in a
+    least-squares step of x and the scale from the refined model, x = 0, scaled with the residuals of that model (as the GooF is),
+    not with those that x leaves.
+    """
     x = classical_x(observed, calculated, inverted, weights, scale)
     if x is None or n_friedel <= n_parameters:
         return None
     obs, calc, inv, w = (np.asarray(a, dtype=float) for a in
                          (observed, calculated, inverted, weights))
+    k = scale
+    for _ in range(200):
+        mixture = calc + x * (inv - calc)
+        square = np.sum(w * mixture * mixture)
+        fitted = np.sum(w * obs * mixture) / square if square > 0 else 0.0
+        if not np.isfinite(fitted) or fitted <= 0:
+            break
+        previous, k = x, float(fitted)
+        x = classical_x(obs, calc, inv, w, k)
+        if abs(x - previous) <= 1e-9 * max(1.0, abs(x)):
+            break
+    residual = obs - scale * calc
     delta = scale * (inv - calc)
-    residual = obs - scale * calc - x * delta
-    su = np.sqrt(np.sum(w * residual * residual) /
-                 ((n_friedel - n_parameters) * np.sum(w * delta * delta)))
+    information = np.sum(w * delta * delta) - np.sum(w * delta * calc) ** 2 / np.sum(w * calc * calc)
+    if not information > 0:
+        return None
+    su = np.sqrt(np.sum(w * residual * residual) / ((n_friedel - n_parameters) * information))
     return x, float(su)
 
 
-def ordinary_classical(refinement):
-    """Calculate the fit for an anomalous non-twinned model, including EXTI/SWAT."""
+def parsons_fit(observed, sigmas, calculated, pairs):
+    """(x, su, number of quotients) of Parsons' method as shelxl makes it; x and su are None with too few quotients.
+
+    `observed`, `sigmas` and `calculated` are the intensities on one scale, `pairs` the positions (h, -h) of the Friedel pairs.
+    The quotients Qo = (Io+ - Io-)/(Io+ + Io-) are fitted to those of the model, Qc, by a line through the origin of the slope
+    1 - 2x.  The weight of a quotient is 1/(var(Qo) + 0.2 (Qo - slope Qc)^2), with var(Qo) from the sigmas alone (WGHT has no
+    part in it); the fit is repeated until the slope stays.
+    """
+    i, j = (np.asarray(k, dtype=int) for k in pairs)
+    obs, sig, calc = (np.asarray(a, dtype=float) for a in (observed, sigmas, calculated))
+    used = np.ones(len(i), dtype=bool)
+    for k in (i, j):
+        used &= (obs[k] >= QUOTIENT_SIGMAS * sig[k]) & (calc[k] >= QUOTIENT_SIGMAS * sig[k])
+    i, j = i[used], j[used]
+    n = len(i)
+    if n < FEWEST_QUOTIENTS:
+        return None, None, n
+    a, b, s, t = obs[i], obs[j], sig[i], sig[j]
+    quotient = (a - b) / (a + b)
+    model = (calc[i] - calc[j]) / (calc[i] + calc[j])
+    variance = 4 * ((b * s) ** 2 + (a * t) ** 2) / (a + b) ** 4
+    if not np.any(model) or np.any(variance <= 0):
+        return None, None, n
+    slope = 1.0
+    for _ in range(1000):
+        weights = 1 / (variance + RESIDUAL_SHARE * (quotient - slope * model) ** 2)
+        previous, slope = slope, np.sum(weights * quotient * model) / np.sum(weights * model ** 2)
+        if abs(slope - previous) <= 1e-9 * max(1.0, abs(slope)):
+            break
+    residual = quotient - slope * model
+    weights = 1 / (variance + RESIDUAL_SHARE * residual ** 2)
+    su = 0.5 * np.sqrt(np.sum(residual ** 2 / variance) / ((n - 1) * np.sum(weights * model ** 2)))
+    return float((1 - slope) / 2), float(su), n
+
+
+class Remarks(NamedTuple):
+    """What shelxl says after the two values of x."""
+    classical_preferred: bool
+    too_few_pairs: bool
+    verdict: str | None         # 'unreliable', 'wrong', 'twin' (an inversion twin or a centre of symmetry) or None
+
+
+def remarks(classical, parsons, pairs_found, pairs_possible):
+    """The remarks of shelxl on x: `classical` is (x, su), `parsons` (x, su, number) with None for no value.
+
+    Found from the listings of about 900 different cases (docs/findings/absolute-structure.md): the method with the lower su is
+    judged.  Its x is unreliable with an su of 0.5 or more.  Otherwise an x of 0.15 or less is the right hand, one above 0.7 the
+    wrong one, and one between them unreliable when 0.5 is within two su of it, else an inversion twin or a centre of symmetry.
+    Nothing is said without a pair.
+    """
+    if not pairs_found:
+        return Remarks(False, False, None)
+    few = pairs_found < 0.5 * pairs_possible
+    x, su = classical
+    classical_lower = parsons[0] is not None and su < parsons[1]
+    if parsons[0] is not None and not classical_lower:
+        x, su = parsons[:2]
+    if su >= 0.5:
+        verdict = 'unreliable'
+    elif x <= 0.15:
+        verdict = None
+    elif x > 0.7:
+        verdict = 'wrong'
+    else:
+        verdict = 'unreliable' if abs(x - 0.5) <= 2 * su else 'twin'
+    return Remarks(classical_lower and not few, few, verdict)
+
+
+class Result(NamedTuple):
+    classical: tuple            # (x, su)
+    parsons: tuple              # (x, su, number of quotients); None for x and su with too few of them
+    pairs: int                  # the Friedel pairs among the data
+
+
+def ordinary(refinement):
+    """Both methods for an anomalous non-twinned model, including EXTI, SWAT and ABIN; None for the others."""
     from cctbx import miller
     from cctbx.array_family import flex
 
@@ -95,9 +199,14 @@ def ordinary_classical(refinement):
                                      extinction.b_multipliers(refinement), refinement.k_res,
                                      refinement.a, refinement.b)
         scale = np.sum(weights * observed * corrected) / np.sum(weights * corrected * corrected)
-    return classical_fit(fo.data(), ls.fc_sq.data(), inverted, weights,
-                         scale, fo.size() - fo.n_bijvoet_pairs(),
-                         refinement.n_parameters_counted)
+    classical = classical_fit(fo.data(), ls.fc_sq.data(), inverted, weights,
+                              scale, fo.size() - fo.n_bijvoet_pairs(),
+                              refinement.n_parameters_counted)
+    if classical is None:
+        return None
+    pairs = np.asarray(fo.match_bijvoet_mates()[1].pairs(), dtype=int).reshape(-1, 2)
+    parsons = parsons_fit(fo.data(), fo.sigmas(), scale * np.asarray(ls.fc_sq.data()), pairs.T)
+    return Result(classical, parsons, len(pairs))
 
 
 def may_report(refinement):
