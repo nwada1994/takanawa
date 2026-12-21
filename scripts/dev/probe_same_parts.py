@@ -2,13 +2,19 @@
 shelxl and of takanawa (docs/findings/same.md).
 
     PYTHONPATH=src env/bin/python scripts/dev/probe_same_parts.py KIND FIRST LAST     KIND: plain, ends, residues, more, binds or flat
+    (PROBE_THREADS=1 for one shelxl at a time; 2 by default)
 
 `plain`: `SAME` with a range, a list or names with a PART before the second of two fragments; `ends`: ranges whose ends are any two
 atoms, named with their PART; `residues`: `SAME_TOL` and `SAME_*` over two or three residues; `more`: hydrogen atoms (named in the list too), an atom without
 a bond among those that follow, `BIND 1 2`, names with the PARTs written for both, and the first fragment in a residue (`SAME_2 C1 > C5`,
-`SAME C1_2 > C5_2`); `binds`: 3 to 5 PARTs with numbers that do not follow each other, positive and negative, in an order of the file, and 2 to
-5 `BIND m n` in a random graph (also to a PART that no atom is in); `flat`: the same PARTs and `BIND` with a FLAT of names, some with their PART
-written, and the lists of atoms that the program makes of it (`Sigma and atoms for FLAT`).  A fragment is a branched chain of carbon
+`SAME C1_2 > C5_2`); `binds`: 3 to 5 PARTs with numbers that do not follow each other, positive and negative, in an order of the file, atoms of the same
+names in several of them in the SAME list, and `BIND m n` by design (for 3 PARTs a chain with each of them in the middle, one link, all; for
+4 or 5 all of them, cliques, one link, or a random graph that is a chain or a star; the numbers with or without their signs; sometimes one to a
+PART that no atom is in), in a P1 cell (the fragments of the other kinds meet each other's inversion images, where the bond radii of the programs
+differ); at the end it counts the inputs where the rule makes 2 columns or more (`rule`) and of them the chains of 3 PARTs (`chain3`);
+`flat`: the same PARTs and `BIND` in a random graph with a FLAT of names, some with their PART
+written, and the lists of atoms that the program makes of it (`Sigma and atoms for FLAT`).  A chain or a star of 4 PARTs or more is stopped by
+takanawa by name (`BIND m n links some of`), which the probe counts as stopped, and no other error.  A fragment is a branched chain of carbon
 atoms in which a run of atoms has positions in two or three PARTs, with names of their own, the same names, or both.  The groups are
 read from `Sigma and equivalent (non)bonds for SAME, SADI and NCSY` of name.lst (L.S. 0, MORE 3).
 """

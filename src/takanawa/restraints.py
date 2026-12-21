@@ -649,8 +649,9 @@ def _part_groups(links, parts, what, record):
     """`parts` (signed PART numbers, in the order of their first atom in the list) in groups, for the PARTs that `BIND m n` links (links:
     source.part_links; the PARTs m and n themselves, not -m and -n).  Shelxl takes the last PART and, one after the other from the end,
     the PARTs that are linked to all of the group, and goes on with the PARTs left (BIND 1 2 and 2 3 make {3, 2} and {1}).  That was
-    found for 3 PARTs or fewer, and for more where the PARTs are linked each to each or not at all; where a PART is linked to some of
-    the others only (a chain, a star), the groups of shelxl depend on the places of the PARTs in a way that was not found."""
+    found for 3 PARTs or fewer, and for more where the PARTs that `BIND` links are linked each to each (a PART that no BIND links is a
+    group of its own and stops nothing); where a PART is linked to some of a group of linked PARTs only (a chain, a star), the groups of
+    shelxl depend on the places of the PARTs in a way that was not found."""
     linked = {part: {other for other in parts if frozenset((part, other)) in links} | {part} for part in parts}
     if len(parts) > 3 and any(linked[part] != linked[other] for part in parts for other in linked[part]):
         raise insfile.ShelxError(record, 'Unverified %s: BIND m n links some of the PARTs %s but not each to each (shelxl groups more '

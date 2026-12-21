@@ -41,10 +41,22 @@ def test_four_parts_are_grouped_where_they_are_linked_each_to_each():
     assert restraints._part_groups(linked((1, 2), (1, 3), (2, 3)), [4, 1, 2, 3], 'FLAT', None) == [[3, 2, 1], [4]]
 
 
-@pytest.mark.parametrize('binds', [[(1, 2), (2, 3)], [(1, 2), (1, 3), (1, 4)], [(1, 2), (2, 3), (3, 4)]])
+@pytest.mark.parametrize('binds', [[(1, 2), (2, 3)], [(1, 2), (1, 3), (1, 4)], [(1, 2), (2, 3), (3, 4)], [(1, 2), (2, 3), (1, 4)]])
 def test_four_parts_of_a_chain_or_a_star_are_refused_by_name(binds):
     with pytest.raises(insfile.ShelxError, match=r'Unverified SAME: BIND m n links some of the PARTs 1, 2, 3, 4 but not each to each'):
         restraints._part_groups(linked(*binds), [1, 2, 3, 4], 'SAME', None)
+
+
+def test_four_parts_are_stopped_only_where_a_part_is_linked_to_some_of_a_group_and_not_to_all_of_it():
+    # a PART that no BIND links does not stop it (BIND 1 2 and BIND 3 4 stop nothing, and 1 PART left alone is a group of its own)
+    assert restraints._part_groups(linked((1, 2)), [1, 2, 3, 4], 'SAME', None) == [[4], [3], [2, 1]]
+    assert restraints._part_groups(linked((1, 2), (1, 3), (2, 3)), [1, 2, 3, 4], 'SAME', None) == [[4], [3, 2, 1]]
+    assert restraints._part_groups(linked((1, 2), (1, 3), (2, 3), (1, 4), (2, 4), (3, 4)), [1, 2, 3, 4], 'SAME', None) == [[4, 3, 2, 1]]
+    # a chain among 3 of the 4 stops it, whether the 4th is linked or not
+    with pytest.raises(insfile.ShelxError, match='links some of the PARTs 1, 2, 3, 4'):
+        restraints._part_groups(linked((1, 2), (2, 3)), [1, 2, 3, 4], 'SAME', None)
+    # the same of 3 PARTs is not a stop, whichever are linked
+    assert restraints._part_groups(linked((1, 2), (2, 3)), [1, 2, 3], 'SAME', None) == [[3, 2], [1]]
 
 
 def flat_text(parts, binds, names='C3 C4 C1 C5'):
@@ -123,3 +135,34 @@ def test_a_centre_in_a_part_has_the_partners_of_its_part_and_of_part_0_only():
     assert chiral(1, 2, [(1, 2)]) == [['C5', 'C6']]
     # a centre in PART 0 has a volume for the partners of each PART
     assert chiral(0, 1, [(1, 2)]) == [['C3', 'C5', 'C6']]
+
+
+def chiv_volumes(centre_part, partners, binds):
+    """The volumes (the names of the partners of each) that `compile_chiv` makes of `CHIV 2 .01 C1`, for the centre C1 in `centre_part`
+    with a partner 1.5 A from it in each of the PARTs `partners` (names C5, C6, C3, C4), and its notes."""
+    sites = [(.9, 1.1, -.5), (-1.4, .5, -.3), (.2, -1.3, -.7), (-.2, -.1, 1.5)]
+    atoms = [('C1', centre_part, (5., 5., 5.))] + [(name, part, tuple(5 + d for d in site))
+                                                    for name, part, site in zip(('C5', 'C6', 'C3', 'C4'), partners, sites)]
+    atoms = [atom for atom in atoms if not atom[1]] + [atom for atom in atoms if atom[1]]
+    lines = ['PART %d\n%s 1 %.5f %.5f %.5f 11 .03' % (part, name, x / 16, y / 17, z / 18) for name, part, (x, y, z) in atoms]
+    text = HEADER.replace('18 17 19', '16 17 18') + 'L.S. 0\n' + ''.join('BIND %d %d\n' % pair for pair in binds) + 'CHIV 2 .01 C1\n' + '\n'.join(lines) + (
+        '\nPART 0\nHKLF 4\nEND\n')
+    model = build.build(text)
+    notes = []
+    volumes = restraints.compile_chiv(model.ins, model.xray_structure, notes)
+    return [sorted(model.ins.atoms[ref.index].name for ref in volume.atoms[1:]) for volume in volumes], notes
+
+
+def test_a_centre_whose_table_has_3_partners_or_more_but_whose_volume_has_fewer_makes_no_volume_and_no_note():
+    # C1 in PART 1, BIND 1 2: the partner C3 in PART 2 is in the bond table, so the table has 3 and the PART of C1 and PART 0 only 2
+    assert chiv_volumes(1, (0, 1, 2), [(1, 2)]) == ([], [])
+    assert chiv_volumes(1, (0, 0, 2), [(1, 2)]) == ([], [])
+    # 3 partners of the PART and PART 0: a volume, whatever the table has more
+    assert chiv_volumes(1, (0, 0, 1, 2), [(1, 2)]) == ([['C3', 'C5', 'C6']], [])
+    # without the BIND the table has the 2, and the input is stopped (shelxl writes `Bad CHIV`)
+    with pytest.raises(insfile.ShelxError, match='Unverified CHIV coordination number'):
+        chiv_volumes(1, (0, 1, 2), [])
+    # (the same PART-0 centre without BIND is stopped as before)
+    with pytest.raises(insfile.ShelxError, match='Unverified CHIV coordination number'):
+        chiv_volumes(0, (0, 1, 1, 2), [])
+    assert chiv_volumes(0, (0, 1, 1, 2), [(1, 2)]) == ([['C3', 'C5', 'C6']], [])
