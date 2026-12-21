@@ -269,7 +269,8 @@ HKLF5_ACCEPTED = frozenset({
     *HKLF5_RESTRAINTS})
 #   - the starting values of BASF with L.S. cycles (each value in the range, and their sum too)
 HKLF5_BASF_RANGE = (-0.2, 1.1)
-# (the rest was not compared with HKLF 5; EXTI is accepted from step T-1c, with `_check_extinction`'s rules for it)
+# (the rest was not compared with HKLF 5; EXTI is accepted from step T-1c, with `_check_extinction`'s rules for it, and ABIN, which is
+# not in the list, with `_check_abin`'s)
 HKLF5_NOT_YET = ("SWAT", "SUMP", "EADP", "SAME")
 
 
@@ -470,7 +471,8 @@ def _check_twin(ins, verdict, after_hklf):
 
 # ABIN (step T-3, D-130; docs/findings/hklf5-abin-twst.md): the partial structure factors of name.fab, added to F of every
 # reflection before the scale.  Only `ABIN` alone (the coefficient 1 and no damping: `ABIN`, `ABIN 1`, `ABIN 1 1`, `ABIN -1`,
-# `ABIN 1 0` are the same for shelxl), HKLF 4, with no TWIN or the inversion twin; centrosymmetric or not (docs/findings/sponge-combinations.md, B).
+# `ABIN 1 0` are the same for shelxl), HKLF 4 with no TWIN or the inversion twin (docs/findings/sponge-combinations.md, B) or HKLF 5
+# (`ABIN and HKLF 5` of the findings: each line of a group takes A + iB of its own index); centrosymmetric or not.
 # `ABIN 0` does not use the file.
 ABIN_ACCEPTED_AT = ("n1 in -1, 0, 1 and n2 an integer of 1 or below: a coefficient of FVAR n1 (n1 of 2 or more) and a damping of "
                     "FVAR n2 (n2 of 2 or more) are not supported")
@@ -521,8 +523,9 @@ def _check_abin(ins, verdict, after_hklf):
                                   "or with a number that is not an integer (%s)" % _at(r))
     if abin_used(ins):
         twins = [r for r in ins.by_keyword("TWIN") if id(r) not in after_hklf]
-        if any(not is_inversion_twin(r.words) for r in twins):
-            # (the inversion twin: A + iB of each line's own index, docs/findings/sponge-combinations.md, B)
+        if any(not is_inversion_twin(r.words) for r in twins) and not is_hklf5(ins):
+            # (the inversion twin: A + iB of each line's own index, docs/findings/sponge-combinations.md, B; a TWIN with HKLF 5 data is
+            # `** ILLEGAL TWIN/HKLF COMBINATION **` whatever it is: job.refine_files stops with it, before it reads name.fab, as shelxl does)
             verdict.errors.append("takanawa does not support ABIN with a TWIN other than the inversion twin yet (%s)" % _at(first))
         if ins.hklf is not None and ins.hklf_format not in (4, 5):
             verdict.errors.append("takanawa does not support ABIN with HKLF %s (%s)" % (ins.hklf_format, _at(first)))
@@ -533,7 +536,8 @@ def _check_abin(ins, verdict, after_hklf):
 
 
 # the instructions that change F or the way it is turned into Fc^2 that were not compared with ABIN (EXTI was: tests/shelxl/test_abin.py;
-# SWAT agreed at L.S. 0, but a refinement of its g and U with the data made for it was not compared; BASF is for TWIN (taken) and HKLF 5; CGLS)
+# SWAT agreed at L.S. 0, but a refinement of its g and U with the data made for it was not compared; BASF goes with TWIN (the inversion twin)
+# and with HKLF 5, which are compared; CGLS is refused with HKLF 5 whatever it goes with)
 ABIN_NOT_YET = ("SWAT", "BASF", "CGLS")
 
 

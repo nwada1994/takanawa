@@ -8,8 +8,9 @@ at L.S. 0 and 15, the sections and lines of name.lst and of the standard output,
 the whole structure, the model has some of the atoms and name.fab the others (scripts/dev/hklf5_synth.py).
 """
 
-import random
+import io
 import re
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -17,8 +18,8 @@ import pytest
 
 import test_abin as a
 import test_hklf5 as t
-from takanawa import job
-from takanawa.dev import compare, shelxl
+from takanawa import job, reflections
+from takanawa.dev import compare, listing_format_check as lfc, shelxl
 
 hs = t.hs
 pytestmark = t.pytestmark
@@ -56,41 +57,80 @@ def indices_of(lines):
     return [(int(l[0:4]), int(l[4:8]), int(l[8:12])) for l in lines if l[:12].split() != ["0", "0", "0"]]
 
 
+def structure_of(form, d_min=1.0):
+    f = FORMS[form]
+    return hs.structure(f["symbol"], seed=f["seed"], d_min=d_min, cell=f["cell"], anomalous=f["anomalous"])
+
+
+def exti_scale(s, mixed, firsts, x):
+    """The intensities m I of the mixed intensities I (before the correction) at the spacing of the index of each line `firsts`."""
+    if x is None:
+        return list(mixed)
+    uc = s.xs.unit_cell()
+    return [v * hs.exti_multiplier(x, v, uc.d(tuple(h))) for v, h in zip(mixed, firsts)]
+
+
 def case(form, ls=0, noise=1.0, seed=1, lists=("LIST 6",), fmap=False, extra=("ABIN",), keep=KEEP, d_min=1.0, layout="3I4-2F10.4",
-         hkl_seed=None, **kw):
-    """(.ins, hkl lines, .fab text) for the form: the data are the whole structure's (the lines of `hs.hklf5` with k^2 = K^2: the
+         exti=None, **kw):
+    """(.ins, hkl lines, .fab text) for the form: the data are the whole structure's (the lines of `hs.hklf5` with the scale K^2: the
     intensity of every line is made of F of the atoms kept and F of the others at the index written on it), the model has the atoms `keep`,
-    name.fab has A + iB of the others at every index that a line is written at, once."""
+    name.fab has A + iB of the others at every index that a line is written at, once.  `exti`: the extinction of the data (the mixed
+    intensity I of a group is made m I, `hs.hklf5`), with the EXTI of the model at its value at L.S. 0 and at 0.6 of it at L.S. 15."""
     f = dict(FORMS[form], **kw)
     seed = f.pop("data", seed)          # (the seed of the noise of the data: a form may have one that avoids a border of a printed digit)
     s = hs.structure(f["symbol"], seed=f["seed"], d_min=d_min, cell=f["cell"], anomalous=f["anomalous"])
-    options = dict(overlap=0.6, seed=seed)
-    scale = _scale(s, f, options)
-    lines, rows = hs.hklf5(s, f["laws"], f["fractions"], noise=noise, scale=scale, **options)
+    options = dict(overlap=0.6, seed=seed, extinction=exti)
+    lines, rows = hs.hklf5(s, f["laws"], f["fractions"], noise=noise, scale=_scale(s, f, options), **options)
     seen = sorted(set(indices_of(lines)))
     _, omitted = hs.partial_factors(s, list(keep), seen)
-    extra = list(extra) + (["FMAP 2", "PLAN 20"] if fmap else []) + ["BASF " + " ".join("%g" % x for x in f["fractions"])]
+    extra = list(extra) + (["EXTI %g" % (exti * 0.6 if ls else exti)] if exti else []) + (["FMAP 2", "PLAN 20"] if fmap else []) \
+        + ["BASF " + " ".join("%g" % x for x in f["fractions"])]
     ins = hs.subset_ins(s, list(keep), ls=ls, hklf="HKLF 5", extra_lines=extra, fvar="%g" % K, lists=lists)
     return ins, lines, hs.fab_text(seen, omitted, layout)
 
 
 def _scale(s, f, options):
     """The `scale` of `hs.hklf5` that makes K^2 the scale of the data: it scales the lines so that the largest intensity is `scale`, so
-    the data are K^2 sum x_j |F|^2 when `scale` is K^2 times the largest sum x_j |F|^2."""
-    _, rows = hs.hklf5(s, f["laws"], f["fractions"], noise=0.0, scale=1.0, **options)
+    the data are K^2 m sum x_j |F|^2 when `scale` is K^2 times the largest m sum x_j |F|^2."""
+    _, rows = hs.hklf5(s, f["laws"], f["fractions"], noise=0.0, scale=1.0, **dict(options, extinction=None))
     x = [1.0 - sum(f["fractions"])] + list(f["fractions"])
     # (the intensity of a measurement of a composite reflection is the sum over its domains, a single one has its domain's)
     keys = sorted({tuple(h) for r in rows for h in r["hs"]})
     values = dict(zip(keys, hs.intensities(s, keys)))
     mixed = [sum(x[k] * values[tuple(h)] for k, h in enumerate(r["hs"])) if r["kind"] == "composite" else x[r["batch"] - 1] * values[tuple(r["hs"][0])]
              for r in rows]
-    return K * K * max(mixed)
+    return K * K * max(exti_scale(s, mixed, [r["hs"][0] for r in rows], options.get("extinction")))
 
 
-def agree(tmp_path, form, ls, **kw):
+def case_groups(s, groups, scale_of, ls=0, basf=(0.3,), extra=("ABIN",), keep=KEEP, lists=("LIST 6",), fmap=False, seed=1, noise=1.0, exti=None,
+                fab_edit=None):
+    """(.ins, hkl lines, .fab text) for explicit groups of (index, batch) (`hs.raw_lines`): the same as `case`.  The extinction of a group
+    is made from the spacing of its last line that is not systematically absent (the label, test_hklf5_exti.py)."""
+    keys = sorted({tuple(h) for g in groups for h, _ in g})
+    fsq = dict(zip(keys, hs.intensities(s, keys)))
+    uc = s.xs.unit_cell()
+
+    def intensity(g, table):
+        mixed = sum(scale_of(b) * table[tuple(h)] for h, b in g)
+        if exti is None:
+            return mixed
+        label = next(h for h, _ in reversed(g) if not hs.is_absent(s, h))
+        return mixed * hs.exti_multiplier(exti, mixed, uc.d(tuple(label)))
+    top = max(intensity(g, fsq) for g in groups)
+    lines = hs.raw_lines(s, groups, scale_of, noise=noise, seed=seed, scale=K * K * top, transform=intensity)
+    seen = sorted(set(indices_of(lines)))
+    _, omitted = hs.partial_factors(s, list(keep), seen)
+    extra = list(extra) + (["EXTI %g" % (exti * 0.6 if ls else exti)] if exti else []) + (["FMAP 2", "PLAN 20"] if fmap else []) \
+        + (["BASF " + " ".join("%g" % x for x in basf)] if basf else [])
+    ins = hs.subset_ins(s, list(keep), ls=ls, hklf="HKLF 5", extra_lines=extra, fvar="%g" % K, lists=lists)
+    fab = hs.fab_text(seen, omitted, "3I4-2F10.4") if fab_edit is None else fab_edit(seen, omitted)
+    return ins, lines, fab
+
+
+def agree(tmp_path, form, ls, ins_lines_fab=None, **kw):
     """`test_abin.agree` for the form: the lines of the absolute structure that shelxl writes and takanawa does not (a group with no centre:
     D-107, D-145) and the origin along a polar axis are the known differences; a map as flat as 0.12 e/A^3 is noise."""
-    ins, lines, fab = case(form, ls=ls, fmap=True, **kw)
+    ins, lines, fab = ins_lines_fab or case(form, ls=ls, fmap=True, **kw)
     polar = POLAR.get(form) if ls else None
     options = dict(known=POLAR_BOUNDS[polar] if polar else (), weak_peak=True, flat=0.12, table=not polar, known_fcf=POLAR_FCF if polar else None)
     if FORMS[form]["anomalous"]:
@@ -98,8 +138,13 @@ def agree(tmp_path, form, ls, **kw):
     a.agree(tmp_path, ins, lines, fab, **options)
 
 
+# ---- the groups of the domains, L.S. 0 and 15 ------------------------------------------------------------------------------------
+
 @pytest.mark.parametrize("ls", [0, 15])
 def test_two_domains_with_abin_agree_with_shelxl(tmp_path, ls):
+    """P2(1)/c, two domains, the model lacks two atoms that name.fab has (the lines of the components have their own indices in it):
+    the statistics, BASF and the atoms with their su, the sections and lines of name.lst, the table of the most disagreeable
+    reflections, the .fcf of LIST 6, the difference map and the Q peaks."""
     agree(tmp_path, "P2(1)/c", ls)
 
 
@@ -107,4 +152,366 @@ def test_two_domains_with_abin_agree_with_shelxl(tmp_path, ls):
 @pytest.mark.parametrize("ls", [0, 15])
 @pytest.mark.parametrize("form", [f for f in FORMS if f != "P2(1)/c"])
 def test_the_other_groups_and_three_domains_with_abin_agree_with_shelxl(tmp_path, form, ls):
+    """P-1, P2(1)2(1)2(1), P2(1) and P4 (the last two polar, with f'': POLAR_BOUNDS) and three domains of P2(1)/c."""
     agree(tmp_path, form, ls)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("ls", [0, 15])
+@pytest.mark.parametrize("lst", [4, None], ids=["LIST 4", "no LIST"])
+def test_the_fcf_of_list_4_and_without_a_list_agrees_with_shelxl(tmp_path, ls, lst):
+    ins, lines, fab = case("P2(1)/c", ls=ls, lists=("LIST 4",) if lst else (), fmap=True)
+    agree(tmp_path, "P2(1)/c", ls, (ins, lines, fab))
+
+
+# ---- EXTI, TWST, the filters and the groups with an absent line -----------------------------------------------------------------------
+
+EXTI = 0.05                     # the extinction of the data (test_hklf5_exti.py); the model starts from 0.6 of it at L.S. 15
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("ls", [0, 15])
+@pytest.mark.parametrize("form", ["P2(1)/c", "P2(1)2(1)2(1) with f''", "P2(1)/c, three domains"])
+def test_exti_with_abin_agrees_with_shelxl(tmp_path, form, ls):
+    """EXTI with A + iB: the extinction multiplier is made from the mixed intensity of the group (A + iB of every line in it), the
+    EXTI value and su, the .fcf (Fc^2 before the correction, Fo^2 and sigma divided by K m), LIST 6 and the map are shelxl's."""
+    ins, lines, fab = case(form, ls=ls, fmap=True, exti=EXTI)
+    agree(tmp_path, form, ls, (ins, lines, fab))
+    res = {who: (tmp_path / "compare" / who / "cmp.res").read_text(encoding="latin-1") for who in ("shelxl", "takanawa")}
+    heads = {who: [l.split()[0] for l in text.splitlines() if l.split() and l.split()[0] in ("WGHT", "EXTI", "BASF", "FVAR")] for who, text in res.items()}
+    assert heads["shelxl"] == heads["takanawa"] and heads["shelxl"][:2] == ["WGHT", "EXTI"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("ls", [0, 15])
+@pytest.mark.parametrize("form,twst", [("P2(1)/c", 0), ("P2(1)/c", 1), ("P2(1)/c", 2), ("P2(1)/c, three domains", 0), ("P2(1)/c, three domains", 3)])
+def test_twst_with_abin_agrees_with_shelxl(tmp_path, form, twst, ls):
+    """TWST n chooses the twin component that `Reflection statistics` and the su count; the lines of the sections of the reflections,
+    the su and the other numbers are shelxl's with A + iB."""
+    agree(tmp_path, form, ls, case(form, ls=ls, extra=("ABIN", "TWST %d" % twst)))
+
+
+def groups_of(s, kind, n=150):
+    """Explicit groups of (index, batch): `kind` "absent" the groups of `hs.absent_observation_groups` (an absent observation with a
+    present component of batch -1 or -2) and ordinary ones of LAW2 beside them; the scale of a batch is 0.7 for |batch| 1 and 0.3 for 2."""
+    law = t.LAW2
+    scale_of = lambda b: 0.7 if abs(b) == 1 else 0.3
+    if kind == "absent":
+        return hs.absent_observation_groups(s, law, n_absent=40, n_normal=n), scale_of
+    return [[(hs.apply_law(law, h), -2), (h, 1)] for h in s.indices[:n]], scale_of
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("ls", [0, 15])
+def test_groups_with_an_absent_observation_with_abin_agree_with_shelxl(tmp_path, ls):
+    """A group whose observation is systematically absent has its measurement at the last component that is not (its label): A + iB of
+    the label's index is what the .fcf of LIST 6 and the map take, and the absent line itself takes none."""
+    s = structure_of("P2(1)/c", d_min=0.9)
+    groups, scale_of = groups_of(s, "absent")
+    agree(tmp_path, "P2(1)/c", ls, case_groups(s, groups, scale_of, ls=ls, fmap=True, basf=(0.3,)))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("ls", [0, 15])
+def test_groups_with_an_absent_observation_and_exti_with_abin_agree_with_shelxl(tmp_path, ls):
+    s = structure_of("P2(1)/c", d_min=0.9)
+    groups, scale_of = groups_of(s, "absent")
+    agree(tmp_path, "P2(1)/c", ls, case_groups(s, groups, scale_of, ls=ls, fmap=True, exti=EXTI))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ["shel", "omit an observation", "omit a component", "omit 2-theta", "omit s", "hklf s"])
+def test_the_filters_with_abin_agree_with_shelxl_at_l_s_0(tmp_path, name):
+    """SHEL, OMIT h k l (by the index of a line as written), OMIT's limit of 2-theta and OMIT s drop lines and groups: the components of a
+    dropped group stay for the next one, and A + iB is added to the lines that are kept only."""
+    s = structure_of("P2(1)/c", d_min=0.9)
+    groups, scale_of = groups_of(s, "plain", n=300)
+    extra = {"shel": ["SHEL 20 1.2"], "omit an observation": ["OMIT %d %d %d" % groups[5][-1][0]], "omit a component": ["OMIT %d %d %d" % groups[7][0][0]],
+             "omit 2-theta": ["OMIT 0 55"], "omit s": ["OMIT -3"], "hklf s": []}[name]
+    ins, lines, fab = case_groups(s, groups, scale_of, ls=0, fmap=True, extra=["ABIN", *extra])
+    if name == "hklf s":
+        ins = ins.replace("HKLF 5", "HKLF 5 2")
+    agree(tmp_path, "P2(1)/c", 0, (ins, lines, fab))
+
+
+# ---- the classes that name.fab has no line for ---------------------------------------------------------------------------------------
+
+def klass(s, h):
+    """The class of an index in the group (Friedel opposites together for a group with a centre)."""
+    sg = s.xs.space_group()
+    return reflections.representative(tuple(h), sg, friedel=sg.is_centric() or not s.anomalous)
+
+
+def special_groups(s, n=200):
+    """(ordinary groups, indices that none of them uses, by class, nor does the image of one by LAW2): the groups [(component, -2),
+    (observation, 1)] of LAW2 for the first `n` indices and the later indices that are left."""
+    groups = [[(hs.apply_law(t.LAW2, h), -2), (h, 1)] for h in s.indices[:n]]
+    used = {klass(s, h) for g in groups for h, _ in g}
+    spare = [h for h in s.indices[n:] if klass(s, h) not in used and klass(s, hs.apply_law(t.LAW2, h)) not in used]
+    return groups, spare
+
+
+def equivalents_of(s, h):
+    """The indices of the class of h (the operations of the group, and the Friedel opposite of each), in order."""
+    from cctbx import miller
+    members = {tuple(int(v) for v in e.h()) for e in miller.sym_equiv_indices(s.xs.space_group(), tuple(h)).indices()}
+    return sorted(members | {tuple(-v for v in m) for m in members})
+
+
+def without_classes(*dropped):
+    """`fab_edit` of `case_groups`: name.fab without the lines of the classes of the indices `dropped`."""
+    def edit(indices, factors):
+        s = structure_of("P2(1)/c")
+        gone = {klass(s, h) for h in dropped}
+        rows = [(h, f) for h, f in zip(indices, factors) if klass(s, h) not in gone]
+        return hs.fab_text([h for h, _ in rows], [f for _, f in rows], "3I4-2F10.4")
+    return edit
+
+
+def stop_case(s, groups, dropped, basf=(0.3,), extra=("ABIN",), scale_of=None, ls=0):
+    scale_of = scale_of or (lambda b: {1: 0.7, 2: 0.2, 3: 0.1}[abs(b)] if len(basf) == 2 else {1: 0.7, 2: 0.3}[abs(b)])
+    return case_groups(s, groups, scale_of, ls=ls, basf=basf, extra=extra, lists=("LIST 4",), noise=0.0, fab_edit=without_classes(*dropped))
+
+
+def assert_the_same_stop(tmp_path, ins, lines, fab, ls=0, expect=None):
+    """Both programs stop with the same lines (the classes named, the count), the same format of name.lst and standard output, the
+    same name.res (the input as a .res) and an empty name.fcf.  `expect`: the count of ` ** TERMINATED BECAUSE n ...` (0: no stop)."""
+    out = a.run_both(tmp_path, ins, lines, fab)
+    assert a.stars_and_lines(out["shelxl"][0]) == a.stars_and_lines(out["takanawa"][0])
+    assert a.stars_and_lines(out["shelxl"][1]) == a.stars_and_lines(out["takanawa"][1])
+    stopped = [l for l in a.stars_and_lines(out["shelxl"][0]) if "TERMINATED" in l]
+    if expect is None or expect == 0:
+        assert not stopped
+        return out
+    assert stopped and ("TERMINATED BECAUSE %d PARTIAL" % expect) in stopped[0], stopped
+    report = lfc.check(out["shelxl"][0], out["shelxl"][1], out["takanawa"][0], out["takanawa"][1], "cmp")
+    assert not [p for p in report.pairs if not p.ok], lfc.format_report(report)
+    res_s, res_t = ((tmp_path / who / "cmp.res").read_text(encoding="latin-1").splitlines() for who in ("shelxl", "takanawa"))
+    assert [l for l in res_s if not l.strip().startswith(("cmp.res", "created by"))] == [l for l in res_t if not l.strip().startswith(("cmp.res", "created by"))]
+    for who in ("shelxl", "takanawa"):
+        assert not (tmp_path / who / "cmp.fcf").exists() or (tmp_path / who / "cmp.fcf").read_text() == ""
+    return out
+
+
+def test_a_class_that_only_a_component_has_is_named_with_its_twin_component_as_shelxl_does(tmp_path):
+    """The .fab lacks the class of an index that is only written as a component: the group's other lines are all there, but shelxl asks
+    for the line of each line of a group that is kept, and names it at the index written on the line, with ` (twin component 2)`."""
+    s = structure_of("P2(1)/c")
+    groups, spare = special_groups(s)
+    other = list(s.indices[:200])
+    groups = groups + [[(spare[0], -2), (other[0], 1)]]
+    ins, lines, fab = stop_case(s, groups, [spare[0]])
+    out = assert_the_same_stop(tmp_path, ins, lines, fab, expect=1)
+    assert "(twin component  2)" in out["shelxl"][0]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("what", ["one line", "two lines of one class, alike", "two lines of one class, written as equivalents", "as component 2 and component 3",
+                                  "as a component and an observation", "two observations", "a later class first", "30 lines", "an observation of batch 2"])
+def test_the_lines_that_name_fab_has_no_class_for_are_named_as_shelxl_does(tmp_path, what):
+    """One entry for each line (not each class), at the index as written, in the order of the file, 20 named and all counted, the
+    number of the domain (the batch) of the line behind the index when it is 2 or more."""
+    s = structure_of("P2(1)/c")
+    groups, spare = special_groups(s)
+    other = list(s.indices[:200])
+    t1, t2 = spare[0], spare[1]
+    e1 = equivalents_of(s, t1)
+    extra = {"one line": [[(t1, -2), (other[0], 1)]],
+             "two lines of one class, alike": [[(t1, -2), (other[1], 1)], [(t1, -2), (other[2], 1)]],
+             "two lines of one class, written as equivalents": [[(e1[0], -2), (other[1], 1)], [(e1[-1], -2), (other[2], 1)]],
+             "as component 2 and component 3": [[(t1, -2), (other[1], 1)], [(t1, -3), (other[2], 1)]],
+             "as a component and an observation": [[(t1, -2), (other[1], 1)], [(e1[-1], 1)]],
+             "two observations": [[(e1[0], 1)], [(e1[-1], 1)]],
+             "a later class first": [[(t2, -2), (other[1], 1)], [(t1, -2), (other[2], 1)]],
+             "30 lines": [[(h, -2), (other[i], 1)] for i, h in enumerate(spare[:30])],
+             "an observation of batch 2": [[(t1, 2)]]}[what]
+    dropped = spare[:30] if what == "30 lines" else [t1, t2]
+    basf = (0.2, 0.1) if what == "as component 2 and component 3" else (0.3,)
+    ins, lines, fab = stop_case(s, groups + extra, dropped, basf=basf)
+    count = {"two lines of one class, alike": 2, "two lines of one class, written as equivalents": 2, "as component 2 and component 3": 2,
+             "as a component and an observation": 2, "two observations": 2, "a later class first": 1, "30 lines": 30}.get(what, 1)
+    if what == "a later class first":
+        count = 2          # (t2 has a line in the data too: [(t2, -2), ...])
+    assert_the_same_stop(tmp_path, ins, lines, fab, expect=count)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("what", ["SHEL drops the group, its component's class is missing", "SHEL drops the group, its observation's class is missing",
+                                  "SHEL leaves a component out", "OMIT h k l drops the group, its observation's class is missing",
+                                  "OMIT h k l drops the group, its component's class is missing",
+                                  "absent lines have no class", "absent lines' neighbours have none"])
+def test_the_lines_of_the_groups_that_are_dropped_or_absent_are_not_asked_for_as_in_shelxl(tmp_path, what):
+    """What `prepare` of hklf5.py keeps: the lines of a group that SHEL, OMIT h k l or a systematic absence drops are not asked for,
+    but its components that were not left out stay for the next group and are; a systematically absent line asks for no class."""
+    s = structure_of("P2(1)/c")
+    uc = s.xs.unit_cell()
+    groups, spare = special_groups(s)
+    other = list(s.indices[:200])
+    inside = [h for h in other if uc.d(tuple(h)) > 1.5][:4]
+    far = [h for h in spare if uc.d(tuple(h)) < 1.3]
+    near = [h for h in spare if uc.d(tuple(h)) > 1.3]
+    absent = [(h, 0, l) for l in (1, 3, 5) for h in (2, 3)]
+    extra, dropped, expect = [], [], 0
+    if what.startswith("SHEL drops the group, its component"):
+        groups += [[(near[0], -2), (far[0], 1)], [(inside[0], -2), (inside[1], 1)]]
+        extra, dropped, expect = ["SHEL 20 1.3"], [near[0]], 1
+    elif what.startswith("SHEL drops the group, its observation"):
+        groups += [[(near[0], -2), (far[0], 1)], [(inside[0], -2), (inside[1], 1)]]
+        extra, dropped = ["SHEL 20 1.3"], [far[0]]
+    elif what == "SHEL leaves a component out":
+        groups += [[(far[0], -2), (near[0], 1)], [(inside[0], -2), (inside[1], 1)]]
+        extra, dropped = ["SHEL 20 1.3"], [far[0]]
+    elif what.startswith("OMIT h k l drops the group, its observation"):
+        groups += [[(spare[2], -2), (spare[3], 1)], [(other[3], -2), (other[4], 1)]]
+        extra, dropped = ["OMIT %d %d %d" % spare[3]], [spare[3]]
+    elif what.startswith("OMIT h k l drops the group, its component"):
+        groups += [[(spare[2], -2), (spare[3], 1)], [(other[3], -2), (other[4], 1)]]
+        extra, dropped, expect = ["OMIT %d %d %d" % spare[3]], [spare[2]], 1
+    elif what == "absent lines have no class":
+        groups += [[(spare[4], -2), (absent[0], 1)], [(absent[1], -2), (spare[5], 1)]]
+        dropped = [absent[0], absent[1]]
+    else:
+        groups += [[(spare[4], -2), (absent[0], 1)], [(absent[1], -2), (spare[5], 1)]]
+        dropped, expect = [spare[4], spare[5]], 2
+    ins, lines, fab = stop_case(s, groups, dropped, extra=("ABIN", *extra))
+    assert_the_same_stop(tmp_path, ins, lines, fab, expect=expect)
+
+
+# ---- name.fab: a class twice, a line at an absent index; TWIN; the polar axis --------------------------------------------------------
+
+@pytest.mark.slow
+@pytest.mark.parametrize("order", ["the wrong line first", "the wrong line last"])
+def test_the_last_line_of_a_class_counts_for_the_index_of_a_component_as_shelxl_does(tmp_path, order):
+    """A class that name.fab has twice (a wrong value 300 and the right one) and that only components are in: the last line of the
+    class counts for them, as it does for the observations of HKLF 4 data (test_abin.py)."""
+    s = structure_of("P2(1)/c")
+    groups, spare = special_groups(s)
+    scale_of = lambda b: 0.7 if abs(b) == 1 else 0.3
+    groups = groups + [[(spare[0], -2), (s.indices[0], 1)], [(spare[0], -2), (s.indices[1], 1)]]
+
+    def edit(indices, factors):
+        rows = [(h, f) for h, f in zip(indices, factors) if h != spare[0]]
+        right = [(h, f) for h, f in zip(indices, factors) if h == spare[0]][0]
+        wrong = (spare[0], 300.0 + 0.0j)
+        rows += [wrong, right] if order == "the wrong line first" else [right, wrong]
+        return hs.fab_text([h for h, _ in rows], [f for _, f in rows], "3I4-2F10.4")
+    ins, lines, fab = case_groups(s, groups, scale_of, ls=0, fab_edit=edit, lists=("LIST 4",))
+    a.agree(tmp_path, ins, lines, fab, check=False)
+    # (the control: the wrong line last makes the model fit the data worse in both programs, the right line last does not)
+    assert re.search(r"R1 = ", (tmp_path / "compare" / "takanawa" / "cmp.lst").read_text(encoding="latin-1"))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("value", [300.0 + 0.0j, 300.0 + 40.0j])
+def test_a_line_of_name_fab_for_a_systematically_absent_index_is_not_added_as_in_shelxl(tmp_path, value):
+    """The class of an absent line of a group (F = 0) that name.fab has a line for, with a value that is not 0: neither program adds it."""
+    s = structure_of("P2(1)/c")
+    groups, spare = special_groups(s)
+    scale_of = lambda b: 0.7 if abs(b) == 1 else 0.3
+    absent = [(h, 0, l) for l in (1, 3, 5) for h in (2, 3)]
+    groups = groups + [[(spare[4], -2), (absent[0], 1)], [(absent[1], -2), (spare[5], 1)]]
+
+    def edit(indices, factors):
+        values = [value if h in absent else f for h, f in zip(indices, factors)]
+        return hs.fab_text(indices, values, "3I4-2F10.4")
+    ins, lines, fab = case_groups(s, groups, scale_of, ls=0, fab_edit=edit, lists=("LIST 4",))
+    a.agree(tmp_path, ins, lines, fab, check=False)
+    for who in ("shelxl", "takanawa"):
+        assert re.search(r"R1 = 0\.0[0-9]+", (tmp_path / "compare" / who / "cmp.lst").read_text(encoding="latin-1"))
+
+
+@pytest.mark.parametrize("twin", ["TWIN", "TWIN -1 0 0 0 -1 0 0 0 -1", "TWIN 1 0 0 0 -1 0 0 0 -1 2"])
+def test_a_twin_with_hklf5_and_abin_is_illegal_as_without_abin(tmp_path, twin):
+    ins, lines, fab = case("P2(1)/c", extra=("ABIN", twin), lists=("LIST 4",))
+    out = a.run_both(tmp_path, ins, lines, fab)
+    for which in (0, 1):
+        assert t.stars_and_ruler(out["shelxl"][which]) == t.stars_and_ruler(out["takanawa"][which]) == (["** ILLEGAL TWIN/HKLF COMBINATION **"], [])
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("kind", ["HKLF 5", "HKLF 4"])
+def test_the_polar_axis_with_abin_differs_as_much_for_hklf4_data(tmp_path, kind):
+    """The control of POLAR_BOUNDS: the structure of P2(1) with f'' as HKLF 4 data with ABIN (|F + A + iB|^2 of each index, the same
+    noise) is refined 15 cycles by both programs; the coordinates and su differ by as much as those of HKLF 5 data (the other sign)."""
+    if kind == "HKLF 5":
+        ins, lines, fab = case("P2(1) with f''", ls=15)
+        result = compare.compare(ins, "\n".join(lines) + "\n", tmp_path / "compare", name="cmp", mem="2g", fab_text=fab)
+    else:
+        s = structure_of("P2(1) with f''")
+        ins, lines, fab = a.case(s, ls=15, keep=KEEP, lists=("LIST 6",))
+        result = compare.compare(ins, "\n".join(lines) + "\n", tmp_path / "compare", name="cmp", mem="2g", fab_text=fab)
+    failures = [r for r in result.failures if not t.excused(r, POLAR_BOUNDS["y"])]
+    assert not failures, compare.format_comparison(result)
+    assert any(r.item.endswith(" y") for r in result.failures)           # the difference is there (the control is not vacuous)
+
+
+# ---- the COD structures with HKLF 5 data (`-m slow`): a part of the structure moves to name.fab ---------------------------------------
+
+# COD structure -> the atoms that go to name.fab (a solvent or a small ion or molecule, or a pair of atoms: what SQUEEZE would take
+# out), with the reason for choosing them.  None of the structures was used to make a rule of ABIN (the rules were made with synthetic
+# inputs and the HKLF 4 COD structures of tests/data/cod/abin).
+COD_PARTS = {
+    "2023283": ("NO3-", ["O4", "N3", "O5", "O6"]),                   # P2(1)/n, a nitrate beside a Ni complex, five batches
+    "2023298": ("I-", ["I2"]),                                       # P2(1)/c, the iodide beside an iodoethylammonium (f'' of I: B is not 0)
+    "2022623": ("a guanidinium-like cation, 10 atoms", ["N1", "C5", "N6", "H6A", "H6B", "N4", "H4", "N3", "N2", "H1"]),  # P2(1)/c, EXTI
+    "2022817": ("a molecule of 15 atoms", ["O2", "C21", "O3", "C22", "C23", "C24", "H24", "C25", "C26", "C27", "H27", "H26", "O4", "H4O", "H23"]),
+    "2022814": ("a pair of atoms and the H of one", ["O2", "N1", "H8"]),        # P2(1): no centre, the polar axis
+}
+
+
+def without_atoms(res_text, names):
+    """The .res without the atoms `names`, the restraints and the tables of hydrogen bonds and connectivity that name them, and the
+    AFIX groups that nothing is left in."""
+    from takanawa.shelx import lexer
+    names = {n.upper() for n in names}
+    out, pending, emitted = [], None, False
+    for r in lexer.lex(res_text):
+        if r.kind in (lexer.ATOM, lexer.Q_PEAK):
+            if r.keyword.upper() in names:
+                continue
+            if pending is not None and not emitted:
+                out.extend(pending.lines)
+                emitted = True
+        elif r.kind == lexer.INSTRUCTION and r.keyword == "AFIX":
+            m = int(r.words[0]) if r.words and r.words[0].lstrip("-").isdigit() else 0
+            if pending is not None and emitted and m == 0:
+                out.extend(r.lines)
+                pending, emitted = None, False
+                continue
+            if m == 0:
+                pending, emitted = None, False
+                continue
+            pending, emitted = r, False
+            continue
+        elif r.kind == lexer.INSTRUCTION and r.keyword in ("DFIX", "DANG", "SADI", "SIMU", "ISOR", "DELU", "RIGU", "FLAT", "CHIV", "SAME", "EADP", "EXYZ",
+                                                          "HTAB", "CONF", "RTAB", "MPLA", "BOND", "FREE", "BIND") \
+                and any(w.split("_")[0].upper() in names for w in r.words):
+            continue
+        out.extend(r.lines)
+    return "\n".join(out) + "\n"
+
+
+def cod_input(name, ls, anomalous=False, lists=("LIST 6",)):
+    """(.ins, hkl text, .fab text, the deposit's .res as .ins for the whole structure) of a COD structure whose part `COD_PARTS` moves to
+    name.fab: the A + iB of the part at the final coordinates (the scattering of the atoms as they are, with f' and f'' when `anomalous`:
+    what SQUEEZE writes has none) for every index that a line of the data is written at.  The data and the final values stay as they are."""
+    from cctbx.array_family import flex
+    from takanawa import fourier_data
+    from takanawa.dev import cifref
+    from takanawa.shelx import build
+    import sponge_inputs as si
+    deposit = cifref.read_deposit(t.COD / (name + ".cif"))
+    names = {n.upper() for n in COD_PARTS[name][1]}
+    model = build.build(deposit.res_text)
+    selected = flex.bool([s.label.upper() in names for s in model.xray_structure.scatterers()])
+    assert selected.count(True) == len(names), sorted(names)
+    xs = model.xray_structure.select(selected)
+    if not anomalous:
+        for scatterer in xs.scatterers():
+            scatterer.fp = scatterer.fdp = 0.0
+    indices = si.hkl_indices(deposit.hkl_text)
+    factors, _ = fourier_data.structure_factors(indices, xs.crystal_symmetry(), xs)
+    drop = {"ACTA", "HTAB", "LIST"}
+    ins = shelxl.edited(without_atoms(deposit.res_text, names), drop=drop, ls_cycles=ls, add=["ABIN", *lists])
+    whole = shelxl.edited(deposit.res_text, drop={"ACTA", "LIST"}, ls_cycles=ls, add=list(lists))
+    return ins, deposit.hkl_text, hs.fab_text(indices, np.asarray(factors), "free"), whole

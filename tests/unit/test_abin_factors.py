@@ -560,3 +560,126 @@ def test_abin_with_an_inversion_twin_needs_the_kernel_and_the_other_twins_stay_r
         job.refine_files(tmp_path / "g.ins", tmp_path / "t.hkl", tmp_path / "g.res", strict=True)
     with pytest.raises(ValueError, match="other than the inversion twin"):          # (a development tool that skips the policy)
         job.refine_files(tmp_path / "g.ins", tmp_path / "t.hkl", tmp_path / "g.res", strict=False)
+
+
+# ---- ABIN with HKLF 5 data ---------------------------------------------------------------------------------------------------
+
+LAW2 = (1, 0, 0, 0, -1, 0, 0, 0, -1)
+
+
+def hklf5_synthetic(tmp_path, fractions=(0.3,), ls=0, extra=("ABIN", "BASF 0.3"), d_min=1.2, groups=None, seed=7):
+    """HKLF 5 data of the whole structure (noise-free, two domains: the lines of a group are the observation at h and a component at
+    the index that LAW2 makes of it), a model that lacks the last two atoms and a name.fab that has their A + iB for every index that a
+    line is written at.  Returns the structure, the lines, the rows of `hs.hklf5` and the scale k^2 of the data."""
+    s = hs.structure("P 1 21/c 1", seed=seed, d_min=d_min, cell=CELL, anomalous=False)
+    lines, rows = hs.hklf5(s, [LAW2], list(fractions), overlap=0.6, noise=0.0, scale=3000.0)
+    x = [1.0 - sum(fractions)] + list(fractions)
+    row = rows[0]
+    mixed = sum(x[j] * float(hs.intensities(s, [h])[0]) for j, h in enumerate(row["hs"])) if row["kind"] == "composite" \
+        else x[row["batch"] - 1] * float(hs.intensities(s, [row["hs"][0]])[0])
+    k2 = row["fo"] / mixed
+    seen = sorted({tuple(int(v) for v in l[:12].split()) for l in lines if l[:12].split() != ["0", "0", "0"]})
+    keep = (0, 1, 2, 3, 4)
+    _, f_omit = hs.partial_factors(s, list(keep), seen)
+    (tmp_path / "t.ins").write_text(hs.subset_ins(s, list(keep), ls=ls, hklf="HKLF 5", extra_lines=list(extra), fvar="%.8f" % np.sqrt(k2),
+                                                  lists=("LIST 4",)))
+    (tmp_path / "t.hkl").write_text("\n".join(lines) + "\n")
+    (tmp_path / "t.fab").write_text(fab_of(seen, f_omit))
+    return s, lines, rows, k2
+
+
+def test_the_lines_of_hklf5_data_take_a_plus_ib_of_their_own_index(tmp_path):
+    """Fc^2 of a measurement is k^2 sum_j x_j |F(h_j) + A(h_j) + iB(h_j)|^2 over the lines of its group (tests/shelxl/test_abin_hklf5.py has
+    shelxl's): noise-free data of the whole structure are fitted by a model of 5 of 7 atoms and name.fab, the refinement from
+    displaced coordinates finds the structure back."""
+    s, lines, rows, k2 = hklf5_synthetic(tmp_path, ls=0)
+    result = job.refine_files(tmp_path / "t.ins", tmp_path / "t.hkl", tmp_path / "t.res", strict=True)
+    assert result.final.wr2 < 0.005
+    r = result.refinement
+    assert r.abin is not None and r.ls.abin is r.abin and r.ls.abin_f is not None
+    # the lines of the groups, by hand: the component lines have the A + iB of their own index
+    xs = r.model.xray_structure
+    x = r.twin_fractions[0].value if r.twin_fractions else 0.3
+    hkl = r.hklf5
+    own = np.array([tuple(h) for h in r.ls.observations.fo_sq.indices()], dtype=np.int64)
+
+    def moduli(indices):
+        f = miller.set(xs.crystal_symmetry(), flex.miller_index([tuple(int(v) for v in h) for h in indices]),
+                       anomalous_flag=True).structure_factors_from_scatterers(xs, algorithm="direct").f_calc().data()
+        return np.abs(np.asarray(f) + r.abin.at(np.asarray(indices, dtype=np.int64))) ** 2
+    expected = np.empty(len(own))
+    for g in range(len(own)):
+        components = hkl.component_hkl[hkl.offsets[g]:hkl.offsets[g + 1]]
+        scales = hkl.component_scale_index[hkl.offsets[g]:hkl.offsets[g + 1]]
+        expected[g] = (1 - 0.3 if hkl.scale_index[g] == 1 else 0.3) * moduli([own[g]])[0] \
+            + sum((1 - 0.3 if sc == 1 else 0.3) * moduli([c])[0] for c, sc in zip(components, scales))
+    fc = np.asarray(r.ls.fc_sq.data())
+    assert np.max(np.abs(fc - expected)) < 1e-6 * np.max(fc)
+    # (an observation of batch 1 and a component of batch -2 in one group: the two A + iB of the line's own index; a model without ABIN's
+    # lines would have the wR2 of the plain refinement)
+    plain = (tmp_path / "t.ins").read_text().replace("ABIN\n", "")
+    (tmp_path / "p.ins").write_text(plain)
+    (tmp_path / "p.hkl").write_text((tmp_path / "t.hkl").read_text())
+    assert job.refine_files(tmp_path / "p.ins", tmp_path / "p.hkl", tmp_path / "p.res", strict=True).final.wr2 > 0.05
+
+
+def test_abin_with_hklf5_data_refines_the_parameters_back(tmp_path):
+    hklf5_synthetic(tmp_path, ls=12, d_min=1.0)
+    ins = (tmp_path / "t.ins").read_text()
+    moved = ins.replace("0.43365", "0.43665").replace("0.55105", "0.54805").replace("0.22108", "0.22408")
+    (tmp_path / "t.ins").write_text(moved)
+    result = job.refine_files(tmp_path / "t.ins", tmp_path / "t.hkl", tmp_path / "t.res", strict=True)
+    assert result.final.wr2 < 0.01
+    assert abs(result.refinement.twin_fractions[0].value - 0.3) < 2e-3
+
+
+def test_abin_with_hklf5_data_needs_the_kernel(tmp_path, monkeypatch):
+    from takanawa import native_rows
+    hklf5_synthetic(tmp_path, ls=2)
+    monkeypatch.setattr(native_rows, "LIB", None)
+    with pytest.raises(NotImplementedError, match="ABIN with a TWIN or HKLF 5 data needs takanawa's C"):
+        job.refine_files(tmp_path / "t.ins", tmp_path / "t.hkl", tmp_path / "t.res", strict=True)
+    out = io.StringIO()
+    job.run(str(tmp_path / "t"), threads=1, stream=out)
+    assert "** NotImplementedError: ABIN with a TWIN or HKLF 5 data needs takanawa's C++ kernel" in out.getvalue()
+    # (without ABIN the same data go through the other path)
+    plain = (tmp_path / "t.ins").read_text().replace("ABIN\n", "")
+    (tmp_path / "p.ins").write_text(plain)
+    (tmp_path / "p.hkl").write_text((tmp_path / "t.hkl").read_text())
+    job.refine_files(tmp_path / "p.ins", tmp_path / "p.hkl", tmp_path / "p.res", strict=True)
+
+
+def test_the_partial_factors_of_an_absent_index_are_none_and_ask_for_none():
+    cs = crystal.symmetry(unit_cell=CELL, space_group_symbol="P 1 21/c 1")
+    p = abin.PartialFactors(np.array([[1, 0, 1], [1, 0, 2], [2, 1, 3]]), np.array([5 + 1j, 6 + 0j, 7 + 0j]), cs)
+    absent = [(1, 0, 1), (3, 0, 3), (0, 1, 0)]                      # h 0 l with l odd, 0 k 0 with k odd
+    present = [(1, 0, 2), (2, 1, 3), (4, 0, 2)]
+    assert p.absent(absent).tolist() == [True, True, True] and p.absent(present).tolist() == [False, False, False]
+    assert np.all(p.at(absent) == 0) and np.all(p.at([(1, 0, 2)]) != 0)
+    # (the line at (1, 0, 1) is of an absent class: a value there is not used, and no value is asked for there)
+    assert p.missing(absent) == [] and p.missing([(5, 0, 2)]) == [0]
+
+
+def test_a_line_of_a_class_without_a_plus_ib_is_named_with_its_twin_component_in_the_order_it_is_asked():
+    from takanawa import listing
+    assert listing.partial_factors_missing((1, -2, 3)) == " No partial structure factors A and B for reflection   1  -2   3"
+    assert listing.partial_factors_missing((-6, -4, -1), 1) == " No partial structure factors A and B for reflection  -6  -4  -1"
+    assert listing.partial_factors_missing((-6, -4, -1), 2) == " No partial structure factors A and B for reflection  -6  -4  -1 (twin component  2)"
+    assert listing.partial_factors_missing((-6, -4, -1), 12).endswith(" (twin component 12)")
+
+
+@pytest.mark.parametrize("line,hklf,text", [("ABIN", "HKLF 5", None), ("ABIN 2", "HKLF 5", "n1"), ("ABIN 1 2", "HKLF 5", "n2"), ("CGLS 3", "HKLF 5", "CGLS"),
+                                            ("SWAT", "HKLF 5", "SWAT")])
+def test_abin_with_hklf5_has_the_rules_of_the_other_forms(line, hklf, text):
+    errors = [e for e in policy.check(ins_of("ABIN", "BASF 0.3", line, hklf=hklf)).errors if "ABIN" in e or line.split()[0] in e]
+    if line == "ABIN":
+        errors = [e for e in policy.check(ins_of("ABIN", "BASF 0.3", hklf=hklf)).errors]
+    assert (not errors) if text is None else (errors and text in " ".join(errors)), errors
+
+
+def test_a_twin_with_hklf5_and_abin_is_left_to_the_stop_of_the_reading():
+    """TWIN with HKLF 5 data is `** ILLEGAL TWIN/HKLF COMBINATION **` whatever the TWIN is, and shelxl gives it before it opens name.fab:
+    the policy has no ABIN error of its own for it."""
+    for twin in ("TWIN", "TWIN 0 1 0 1 0 0 0 0 -1 2", "TWIN -1 0 0 0 -1 0 0 0 -1"):
+        errors = policy.check(ins_of("ABIN", twin, "BASF 0.3", hklf="HKLF 5")).errors
+        assert not [e for e in errors if "ABIN" in e], (twin, errors)
