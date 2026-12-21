@@ -83,10 +83,10 @@ def distance_lines(model, ins):
 
 
 def equivalent_lines(model, ins):
+    """The groups of equal distances, in the order of shelxl: with a SAME, that of the groups it displays (`display_group`)."""
     lines, filled = [], False
-    for group in model.sadi_restraints:
-        if len(group.pairs) < 2:
-            continue
+    groups = [group for group in model.sadi_restraints if len(group.pairs) > 1]
+    for group in sorted(groups, key=lambda group: group.display_group or 0):
         indices = group.display_indices or tuple(range(len(group.pairs)))
         pairs = group.display_pairs or group.pairs
         ordered = [pairs[i] for i in sorted(range(len(pairs)), key=lambda i: indices[i])]

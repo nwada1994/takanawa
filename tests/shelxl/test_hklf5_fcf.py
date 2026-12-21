@@ -308,7 +308,7 @@ def assert_map_agrees(tmp_path, ins, hkl, name, peaks=20, grid_known=False, know
                                     symmetry=out["symmetry"], ties=out["ties"])
         # (the R1 line of the statistics is compared in test_hklf5.py; here, for the inputs that are named, a printed unit of it may
         # differ, where the model lacks an atom and R1 is on the border of the printing of its last digit)
-        bad = [p for p in check.pairs if not (p.layout_ok and p.values_ok is not False) and p.kind not in t.ABSOLUTE
+        bad = [p for p in check.pairs if not (p.layout_ok and p.values_ok is not False) and not t.named_absolute(p)
                and not (known_r1 and p.kind == "final R1" and p.layout_ok and t.lines_within(p, known_r1))]
         assert not bad, listing_check.format_report(check)
         assert set(check.missing) <= t.ABSOLUTE, check.missing

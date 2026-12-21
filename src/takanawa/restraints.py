@@ -130,7 +130,9 @@ def _chiv_neighbour_sets(ins, instruction, graph, centre):
     An atom without a PART has the partners of its table.  A centre with a PART has one volume, of the partners in PART 0 and
     in its PART (the partners of other PARTs that `BIND m n` links to it do not count).  A centre in PART 0 has a volume for
     each PART that its partners are in: the partners in PART 0 and in that PART (a centre in PART 0 with a partner in PART 1
-    and one in PART 2 has two volumes, each with its own).  Partners that are not 3 in every volume are not verified."""
+    and one in PART 2 has two volumes, each with its own).  Partners that are not 3 in every volume are not verified, but for
+    the volumes with fewer than 3 where the bond table has 3 or more partners: those are none, and shelxl says nothing
+    (`compile_chiv`)."""
     neighbours = graph.neighbours(centre.index)
     if centre.part:
         return [tuple(n for n in neighbours if not n.part or abs(n.part) == abs(centre.part))]
@@ -187,6 +189,11 @@ def compile_chiv(ins, xs, notes):
             if len(xs.site_symmetry_table().get(centre.index).matrices()) != 1:
                 raise insfile.ShelxError(instruction.record, 'Unverified CHIV special-position centre %s' % ins.atoms[centre.index].label)
             for neighbours in _chiv_neighbour_sets(ins, instruction, graph, centre):
+                if len(neighbours) < 3 <= len(graph.neighbours(centre.index)):
+                    # partners of other PARTs are in the bond table but not in the volume: with fewer than 3 in
+                    # the volume and 3 or more in the table, shelxl makes no volume and says nothing (a table of 2 or fewer is "Bad CHIV",
+                    # and 4 or more in the volume as well; docs/findings/same.md)
+                    continue
                 if len(neighbours) != 3:
                     if len(neighbours) not in (2, 4) or any(n.part for n in neighbours) or centre.part:
                         raise insfile.ShelxError(instruction.record,
@@ -647,8 +654,9 @@ def _part_groups(links, parts, what, record):
     """`parts` (signed PART numbers, in the order of their first atom in the list) in groups, for the PARTs that `BIND m n` links (links:
     source.part_links; the PARTs m and n themselves, not -m and -n).  Shelxl takes the last PART and, one after the other from the end,
     the PARTs that are linked to all of the group, and goes on with the PARTs left (BIND 1 2 and 2 3 make {3, 2} and {1}).  That was
-    found for 3 PARTs or fewer, and for more where the PARTs are linked each to each or not at all; where a PART is linked to some of
-    the others only (a chain, a star), the groups of shelxl depend on the places of the PARTs in a way that was not found."""
+    found for 3 PARTs or fewer, and for more where the PARTs that `BIND` links are linked each to each (a PART that no BIND links is a
+    group of its own and stops nothing); where a PART is linked to some of a group of linked PARTs only (a chain, a star), the groups of
+    shelxl depend on the places of the PARTs in a way that was not found."""
     linked = {part: {other for other in parts if frozenset((part, other)) in links} | {part} for part in parts}
     if len(parts) > 3 and any(linked[part] != linked[other] for part in parts for other in linked[part]):
         raise insfile.ShelxError(record, 'Unverified %s: BIND m n links some of the PARTs %s but not each to each (shelxl groups more '
