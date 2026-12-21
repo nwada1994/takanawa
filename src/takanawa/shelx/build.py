@@ -619,7 +619,7 @@ def build(res_text, disp_defaults=None):
         if not isinstance(constraint, hydrogen_constraint):
             continue
         h_group = hydrogen_groups.get(tuple(constraint.constrained_site_indices))
-        neighbours = (heavy.neighbours(constraint.pivot, h_group.m)
+        neighbours = (heavy.neighbours(constraint.pivot, h_group.m, heavy.group_part(h_group.atoms))
                       if heavy is not None and h_group is not None else [])
         sites = {constraint.pivot, *(t[2] for t in neighbours)}
         if h_group is not None and h_group.m in (3, 9):

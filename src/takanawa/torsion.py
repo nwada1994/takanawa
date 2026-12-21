@@ -119,7 +119,7 @@ def place(model, fo_sq):
         c = g.constraint
         indices = list(c.constrained_site_indices)
         parent = c.pivot
-        neighbours = heavy.neighbours(parent, g.m)
+        neighbours = heavy.neighbours(parent, g.m, heavy.group_part(indices))
         if len(neighbours) != 1:
             turns.append(None)
             continue

@@ -23,6 +23,7 @@ from scitbx.matrix import col
 from . import bonds, hfix, hgeom
 from .insfile import OpenStars, ShelxMessages, display_name
 from .pairs import operations
+from .policy import Refused
 
 # smtbx treats an X-H distance of at most this as a dummy and takes the standard one
 DUMMY_DISTANCE = 0.4
@@ -61,6 +62,7 @@ class HeavyAtoms:
         bonds.exclude_negative_symmetry(connectivity, [a.part for a in model.ins.atoms if keep[a.index]])
         self.table = connectivity.pair_asu_table.extract_pair_sym_table(
             skip_j_seq_less_than_i_seq=False, all_interactions_from_inside_asu=True)
+        self.parts = [a.part for a in model.ins.atoms]
         self.old = [i for i in range(n) if keep[i]]
         self.new = {o: k for k, o in enumerate(self.old)}
         self.unit_cell = xs.unit_cell()
@@ -73,16 +75,24 @@ class HeavyAtoms:
             site = op * site
         return col(self.unit_cell.orthogonalize(site))
 
-    def neighbours(self, old_index, m=None):
+    def group_part(self, atoms):
+        """The PART (its number: 0 for no PART) of the hydrogen atoms (indices) of a group."""
+        return bonds.group_part(self.parts, atoms)
+
+    def neighbours(self, old_index, m=None, part=0):
         """(distance, position, index, op) of the atoms bonded to the atom, nearest
         first; the position is that of the symmetry equivalent op * x.  With the AFIX m
-        of a hydrogen group on the atom, only the bonds SHELXL counts for it (bonds.py)."""
+        of a hydrogen group on the atom, only the bonds SHELXL counts for it (bonds.py);
+        with its PART n (not 0), only the bonds to the atoms of PART 0 and PART n, which are
+        all it counts (docs/findings/cif-inputs.md, 2.1)."""
         if old_index not in self.new:
             return []
         k = self.new[old_index]
         centre = self.position(old_index)
         out = []
         for j, ops in self.table[k].items():
+            if part and abs(self.parts[self.old[j]]) not in (0, part):
+                continue
             for op in operations(ops):
                 if j == k and op.is_unit_mx():
                     continue
@@ -161,25 +171,42 @@ def check_riding_groups(model, heavy=None):
             [OpenStars("BAD AFIX%4d  CONNECTIVITY OR PART NUMBERS: %s BONDS TO %s" % (
                 g.mn, display_name(atoms[k.pivot]), _names(model, heavy.neighbours(k.pivot, g.m))))
              for g, k in no_place] + [TERMINATING])
-    found = {g.pivot: heavy.neighbours(g.pivot, g.m) for g in groups}
+    # a group in PART n counts the bonds of its parent to the atoms of PART 0 and PART n (HeavyAtoms.neighbours); the atoms
+    # that a message names are all the bonds of the parent, whichever their PART (docs/findings/cif-inputs.md, 2.1)
+    found = {id(g): heavy.neighbours(g.pivot, g.m, heavy.group_part(g.atoms)) for g in groups}
+    unverified = []
+
+    def several_parts(g, nb):
+        """A group in PART 0 whose parent bonds to atoms of two or more PARTs: SHELXL takes the bonds to the atoms of PART 0 and
+        of the PART of the lowest number and does not stop (checked for AFIX 23 and HFIX 23 only), where the count of all the bonds
+        would be wrong.  The group is left for `unverified`."""
+        if heavy.group_part(g.atoms) or len({abs(heavy.parts[t[2]]) for t in nb} - {0}) < 2:
+            return False
+        unverified.append(g)
+        return True
+
     # CH3 and OH groups need exactly one bonded atom; SHELXL says so before it empties
     # name.fcf
     for g in groups:
-        nb = found[g.pivot]
+        nb = found[id(g)]
         name = display_name(atoms[g.pivot])
         if g.m in (3, 8, 12) and len(nb) != 1 and not (g.m == 8 and not nb):
+            if several_parts(g, nb):
+                continue
             # an OH group with no bonded atom is a bad AFIX group like the others below
             if not nb:
                 raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % name],
                                     reading=True)
             raise ShelxMessages(["BAD CONNECTIVITY OR GEOMETRY FOR AFIX: %s BONDS TO %s"
-                                 % (name, _names(model, nb))], reading=True)
+                                 % (name, _names(model, heavy.neighbours(g.pivot, g.m)))], reading=True)
         if g.m in (13, 14) and len(nb) != 1:
+            if several_parts(g, nb):
+                continue
             raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % name],
                                 reading=True)
     lines = []
     for g in groups:
-        nb = found[g.pivot]
+        nb = found[id(g)]
         name = display_name(atoms[g.pivot])
         if len(g.atoms) != hfix.H_PER_GROUP[g.m]:
             lines.append(OpenStars("UNSUITABLE AFIX HYDROGENS FOLLOW %s" % name))
@@ -189,11 +216,17 @@ def check_riding_groups(model, heavy=None):
         if g.m == 9 and not wrong:
             # the plane of =CH2 is that of the atom X bonded to it and a substituent of X
             wrong = not heavy.substituents(nb[0][2], nb[0][3], g.pivot)
-        if wrong:
+        if wrong and not several_parts(g, nb):
             lines.append(OpenStars("BAD AFIX%4d  CONNECTIVITY OR PART NUMBERS: %s BONDS TO %s"
-                                   % (g.mn, name, _names(model, nb))))
+                                   % (g.mn, name, _names(model, heavy.neighbours(g.pivot, g.m)))))
     if lines:
         raise ShelxMessages(lines + [TERMINATING])
+    if unverified:
+        raise Refused(["takanawa has not verified the riding hydrogen atoms of %s (AFIX %d, line %d) in PART 0 on a parent "
+                       "that is bonded to atoms of two or more PARTs (%s): SHELXL does not stop for it, takanawa does "
+                       "not place them yet" % (display_name(atoms[g.pivot]), g.mn, g.line,
+                                                ", ".join(_names(model, heavy.neighbours(g.pivot, g.m)).split()))
+                       for g in unverified])
     return heavy
 
 
@@ -217,7 +250,7 @@ def hydroxyl_torsion_site(model, heavy, constraint, length):
     """The site (Cartesian) SHELXL gives the hydrogen atom of an AFIX m = 8 group that has no
     coordinates, or None if its atom is not bonded to exactly one atom that has another bond."""
     parent = constraint.pivot
-    bonded = heavy.neighbours(parent, 8)
+    bonded = heavy.neighbours(parent, 8, heavy.group_part(constraint.constrained_site_indices))
     if len(bonded) != 1:
         return None
     substituents = heavy.substituents(bonded[0][2], bonded[0][3], parent)
@@ -332,7 +365,7 @@ def idealise_riding_hydrogens(model, heavy=None):
     connectivity = smtbx.utils.connectivity_table(
         trial, conformer_indices=conformers, sym_excl_indices=exclusions)
     bonds.exclude_negative_symmetry(connectivity, [a.part for a in model.ins.atoms])
-    bonds.prune(model.afix_groups, connectivity)
+    bonds.prune(model.afix_groups, connectivity, [a.part for a in model.ins.atoms])
     reparametrisation = smtbx_constraints.reparametrisation(
         trial, model.constraints, connectivity, temperature=model.temperature)
     reparametrisation.linearise()
@@ -380,7 +413,7 @@ def _canonical_order(model, heavy, c, m, n, positions, given_h0):
     if len(positions) < 2 or m is None:
         return None
     parent = c.pivot
-    nb = heavy.neighbours(parent, m)
+    nb = heavy.neighbours(parent, m, heavy.group_part(c.constrained_site_indices))
     carbon = heavy.position(parent)
     if m == 2:
         return hgeom.order_ch2(carbon, [(t[0], t[1]) for t in nb], positions)

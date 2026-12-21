@@ -97,7 +97,7 @@ class ShelxModel:
             sym_excl_indices=exclusions)
         if self.ins is not None:
             bonds.exclude_negative_symmetry(table, [a.part for a in self.ins.atoms])
-        bonds.prune(self.afix_groups, table)
+        bonds.prune(self.afix_groups, table, None if self.ins is None else [a.part for a in self.ins.atoms])
         return table
 
     def bond_table(self):

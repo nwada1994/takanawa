@@ -527,6 +527,10 @@ def compile_similar_adp(ins, xs):
                 operations = xs.site_symmetry_table().get(ref.index).matrices()
                 if len(operations) == 1:
                     continue
+                if instruction.keyword == 'ISOR' and ins.atoms[ref.index].is_isotropic:
+                    # an isotropic atom has no ISOR row (it is skipped below), wherever it is and in whichever PART
+                    # (docs/findings/cif-inputs.md)
+                    continue
                 rotations = frozenset(tuple(op.r().as_double()) for op in operations)
                 identity = (1., 0., 0., 0., 1., 0., 0., 0., 1.)
                 supported = (
@@ -536,8 +540,10 @@ def compile_similar_adp(ins, xs):
                     FOURFOLD_Z_ROTATIONS,
                 )
                 if instruction.keyword == 'ISOR':
+                    # an anisotropic atom: PART 0 on a two-fold axis, a mirror, a centre or a four-fold axis; on a two-fold
+                    # axis (along y) the PART may be any positive number (docs/findings/cif-inputs.md)
                     verified = ((not ref.part and rotations in supported) or
-                                (ref.part == 1 and rotations == supported[0]))
+                                (ref.part > 0 and rotations == supported[0]))
                 else:
                     special_count = sum(len(xs.site_symmetry_table().get(r.index).matrices()) != 1
                                         for r in refs)

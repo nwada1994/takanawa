@@ -17,6 +17,12 @@ SHELXL looks at the bonds of the parent atom of a hydrogen group differently for
 smtbx counts every bond in its table, hydrogen atoms of other groups included (an H···C
 contact below 1.57 A is a bond for it), and raises an error when the number is wrong.
 `prune` takes out of the table what SHELXL does not count.
+
+A group of hydrogen atoms in PART n (n not 0) counts, of the bonds of its parent, those to the
+atoms of PART 0 and of PART n only, so a parent in PART 0 that bonds to the atoms of two PARTs has
+the bonds that each of its groups needs (docs/findings/cif-inputs.md, 2.1).  smtbx does the same
+with the PARTs of the conformers of its table, so `prune` leaves the bonds to the atoms of another
+PART alone: a bond is no one's but its two atoms' and `remove_bond` takes it from both.
 """
 
 from __future__ import annotations
@@ -74,11 +80,13 @@ def exclude_negative_symmetry(connectivity, parts):
         connectivity.remove_bond(i, j, op)
 
 
-def prune(afix_groups, connectivity):
+def prune(afix_groups, connectivity, parts=None):
     """Remove from an smtbx connectivity table the bonds of the parent atoms of riding
     hydrogen groups that SHELXL does not count: those to hydrogen atoms outside the group,
-    and the further bonds (`counted`).  `afix_groups`: the model's AfixGroup list.  Returns
-    the number of bonds removed."""
+    and the further bonds (`counted`).  `afix_groups`: the model's AfixGroup list.  `parts`:
+    the PART of each atom (signed, as read): the bonds that a group in PART n counts are those to
+    the atoms of PART 0 and PART n, and a bond is removed only if no group of the parent counts it.
+    Returns the number of bonds removed."""
     structure = connectivity.structure
     scatterers = structure.scatterers()
     uc = structure.unit_cell()
@@ -103,10 +111,12 @@ def prune(afix_groups, connectivity):
         return count
 
     removed = 0
+    kept, dropped = {}, {}      # parent -> the bonds that a group counts / that a group does not
     for g in afix_groups:
         if (g.kind != "riding_h" and not g.placed) or g.pivot is None:
             continue
         i = g.pivot
+        part = group_part(parts, g.atoms)
         bonds, hydrogens = [], []
         for j, ops in table[i].items():
             if j in g.atoms:
@@ -114,7 +124,7 @@ def prune(afix_groups, connectivity):
             for op in operations(ops):
                 if is_hydrogen(j):
                     hydrogens.append((j, op))
-                else:
+                elif not part or abs(parts[j]) in (0, part):
                     bonds.append((uc.distance(scatterers[i].site, op * scatterers[j].site),
                                   j, op))
         for j, op in hydrogens:
@@ -123,8 +133,18 @@ def prune(afix_groups, connectivity):
         if g.m not in HANDLED:
             continue
         keep = {(j, str(op)) for _, j, op in counted(bonds, g.m, others(i))}
-        for _, j, op in bonds:
-            if (j, str(op)) not in keep:
+        kept.setdefault(i, set()).update(keep)
+        dropped.setdefault(i, {}).update({(j, str(op)): (j, op) for _, j, op in bonds
+                                          if (j, str(op)) not in keep})
+    for i, candidates in dropped.items():
+        for key, (j, op) in candidates.items():
+            if key not in kept[i]:
                 connectivity.remove_bond(i, j, op)
                 removed += 1
     return removed
+
+
+def group_part(parts, atoms):
+    """The PART (number only: a negative PART is the same group of atoms) of the hydrogen atoms of a
+    group, 0 if `parts` is None or the group has no atom."""
+    return abs(parts[atoms[0]]) if parts is not None and atoms else 0
