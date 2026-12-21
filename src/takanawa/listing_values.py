@@ -334,7 +334,7 @@ def reflection_statistics_of(fo, ins):
     if stop:
         return None, heading, True
     unique = reflections.twin_statistics_set(fo, ins, component)
-    return reflections.reflection_statistics(unique, ins.latt < 0), heading, False
+    return reflections.reflection_statistics(unique, ins.latt < 0, reflections.cif_full_d(ins)), heading, False
 
 
 def hklf5_twst(data, ins, with_basf):
@@ -356,7 +356,7 @@ def hklf5_statistics_of(data, ins, with_basf):
     if stop:
         return None, heading, True
     unique = hklf5.statistics_set(data, data.fo_sq.crystal_symmetry(), component)
-    return reflections.reflection_statistics(unique, ins.latt < 0), heading, False
+    return reflections.reflection_statistics(unique, ins.latt < 0, reflections.cif_full_d(ins)), heading, False
 
 
 def reflection_lines(report, more, floating=False):
