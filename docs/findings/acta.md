@@ -2,7 +2,7 @@
 
 持ち主の決定（2026-12-21）: ACTA のある .ins を止めず、「CIF は書かない」と警告して精密化を続ける。CIF は shelxl で作る。0.3.0 までは ACTA のある .ins は `.res` を空にして止まり、終了コードは 0 だった。
 
-shelxl 2025/1（`-t1`）で、ACTA の有無だけが違う入力を比べ、ACTA が変えるものを調べた。takanawa は CIF 以外の全部を shelxl に合わせた。調べの道具は `scripts/dev/probe_acta.py`、試験は `tests/unit/test_acta.py`（単体）と `tests/shelxl/test_acta.py`（shelxl との比べ）。
+shelxl 2025/1（`-t1`）で、ACTA の有無だけが違う入力を比べ、ACTA が変えるものを調べた。takanawa は CIF 以外の全部を shelxl に合わせた。調べの道具は `scripts/dev/probe_acta.py`、試験は `tests/unit/test_acta_reading.py`（単体）と `tests/shelxl/test_acta.py`（shelxl との比べ）。
 
 ## 1. 調べ方
 
