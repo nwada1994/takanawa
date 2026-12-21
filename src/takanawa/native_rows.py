@@ -512,7 +512,7 @@ def abin_lines(ls, lines):
         return None
     native = ls.native
     if "abin_lines" not in native:
-        native["abin_lines"] = np.asarray(ls.abin.at(lines.hkl), dtype=complex)
+        native["abin_lines"] = np.asarray(ls.abin.at(lines.hkl, lines=lines.hklf5 is not None), dtype=complex)
     return native["abin_lines"]
 
 

@@ -683,3 +683,28 @@ def test_a_twin_with_hklf5_and_abin_is_left_to_the_stop_of_the_reading():
     for twin in ("TWIN", "TWIN 0 1 0 1 0 0 0 0 -1 2", "TWIN -1 0 0 0 -1 0 0 0 -1"):
         errors = policy.check(ins_of("ABIN", twin, "BASF 0.3", hklf="HKLF 5")).errors
         assert not [e for e in errors if "ABIN" in e], (twin, errors)
+
+
+def test_a_line_of_hklf5_data_at_the_opposite_of_the_representative_takes_the_conjugate_in_a_group_with_a_centre():
+    """B of a line in a group with a centre is not 0 when the part has f'': the merged data of HKLF 4 are looked up at the representative
+    index of the class (no conjugate), the lines of HKLF 5 data at the index they are written at, and a line on the other side of the
+    representative index takes the conjugate (shelxl: tests/shelxl/test_abin_hklf5.py, `lines_at_both_indices`)."""
+    cs = crystal.symmetry(unit_cell=CELL, space_group_symbol="P 1 21/c 1")
+    general = (1, 2, 3)
+    rep = reflections.representative(general, cs.space_group(), friedel=True)
+    opposite = tuple(-v for v in rep)
+    p = abin.PartialFactors(np.array([rep]), np.array([5.0 + 2.0j]), cs)
+    # a general class: the representative has the value, its opposite the conjugate for a line, the same for merged data
+    assert p.at([rep], lines=True)[0] == pytest.approx(5.0 + 2.0j) and p.at([opposite], lines=True)[0] == pytest.approx(5.0 - 2.0j)
+    assert p.at([rep])[0] == pytest.approx(5.0 + 2.0j) and p.at([opposite])[0] == pytest.approx(5.0 + 2.0j)
+    # a class whose proper operations carry r to -r (h 0 l): the line at r has what the class has (the line of the file at r gave the
+    # conjugate of it, the rule of the rows), the line at -r the conjugate
+    band = reflections.representative((2, 0, 4), cs.space_group(), friedel=True)
+    q = abin.PartialFactors(np.array([band]), np.array([5.0 + 2.0j]), cs)
+    at_rep, at_minus = q.at([band], lines=True)[0], q.at([tuple(-v for v in band)], lines=True)[0]
+    assert at_minus == pytest.approx(np.conj(at_rep)) and abs(at_rep.imag) == pytest.approx(2.0)
+    # a group with no centre has two classes for a Friedel pair and no such rule
+    acentric = crystal.symmetry(unit_cell=CELL, space_group_symbol="P 1 21 1")
+    r = abin.PartialFactors(np.array([general]), np.array([5.0 + 2.0j]), acentric)
+    assert r.at([general], lines=True)[0] == r.at([general])[0]
+    assert r.at([tuple(-v for v in general)], lines=True)[0] == r.at([tuple(-v for v in general)])[0] == pytest.approx(5.0 - 2.0j)

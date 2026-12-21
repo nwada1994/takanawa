@@ -37,6 +37,8 @@ FORMS = {
     "P2(1)2(1)2(1) with f''": dict(symbol="P 21 21 21", cell=(7.9, 6.4, 10.8, 90.0, 90.0, 90.0), laws=[LAW2], fractions=[0.3], anomalous=True, seed=6),
     "P2(1) with f''": dict(symbol="P 1 21 1", cell=t.CELL, laws=[LAW_P21], fractions=[0.3], anomalous=True, seed=7),
     "P4 with f''": dict(symbol="P 4", cell=(7.1, 7.1, 9.3, 90, 90, 90), laws=[LAW_P4], fractions=[0.3], anomalous=True, seed=7),
+    # the omitted atoms have f'' (seed 11: S is one of them), so that B of A + iB is not 0 in a group with a centre
+    "P2(1)/c with B": dict(symbol="P 1 21/c 1", cell=t.CELL, laws=[LAW2], fractions=[0.3], anomalous=True, seed=11),
     "P2(1)/c, three domains": dict(symbol="P 1 21/c 1", cell=t.CELL, laws=[LAW2, LAW3], fractions=[0.3, 0.2], anomalous=False, seed=7),
 }
 # The groups with a polar axis (P2(1): y, P4: z).  The origin along it is fixed by a row of each program that is not the same (spec D-127,
@@ -464,7 +466,7 @@ def test_the_polar_axis_with_abin_differs_as_much_for_hklf4_data(tmp_path, kind)
 # inputs and the HKLF 4 COD structures of tests/data/cod/abin).
 COD_PARTS = {
     "2023283": ("NO3-", ["O4", "N3", "O5", "O6"]),                   # P2(1)/n, a nitrate beside a Ni complex, five batches
-    "2023298": ("I-", ["I2"]),                                       # P2(1)/c, the iodide beside an iodoethylammonium (f'' of I: B is not 0)
+    "2023298": ("I-", ["I2"]),                                       # P2(1)/c, the iodide beside an iodoethylammonium (twice: with and without f', f'')
     "2022623": ("a guanidinium-like cation, 10 atoms", ["N1", "C5", "N6", "H6A", "H6B", "N4", "H4", "N3", "N2", "H1"]),  # P2(1)/c, EXTI
     "2022817": ("a molecule of 15 atoms", ["O2", "C21", "O3", "C22", "C23", "C24", "H24", "C25", "C26", "C27", "H27", "H26", "O4", "H4O", "H23"]),
     # P2(1): no centre, a polar axis; one of the two molecules (a pair of atoms in the middle of a molecule breaks the neighbours of its riding H)
@@ -504,6 +506,13 @@ def without_atoms(res_text, names):
             continue
         out.extend(r.lines)
     return "\n".join(out) + "\n"
+
+
+COD_CASES = [("2023283", False), ("2023298", False), ("2023298", True), ("2022623", False), ("2022817", False), ("2022814", False)]
+
+
+def cod_id(case):
+    return case[0] + ("-with-f''" if case[1] else "")
 
 
 def cod_input(name, ls, anomalous=False, lists=("LIST 6",)):
@@ -546,17 +555,20 @@ KNOWN_COD = {("2022814", 15): dict(known={r"^BASF$": 1.2e-4}, known_check={"R1 a
              ("2023283", 0): dict(known_format=["X-H distances (name.lst)"]), ("2023283", 15): dict(known_format=["X-H distances (name.lst)"])}
 # the largest differences between the R1 and wR2 of the model with the part in name.fab and of the whole structure (takanawa, L.S. 0): what
 # the part's f' and f'' (not in name.fab: what SQUEEZE writes is a density) and the rounding of name.fab make
-SAME_FIT = {"2023283": (1e-4, 1e-4), "2023298": (6e-4, 6e-3), "2022623": (8e-4, 1.2e-3), "2022817": (1e-4, 1e-4), "2022814": (1e-4, 1e-4)}
+SAME_FIT = {("2023283", False): (1e-4, 1e-4), ("2023298", False): (6e-4, 6e-3), ("2023298", True): (4e-4, 4e-3), ("2022623", False): (8e-4, 1.2e-3),
+            ("2022817", False): (1e-4, 1e-4), ("2022814", False): (1e-4, 1e-4)}
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("ls", [0, 15])
-@pytest.mark.parametrize("name", list(COD_PARTS))
-def test_cod_hklf5_with_a_part_in_name_fab_agrees_with_shelxl(tmp_path, name, ls):
-    """The final .res of the deposit with the atoms of `COD_PARTS` taken out and their A + iB (f' and f'' left out) in name.fab for every
-    index that a line is written at, L.S. 0 or 15 from the final values: the statistics, parameters, name.lst, .fcf of LIST 6, the map
-    and the Q peaks are shelxl's (the structures were not used to make a rule of ABIN)."""
-    ins, hkl, fab, _ = cod_input(name, ls)
+@pytest.mark.parametrize("case", COD_CASES, ids=cod_id)
+def test_cod_hklf5_with_a_part_in_name_fab_agrees_with_shelxl(tmp_path, case, ls):
+    """The final .res of the deposit with the atoms of `COD_PARTS` taken out and their A + iB in name.fab for every index that a line is
+    written at (with the f' and f'' of the part where the case says so: B is then not 0 in a group with a centre), L.S. 0 or 15 from the
+    final values: the statistics, parameters, name.lst, .fcf of LIST 6, the map and the Q peaks are shelxl's (the structures were not used
+    to make a rule of ABIN)."""
+    name, anomalous = case
+    ins, hkl, fab, _ = cod_input(name, ls, anomalous=anomalous)
     known = KNOWN_COD.get((name, ls), {})
     known_check = {**(dict.fromkeys(t.listing_check.ABSOLUTE) if name == "2022814" else {}), **known.get("known_check", {})}
     a.agree(tmp_path, ins, hkl.rstrip("\n").split("\n"), fab, known=known.get("known", ()), known_fcf=known.get("known_fcf"),
@@ -564,11 +576,13 @@ def test_cod_hklf5_with_a_part_in_name_fab_agrees_with_shelxl(tmp_path, name, ls
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("name", list(COD_PARTS))
-def test_cod_hklf5_with_a_part_in_name_fab_fits_as_the_whole_structure_does(tmp_path, name):
+@pytest.mark.parametrize("case", COD_CASES, ids=cod_id)
+def test_cod_hklf5_with_a_part_in_name_fab_fits_as_the_whole_structure_does(tmp_path, case):
     """What the part's A + iB gives back (takanawa alone, L.S. 0): R1 and wR2 of the model without the part and with name.fab are those of
-    the whole structure, up to what SAME_FIT says (the f' and f'' of the part are not in name.fab)."""
-    ins, hkl, fab, whole = cod_input(name, 0)
+    the whole structure, up to what SAME_FIT says (the f' and f'' of the part are not in name.fab unless the case says so; with them
+    in a group with a centre the difference is what shelxl's rule for B makes of the lines at the opposite of the representative index)."""
+    name, anomalous = case
+    ins, hkl, fab, whole = cod_input(name, 0, anomalous=anomalous)
     final = {}
     for tag, text, fab_text in (("abin", ins, fab), ("whole", whole, None)):
         directory = tmp_path / tag
@@ -578,6 +592,27 @@ def test_cod_hklf5_with_a_part_in_name_fab_fits_as_the_whole_structure_does(tmp_
         if fab_text is not None:
             (directory / "x.fab").write_text(fab_text)
         final[tag] = job.refine_files(directory / "x.ins", directory / "x.hkl", directory / "x.res", strict=True).final
-    limit_r1, limit_wr2 = SAME_FIT[name]
+    limit_r1, limit_wr2 = SAME_FIT[case]
     assert abs(final["abin"].r1_gt - final["whole"].r1_gt) <= limit_r1 + 1e-9, (final["abin"].r1_gt, final["whole"].r1_gt)
     assert abs(final["abin"].wr2 - final["whole"].wr2) <= limit_wr2 + 1e-9, (final["abin"].wr2, final["whole"].wr2)
+
+
+# ---- B is not 0 in a group with a centre: the lines at the two indices of a class ---------------------------------------------------
+
+@pytest.mark.slow
+@pytest.mark.parametrize("order", ["the line at r first", "the line at -r first"])
+@pytest.mark.parametrize("kind", ["general classes", "classes whose proper operations carry r to -r"])
+def test_lines_at_both_indices_of_a_class_with_b_not_0_agree_with_shelxl(tmp_path, kind, order):
+    """The omitted part has f'' (seed 11), so A + iB of the line at r is not that of the line at -r (shelxl gives the line at the index
+    that is on the other side of the representative index of the class the conjugate of what the class has: the Friedel law of a density,
+    which F of the structure does not have), and the lines of HKLF 5 data are at both.  The .fab has a line at r and one at -r for each of
+    the classes, in both orders (the later counts): every Fc^2 of the .fcf is shelxl's (the single lines of the data are the structure's
+    true intensities, so that the misfit is the rule's and not noise)."""
+    s = structure_of("P2(1)/c with B")
+    base = [h for h in s.indices if not hs.is_absent(s, h) and h[0] > 0]
+    picks = [h for h in base if (h[1] == 0) == (kind != "general classes")][:20]
+    both = [h for r in picks for h in (r, tuple(-v for v in r))]
+    ins, lines, _ = case_groups(s, [[(h, 1)] for h in both], lambda b: 1.0, ls=0, basf=(), lists=("LIST 4",), noise=0.0)
+    rows = [h for r in picks for h in ((r, tuple(-v for v in r)) if order == "the line at r first" else (tuple(-v for v in r), r))]
+    _, omitted = hs.partial_factors(s, list(KEEP), rows)
+    a.agree(tmp_path, ins, lines, hs.fab_text(rows, omitted, "3I4-2F10.4"), table=False, known_check=dict.fromkeys(t.listing_check.ABSOLUTE))

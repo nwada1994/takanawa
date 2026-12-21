@@ -191,17 +191,40 @@ class PartialFactors:
                                 anomalous_flag=True)
         return np.asarray(miller_set.sys_absent_flags().data().as_numpy_array(), dtype=bool)
 
-    def at(self, indices):
+    def at(self, indices, lines=False):
         """A + iB at `indices` (n, 3), a complex array; 0 at a class that has no line (use `missing` to find them) and at a
-        systematically absent index."""
+        systematically absent index.  `lines`: the indices are those of lines that are not merged (HKLF 5): in a group with a centre
+        a line at the opposite of the representative index of its class takes the conjugate of what the class has there (the Friedel law of
+        a density, which F of a centrosymmetric structure with f'' does not have; the merged data of HKLF 4 are looked up at the
+        representative index and take none: docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 5)."""
         keys, phases = self._lookup(indices)
         out = np.zeros(len(keys), dtype=complex)
         for i, key in enumerate(keys):
             value = self._table.get(key)
             if value is not None:
                 out[i] = value * np.conj(phases[i])
+        if lines and self.centric:
+            out = np.where(self._opposite_to_representative(indices), np.conj(out), out)
         out[self.absent(indices)] = 0.0
         return out
+
+    def _opposite_to_representative(self, indices):
+        """Which of `indices` (a group with a centre) are on the other side of the representative index of their class: the index h is
+        reached from the representative r by an operation that has the inversion (h is in the class of -r and not in the class of r), or h
+        is -r where the proper operations carry r to -r (h0l of P2(1)/c and C2/c; the classes of four indices were not compared and are
+        left alone)."""
+        indices = np.asarray(indices, dtype=np.int64).reshape(-1, 3)
+        reps = np.array([self._representative(h) for h in indices], dtype=np.int64).reshape(-1, 3)
+        key_h, _ = self._classes(indices)
+        key_rep, _ = self._classes(reps)
+        key_minus, _ = self._classes(-indices)
+        opposite = np.zeros(len(indices), dtype=bool)
+        for i, (a, r, b) in enumerate(zip(key_h, key_rep, key_minus)):
+            if a == r and b == r:
+                opposite[i] = bool(np.all(indices[i] == -reps[i])) and not bool(np.all(indices[i] == reps[i]))
+            else:
+                opposite[i] = a != r
+        return opposite
 
     def missing(self, indices):
         """The positions (in `indices`) of the classes that have no line in the file (a systematically absent index asks for none)."""
