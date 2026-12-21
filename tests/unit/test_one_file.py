@@ -29,6 +29,7 @@ int main(int argc, char **argv)
 {
     int i, c;
     for (i = 1; i < argc; i++) printf("[%s]", argv[i]);
+    if (argc > 1 && !strcmp(argv[1], "launcher")) printf("{%s}", getenv("TAKANAWA_LAUNCHER") ? getenv("TAKANAWA_LAUNCHER") : "none");
     if (argc > 1 && !strcmp(argv[1], "cat")) while ((c = getchar()) != EOF) putchar(c);
     printf("\n");
     return argc > 2 && !strcmp(argv[1], "exit") ? atoi(argv[2]) : 0;
@@ -116,6 +117,24 @@ def test_the_first_start_unpacks_and_the_next_ones_run_in_place(made, tmp_path):
     second = start(exe, cache, "one")
     assert second.stdout.decode().split() == ["[one]"] and second.stderr == b""
     assert before == {p: p.stat().st_mtime_ns for p in (cache / name).rglob("*") if p.is_file() and p.name != ".used"}
+
+
+def test_the_program_is_told_where_the_one_file_is_and_not_where_it_unpacked(made, tmp_path):
+    """`takanawa.exe --setup-olex2` registers this path in Olex2: the file the user put somewhere, whatever folder of the cache
+    holds the program of the day (TAKANAWA_LAUNCHER)."""
+    _, exe, name = made
+    cache = tmp_path / "cache"
+    for place in (exe, tmp_path / "a copy elsewhere" / PROGRAM):
+        place.parent.mkdir(parents=True, exist_ok=True)
+        if place != exe:
+            shutil.copy2(exe, place)
+        told = output(start(place, cache, "launcher")).split("{")[1].split("}")[0]
+        assert Path(told).resolve() == place.resolve() and Path(told).name == PROGRAM
+        assert name not in told
+    # and the program of the cache, started by hand, is told nothing (the variable is the launcher's)
+    result = subprocess.run([str(cache / name / PROGRAM), "launcher"], capture_output=True, timeout=60,
+                            env={k: v for k, v in os.environ.items() if k != "TAKANAWA_LAUNCHER"})
+    assert b"{none}" in result.stdout
 
 
 def test_the_exit_code_and_the_standard_input_are_those_of_the_program(made, tmp_path):
