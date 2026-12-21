@@ -1,6 +1,6 @@
 # CCDC 2530724・2530726 の .res を通す（cif-inputs）
 
-2026-12-21 に調べ（ブランチ `inv/cif-inputs`、`feat/same-parts` の 750bda2 から。確かめのために `src/` を仮に変えた `trial:` のコミットは main に入れない）、2026-12-22 に製品に入れた（`feat/cif-inputs`）。SHELXL 2025/1、`-t1`、`SHELXL_MEM` は大きい入力で 12g、小さい合成で 2g。
+2026-12-21 に調べ（ブランチ `inv/cif-inputs`、`feat/same-parts` の 750bda2 から。確かめのために `src/` を仮に変えた `trial:` のコミットは main に入れない）、2026-12-22 に製品に入れた（`feat/cif-inputs`）。同日、レビューの指摘（比べていない形を黙って通している所）を直した第 2 版で、AFIX の m ごと、PART 0 の群、BIND、SWAT と restraint の目標の自由変数を比べ（§2.1、§2.4）、比べていない形は名指しで止めるようにした。SHELXL 2025/1、`-t1`、`SHELXL_MEM` は大きい入力で 12g、小さい合成で 2g。
 
 入力は 2 つの CIF にあった .res（ACTA だけ外した）と .hkl。どちらも Zn の結晶スポンジ（C2、ゲストの乱れ、多くの restraint）で、パラメータは数千、反射は 10 万前後。CCDC のデータから出した値（原子の数、restraint の数、R 値、座標、距離など）は書かない。規則は、数原子の合成の入力を shelxl と takanawa に回して確かめたもの。合成の入力は `tests/shelxl/test_cif_inputs.py` に作り方ごとある（CCDC のデータは使わない）。
 
@@ -10,7 +10,7 @@ L.S. 0 が最後まで通るまで、止まった検査を 1 つずつ仮に外�
 
 | # | 入力 | 場所 | 文 | 入力の形 | 検査がある理由 | どう直したか |
 |---|---|---|---|---|---|---|
-| 1 | 2530724、2530726 | `shelx/hydrogens.py:164`（`found`）、`:188`（`wrong = len(nb) not in need`）、`:193`（BAD AFIX を出す）。数える元は `HeavyAtoms.neighbours`（`:76`–`:94`）と `shelx/bonds.py` の `prune`（`:77`–`:125`） | `BAD AFIX  23  CONNECTIVITY OR PART NUMBERS: <親> BONDS TO <相手 3 つ>` | AFIX 23（CH2）。親は PART 0。H は PART n と PART m（n≠m、どちらも 0 でない）に 2 つずつ、親の相手は PART 0 の C が 1 つと PART n の C と PART m の C。どれも結合は 1.5 Å 前後。対称像の相手を含む | `hfix.md` §3 と `bonds.py` の docstring（CH2 は結合が 2 つ）。PART の違う相手も数えていた。spec §5 の PART の行は「riding の H の相手を決める」と書くだけで、数え方の規則は無い | PART n（≠ 0）の H の群は、親の結合のうち PART 0 と PART n の原子へのものだけを数える（`HeavyAtoms.neighbours(…, part)`、`prune` は群ごと）。`BAD AFIX` の文の相手は PART で選ばず全部。PART 0 の H の群で相手が 2 つ以上の PART にあるときは「まだ確かめていない」で止める（§2.1） |
+| 1 | 2530724、2530726 | `shelx/hydrogens.py:164`（`found`）、`:188`（`wrong = len(nb) not in need`）、`:193`（BAD AFIX を出す）。数える元は `HeavyAtoms.neighbours`（`:76`–`:94`）と `shelx/bonds.py` の `prune`（`:77`–`:125`） | `BAD AFIX  23  CONNECTIVITY OR PART NUMBERS: <親> BONDS TO <相手 3 つ>` | AFIX 23（CH2）。親は PART 0。H は PART n と PART m（n≠m、どちらも 0 でない）に 2 つずつ、親の相手は PART 0 の C が 1 つと PART n の C と PART m の C。どれも結合は 1.5 Å 前後。対称像の相手を含む | `hfix.md` §3 と `bonds.py` の docstring（CH2 は結合が 2 つ）。PART の違う相手も数えていた。spec §5 の PART の行は「riding の H の相手を決める」と書くだけで、数え方の規則は無い | PART n（≠ 0）の H の群は、親の結合のうち PART 0 と PART n の原子へのものだけを数える（`HeavyAtoms.neighbours(…, part)`、`prune` は群ごと）。`BAD AFIX` の文の相手は PART で選ばず全部（第 2 版: `BAD CONNECTIVITY…` は数えた相手だけ）。PART 0 の H の群で相手が 2 つ以上の PART にあるときは、PART 0 と一番小さい PART の相手を数える（第 2 版。最初の版は「まだ確かめていない」で止めていた）。AFIX の m ごと、BIND は §2.1 |
 | 2 | 2530726 | `shelx/policy.py:565`（`_check_swat`）から `_check_correction` の `:611`、`:637`、`:645` | `SWAT with SAME is not verified yet`（SAME の行ごと）、`SWAT with AFIX 13 and AFIX/HFIX 33/83/147/163 is not verified yet`、`SWAT with free variables is not verified yet` | SWAT g U。FVAR が複数（PART の占有率）。SAME が多数。AFIX 13 と AFIX 33 が同じ入力にある | D-104、`swat.md`（確かめた形だけ受け付ける、D-13）。EXTI は同じ検査に `plain_path=True` を渡して外した（`sponge-combinations.md` C）が、SWAT は渡していない | `plain_path=not is_hklf5(ins)`（HKLF 4 のデータ）。SAME、占有率の自由変数（PART）、AFIX 13 と 33 の併用は受け付ける。SUMP、EXYZ、表にない AFIX・HFIX、AFIX 13 と 83・147・163 の併用は止めたまま（§2.4） |
 | 3 | 2530726 | `restraints.py:537`、`:552`–`:555`（ISOR の特殊位置） | `Unverified ISOR special position for <原子>` | ISOR の原子 1 つ。等方性、二回軸の上、PART 7、sof 0.25 | D-97、`special-restraints.md`（二回軸・鏡面・対称心の PART 0 と、二回軸の PART 1 だけ確かめた） | 等方性の原子は（行が無いので）どの特殊位置・どの PART でも通す。異方性は、二回軸なら正の PART の番号に依らず通す。鏡面・対称心・四回軸の PART n と負の PART は名前を挙げて止める。SIMU・DELU・RIGU は変えない |
 | 4 | 2530726 | `reflections.py:315`（`d_max, d_min = options.shel`）、`shelx/insfile.py:814` | `** IndexError: index 0 out-of-bounds in add.reduceat [0, 0) **`（マージの前に反射が 0 になる） | `SHEL 0.7 999`（小さい限界が先） | spec §5 の SHEL の行（解像度で外す）。限界を (低分解能, 高分解能) の順と決めていた | 2 つの限界はどちらの順でもよい（`insfile` が大きい方を低分解能の限界として持つ）。SHEL・OMIT・消滅則で反射が 0 になったら、HKLF 4 も 5 も `** NO REFLECTION DATA **` で止まる（§2.3） |
@@ -101,6 +101,8 @@ L.S. 0 が最後まで通るまで、止まった検査を 1 つずつ仮に外�
 | 表にない AFIX・HFIX の形（`AFIX 93`、原子名が 2 つの `HFIX 43` など） | **止めたまま**（`not_plain` の `codes`） | SWAT で比べたのは `swat.md` の表の形だけ |
 | AFIX 13 と 83・147・163 の併用 | **止めたまま**（`pairs`） | 比べていない |
 
+**restraint の目標の自由変数と使われない FVAR（第 2 版）**。SWAT のあるチェーン（`variant="two"`、SAME なし）に、`DFIX 31 0.02 C4A C5A C4B C5B`（FVAR 3 = 1.50 が距離）、`DANG 41 0.04 C3 C5A C3 C5B`（FVAR 3 と 4）、何も使わない FVAR 3 を足して L.S. 10 で比べた。3 入力とも g・U・su を含めて基準の外は 0（SWAT なしでも同じ）。`policy` はこの 3 つを止めていない（目標の自由変数は restraint の側の検査、使われない FVAR は `plain_path` で通る）ので、今まで比べずに通していた形を、比べて通す形にした。`CHIV 31 0.1 C6`（目標が自由変数）は SWAT の有無に依らず `Unverified CHIV free-variable target` で止まる（変えない）。`SUMP` は止めたまま（番号に g と U が入る）。
+
 SWAT と EXTI の同時、SWAT と HKLF 5・双晶、`XNPD`・`CGLS`、一部だけ固定の U と座標、L.S. 0 の osf が 1 の形は、今までどおり止まる。
 
 ### 2.5 共有結合半径と結合表（2530724 の restraint の数）
@@ -147,7 +149,14 @@ L.S. 0（`MORE 3` で全行を出した）の restraint の数を命令ごとに
 | C | 鎖に SWAT（5 入力: §2.4 の (a)〜(e)）、L.S. 10 | 基準の外は 0（g と U と su を含む） |
 | D | PART 0 の親に PART (1, 2)、(1, 3)、(−1, −2)、順を入れ替えた形、PART 1 だけの形、L.S. 0 と 6 | 基準の外は 0（H の位置を含む） |
 | D | 相手が多すぎる形の BAD AFIX の文（ほかの PART の相手が 1.40、1.52、1.95 Å） | shelxl と同じ（`C3 BONDS TO CX C2 C4A^a C4B^b`、1.40 Å では `C4B^b` が先頭） |
-| D | PART 0 の群で相手が 2 つの PART にある形（AFIX 23 と HFIX 23） | shelxl は止まらない。takanawa は「まだ確かめていない」で止める |
+| D | PART 0 の群で相手が 2 つの PART にある形（AFIX 23 と HFIX 23） | 基準の外は 0（L.S. 0 と 6。PART 0 と一番小さい PART の相手を数える。第 2 版） |
+| D | 相手の結合が 1.90 Å（0.3 Å 以上遠い）の PART 2 の群、L.S. 0 と 6 | 基準の外は 0。PART を渡さない `prune` は smtbx が `bad connectivity` で止まる |
+| E | AFIX の m = 1、2、3、4、8、9、13、14、16（n = 3）、PART n の群（(1,2)、(2,1)）、L.S. 0 と 6 | 基準の外は 0（R1(all) 1 桁を除く、§2.1 の表） |
+| E | 同じ m の PART 0 の群、L.S. 0 と 6、HFIX（13、23、33、43、93、163） | 基準の外は 0 |
+| E | 相手が足りない形の文（13、23、43、163、33） | 同じ（BAD CONNECTIVITY は数えた相手だけ） |
+| E | `BIND 1 2` ほか（CH2、CH、43、93 の通る形 4、伝わらない・相手のいない PART 3、止まる形 6） | 通る形は基準の外が 0、止まる形は文が同じ |
+| E | 137・147、BIND が足りないほど PART を足す形、負の PART の BIND | shelxl は止まらない。takanawa は名指しで止める |
+| C | SWAT と DFIX 31・DANG 41 の目標が自由変数、使われない FVAR、L.S. 10 | 基準の外は 0（g と U と su を含む） |
 
 ## 5. 直す所の一覧（済み）
 
@@ -156,7 +165,8 @@ L.S. 0（`MORE 3` で全行を出した）の restraint の数を命令ごとに
 | A | SHEL の限界の順、反射が 0 になるときの文言 | `shelx/insfile.py`、`reflections.py`、`hklf5.py` | 小さい方を d_min、大きい方を d_max。0 反射は `NO REFLECTION DATA` | 済み |
 | B | ISOR の特殊位置の検査を広げる | `restraints.py` | 等方性の原子は通す（0 行）。異方性は二回軸なら正の PART の番号に依らない | 済み |
 | C | SWAT を EXTI と同じ `plain_path` に | `shelx/policy.py` | `plain_path=not is_hklf5(ins)`、SUMP・EXYZ・表にない AFIX/HFIX・13 と 83/147/163 の併用は止めたまま | 済み |
-| D | PART を見た riding の H の相手の数え方 | `shelx/hydrogens.py`、`shelx/bonds.py`、`shelx/build.py`、`shelx/model.py`、`torsion.py` | §2.1 の 1、2、3 | 済み |
+| D | PART を見た riding の H の相手の数え方（第 2 版: PART 0 の群、BIND、AFIX の m ごと、止める形） | `shelx/hydrogens.py`、`shelx/bonds.py`、`shelx/build.py`、`shelx/model.py`、`torsion.py` | §2.1 の 1〜5 | 済み |
+| F | SWAT と restraint の目標の自由変数・使われない FVAR | — （`policy` は変えない。試験を足した） | §2.4 | 済み |
 | E | 結合表の共有結合半径 | — | D-22 で差を受け入れる | 変えない（§2.5） |
 
 D の注意（直し方）: `prune` は群ごとに数え、どの群も数えない結合だけを消す。別の PART の C が自分の群で使う結合は、ほかの PART の群が数えなくても残す。
@@ -164,6 +174,10 @@ D の注意（直し方）: `prune` は群ごとに数え、どの群も数え�
 ## 6. 残る疑問
 
 - LIST 6 の Fo² が全反射で同じ比だけ違う原因（D-133 の尺度の細部）。
-- shelxl が H の群を PART 0 に置いたとき、相手に PART の番号が一番小さいものを選ぶ理由（番号 1 の特別扱いではなく、番号の小ささ。2 と 3 でも小さい方）。ほかの AFIX（13・33・43）と、相手が 2 つの PART にある形は 2530724・2530726 に無く、確かめていない（takanawa は AFIX 23 以外も数が合わなければ「確かめていない」で止める）。
+- shelxl が H の群を PART 0 に置いたとき、相手に PART の番号が一番小さいものを選ぶ理由（番号 1 の特別扱いではなく、番号の小ささ）。規則は m = 1、2、3、4、8、9、13、14、16（n = 3）で確かめた（§2.1）。
+- **ねじれ角を精密化する群（AFIX 137、147）**: 親が 2 つ以上の PART の原子に結合するとき、shelxl のパラメータの数、収束後の位置、R1 が takanawa と違う形がある（§2.1）。原因は調べていない（名指しで止めた）。
+- **座標つきの AFIX 83、137、147 で親の結合が 2 つ**: shelxl は止まらず、takanawa は `BAD CONNECTIVITY OR GEOMETRY FOR AFIX` か `NOT BONDED TO SUITABLE ATOM FOR AFIX` で止まる（PART と無関係な既存の差。shelxl が H のどの相手を使うか比べていない）。
+- 親が 3 つ以上の PART に結合し、BIND が足す PART が親の相手の PART の一部だけの形（例: PART 1・2・3 に結合し `BIND 1 2`）は、shelxl は通すが smtbx の conformer で表せないので止める。負の PART の BIND（`BIND -1 -2`）も同じ。
+- shelxl の `Bond(s) to … ignored in idealizing H-atoms attached to …` の警告（数えない相手がある群）を takanawa が書かない（表示だけ）。
 - 2530724 の CH3 の H の名前の並びと収束した後の su の差（I-9・I-22）。収束まで回していない。
 - 反射が 0 になって止まるときの .lst の行（§2.3）の、shelxl との差（表示だけ）。
