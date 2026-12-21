@@ -6,8 +6,8 @@ It reads SHELXL `.ins/.res` and `.hkl` files as they are, builds the model with 
 cctbx/smtbx (the engine behind olex2.refine), and writes `.res`, `.lst` and `.fcf` the way SHELXL does. ShelXle can call
 it the way it calls shelxl. It runs on macOS, Linux and Windows.
 
-**It does not replace shelxl for the final refinement:** that and the CIF stay with shelxl, so an `.ins` with ACTA is
-refused.
+**It does not replace shelxl for the final refinement:** that and the CIF stay with shelxl. takanawa writes no CIF: an
+`.ins` with ACTA is read as shelxl reads it, a warning says that no CIF is written, and the refinement goes on.
 
 ## When to use it, and when not
 
@@ -23,7 +23,7 @@ Use it for
 
 Use something else for
 
-- the final refinement and the CIF for publication (ACTA): shelxl
+- the final refinement and the CIF for publication: shelxl (ACTA gives a warning that no CIF is written)
 - structure solution, powder or neutron data, and macromolecules
 - inputs with an instruction that takanawa does not support yet, among others R_free (the second number of L.S.),
   AFIX m > 16 (a FRAG fit), SPEC, MOVE, BUMP, twins of forms not compared with shelxl, and ABIN with HKLF 5 data or a
@@ -107,12 +107,23 @@ takanawa name -t4        # shelxl's flags -a -b -c -g -m -t are accepted
 
 In ShelXle, give the path of takanawa in place of shelxl.
 
+In Olex2 on Windows, `takanawa.exe --setup-olex2` adds takanawa to the refinement programs of the Olex2 that it finds (it
+adds a part, between two marks, to `etc\scripts\customScripts.py`, which Olex2 does not update, and keeps a copy of the old
+file; Windows asks for the rights of an administrator where it has to). Restart Olex2. `takanawa.exe --remove-olex2` takes
+it out again; a structure saved with takanawa as its refinement program cannot read its settings in an Olex2 without it.
+`takanawa.exe --setup-olex2 "C:\path\Olex2-1.5"` names an Olex2 that is not found. takanawa still writes no CIF.
+
 In a script, do not rely on the exit code: as with shelxl it is 0 even when the run stops with an error. Errors and
 warnings are lines of the form `** ... **` on the standard output, and those that begin with `** Warning:` do not stop
-the run. An error, and the final R values of a run that went through:
+the run. A warning (an ACTA in the `.ins`: takanawa writes no CIF), an error (as shelxl, ACTA does not go with CGLS or
+`L.S. 0`), and the final R values of a run that went through:
 
 ```
- ** ACTA: takanawa does not write CIFs; run shelxl for the CIF (line 10) **
+ ** Warning: ACTA is read but takanawa writes no CIF: make the CIF with shelxl (line 10) **
+```
+
+```
+ ** L.S. 0 incompatible with ACTA **
 ```
 
 ```

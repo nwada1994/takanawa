@@ -10,7 +10,8 @@ The comparison is the one the sections of name.lst have each in their own tests,
 listing (listing_format_check), the reflection sections, the BOND table, the highest peak, the deepest hole and the Q peaks,
 the .fcf (LIST 4 without a LIST), the lines of the terminal and the ACTA line of the .res.  The inputs are the deposits of
 tests/data/cod with every instruction that ACTA implies taken out, and the ACTA put in (the normal ones), or with their own
-instructions and the ACTA left in (the slow ones).  Runs shelxl only where it is installed.
+instructions and the ACTA left in.  Two of the tests are the normal ones (the first of the structures: ACTA alone); the others are
+slow.  Runs shelxl only where it is installed.
 """
 
 import io
@@ -23,6 +24,8 @@ from takanawa import job
 from takanawa.dev import (cifref, compare, fcf_check, listing_format_check as lfc,
                           listing_geometry_check as lgc, listing_reflections_check as lrc, shelxl)
 from takanawa.shelx import insfile
+
+import probe
 
 COD = Path(__file__).parents[1] / "data" / "cod"
 
@@ -203,6 +206,19 @@ def test_acta_alone_gives_what_bond_fmap_2_and_list_4_give(tmp_path, cod):
     assert " Bond lengths and angles" in s_lst
 
 
+@pytest.mark.slow
+def test_acta_on_the_made_up_structure(tmp_path):
+    """The probe of tests/shelxl/probe.py (P2(1)/c, a riding methyl group, a water disordered over two sites; its data
+    reach 0.8 A, so the second column of the statistics counts down to 0.833 A and an ACTA 2 theta cuts it)."""
+    import probe
+    for acta in ("ACTA", "ACTA 60"):
+        base = shelxl.edited(probe.ins_text(ls_cycles=10), add=[acta])
+        out = run_both(tmp_path / acta.replace(" ", ""), base, probe.hkl_text(base))
+        assert problems(tmp_path / acta.replace(" ", ""), out) == []
+    assert "(CIF: full)" in out["takanawa"][1] and "d > 0.833A" not in out["takanawa"][1]
+
+
+@pytest.mark.slow
 def test_the_second_column_of_the_statistics_is_the_first_where_the_data_stop_short_of_the_full_data(tmp_path):
     ins, hkl = deposit_input("2243923", add=["ACTA"])
     out = run_both(tmp_path, ins, hkl)
@@ -217,6 +233,7 @@ def test_the_second_column_of_the_statistics_is_the_first_where_the_data_stop_sh
     assert "d > 0.833A (CIF: full)" in out["takanawa"][1] and "d > 0.833A (CIF: full)" in out["shelxl"][1]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("number", ["50", "100", "52.5", "40 NOHKL", "NOHKL 60", "1000"])
 def test_acta_with_a_number_counts_the_second_column_at_its_d(tmp_path, number):
     ins, hkl = deposit_input("2243923", add=["ACTA " + number])
@@ -224,6 +241,7 @@ def test_acta_with_a_number_counts_the_second_column_at_its_d(tmp_path, number):
     assert problems(tmp_path, out) == []
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("lines, text", [
     (["ACTA"], "L.S. 0 incompatible with ACTA"),
     (["ACTA", "CGLS 3"], "CGLS incompatible with ACTA"),
@@ -270,6 +288,7 @@ def test_acta_stops_where_shelxl_stops_with_its_words(tmp_path, lines, text):
     assert any(line.strip() == "** %s **" % text for line in (tmp_path / "takanawa" / "x.lst").read_text().split("\n"))
 
 
+@pytest.mark.slow
 def test_acta_after_hklf_is_not_read(tmp_path):
     ins, hkl = deposit_input("2243923")
     lines = ins.split("\n")
@@ -281,6 +300,7 @@ def test_acta_after_hklf_is_not_read(tmp_path):
     assert "_shelx_refln_list_code          6" in out["takanawa_fcf"]
 
 
+@pytest.mark.slow
 def test_the_last_acta_decides_the_number(tmp_path):
     ins, hkl = deposit_input("2243923", add=["ACTA 50", "ACTA"])
     out = run_both(tmp_path, ins, hkl)
@@ -288,6 +308,7 @@ def test_the_last_acta_decides_the_number(tmp_path):
     assert "d > 0.836A (CIF: full)" in out["takanawa"][1]
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("lines", [
     ["ACTA", "BOND $H"], ["ACTA", "BOND C1"], ["ACTA", "FMAP 2 53"], ["ACTA", "PLAN 5"], ["ACTA", "PLAN -5"],
     ["ACTA", "LIST 6"], ["ACTA", "LIST 4", "LIST 6"], ["ACTA", "CONF", "HTAB"], ["ACTA", "FMAP -2"],
@@ -299,6 +320,7 @@ def test_the_instructions_of_the_input_go_with_those_that_acta_implies(tmp_path,
     assert problems(tmp_path, out, fcf="LIST 6" not in lines) == []
 
 
+@pytest.mark.slow
 def test_the_cell_contents_warning_is_on_the_terminal_with_an_acta_only(tmp_path):
     ins, hkl = deposit_input("2243923", add=["ACTA"])
     ins = re.sub(r"^UNIT .*$", "UNIT 54 126 18 18 21 3 7", ins, flags=re.M)

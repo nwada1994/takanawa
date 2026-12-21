@@ -1165,12 +1165,16 @@ def _print_data(out, report, early_warnings=(), ins=None, floating_origin=False)
     out.flush_early()
     for message in early_warnings:
         out.stdout_only(listing.stars(message))
+    # with an ACTA SHELXL says that data without an equivalent cannot make a complete CIF
+    merged = ins is not None and ins.acta is not None and listing_values.appears_merged(report)
+    if merged:
+        out.stdout_only(listing.stars(listing_values.MERGED_WARNING))
     if not report.hklf5:
         # HKLF 5 data are not merged, and SHELXL writes neither of these two lines for them (step T-1a)
         out.stdout_only(listing.data(report.n_merged, 0, report.r_int, report.r_sigma))
         out.stdout_only(listing.absences(report.n_absence_violations, report.n_inconsistent))
     _reflection_warnings(out, report, ins, more, floating_origin)
-    _model_section(out, "Reflections read", lambda: _print_reflections_read(out, report, more, floating_origin))
+    _model_section(out, "Reflections read", lambda: _print_reflections_read(out, report, more, floating_origin, merged))
     out.gap(1)
     if report.hklf5:
         out.lst_only(listing.data_suppressed(0, report.r_sigma))
@@ -1226,8 +1230,8 @@ def _reflection_warnings(out, report, ins, more, floating_origin=False):
                                                         statistics.d_full, statistics.d_full))
 
 
-def _print_reflections_read(out, report, more, floating_origin=False):
-    for gap, line in listing_values.reflection_lines(report, more, floating_origin):
+def _print_reflections_read(out, report, more, floating_origin=False, merged_warning=False):
+    for gap, line in listing_values.reflection_lines(report, more, floating_origin, merged_warning):
         out.gap(gap)
         out.lst_only(line)
 

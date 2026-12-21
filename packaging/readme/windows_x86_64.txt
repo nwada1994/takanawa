@@ -6,7 +6,8 @@ the same meaning as SHELXL, and writes name.res, name.lst and name.fcf in the
 same form as SHELXL. The computation is done by cctbx/smtbx. It is meant to be
 called from ShelXle in place of shelxl, for the refinements made while a
 structure is being built. Do the final refinement and the CIF with shelxl (an
-.ins with ACTA stops with an error).
+.ins with ACTA gives a warning that no CIF is written, and the refinement
+goes on).
 
 Version: takanawa @VERSION@ (@COMMIT@), built @BUILD_DATE@, Python @PYTHON@
 
@@ -111,6 +112,23 @@ In ShelXle, set the path of the SHELXL executable in the settings to
 C:\takanawa\takanawa.exe (where you put it). To go back to shelxl,
 set the path back.
 
+In Olex2, run once (Olex2 closed)
+
+    C:\takanawa\takanawa.exe --setup-olex2
+
+It adds takanawa to the refinement programs of the Olex2 that it finds, by
+adding a part between two marks to etc\scripts\customScripts.py (the file
+that Olex2 does not update; a copy of the old file is kept beside it) and by
+writing a small script in %LOCALAPPDATA%\takanawa\olex2. Windows asks for the
+rights of an administrator where it has to. If no Olex2 is found, give its
+folder:  takanawa.exe --setup-olex2 "C:\path\to\Olex2-1.5". Restart Olex2.
+Olex2 is given the path of the takanawa.exe that you ran, so if you replace
+that file by a new version, nothing has to be done again; if you move it, run
+the command again. takanawa.exe --remove-olex2 takes everything out again (a
+structure saved with takanawa as its refinement program cannot read its
+settings in an Olex2 without it). takanawa writes no CIF: make the CIF with
+shelxl.
+
 - The line ends of the output (name.res, name.lst, name.fcf and the screen)
   are Windows line ends (CRLF). The line ends of the Windows version of shelxl
   have not been checked, so they may differ from shelxl's output.
@@ -129,9 +147,10 @@ set the path back.
   inversion twins and the verified forms of general twins (TWIN/BASF),
   HKLF 5, TWST, ABIN (also with an inversion twin), difference Fourier and Q
   peaks.
-- Examples of what is not supported: ACTA (no CIF is written), R_free (the
-  second number of L.S.), FRAG fits (AFIX m > 16), SPEC, MOVE, BUMP, twins of
-  unverified forms, ABIN with HKLF 5 or a general twin.
+- Examples of what is not supported: the CIF of ACTA (no CIF is written; the
+  ACTA gives a warning and the run goes on), R_free (the second number of
+  L.S.), FRAG fits (AFIX m > 16), SPEC, MOVE, BUMP, twins of unverified forms,
+  ABIN with HKLF 5 or a general twin.
 
 
 5. What is inside

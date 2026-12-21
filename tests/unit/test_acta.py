@@ -273,3 +273,26 @@ def test_the_cell_contents_warning_is_on_the_terminal_with_an_acta_only(tmp_path
     code, out, lst = run(tmp_path, with_lines().replace("UNIT 2 4 2 8", "UNIT 2 4 2 9"))
     assert mismatch not in out.split("\n") and mismatch in lst.split("\n")
     assert changed != RES
+
+
+MERGED = " ** WARNING: Input data appear to be merged: CIF file will be incomplete **"
+
+
+def test_with_an_acta_data_without_an_equivalent_are_said_to_be_merged_on_the_terminal_and_in_the_lst(tmp_path):
+    # the reflections that write_hkl makes are each reflection once: nothing is an equivalent of another
+    code, out, lst = run(tmp_path, with_lines("ACTA"))
+    lines = out.split("\n")
+    assert MERGED in lines and lines.index(MERGED) < next(k for k, line in enumerate(lines) if line.startswith(" Data:"))
+    lst_lines = lst.split("\n")
+    at = lst_lines.index(MERGED)
+    assert lst_lines[at - 1] == "" and lst_lines[at + 1] == "" and "Inconsistent equivalents" in lst_lines[at + 2]
+    assert "Systematic absence violations" in lst_lines[at - 2]
+    # one reflection that has an equivalent takes the line away, and so does an input without ACTA
+    hkl = (tmp_path / "x.hkl").read_text().split("\n")
+    (tmp_path / "x.hkl").write_text("\n".join([hkl[0], *hkl]))
+    stream = io.StringIO()
+    job.run(str(tmp_path / "x"), threads=1, stream=stream)
+    assert MERGED not in stream.getvalue().split("\n") and MERGED not in (tmp_path / "x.lst").read_text().split("\n")
+    (tmp_path / "plain").mkdir()
+    code, out, lst = run(tmp_path / "plain", with_lines())
+    assert MERGED not in out.split("\n") and MERGED not in lst.split("\n")

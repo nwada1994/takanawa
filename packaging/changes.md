@@ -6,6 +6,8 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 
 **Accepted now**
 
+- An `.ins` with `ACTA`. It no longer stops the run: one warning says that takanawa writes no CIF (make the CIF with SHELXL), and the refinement goes on. As in SHELXL, an ACTA before HKLF gives a `BOND` table, an `FMAP 2` with its Q peaks (where the input has no `FMAP`), and a `.fcf` of `LIST 4` (where it has no `LIST`); the second column of `Reflection statistics` counts down to the d of the `ACTA` 2θ (or to the resolution of the data, where they stop short of 0.833 Å); `Cell contents from UNIT …` and, for data without an equivalent reflection, `Input data appear to be merged …` are on the terminal as well. The stops are SHELXL's, with its words: `CGLS`, `L.S. 0` (or no `L.S.`) and an `FMAP` other than 2 are `… incompatible with ACTA`, and a bad number is `PARAMETER OUT OF RANGE`, `WRONG NUMBER OF NUMERICAL PARAMETERS` or `ATOM NAMES NOT ALLOWED`. The `.res` keeps the ACTA line; an existing `name.cif` is not touched. The exit code is 0, as always.
+- Olex2 on Windows: `takanawa.exe --setup-olex2 [folder]` adds takanawa to the refinement programs of the Olex2 that it finds (or of the folder given), through `etc\scripts\customScripts.py`, and `takanawa.exe --remove-olex2` takes it out again. A copy of the old `customScripts.py` is kept; Windows asks for the rights of an administrator where the file cannot be written. Restart Olex2 afterwards. This was tried with a copy of an Olex2 folder and a stand-in for Olex2's own Python, not in Olex2 itself.
 - `SAME` with atoms of several PARTs, in its list or among the atoms that follow it (a disordered guest). A range whose end is a name in two PARTs needs the PART written: `C3^a > C6^b`.
 
 **Corrected**
