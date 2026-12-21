@@ -42,9 +42,14 @@ LAW2 = (1, 0, 0, 0, -1, 0, 0, 0, -1)
 LAW3 = (0, 0, 1, 0, 1, 0, -1, 0, 0)
 LAW4 = (0, 0, -1, 0, 1, 0, 1, 0, 0)
 
-# the lines of the absolute structure of a non-centrosymmetric group are named, not written (D-107)
+# the lines of the absolute structure of a non-centrosymmetric group are named, not written (D-107, D-145)
 NAMED = set()
-ABSOLUTE = {"Flack x", "Parsons x"}
+ABSOLUTE = set(listing_check.ABSOLUTE)
+
+
+def named_absolute(pair):
+    """A line of the absolute structure that shelxl writes and takanawa does not (a line that takanawa writes is not excused)."""
+    return pair.kind in ABSOLUTE and bool(pair.shelxl) and not pair.takanawa
 
 
 def synth(symbol="P 1 21/c 1", seed=7, d_min=1.3, anomalous=False, cell=CELL):
@@ -134,7 +139,7 @@ def assert_agrees(tmp_path, ins, lines, name="cmp", osf=True, known=(), known_fo
     assert o2["shelxl_fcf"].strip() and fcf_agrees(fcf_report, known_fcf), fcf_check.format_report(fcf_report)
     bounds = known_check if isinstance(known_check, dict) else dict.fromkeys(known_check)
     allowed = NAMED | set(bounds) | (ABSOLUTE if absolute else set())
-    bad = [p for p in check.pairs if not (p.layout_ok and p.values_ok is not False) and p.kind not in NAMED | (ABSOLUTE if absolute else set())
+    bad = [p for p in check.pairs if not (p.layout_ok and p.values_ok is not False) and p.kind not in NAMED and not (absolute and named_absolute(p))
            and not (p.kind in bounds and (bounds[p.kind] is None or (p.layout_ok and lines_within(p, bounds[p.kind]))))]
     assert not bad, listing_check.format_report(check)
     assert set(check.missing) <= allowed, check.missing
