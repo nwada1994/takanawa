@@ -130,7 +130,9 @@ def _chiv_neighbour_sets(ins, instruction, graph, centre):
     An atom without a PART has the partners of its table.  A centre with a PART has one volume, of the partners in PART 0 and
     in its PART (the partners of other PARTs that `BIND m n` links to it do not count).  A centre in PART 0 has a volume for
     each PART that its partners are in: the partners in PART 0 and in that PART (a centre in PART 0 with a partner in PART 1
-    and one in PART 2 has two volumes, each with its own).  Partners that are not 3 in every volume are not verified."""
+    and one in PART 2 has two volumes, each with its own).  Partners that are not 3 in every volume are not verified, but for
+    the volumes with fewer than 3 where the bond table has 3 or more partners: those are none, and shelxl says nothing
+    (`compile_chiv`)."""
     neighbours = graph.neighbours(centre.index)
     if centre.part:
         return [tuple(n for n in neighbours if not n.part or abs(n.part) == abs(centre.part))]
@@ -160,6 +162,7 @@ def compile_chiv(ins, xs, notes):
     first_atom = {}
     for a in ins.atoms:
         first_atom.setdefault(a.residue_number, a.index)
+    linked = bool(source.part_links(ins))
     for instruction in instructions:
         written, sigma = instruction.parameters
         if abs(written) >= 15:
@@ -187,6 +190,11 @@ def compile_chiv(ins, xs, notes):
             if len(xs.site_symmetry_table().get(centre.index).matrices()) != 1:
                 raise insfile.ShelxError(instruction.record, 'Unverified CHIV special-position centre %s' % ins.atoms[centre.index].label)
             for neighbours in _chiv_neighbour_sets(ins, instruction, graph, centre):
+                if len(neighbours) < 3 <= len(graph.neighbours(centre.index)) and linked:
+                    # partners of other PARTs that `BIND m n` links are in the bond table but not in the volume: with fewer than 3 in
+                    # the volume and 3 or more in the table, shelxl makes no volume and says nothing (a table of 2 or fewer is "Bad CHIV",
+                    # and 4 or more in the volume as well; docs/findings/same.md)
+                    continue
                 if len(neighbours) != 3:
                     if len(neighbours) not in (2, 4) or any(n.part for n in neighbours) or centre.part:
                         raise insfile.ShelxError(instruction.record,
