@@ -163,7 +163,7 @@
 
 **列の順**（`.lst` の組の並び）。FLAT に合わせた列の順（最初の PART の列を最後にする）は、`Disagreeable restraints` の表の `SAME/SADI` の行（`_same_display_order` を通る）の並びを変える（規則が効いた 143 例のうち 142 例で、列の順を替えると並びが変わる）。shelxl の `.lst`（種 8000 から 200）と、列の順 4 通りで比べた: 今の順（FLAT と同じ）は 141 例で行の並びが同じ（違う 2 例は 8012 と 8040: 群の代表の 2 距離の選びが違う。群の最大の差は 8012 が 0.1604、8040 が 0.0000 で、並びは同じ。名前が同じで値の末桁だけ 0.0001 違うものが 14 例あり、数えない）、最初の PART の列を先にする前の順は 26 例、その逆は 96 例、今の順の逆は 2 例。群の中身（`Sigma and equivalent` の組）は、種 8000 から 40 のうち規則が効いた 30 例で、今の順は 30 例とも同じ、前の順は 10 例、その逆は 17 例、今の順の逆は 0 例（列の順で群の統合が変わる）。群を作る順は、列ごと（今）が 30 例、対象の原子ごとに列を回すなどの 5 通りが 6〜12 例。今の順のままにした。
 
-`Sigma and equivalent (non)bonds for SAME, SADI and NCSY` の節の群の並び（`Summary of restraints for`）は、`restraint_summary.equivalent_lines` が計算の群の順（`model.sadi_restraints`）で書くので、PART の無い SAME でも shelxl と違う（保存した出力 plain・ends・more・residues の 0 から 99 のうち PART の原子が無い 68 例で、並びが違うのは 31 例。群の中身は同じ）。群を `display_group`（`_same_display_order` の順）の順に書くと、保存した 468 例（PART のあるものも含む、`binds` の 92 例も）のうち 467 例で並びが shelxl と同じになる（残る 1 例は `more` で、群の中身が違う別の差）。直す場所は `restraint_summary.py` の 1 か所で、この作業の外なので直していない。
+`Sigma and equivalent (non)bonds for SAME, SADI and NCSY` の節の群の並び（`Summary of restraints for`）は、`restraint_summary.equivalent_lines` が計算の群の順（`model.sadi_restraints`）で書いていたので、PART の無い SAME でも shelxl と違っていた（保存した出力 plain・ends・more・residues の 0 から 99 のうち PART の原子が無い 68 例で、並びが違うのは 31 例。群の中身は同じ）。群を `display_group`（`_same_display_order` の順）の順に書くと、保存した 468 例（PART のあるものも含む、`binds` の 92 例も）のうち 467 例で並びが shelxl と同じになる（残る 1 例は `more` で、群の中身が違う別の差）。2026-12-22 に、この順で書くように直した。
 
 ### CHIV
 
@@ -173,9 +173,9 @@
 - 中心が PART 1 で、相手 C3 が PART −1: 体積に入る（n と −n は結ばれる）。同じ名前の PART 1 と −1 は shelxl が止めるので、名前を変えた入力。
 - 中心が PART 1 で、相手 C3 が PART 2、`BIND 1 2`: shelxl は数 0 で、`Bad CHIV` の行を書かない（BIND が無いと `Bad CHIV: C1^a bonds to C5 C6 - ignored` と書く）。takanawa は 2 配位として止めていた。2026-12-22 に、相手の PART の組み合わせを替えて shelxl と比べ直し（中心 PART 1 で 23 通り、PART 0 で 11 通り、`BIND 1 2`、`BIND 1 2`+`BIND 1 3`、BIND 無しで約 100 入力）、規則を見つけた。結合表の相手（BIND が結んだ別の PART の相手も入る）を N、中心の PART と PART 0 の相手（体積の相手）を n とする。
   - n = 3: 体積 1 つ。N はいくつでもよく（N = 4、5 でも）、体積に入らない相手（たとえば PART 2 だけにある C3B）は何も言わずに外す（相手が PART 0 の 2 つと PART 1 の 1 つで、PART 2 だけの C3B も結合する入力は体積 1 つ。takanawa は前から同じ）。
-  - n < 3 で N が 3 以上: 体積は 0 で、何も書かない（相手が PART 0 と PART 1 に 2 つ、3 つめが PART 2 だけ、は数 0 で `Bad CHIV` が無い）。中心が PART 0 のとき、PART ごとの体積の組のうち n が 3 未満のものも同じ（PART 0 の相手 1 つと PART 1 の相手 2 つと PART 2 の相手 1 つで、PART 1 の体積 1 つだけ）。takanawa は `BIND m n` が 1 本でもある入力で、これを何も言わずに外す（`compile_chiv`）。
+  - n < 3 で N が 3 以上: 体積は 0 で、何も書かない（相手が PART 0 と PART 1 に 2 つ、3 つめが PART 2 だけ、は数 0 で `Bad CHIV` が無い）。中心が PART 0 のとき、PART ごとの体積の組のうち n が 3 未満のものも同じ（PART 0 の相手 1 つと PART 1 の相手 2 つと PART 2 の相手 1 つで、PART 1 の体積 1 つだけ）。takanawa も何も言わずに外す（`compile_chiv`）。
   - N が 2 以下、または n が 4 以上: shelxl は `Bad CHIV: C1^a bonds to <結合表の相手すべて> - ignored` と `Warning: 1 bad CHIV instructions ignored` を書き、数 0（中心が PART 0 で PART 0 の相手が 3 つ、PART 1 に 1 つのときは、PART 0 の相手だけの体積が 1 つ残る）。takanawa はこの形を、前と同じく「PART の中の相手は 3 つだけ確かめた」と止める（PART の無い中心の 2 と 4 配位は前から警告する）。
-  - BIND の無い入力では、中心が PART 1 なら N = n なので、n < 3 は N < 3 の `Bad CHIV` になる（takanawa は止める）。中心が PART 0 で N が 3 以上の n < 3 は、BIND が無くても shelxl は何も言わない（3 形で確かめた）が、`BIND` の無い入力の結果を変えないために、takanawa は今までどおり止める。
+  - BIND の無い入力では、中心が PART 1 なら N = n なので、n < 3 は N < 3 の `Bad CHIV` になる（takanawa は止める）。中心が PART 0 で N が 3 以上の n < 3 は、BIND が無くても shelxl は何も言わない（3 形で確かめた）。takanawa も合わせた（前は止めていた）。
 
 ### DFIX・DANG・SADI（3 つの PART と 2 本以上の BIND）
 
@@ -196,5 +196,4 @@ shelxl が `SADI` の群の長い行を折り返すときの 2 行目は、σ �
 - 4 つ以上の PART の鎖と星（上）。
 - 面の並びは、鎖と星の 4 つ以上で未確認（止める）。
 - 中心が PART の CHIV で、`Bad CHIV` になる形（結合表の相手が 2 以下、体積の相手が 4 以上）: shelxl は警告して無視する。takanawa は止める（上）。
-- `Sigma and equivalent` の節の群の並び（上。`restraint_summary.equivalent_lines`）。
 - CHIV の `Summary of restraints for` の列の間の空白: shelxl は PART のある名前の後に空白を 2 つ多く書く（`C1^a    2.0000`）。takanawa は書かない。値と名前は同じ。

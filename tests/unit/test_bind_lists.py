@@ -162,7 +162,6 @@ def test_a_centre_whose_table_has_3_partners_or_more_but_whose_volume_has_fewer_
     # without the BIND the table has the 2, and the input is stopped (shelxl writes `Bad CHIV`)
     with pytest.raises(insfile.ShelxError, match='Unverified CHIV coordination number'):
         chiv_volumes(1, (0, 1, 2), [])
-    # (the same PART-0 centre without BIND is stopped as before)
-    with pytest.raises(insfile.ShelxError, match='Unverified CHIV coordination number'):
-        chiv_volumes(0, (0, 1, 1, 2), [])
+    # (a PART-0 centre has the partners of all PARTs in its table, with a BIND or without)
+    assert chiv_volumes(0, (0, 1, 1, 2), []) == ([['C3', 'C5', 'C6']], [])
     assert chiv_volumes(0, (0, 1, 1, 2), [(1, 2)]) == ([['C3', 'C5', 'C6']], [])

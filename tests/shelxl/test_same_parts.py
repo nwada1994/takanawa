@@ -298,3 +298,25 @@ def test_chiv_every_form_of_a_centre_with_partners_in_linked_parts_is_that_of_sh
     if len(binds) == 1 and (centre_part, partners) in [(1, (2, 3, 3)), (1, (0, 2, 3)), (1, (0, 1, 3))]:
         pytest.skip('the table has 2 partners or fewer')
     chiv_volumes(tmp_path, centre_part, partners, binds)
+
+
+@pytest.mark.parametrize('partners,volumes', [((0, 1, 1, 2), 1), ((1, 2, 0), 0), ((1, 1, 2), 0)])
+def test_chiv_of_a_centre_in_part_0_without_a_bind_leaves_out_the_parts_with_fewer_than_3_partners(partners, volumes, tmp_path):
+    count, block = chiv_volumes(tmp_path, 0, partners, [])
+    assert count == volumes and len(block) == volumes
+
+
+def test_the_groups_of_the_summary_are_in_the_order_of_shelxl(tmp_path):
+    """The block of the groups of equal distances in `Summary of restraints for`, without sorting; the inputs have SAME without PART too."""
+    compared = 0
+    for kind in ('plain', 'ends', 'residues'):
+        for seed in range(9000, 9006):
+            folder = tmp_path / (kind + str(seed))
+            folder.mkdir()
+            lsts = run_both(folder, probe.input_text(probe.case(kind, seed), cycles=0, more=3))
+            found = [re.search(r'Sigma and equivalent \(non\)bonds for SAME, SADI and NCSY\n(.*?)\n\n\n', lst, re.S) for lst in lsts]
+            # (the pairs in the order written: where the lines break is not compared, takanawa warns that it may differ)
+            pairs = [re.findall(r'(\S+) - (\S+)', ' '.join(line for line in one[1].splitlines() if '**' not in line)) if one else [] for one in found]
+            assert pairs[0] == pairs[1], (kind, seed)
+            compared += len(pairs[0]) > 4
+    assert compared >= 12

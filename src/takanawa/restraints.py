@@ -162,7 +162,6 @@ def compile_chiv(ins, xs, notes):
     first_atom = {}
     for a in ins.atoms:
         first_atom.setdefault(a.residue_number, a.index)
-    linked = bool(source.part_links(ins))
     for instruction in instructions:
         written, sigma = instruction.parameters
         if abs(written) >= 15:
@@ -190,8 +189,8 @@ def compile_chiv(ins, xs, notes):
             if len(xs.site_symmetry_table().get(centre.index).matrices()) != 1:
                 raise insfile.ShelxError(instruction.record, 'Unverified CHIV special-position centre %s' % ins.atoms[centre.index].label)
             for neighbours in _chiv_neighbour_sets(ins, instruction, graph, centre):
-                if len(neighbours) < 3 <= len(graph.neighbours(centre.index)) and linked:
-                    # partners of other PARTs that `BIND m n` links are in the bond table but not in the volume: with fewer than 3 in
+                if len(neighbours) < 3 <= len(graph.neighbours(centre.index)):
+                    # partners of other PARTs are in the bond table but not in the volume: with fewer than 3 in
                     # the volume and 3 or more in the table, shelxl makes no volume and says nothing (a table of 2 or fewer is "Bad CHIV",
                     # and 4 or more in the volume as well; docs/findings/same.md)
                     continue
