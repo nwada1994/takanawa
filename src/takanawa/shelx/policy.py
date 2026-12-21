@@ -265,7 +265,7 @@ HKLF5_AFIX = ("0", "13", "23", "33", "43", "137", "138", "147")
 HKLF5_ACCEPTED = frozenset({
     "TITL", "CELL", "ZERR", "LATT", "SYMM", "SFAC", "UNIT", "DISP", "FVAR", "WGHT", "L.S.", "SHEL", "OMIT", "MERG",
     "BASF", "HKLF", "END", "REM", "TEMP", "SIZE", "LIST", "FMAP", "PLAN", "GRID", "MORE", "BOND", "CONF", "HTAB", "MPLA", "RTAB",
-    "TIME", "HOPE", "MOLE", "WPDB", "ACTA", "PART", "AFIX", "ANIS", "TWIN", "EQIV", "DAMP", "EXTI", "TWST",
+    "TIME", "HOPE", "MOLE", "WPDB", "ACTA", "PART", "AFIX", "ANIS", "TWIN", "EQIV", "DAMP", "EXTI", "TWST", "ABIN",
     *HKLF5_RESTRAINTS})
 #   - the starting values of BASF with L.S. cycles (each value in the range, and their sum too)
 HKLF5_BASF_RANGE = (-0.2, 1.1)
@@ -520,8 +520,6 @@ def _check_abin(ins, verdict, after_hklf):
             verdict.errors.append("takanawa does not support ABIN n1 n2 with n2 of 2 or more (FVAR n2 is the damping of A and B) "
                                   "or with a number that is not an integer (%s)" % _at(r))
     if abin_used(ins):
-        if is_hklf5(ins):
-            verdict.errors.append("takanawa does not support ABIN with HKLF 5 yet (%s)" % _at(first))
         twins = [r for r in ins.by_keyword("TWIN") if id(r) not in after_hklf]
         if any(not is_inversion_twin(r.words) for r in twins):
             # (the inversion twin: A + iB of each line's own index, docs/findings/sponge-combinations.md, B)
@@ -529,7 +527,8 @@ def _check_abin(ins, verdict, after_hklf):
         if ins.hklf is not None and ins.hklf_format not in (4, 5):
             verdict.errors.append("takanawa does not support ABIN with HKLF %s (%s)" % (ins.hklf_format, _at(first)))
         for r in ins.records:
-            if r.kind == lexer.INSTRUCTION and r.keyword in ABIN_NOT_YET and id(r) not in after_hklf and not (r.keyword == "BASF" and twins):
+            if (r.kind == lexer.INSTRUCTION and r.keyword in ABIN_NOT_YET and id(r) not in after_hklf
+                    and not (r.keyword == "BASF" and (twins or is_hklf5(ins)))):
                 verdict.errors.append("takanawa does not support ABIN with %s yet (%s)" % (r.keyword, _at(r)))
 
 

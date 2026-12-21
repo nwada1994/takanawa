@@ -276,7 +276,6 @@ def test_the_forms_with_free_variables_are_refused(line, part):
 
 def test_the_combinations_that_were_not_compared_are_refused():
     cases = {"two ABIN": (["ABIN", "ABIN"], dict(), "more than one ABIN"),
-             "HKLF 5": (["ABIN"], dict(hklf="HKLF 5"), "HKLF 5"),
              "TWIN not the inversion": (["ABIN", "TWIN 0 1 0 1 0 0 0 0 -1 2", "BASF 0.2"], dict(latt=-1), "TWIN other than the inversion twin"),
              "SWAT": (["ABIN", "SWAT"], dict(), "SWAT"),
              "CGLS": (["ABIN", "CGLS 3"], dict(), "CGLS")}
@@ -287,6 +286,8 @@ def test_the_combinations_that_were_not_compared_are_refused():
     assert not [e for e in policy.check(ins_of("ABIN", latt=-1)).errors if "ABIN" in e]
     for twin in (["TWIN", "BASF 0.2"], ["TWIN -1 0 0 0 -1 0 0 0 -1 2", "BASF 0.2"], ["TWIN"]):
         assert not [e for e in policy.check(ins_of("ABIN", *twin, latt=-1)).errors if "ABIN" in e or "BASF" in e], twin
+    # (HKLF 5 data take ABIN, with the BASF that they have: tests/shelxl/test_abin_hklf5.py)
+    assert not [e for e in policy.check(ins_of("ABIN", "BASF 0.3", hklf="HKLF 5")).errors if "ABIN" in e or "BASF" in e]
     # (and no ABIN error for a refinement with EXTI: compared, tests/shelxl/test_abin.py)
     assert not [e for e in policy.check(ins_of("ABIN", "EXTI 0.1")).errors if "ABIN" in e]
 
