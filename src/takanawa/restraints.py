@@ -127,12 +127,14 @@ class ChiralVolume:
 def _chiv_neighbour_sets(ins, instruction, graph, centre):
     """The partners of a chiral centre, one list for each PART the volume is made in.
 
-    An atom without a PART has the partners of its table.  With PART, shelxl makes a volume for each PART that
-    the centre or its partners are in: the centre and the partners in PART 0 and in that PART (a centre in PART 0
-    with a partner in PART 1 and one in PART 2 has two volumes, each with its own).  Partners that are not 3 in
-    every volume are not verified."""
+    An atom without a PART has the partners of its table.  A centre with a PART has one volume, of the partners in PART 0 and
+    in its PART (the partners of other PARTs that `BIND m n` links to it do not count).  A centre in PART 0 has a volume for
+    each PART that its partners are in: the partners in PART 0 and in that PART (a centre in PART 0 with a partner in PART 1
+    and one in PART 2 has two volumes, each with its own).  Partners that are not 3 in every volume are not verified."""
     neighbours = graph.neighbours(centre.index)
-    parts = sorted({abs(n.part) for n in neighbours if n.part} | ({abs(centre.part)} if centre.part else set()))
+    if centre.part:
+        return [tuple(n for n in neighbours if not n.part or abs(n.part) == abs(centre.part))]
+    parts = sorted({abs(n.part) for n in neighbours if n.part})
     if not parts:
         return [neighbours]
     return [tuple(n for n in neighbours if not n.part or abs(n.part) == p) for p in parts]
@@ -1026,7 +1028,7 @@ def _same_edges(graph):
     cached = getattr(graph, '_same_edge_sets', None)
     if cached is None:
         cached = graph._same_edge_sets = [
-            {frozenset((a.index, b.index)) for a, b in graph.pairs(depth)
+            {frozenset((a.index, b.index)) for a, b in graph.pairs(depth, any_parts=True)
              if b.operation == source.IDENTITY} for depth in (1, 2)]
     return cached
 

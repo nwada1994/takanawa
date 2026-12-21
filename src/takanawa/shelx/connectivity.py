@@ -252,7 +252,7 @@ class Connectivity:
         return not insfile._is_hydrogen(self.ins.atoms[i]) and self._degree(i) <= 1
 
     def pairs(self, order=1, *, selected=None, identity_only=False, for_adp=False,
-              include_shorter=False):
+              include_shorter=False, any_parts=False):
         if order not in (1, 2, 3):
             raise ValueError('Connectivity order must be 1, 2, or 3')
         selected = set(range(len(self.ins.atoms))) if selected is None else set(selected)
@@ -281,7 +281,7 @@ class Connectivity:
                                 following.append((endpoint, visited+(node,)))
                     paths = following
                 for endpoint, _ in paths:
-                    if not self._allowed(i, endpoint.index, sgtbx.rt_mx(endpoint.operation)):
+                    if not any_parts and not self._allowed(i, endpoint.index, sgtbx.rt_mx(endpoint.operation)):
                         continue
                     if for_adp and not self._adp_parts(i, endpoint.index):
                         continue
