@@ -78,6 +78,9 @@ class ShelxModel:
     # what the takanawa command must refuse (spec §5) but only the built
     # model shows; development tools may go on with it
     unsupported: list[str] = field(default_factory=list)
+    # hydrogen atom (index) -> the conformer that its group takes in the connectivity table, where smtbx would count other bonds than
+    # SHELXL does for the PART of the atom (hydrogens.check_riding_groups; bonds.indices_for_riding)
+    riding_conformers: dict = field(default_factory=dict)
 
     distance_restraints: tuple = ()
     sadi_restraints: tuple = ()
@@ -97,7 +100,8 @@ class ShelxModel:
             sym_excl_indices=exclusions)
         if self.ins is not None:
             bonds.exclude_negative_symmetry(table, [a.part for a in self.ins.atoms])
-        bonds.prune(self.afix_groups, table, None if self.ins is None else [a.part for a in self.ins.atoms])
+        bonds.prune(self.afix_groups, table, None if self.ins is None else [a.part for a in self.ins.atoms],
+                    bonds.positive_links(self.ins))
         return table
 
     def bond_table(self):

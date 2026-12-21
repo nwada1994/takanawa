@@ -6,7 +6,10 @@ A  SHEL with its two limits in either order, and the stop `NO REFLECTION DATA` w
 B  ISOR on atoms at special positions: an isotropic atom (no row) in any PART, an anisotropic atom on a two-fold axis in any PART
 C  SWAT with SAME, free variables of the occupancies (PART) and AFIX 13 with AFIX 33
 D  riding hydrogen atoms in PART n on a parent in PART 0 that bonds to the atoms of two PARTs: only the bonds to the atoms of PART 0 and
-   PART n count, the text of BAD AFIX names all the bonds, and the form that SHELXL takes and takanawa does not check is refused
+   PART n count, the text of BAD AFIX names all the bonds, and a bond that is 0.3 A longer than the others is not taken from the table
+E  every AFIX m = 1, 2, 3, 4, 8, 9, 13, 14, 16 (n = 3) on a parent in PART 0 that bonds to the atoms of two PARTs, in PART n and in PART 0
+   (the bonds of PART 0 and of the lowest PART), with HFIX, with the texts of a group with too few bonds, with `BIND m n`, and the
+   forms that shelxl takes and takanawa does not (the groups that refine the torsion angle, a BIND that cannot be had) are refused
 
 The first test of each kind runs by default; the others are `slow`.
 """
@@ -183,10 +186,10 @@ SPECIAL = {         # the lines of the symmetry and the site of the k-th atom (w
 }
 # name: (PART, sof, anisotropic, y)
 SPECIAL_ATOMS = {
-    "O3W": ("PART 7", "10.25", False, 0.10), "O4W": ("PART 7", "10.25", True, 0.20), "O5W": ("PART 1", "10.25", True, 0.30),
-    "O6W": ("PART 0", "10.5", True, 0.42), "O7W": ("PART 0", "10.5", False, 0.52), "O8W": ("PART 1", "10.25", False, 0.62),
-    "O9W": ("PART 2", "10.25", False, 0.72), "OAW": ("PART 2", "10.25", True, 0.82), "OBW": ("PART 3", "10.25", True, 0.92),
-    "OCW": ("PART 3", "10.25", False, 0.07),
+    "OS1": ("PART 7", "10.25", False, 0.10), "OS2": ("PART 7", "10.25", True, 0.20), "OS3": ("PART 1", "10.25", True, 0.30),
+    "OS4": ("PART 0", "10.5", True, 0.42), "OS5": ("PART 0", "10.5", False, 0.52), "OS6": ("PART 1", "10.25", False, 0.62),
+    "OS7": ("PART 2", "10.25", False, 0.72), "OS8": ("PART 2", "10.25", True, 0.82), "OS9": ("PART 3", "10.25", True, 0.92),
+    "OSA": ("PART 3", "10.25", False, 0.07),
 }
 
 
@@ -280,16 +283,16 @@ def test_no_reflection_left_with_hklf_5_stops_as_shelxl_does(before, tmp_path):
 
 # ------------------------------------------------------------------ B: ISOR at special positions
 
-ISOR = "ISOR 0.02 0.04 O3W O4W O5W O6W O7W"
+ISOR = "ISOR 0.02 0.04 OS1 OS2 OS3 OS4 OS5"
 
 
 @pytest.mark.parametrize("kind,atoms,isor", [
     # an isotropic atom in PART 7 and 0 and an anisotropic atom in PART 7, 1 and 0 on the axis
-    ("axis", ("O3W", "O4W", "O5W", "O6W", "O7W"), ISOR),
-    pytest.param("axis", ("O8W", "O9W", "OAW", "OBW", "OCW"), "ISOR 0.02 0.04 O8W O9W OAW OBW OCW", marks=pytest.mark.slow),
+    ("axis", ("OS1", "OS2", "OS3", "OS4", "OS5"), ISOR),
+    pytest.param("axis", ("OS6", "OS7", "OS8", "OS9", "OSA"), "ISOR 0.02 0.04 OS6 OS7 OS8 OS9 OSA", marks=pytest.mark.slow),
     # an isotropic atom at a mirror and a centre (no row either), in any PART
-    pytest.param("mirror", ("O3W", "O8W", "O9W", "OCW"), "ISOR 0.02 0.04 O3W O8W O9W OCW", marks=pytest.mark.slow),
-    pytest.param("centre", ("O3W", "O8W", "O9W", "OCW"), "ISOR 0.02 0.04 O3W O8W O9W OCW", marks=pytest.mark.slow),
+    pytest.param("mirror", ("OS1", "OS6", "OS7", "OSA"), "ISOR 0.02 0.04 OS1 OS6 OS7 OSA", marks=pytest.mark.slow),
+    pytest.param("centre", ("OS1", "OS6", "OS7", "OSA"), "ISOR 0.02 0.04 OS1 OS6 OS7 OSA", marks=pytest.mark.slow),
 ])
 def test_isor_at_special_positions_agrees_with_shelxl(kind, atoms, isor, tmp_path):
     """L.S. 5: the restraints, the statistics and the parameters.  What differs is the su of the coordinates along the polar axes
@@ -319,6 +322,21 @@ def test_swat_with_same_fvar_and_afix_13_33_agrees_with_shelxl(name, kwargs, tmp
     assert row(result, "SWAT g").ok and row(result, "SWAT U").ok
 
 
+@pytest.mark.parametrize("name,extra,fvar", [
+    ("dfix-free-variable", ["DFIX 31 0.02 C4A C5A C4B C5B"], "1.50"),
+    pytest.param("dang-free-variable", ["DANG 41 0.04 C3 C5A C3 C5B"], "1.50 2.5", marks=pytest.mark.slow),
+    pytest.param("unused-free-variable", [], "0.8", marks=pytest.mark.slow),
+])
+def test_swat_with_restraint_targets_that_are_free_variables_agrees_with_shelxl(name, extra, fvar, tmp_path):
+    """SWAT with a DFIX or DANG whose target is a free variable (refined by the restraint alone) and with a free variable that nothing
+    uses (not a SUMP term): L.S. 10, g, U and the su as every other item.  (A CHIV target that is a free variable stops without SWAT
+    too: `Unverified CHIV free-variable target`.)"""
+    ins = chain(swat=SWAT, cycles=10, extra=extra, variant="two").replace("FVAR 1.03150 0.6", "FVAR 1.03150 0.6 " + fvar, 1)
+    hkl = with_solvent(model_data(chain(variant="two")))
+    result = agrees(ins, hkl, tmp_path, many=40)
+    assert row(result, "SWAT g").ok and row(result, "SWAT U").ok
+
+
 # ------------------------------------------------------------------ D: riding hydrogen atoms and PARTs
 
 def h_positions(result):
@@ -331,6 +349,8 @@ def h_positions(result):
     pytest.param(dict(variant="two", parts=(-1, -2)), marks=pytest.mark.slow),
     pytest.param(dict(variant="two", order="ba"), marks=pytest.mark.slow),
     pytest.param(dict(variant="one"), marks=pytest.mark.slow),
+    # a bond 0.3 A longer than the others (it is the bond of the group of PART 2, which `prune` must not take out of the table)
+    pytest.param(dict(variant="two", d4b=1.90), marks=pytest.mark.slow),
 ])
 def test_riding_groups_of_two_parts_agree_with_shelxl(kwargs, tmp_path):
     """C3 in PART 0 bonds to C2 (PART 0), C4A (PART a) and C4B (PART b): the H of PART a count C2 and C4A only, those of PART b C2
@@ -352,11 +372,231 @@ def test_bad_afix_names_all_the_bonds_of_the_parent_as_shelxl_does(d4b, tmp_path
     assert r["takanawa"]["stars"] == r["shelxl"]["stars"]
 
 
-@pytest.mark.parametrize("variant", ["part0", "hfix"])
-def test_hydrogen_atoms_of_part_0_on_a_parent_of_two_parts_are_not_placed_yet(variant, tmp_path):
-    """SHELXL takes the bonds to the atoms of PART 0 and of the PART of the lowest number and goes on; takanawa has not checked that
-    and says so (not a BAD AFIX)."""
-    ins = chain(variant=variant)
-    r = stop.run_both(tmp_path, ins, model_data(chain(variant="two")))
-    assert not any("BAD AFIX" in line for line in r["shelxl"]["stars"] + r["takanawa"]["stars"]), r
-    assert any("has not verified the riding hydrogen atoms of C3" in line for line in r["takanawa"]["stars"]), r["takanawa"]["stars"]
+@pytest.mark.parametrize("variant", ["part0", pytest.param("hfix", marks=pytest.mark.slow)])
+def test_riding_groups_of_part_0_on_a_parent_of_two_parts_agree_with_shelxl(variant, tmp_path):
+    """C3 (PART 0) bonds to C2 (PART 0), C4A (PART 1) and C4B (PART 2): the CH2 group of PART 0 counts C2 and C4A, the PART of the lowest
+    number, and not the three bonds (a BAD AFIX); AFIX 23 and HFIX 23 the same.  L.S. 0 and 6."""
+    result = agrees(chain(variant=variant), model_data(chain(variant="two")), tmp_path / "ls0")
+    assert len(h_positions(result)) >= 12
+    agrees(chain(variant=variant, cycles=6), model_data(chain(variant="two")), tmp_path / "ls6")
+
+
+# ------------------------------------------------------------------ E: every AFIX m on a parent that bonds to the atoms of two PARTs
+
+V = [np.array(v) / math.sqrt(3) for v in ((1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1))]   # the vertices of a tetrahedron
+P0 = np.array([2.6, 3.1, 4.2])
+H_LENGTH = {1: .98, 2: .97, 3: .96, 4: .93, 8: .82, 9: .93, 13: .96, 14: .82, 16: .93}
+PART_SOF = {0: "11.0", 1: "21.0", 2: "-21.0", 3: "31.0", -1: "21.0", -2: "-21.0"}
+PERT = (0.45, -0.3, 0.2)        # two atoms in nearly one direction (a CH with a disordered third bond)
+
+
+def rig(neigh, groups, parent="C", hfix=None, extra=()):
+    """The parent C3 (O3) of PART 0 with the neighbours `neigh` ((name, PART, vertex or (vertex, push), distance)), each followed by an atom
+    <name>S of its PART, and `groups` ({part, m, n, names, coords, x, t0}: the riding hydrogen atoms; with coords they have the torsion
+    angle t0 from the follower of the neighbour x).  L.S. 0."""
+    rng = random.Random(11)
+    top = max([abs(n[1]) for n in neigh] + [abs(g["part"]) for g in groups] + [0])
+    lines = header(list(extra), fvar="FVAR %.5f 0.6" % OSF + (" 0.5" if top >= 3 else ""))
+    if hfix:
+        lines.insert(lines.index("UNIT 14 20 2 2") + 1, hfix)
+    pos = {}
+    for k, (name, part, vertex, dist) in enumerate(neigh):
+        push = np.zeros(3)
+        if isinstance(vertex, tuple):
+            vertex, push = vertex[0], np.array(vertex[1])
+        direction = (V[vertex] + push) / np.linalg.norm(V[vertex] + push)
+        pos[name] = P0 + dist * direction
+        pos[name + "S"] = nerf(P0 + 1.52 * V[(vertex + 1) % 4], P0, pos[name], 1.52, 112, (180, 60, -60, 150)[k % 4])
+    lines.append(atom_line("O3" if parent == "O" else "C3", 4 if parent == "O" else 1, frac(P0), "11.0", aniso(rng, 0.04)))
+    for g in groups:
+        m, n, part = g["m"], g.get("n", 3), g["part"]
+        lines += ["PART %d" % part, "AFIX %d%d" % (m, n)]
+        for i, name in enumerate(g["names"]):
+            if g.get("coords"):
+                site = nerf(pos[g["x"] + "S"], pos[g["x"]], P0, H_LENGTH[m], 109.5, g.get("t0", 60.0) + 120.0 * i)
+                lines.append("%-5s 2 %9.5f %9.5f %9.5f %s -1.5" % (name, *frac(site), PART_SOF[part]))
+            else:
+                lines.append("%-5s 2 0 0 0 %s %s" % (name, PART_SOF[part], "-1.5" if m in (3, 8, 13, 14) else "-1.2"))
+        lines += ["AFIX 0", "PART 0"]
+    for name, part, vertex, dist in neigh:
+        lines += ["PART %d" % part, atom_line(name, 1, frac(pos[name]), PART_SOF[part], aniso(rng, 0.04)),
+                  atom_line(name + "S", 1, frac(pos[name + "S"]), PART_SOF[part], aniso(rng, 0.04)), "PART 0"]
+    return "\n".join(lines + ["HKLF 4", "END", ""])
+
+
+def layout(kind, parts=(1, 2), far=False):
+    """(neighbours, the group of one PART, parent) of an AFIX: the neighbours of PART `a` and PART `b` (the parts of the groups), and the
+    ones of PART 0 that make the count of bonds right for the group of its PART.  `far`: the neighbour of PART a is 0.07 A nearer and
+    the one of PART b 0.14 A farther than the common distance (the PART of the lowest number is then not the nearest one)."""
+    a, b = parts
+    d = {"ch": 1.52, "ch2": 1.52, "ar": 1.40, "ene": 1.45, "me": 1.52, "me3": 1.52, "oh": 1.43, "ac": 1.46}[kind]
+    da, db = (d - .07, d + .14) if far else (d, d)
+    pair = [("C4A", a, 1, da), ("C4B", b, 2, db)]
+    if kind == "ch":
+        return [("C2", 0, 0, d), ("C1", 0, 1, d), ("C4A", a, 2, da), ("C4B", b, (2, PERT), db)], dict(m=1, names=["H3"]), "C"
+    if kind in ("ch2", "ar"):
+        return [("C2", 0, 0, d), *pair], dict(m=2 if kind == "ch2" else 4, names=["H3A", "H3B"] if kind == "ch2" else ["H3"]), "C"
+    pair = [("C4A", a, 0, da), ("C4B", b, 1, db)]
+    return pair, {"ene": dict(m=9, names=["H3A", "H3B"]), "me": dict(m=3, names=["H3A", "H3B", "H3C"]),
+                  "me3": dict(m=13, n=3, names=["H3A", "H3B", "H3C"], coords=True, t0=-40.0),
+                  "oh": dict(m=8, names=["H3"], coords=True, t0=100.0), "ac": dict(m=16, names=["H3"])}[kind], "O" if kind == "oh" else "C"
+
+
+def groups_of_two_parts(kind, parts, far=False):
+    neigh, g, parent = layout(kind, parts, far)
+    return neigh, [dict(g, part=parts[0], x="C4A"), dict(g, part=parts[1], x="C4B", names=[n.replace("3", "4") for n in g["names"]])], parent
+
+
+def group_of_part_0(kind, parts, far=False, hfix=False):
+    neigh, g, parent = layout(kind, parts, far)
+    low = "C4A" if parts[0] < parts[1] else "C4B"
+    return neigh, [] if hfix else [dict(g, part=0, x=low)], parent
+
+
+KINDS = ["ch2", "ch", "ar", "ene", "me", "me3", "oh", "ac"]
+HFIX_OF = {"ch": "HFIX 13 C3", "ch2": "HFIX 23 C3", "ar": "HFIX 43 C3", "ene": "HFIX 93 C3", "me": "HFIX 33 C3", "ac": "HFIX 163 C3"}
+
+
+def slow_after_first(items):
+    """The first of the parameter sets runs by default, the others are `slow`."""
+    return [item if k == 0 else pytest.param(*(item if isinstance(item, tuple) else (item,)), marks=pytest.mark.slow)
+            for k, item in enumerate(items)]
+
+
+@pytest.mark.parametrize("kind,parts", slow_after_first([(k, p) for p in ((1, 2), (2, 1)) for k in KINDS]))
+def test_riding_groups_of_every_afix_in_two_parts_agree_with_shelxl(kind, parts, tmp_path):
+    """The groups of PART a and PART b on a parent of PART 0 that bonds to an atom of each: each counts the bonds of PART 0 and its own
+    PART, for AFIX 13, 23, 43, 93, 33, 133, 83 (coordinates given), 143 and 163.  L.S. 0 and 6 (the positions of the H atoms, the
+    statistics, the su)."""
+    neigh, groups, parent = groups_of_two_parts(kind, parts)
+    hkl = model_data(rig(neigh, [], parent), seed=2 if kind == "ch" else 1)    # (R1(all) of the CH at the rounding of the 4th digit, seed 1)
+    agrees(rig(neigh, groups, parent), hkl, tmp_path / "ls0")
+    agrees(rig(neigh, groups, parent).replace("L.S. 0", "L.S. 6"), hkl, tmp_path / "ls6")
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("parts", [(1, 2), (2, 1)])
+def test_a_methyl_group_and_a_methylene_group_in_two_parts_agree_with_shelxl(parts, tmp_path):
+    """CH3 (AFIX 33) in one PART and CH2 (AFIX 23) in the other, in either order of the PART numbers."""
+    a, b = parts
+    neigh = [("C4A", a, 0, 1.52), ("C4B", b, 1, 1.52), ("C4C", b, 2, 1.52)]
+    groups = [dict(part=a, m=3, names=["H3A", "H3B", "H3C"]), dict(part=b, m=2, names=["H3D", "H3E"])]
+    agrees(rig(neigh, groups), model_data(rig(neigh, [])), tmp_path)
+
+
+@pytest.mark.parametrize("kind,parts,far", slow_after_first([(k, p, p == (2, 1)) for p in ((1, 2), (2, 1)) for k in KINDS]))
+def test_riding_groups_of_part_0_agree_with_shelxl(kind, parts, far, tmp_path):
+    """The group of PART 0 on a parent that bonds to PART a and PART b counts the bonds of PART 0 and of the PART of the lowest number:
+    where that is the farther one (`far`, PARTs 2 and 1: the lowest is the second atom) and where it is not.  L.S. 0 and 6."""
+    neigh, groups, parent = group_of_part_0(kind, parts, far)
+    agrees(rig(neigh, groups, parent), model_data(rig(neigh, [], parent)), tmp_path / "ls0")
+    agrees(rig(neigh, groups, parent).replace("L.S. 0", "L.S. 6"), model_data(rig(neigh, [], parent)), tmp_path / "ls6")
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("kind", sorted(HFIX_OF))
+def test_hfix_on_a_parent_of_part_0_that_bonds_to_two_parts_agrees_with_shelxl(kind, tmp_path):
+    neigh, groups, parent = group_of_part_0(kind, (2, 1), True, hfix=True)
+    agrees(rig(neigh, groups, parent, hfix=HFIX_OF[kind]), model_data(rig(neigh, [], parent)), tmp_path)
+
+
+def listed_stars(r):
+    return {program: [line for line in r[program]["stars"] if "EXTI" not in line and "UNIT instruction" not in line]
+            for program in ("shelxl", "takanawa")}
+
+
+# the bonds that count do not fit the AFIX: the text of shelxl (it names every bond for BAD AFIX, the bonds counted for BAD CONNECTIVITY)
+TOO_FEW = [
+    ("ch2", 1, "BAD AFIX  23", [("C4A", 1, 1, 1.52), ("C4B", 2, 2, 1.52)]),
+    ("ch2", 0, "BAD AFIX  23", [("C4A", 1, 1, 1.52), ("C4B", 2, 2, 1.52)]),
+    ("ch", 2, "BAD AFIX  13", [("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.52), ("C4B", 2, 2, 1.52)]),
+    ("ar", 0, "BAD AFIX  43", [("C4A", 1, 1, 1.40), ("C4B", 2, 2, 1.40)]),
+    ("ac", 0, "BAD AFIX 163", [("C2", 0, 0, 1.46), ("C4A", 1, 1, 1.46), ("C4B", 2, 2, 1.46)]),
+    ("me", 1, "BAD CONNECTIVITY OR GEOMETRY FOR AFIX", [("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.52), ("C4B", 2, 2, 1.52)]),
+    ("me", 0, "BAD CONNECTIVITY OR GEOMETRY FOR AFIX", [("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.52), ("C4B", 2, 2, 1.52)]),
+    ("me", 2, "BAD CONNECTIVITY OR GEOMETRY FOR AFIX", [("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.52), ("C4B", 2, 2, 1.52)]),
+]
+NAMES_OF = {"ch2": (2, ["H3A", "H3B"]), "ch": (1, ["H3"]), "ar": (4, ["H3"]), "ac": (16, ["H3"]), "me": (3, ["H3A", "H3B", "H3C"])}
+
+
+@pytest.mark.parametrize("kind,part,text,neigh", slow_after_first(TOO_FEW))
+def test_the_text_of_a_group_with_the_wrong_number_of_bonds_is_that_of_shelxl(kind, part, text, neigh, tmp_path):
+    """The group counts the bonds of PART 0 and of its PART (the lowest PART for PART 0), which are too few or too many for its AFIX:
+    the same stop and the same bonds named."""
+    m, names = NAMES_OF[kind]
+    ins = rig(neigh, [dict(part=part, m=m, names=names)])
+    r = stop.run_both(tmp_path, ins, model_data(rig(neigh, [])))
+    stars = listed_stars(r)
+    assert stars["shelxl"][0].startswith("** " + text), stars
+    assert stars["takanawa"] == stars["shelxl"]
+
+
+# ------------------------------------------------------------------ E: BIND m n
+
+BIND_CASES = {      # name: (neighbours, groups, BIND lines)
+    "ch2-ab": ([("C4A", 1, 0, 1.52), ("C4B", 2, 1, 1.52)], [dict(part=1, m=2, names=["H3A", "H3B"]), dict(part=2, m=2, names=["H3C", "H3D"])], ["BIND 1 2"]),
+    "ch-xab": ([("C2", 0, 0, 1.52), ("C4A", 1, 2, 1.52), ("C4B", 2, 3, 1.52)], [dict(part=1, m=1, names=["H3A"]), dict(part=2, m=1, names=["H3B"])], ["BIND 1 2"]),
+    "ar-ab": ([("C4A", 1, 0, 1.40), ("C4B", 2, 1, 1.40)], [dict(part=1, m=4, names=["H3A"]), dict(part=2, m=4, names=["H3B"])], ["BIND 1 2"]),
+    "ene-ab": ([("C4A", 1, 0, 1.45), ("C4B", 2, 1, 1.45)], [dict(part=1, m=9, names=["H3A", "H3B"]), dict(part=2, m=9, names=["H3C", "H3D"])], ["BIND 1 2"]),
+    # PART 3 is not linked to PART 1 through PART 2, and a link to a PART without a bond to the parent changes nothing
+    "ch2-not-through": ([("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.52), ("C4C", 3, 2, 1.52)], [dict(part=1, m=2, names=["H3A", "H3B"])], ["BIND 1 2", "BIND 2 3"]),
+    "ch2-0-no-bond": ([("C2", 0, 0, 1.52), ("C4B", 2, 1, 1.52), ("C4C", 3, 2, 1.52)], [dict(part=0, m=2, names=["H3A", "H3B"])], ["BIND 1 2"]),
+    "ch2-0-lowest": ([("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.52), ("C4B", 2, 2, 1.52), ("C4C", 3, 3, 1.52)],
+                     [dict(part=0, m=2, names=["H3A", "H3B"])], ["BIND 2 3"]),
+}
+BIND_STOPS = {      # the bonds counted do not fit: both stop with the same text
+    "ch2-no-bind": ([("C4A", 1, 0, 1.52), ("C4B", 2, 1, 1.52)], [dict(part=1, m=2, names=["H3A", "H3B"])], []),
+    "ch2-x-ab": ([("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.52), ("C4B", 2, 2, 1.52)], [dict(part=1, m=2, names=["H3A", "H3B"])], ["BIND 1 2"]),
+    "ch2-1-3": ([("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.52), ("C4C", 3, 2, 1.52)], [dict(part=1, m=2, names=["H3A", "H3B"])], ["BIND 1 3"]),
+    "ch2-0-2-3": ([("C2", 0, 0, 1.52), ("C4B", 2, 1, 1.52), ("C4C", 3, 2, 1.52)], [dict(part=0, m=2, names=["H3A", "H3B"])], ["BIND 2 3"]),
+    "ch2-0-ab": ([("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.52), ("C4B", 2, 2, 1.52)], [dict(part=0, m=2, names=["H3A", "H3B"])], ["BIND 1 2"]),
+    "me-ab": ([("C4A", 1, 0, 1.52), ("C4B", 2, 1, 1.52)], [dict(part=1, m=3, names=["H3A", "H3B", "H3C"])], ["BIND 1 2"]),
+}
+BIND_REFUSED = {    # shelxl takes them; takanawa has not compared them and says so
+    "partial": ([("C4A", 1, 0, 1.52), ("C4B", 2, 1, 1.52), ("C4C", 3, 2, 1.52)], [dict(part=1, m=2, names=["H3A", "H3B"])], ["BIND 1 2"], "not all the PARTs"),
+    "negative": ([("C4A", -1, 0, 1.52), ("C4B", -2, 1, 1.52)],
+                 [dict(part=-1, m=2, names=["H3A", "H3B"]), dict(part=-2, m=2, names=["H3C", "H3D"])], ["BIND -1 -2"], "negative"),
+}
+
+
+@pytest.mark.parametrize("name", slow_after_first(list(BIND_CASES)))
+def test_bind_adds_the_linked_part_to_the_bonds_of_a_group_as_in_shelxl(name, tmp_path):
+    """`BIND 1 2` makes a CH2 group on a parent with one bond to PART 1 and one to PART 2 a group of two bonds (a BAD AFIX without it);
+    a CH or an aromatic CH counts the linked PART too.  The link is not carried on through a third PART."""
+    neigh, groups, binds = BIND_CASES[name]
+    agrees(rig(neigh, groups, extra=binds), model_data(rig(neigh, [])), tmp_path)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", sorted(BIND_STOPS))
+def test_bind_with_too_many_or_too_few_bonds_stops_as_shelxl_does(name, tmp_path):
+    neigh, groups, binds = BIND_STOPS[name]
+    r = stop.run_both(tmp_path, rig(neigh, groups, extra=binds), model_data(rig(neigh, [])))
+    stars = listed_stars(r)
+    assert stars["shelxl"][0].startswith("** BAD "), stars
+    assert stars["takanawa"] == stars["shelxl"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", sorted(BIND_REFUSED))
+def test_bind_that_takanawa_cannot_match_is_refused_where_shelxl_goes_on(name, tmp_path):
+    neigh, groups, binds, word = BIND_REFUSED[name]
+    r = stop.run_both(tmp_path, rig(neigh, groups, extra=binds), model_data(rig(neigh, [])))
+    stars = listed_stars(r)
+    assert not stars["shelxl"], stars
+    assert "has not verified the riding hydrogen atoms of C3" in stars["takanawa"][0] and word in stars["takanawa"][0]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("m,n,part", [(13, 7, 1), (14, 7, 0), (13, 7, 0)])
+def test_the_groups_that_refine_the_torsion_angle_are_refused_on_a_parent_of_two_parts(m, n, part, tmp_path):
+    """shelxl takes them (with one torsion parameter for the groups of a parent, and a refinement of the angle that differs from
+    takanawa's); takanawa has not matched that."""
+    parent = "O" if m == 14 else "C"
+    neigh = [("C4A", 1, 0, 1.43 if m == 14 else 1.52), ("C4B", 2, 1, 1.43 if m == 14 else 1.52)]
+    names = ["H3"] if m == 14 else ["H3A", "H3B", "H3C"]
+    ins = rig(neigh, [dict(part=part, m=m, n=n, names=names, coords=True, x="C4A", t0=-40.0)], parent)
+    r = stop.run_both(tmp_path, ins, model_data(rig(neigh, [], parent)))
+    stars = listed_stars(r)
+    assert not stars["shelxl"], stars
+    assert "has not verified the riding hydrogen atoms of %s3 (AFIX %d" % (parent, 10 * m + n) in stars["takanawa"][0]

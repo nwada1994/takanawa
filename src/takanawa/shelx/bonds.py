@@ -20,13 +20,18 @@ contact below 1.57 A is a bond for it), and raises an error when the number is w
 
 A group of hydrogen atoms in PART n (n not 0) counts, of the bonds of its parent, those to the
 atoms of PART 0 and of PART n only, so a parent in PART 0 that bonds to the atoms of two PARTs has
-the bonds that each of its groups needs (docs/findings/cif-inputs.md, 2.1).  smtbx does the same
-with the PARTs of the conformers of its table, so `prune` leaves the bonds to the atoms of another
-PART alone: a bond is no one's but its two atoms' and `remove_bond` takes it from both.
+the bonds that each of its groups needs (docs/findings/cif-inputs.md, 2.1).  A group in PART 0 on a
+parent that bonds to the atoms of two or more PARTs counts those of PART 0 and of the PART of the
+lowest number (`allowed_parts`).  smtbx does the same with the PARTs of the conformers of its table
+(a group counts the bonds to the atoms of conformer 0 and of its own), so `prune` leaves the bonds to
+the atoms of another PART alone (a bond is no one's but its two atoms' and `remove_bond` takes it
+from both) and `indices_for_riding` gives the hydrogen atoms of a group in PART 0 the conformer of
+the lowest PART.
 """
 
 from __future__ import annotations
 
+from . import insfile, lexer
 from .pairs import operations
 
 # bonds to the parent that SHELXL needs, by AFIX m, where further bonds that are long enough
@@ -56,13 +61,59 @@ def counted(bonds, m, others=None):
     return bonds[:needed] + [b for b in bonds[needed:] if b[0] < limit]
 
 
+def bind_pairs(ins):
+    """[(frozenset({m, n}), positive)] for the `BIND m n` of two PART numbers before HKLF: the pair without the signs, and whether
+    both numbers are positive.  (A BIND of two atoms is not one.)"""
+    pairs = []
+    for r in ins.records:
+        if r.kind == lexer.INSTRUCTION and r.keyword == "HKLF":
+            break
+        if r.kind == lexer.INSTRUCTION and r.keyword == "BIND" and len(r.words) == 2 and all(insfile.is_number(w) for w in r.words):
+            m, n = (int(float(w)) for w in r.words)
+            if m and n and abs(m) != abs(n):
+                pairs.append((frozenset((abs(m), abs(n))), m > 0 and n > 0))
+    return pairs
+
+
+def positive_links(ins):
+    """The pairs of PART numbers that a `BIND m n` of two positive numbers links (frozensets)."""
+    return frozenset(pair for pair, positive in bind_pairs(ins) if positive) if ins is not None else frozenset()
+
+
+def allowed_parts(part, bonded_parts, links=()):
+    """The PARTs (numbers) of the bonds of a parent that a group of hydrogen atoms in PART `part` counts: PART 0 and its own PART; for
+    a group in PART 0, those of PART 0 and of the lowest PART among `bonded_parts` (the PART of each bonded atom) where the parent is
+    bonded to atoms of two or more PARTs (docs/findings/cif-inputs.md, 2.1, rule 3).  Each `BIND m n` in `links` (frozensets) adds the
+    other PART of a pair to that PART (not to the PARTs it added: the link is not transitive, 3).  None: every bond (also for `part`
+    None)."""
+    if part is None:
+        return None
+    if part:
+        base = {0, part}
+    else:
+        nonzero = {abs(p) for p in bonded_parts} - {0}
+        if len(nonzero) < 2:
+            return None
+        base = {0, min(nonzero)}
+    return base | {q for pair in links for p in base - {0} if p in pair for q in pair}
+
+
 def indices_for_riding(model):
-    """Use signed source PARTs to build a riding table without losing same-part bonds."""
-    if model.ins is None or not any(a.part < 0 for a in model.ins.atoms):
-        return model.conformer_indices, model.sym_excl_indices
+    """Use signed source PARTs to build a riding table without losing same-part bonds.  The hydrogen atoms of a group in PART 0 on a
+    parent that bonds to two or more PARTs take the conformer of the lowest of them, which is what makes smtbx count the bonds of PART 0
+    and of that PART only, and those of a group that a `BIND m n` makes count every bond of its parent the conformer 0
+    (`model.riding_conformers`, from hydrogens.check_riding_groups)."""
     from cctbx.array_family import flex
-    return (flex.size_t(abs(a.part) for a in model.ins.atoms),
-            flex.size_t(len(model.ins.atoms), 0))
+    if model.ins is None or not any(a.part < 0 for a in model.ins.atoms):
+        conformers, exclusions = model.conformer_indices, model.sym_excl_indices
+    else:
+        conformers, exclusions = flex.size_t(abs(a.part) for a in model.ins.atoms), flex.size_t(len(model.ins.atoms), 0)
+    given = getattr(model, "riding_conformers", None)
+    if given:
+        conformers = conformers.deep_copy()
+        for i, part in given.items():
+            conformers[i] = part
+    return conformers, exclusions
 
 
 def exclude_negative_symmetry(connectivity, parts):
@@ -80,12 +131,12 @@ def exclude_negative_symmetry(connectivity, parts):
         connectivity.remove_bond(i, j, op)
 
 
-def prune(afix_groups, connectivity, parts=None):
+def prune(afix_groups, connectivity, parts=None, links=()):
     """Remove from an smtbx connectivity table the bonds of the parent atoms of riding
     hydrogen groups that SHELXL does not count: those to hydrogen atoms outside the group,
     and the further bonds (`counted`).  `afix_groups`: the model's AfixGroup list.  `parts`:
     the PART of each atom (signed, as read): the bonds that a group in PART n counts are those to
-    the atoms of PART 0 and PART n, and a bond is removed only if no group of the parent counts it.
+    the atoms of PART 0 and PART n (`allowed_parts`, with the `links` that BIND makes), and a bond is removed only if no group of the parent counts it.
     Returns the number of bonds removed."""
     structure = connectivity.structure
     scatterers = structure.scatterers()
@@ -117,6 +168,8 @@ def prune(afix_groups, connectivity, parts=None):
             continue
         i = g.pivot
         part = group_part(parts, g.atoms)
+        allowed = None if parts is None else allowed_parts(
+            part, [parts[j] for j in table[i] if j not in g.atoms and not is_hydrogen(j)], links)
         bonds, hydrogens = [], []
         for j, ops in table[i].items():
             if j in g.atoms:
@@ -124,7 +177,7 @@ def prune(afix_groups, connectivity, parts=None):
             for op in operations(ops):
                 if is_hydrogen(j):
                     hydrogens.append((j, op))
-                elif not part or abs(parts[j]) in (0, part):
+                elif allowed is None or abs(parts[j]) in allowed:
                     bonds.append((uc.distance(scatterers[i].site, op * scatterers[j].site),
                                   j, op))
         for j, op in hydrogens:
