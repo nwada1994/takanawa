@@ -180,17 +180,31 @@ class PartialFactors:
             self._images[token] = (keys, phases)
         return self._images[token]
 
+    def absent(self, indices):
+        """Which of `indices` (n, 3) are systematically absent in the group.  An absent line of HKLF 5 data (a component or an
+        observation that the group keeps) has F = 0 and takes no A + iB, whatever a line of name.fab for its class says, and asks
+        for none (the HKLF 4 data have no such line: shelxl rejects them; docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`)."""
+        indices = np.asarray(indices, dtype=np.int64).reshape(-1, 3)
+        if not len(indices):
+            return np.zeros(0, dtype=bool)
+        miller_set = miller.set(self.crystal_symmetry, flex.miller_index([tuple(int(v) for v in h) for h in indices]),
+                                anomalous_flag=True)
+        return np.asarray(miller_set.sys_absent_flags().data().as_numpy_array(), dtype=bool)
+
     def at(self, indices):
-        """A + iB at `indices` (n, 3), a complex array; 0 at a class that has no line (use `missing` to find them)."""
+        """A + iB at `indices` (n, 3), a complex array; 0 at a class that has no line (use `missing` to find them) and at a
+        systematically absent index."""
         keys, phases = self._lookup(indices)
         out = np.zeros(len(keys), dtype=complex)
         for i, key in enumerate(keys):
             value = self._table.get(key)
             if value is not None:
                 out[i] = value * np.conj(phases[i])
+        out[self.absent(indices)] = 0.0
         return out
 
     def missing(self, indices):
-        """The positions (in `indices`) of the classes that have no line in the file."""
+        """The positions (in `indices`) of the classes that have no line in the file (a systematically absent index asks for none)."""
         keys, _ = self._lookup(indices)
-        return [i for i, key in enumerate(keys) if key not in self._table]
+        absent = self.absent(indices)
+        return [i for i, key in enumerate(keys) if key not in self._table and not absent[i]]

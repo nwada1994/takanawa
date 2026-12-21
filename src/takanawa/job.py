@@ -615,9 +615,9 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     if refusal is not None:
         raise policy.Refused([refusal])
     if partial is not None:
-        missing = partial.missing(fo_sq.indices())
-        if missing:
-            _stop_for_missing_factors(refinement, fo_sq, missing, n_cycles, res_path)
+        entries = _classes_without_partial_factors(partial, fo_sq, hklf5_set, model)
+        if entries:
+            _stop_for_missing_factors(refinement, entries, n_cycles, res_path)
     initial = refinement.evaluate()
     cycles = refinement.run(n_cycles, callback=log,
                             should_stop=_name_fin_requests_stop(stop_file))
@@ -680,18 +680,35 @@ def _partial_factors(fab_path, model):
         raise Stop(str(e)) from None
 
 
-def _stop_for_missing_factors(refinement, fo_sq, missing, n_cycles, res_path):
-    """The classes of the data `missing` (their places in fo_sq) have no A + iB: write name.res as the input (the .res of
-    the model that the first calculation would have started with, SHELXL's, no END) and stop with the first 20 named, in
-    the order of name.fcf (the index of the class as shelxl writes it, by l, k, h)."""
+def _classes_without_partial_factors(partial, fo_sq, hklf5_set, model):
+    """[(index, component number)] of what name.fab has no A + iB for, in the order SHELXL names them.  HKLF 4 data: the classes of
+    the data, each once, by the largest (l, k, h) of the class (the order of name.fcf).  HKLF 5 data: a line of a group that is kept (the
+    components too: each takes A + iB of its own index) whose class has no line, by the line, at the index it is written at, in the
+    order of the file (a class that many lines are in is named for each of them), with the batch number of the line (the number of its
+    domain: the name has ' (twin component n)' at 2 or more); a systematically absent line asks for no class, and the lines of the
+    groups that SHEL, OMIT or a systematic absence dropped are not asked for (docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`)."""
+    if hklf5_set is None:
+        indices = [tuple(int(v) for v in h) for h in fo_sq.indices()]
+        sg = model.xray_structure.space_group()
+        classes = {reflections.representative(indices[i], sg, friedel=not fo_sq.anomalous_flag()) for i in partial.missing(indices)}
+        return [(h, 1) for h in sorted(classes, key=lambda h: (h[2], h[1], h[0]))]
+    import numpy as np
+    indices = np.vstack([np.array([tuple(h) for h in fo_sq.indices()], dtype=np.int64).reshape(-1, 3),
+                         hklf5_set.component_hkl.reshape(-1, 3)])
+    rows = np.concatenate([hklf5_set.measurement_lines, hklf5_set.component_lines])
+    batch = np.concatenate([hklf5_set.scale_index, hklf5_set.component_scale_index])
+    lines = sorted((int(rows[i]), tuple(int(v) for v in indices[i]), int(batch[i])) for i in partial.missing(indices))
+    return [(h, k) for _, h, k in lines]
+
+
+def _stop_for_missing_factors(refinement, entries, n_cycles, res_path):
+    """`entries` ([(index, component number)], `_classes_without_partial_factors`) have no A + iB: write name.res as the input
+    (the .res of the model that the first calculation would have started with, SHELXL's, no END) and stop with the first 20 named."""
     from .shelx import write_res
     model = refinement.model
-    sg = model.xray_structure.space_group()
-    classes = sorted((reflections.representative(tuple(int(v) for v in fo_sq.indices()[i]), sg, friedel=not fo_sq.anomalous_flag())
-                      for i in missing), key=lambda h: (h[2], h[1], h[0]))
     res_path.write_text(write_res.write(model.ins, model.xray_structure, list(model.free_variables) or [1.0], [],
                                         res_name=res_path.name), encoding="latin-1")
-    raise AbinStop(len(classes), [listing.partial_factors_missing(h) for h in classes[:listing.PARTIAL_FACTORS_LISTED]],
+    raise AbinStop(len(entries), [listing.partial_factors_missing(h, k) for h, k in entries[:listing.PARTIAL_FACTORS_LISTED]],
                    refinement, n_cycles)
 
 
