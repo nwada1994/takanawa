@@ -467,7 +467,10 @@ COD_PARTS = {
     "2023298": ("I-", ["I2"]),                                       # P2(1)/c, the iodide beside an iodoethylammonium (f'' of I: B is not 0)
     "2022623": ("a guanidinium-like cation, 10 atoms", ["N1", "C5", "N6", "H6A", "H6B", "N4", "H4", "N3", "N2", "H1"]),  # P2(1)/c, EXTI
     "2022817": ("a molecule of 15 atoms", ["O2", "C21", "O3", "C22", "C23", "C24", "H24", "C25", "C26", "C27", "H27", "H26", "O4", "H4O", "H23"]),
-    "2022814": ("a pair of atoms and the H of one", ["O2", "N1", "H8"]),        # P2(1): no centre, the polar axis
+    # P2(1): no centre, a polar axis; one of the two molecules (a pair of atoms in the middle of a molecule breaks the neighbours of its riding H)
+    "2022814": ("one of the two molecules, 34 atoms", ["C15", "C16", "C17", "C20", "H24", "N2", "C21", "C28", "H34", "H33", "H32", "C22", "C27", "H31",
+                                                       "C26", "C25", "H29", "C24", "H28", "C23", "H27", "H30", "H26", "H25", "C18", "O4", "C19", "H23",
+                                                       "H22", "H21", "O3", "H20", "H19", "H18"]),
 }
 
 
@@ -513,6 +516,11 @@ def cod_input(name, ls, anomalous=False, lists=("LIST 6",)):
     from takanawa.shelx import build
     import sponge_inputs as si
     deposit = cifref.read_deposit(t.COD / (name + ".cif"))
+    # (2022623 has `FREE O2 H7`, which takanawa refuses with HKLF 5, and the .hkl of 2022814 has the direction cosines of the SADABS output after
+    # the batch number: the lines are cut there; test_hklf5_exti.py compares them so too)
+    hkl_text = deposit.hkl_text
+    if name == "2022814":
+        hkl_text = "\n".join(line[:32] for line in hkl_text.rstrip("\n").split("\n")) + "\n"
     names = {n.upper() for n in COD_PARTS[name][1]}
     model = build.build(deposit.res_text)
     selected = flex.bool([s.label.upper() in names for s in model.xray_structure.scatterers()])
@@ -521,9 +529,55 @@ def cod_input(name, ls, anomalous=False, lists=("LIST 6",)):
     if not anomalous:
         for scatterer in xs.scatterers():
             scatterer.fp = scatterer.fdp = 0.0
-    indices = si.hkl_indices(deposit.hkl_text)
+    indices = si.hkl_indices(hkl_text)
     factors, _ = fourier_data.structure_factors(indices, xs.crystal_symmetry(), xs)
-    drop = {"ACTA", "HTAB", "LIST"}
+    drop = {"ACTA", "HTAB", "LIST", "FREE"}
     ins = shelxl.edited(without_atoms(deposit.res_text, names), drop=drop, ls_cycles=ls, add=["ABIN", *lists])
-    whole = shelxl.edited(deposit.res_text, drop={"ACTA", "LIST"}, ls_cycles=ls, add=list(lists))
-    return ins, deposit.hkl_text, hs.fab_text(indices, np.asarray(factors), "free"), whole
+    whole = shelxl.edited(deposit.res_text, drop={"ACTA", "LIST", "FREE"}, ls_cycles=ls, add=list(lists))
+    return ins, hkl_text, hs.fab_text(indices, np.asarray(factors), "free"), whole
+
+
+# the differences that are known, as the HKLF 5 tests of these structures without ABIN have them (test_hklf5.py, test_hklf5_exti.py, the findings,
+# `T-1c`).  2022814 L.S. 15: BASF 0.11497 in shelxl and 0.11507 in takanawa (0.078 of its su 0.0013; the same without EXTI, without f'' and without
+# ABIN), which moves the mixed Fc^2 of a group by up to 0.5 where sigma is 0.5, `R1 after merging` by a printed unit, and Fo'^2 of LIST 6 (the
+# mixed intensity is its divisor) by up to 5.5 sigma in 165 of 3535 rows (5.7 sigma in 182 rows for the whole structure without ABIN, run by the
+# same test).  2023283: TEMP 19.85 is printed 19.8 by shelxl and 19.9 by takanawa (a rounding of the display, test_hklf5.KNOWN_FORMAT)
+KNOWN_COD = {("2022814", 15): dict(known={r"^BASF$": 1.2e-4}, known_check={"R1 after merging": 1.1e-4}, known_fcf={"fc2": 1.0, "fo2": 6.0}),
+             ("2023283", 0): dict(known_format=["X-H distances (name.lst)"]), ("2023283", 15): dict(known_format=["X-H distances (name.lst)"])}
+# the largest differences between the R1 and wR2 of the model with the part in name.fab and of the whole structure (takanawa, L.S. 0): what
+# the part's f' and f'' (not in name.fab: what SQUEEZE writes is a density) and the rounding of name.fab make
+SAME_FIT = {"2023283": (1e-4, 1e-4), "2023298": (6e-4, 6e-3), "2022623": (8e-4, 1.2e-3), "2022817": (1e-4, 1e-4), "2022814": (1e-4, 1e-4)}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("ls", [0, 15])
+@pytest.mark.parametrize("name", list(COD_PARTS))
+def test_cod_hklf5_with_a_part_in_name_fab_agrees_with_shelxl(tmp_path, name, ls):
+    """The final .res of the deposit with the atoms of `COD_PARTS` taken out and their A + iB (f' and f'' left out) in name.fab for every
+    index that a line is written at, L.S. 0 or 15 from the final values: the statistics, parameters, name.lst, .fcf of LIST 6, the map
+    and the Q peaks are shelxl's (the structures were not used to make a rule of ABIN)."""
+    ins, hkl, fab, _ = cod_input(name, ls)
+    known = KNOWN_COD.get((name, ls), {})
+    known_check = {**(dict.fromkeys(t.listing_check.ABSOLUTE) if name == "2022814" else {}), **known.get("known_check", {})}
+    a.agree(tmp_path, ins, hkl.rstrip("\n").split("\n"), fab, known=known.get("known", ()), known_fcf=known.get("known_fcf"),
+            known_format=known.get("known_format", ()), known_check=known_check, peaks=5, weak_peak=True, flat=0.12)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", list(COD_PARTS))
+def test_cod_hklf5_with_a_part_in_name_fab_fits_as_the_whole_structure_does(tmp_path, name):
+    """What the part's A + iB gives back (takanawa alone, L.S. 0): R1 and wR2 of the model without the part and with name.fab are those of
+    the whole structure, up to what SAME_FIT says (the f' and f'' of the part are not in name.fab)."""
+    ins, hkl, fab, whole = cod_input(name, 0)
+    final = {}
+    for tag, text, fab_text in (("abin", ins, fab), ("whole", whole, None)):
+        directory = tmp_path / tag
+        directory.mkdir()
+        (directory / "x.ins").write_text(text)
+        (directory / "x.hkl").write_text(hkl)
+        if fab_text is not None:
+            (directory / "x.fab").write_text(fab_text)
+        final[tag] = job.refine_files(directory / "x.ins", directory / "x.hkl", directory / "x.res", strict=True).final
+    limit_r1, limit_wr2 = SAME_FIT[name]
+    assert abs(final["abin"].r1_gt - final["whole"].r1_gt) <= limit_r1 + 1e-9, (final["abin"].r1_gt, final["whole"].r1_gt)
+    assert abs(final["abin"].wr2 - final["whole"].wr2) <= limit_wr2 + 1e-9, (final["abin"].wr2, final["whole"].wr2)
