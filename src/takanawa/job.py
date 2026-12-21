@@ -706,8 +706,12 @@ def _stop_for_missing_factors(refinement, entries, n_cycles, res_path):
     (the .res of the model that the first calculation would have started with, SHELXL's, no END) and stop with the first 20 named."""
     from .shelx import write_res
     model = refinement.model
+    # (HKLF 5 data: the .res has the starting values of BASF where a .res has them, after WGHT, as the finished one does)
+    after = {id(r) for r in model.ins.after_hklf}
+    basf = ([f.value for f in refinement.twin_fractions]
+            if refinement.twin_fractions and any(id(r) not in after for r in model.ins.by_keyword("BASF")) else None)
     res_path.write_text(write_res.write(model.ins, model.xray_structure, list(model.free_variables) or [1.0], [],
-                                        res_name=res_path.name), encoding="latin-1")
+                                        res_name=res_path.name, basf=basf), encoding="latin-1")
     raise AbinStop(len(entries), [listing.partial_factors_missing(h, k) for h, k in entries[:listing.PARTIAL_FACTORS_LISTED]],
                    refinement, n_cycles)
 
