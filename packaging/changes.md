@@ -7,12 +7,17 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 **Accepted now**
 
 - `SAME` with atoms of several PARTs, in its list or among the atoms that follow it (a disordered guest). A range whose end is a name in two PARTs needs the PART written: `C3^a > C6^b`.
+- Riding hydrogen atoms (`AFIX 23`, `HFIX 23`, ...) in PART n on a parent in PART 0 that is bonded to the atoms of two PARTs: a group in PART n counts the bonds of its parent to the atoms of PART 0 and PART n only, as SHELXL does (it stopped with `BAD AFIX`). The text of `BAD AFIX` names every bond of the parent, whichever its PART. A group in PART 0 on a parent that is bonded to atoms of two PARTs, which SHELXL takes, stops with a message that says it was not checked.
+- `ISOR` on an isotropic atom at a special position, in any PART (it has no restraint), and on an anisotropic atom on a two-fold axis in any positive PART. SIMU, DELU and RIGU are as before.
+- `SWAT` with `SAME`, with free variables of the occupancies (the PART of a disorder) and with `AFIX 13` together with `AFIX 33`, for HKLF 4 data. `SUMP`, `EXYZ` and the AFIX and HFIX forms that were not compared still stop.
+- `SHEL` with its two limits in either order (`SHEL 0.9 999` is `SHEL 999 0.9`).
 
 **Corrected**
 
 - `SAME` leaves out the distances from atoms that follow one without a bond, as SHELXL does.
 - `BIND m n` with two PART numbers acts on `DFIX`, `DANG`, `SADI` and `FLAT` as in SHELXL: distances between the two PARTs are restrained as well, and `FLAT` makes one plane. With three PARTs and two or more `BIND`, `FLAT` and `SAME` group the PARTs as SHELXL does (`BIND 1 2` and `BIND 2 3` make the planes {2, 3} and {1}, not one plane of all three). Four PARTs or more of which some are linked and some not (a chain) stop with a message that names them.
 - `CHIV` of a centre in a PART, with `BIND m n`: one volume of the partners of its own PART and of PART 0, as in SHELXL (it stopped before). `SAME` uses the 1,3 distance of two PARTs that `BIND` links with their signs (`BIND -1 3`).
+- `SHEL`, `OMIT` or the systematic absences that leave no reflection (also for HKLF 5 data) stop with ` ** NO REFLECTION DATA **`, as SHELXL does, instead of an error from the program (`IndexError`).
 - The same atom name in PART 1 and PART -1 of a residue, or in PART 0 and another PART, now stops with `DUPLICATE ATOM`, as in SHELXL.
 
 ## 0.3.0

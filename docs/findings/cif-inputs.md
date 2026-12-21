@@ -1,0 +1,142 @@
+# CCDC 2530724・2530726 の .res を通す（cif-inputs）
+
+2026-12-21 に調べ（ブランチ `inv/cif-inputs`、`feat/same-parts` の 750bda2 から。確かめのために `src/` を仮に変えた `trial:` のコミットは main に入れない）、2026-12-22 に製品に入れた（`feat/cif-inputs`）。SHELXL 2025/1、`-t1`、`SHELXL_MEM` は大きい入力で 12g、小さい合成で 2g。
+
+入力は 2 つの CIF にあった .res（ACTA だけ外した）と .hkl。どちらも Zn の結晶スポンジ（C2、ゲストの乱れ、多くの restraint）で、パラメータは数千、反射は 10 万前後。CCDC のデータから出した値（原子の数、restraint の数、R 値、座標、距離など）は書かない。規則は、数原子の合成の入力を shelxl と takanawa に回して確かめたもの。合成の入力は `tests/shelxl/test_cif_inputs.py` に作り方ごとある（CCDC のデータは使わない）。
+
+## 1. takanawa が止まっていた所と、どう直したか
+
+L.S. 0 が最後まで通るまで、止まった検査を 1 つずつ仮に外した。行番号は 750bda2 のもの。
+
+| # | 入力 | 場所 | 文 | 入力の形 | 検査がある理由 | どう直したか |
+|---|---|---|---|---|---|---|
+| 1 | 2530724、2530726 | `shelx/hydrogens.py:164`（`found`）、`:188`（`wrong = len(nb) not in need`）、`:193`（BAD AFIX を出す）。数える元は `HeavyAtoms.neighbours`（`:76`–`:94`）と `shelx/bonds.py` の `prune`（`:77`–`:125`） | `BAD AFIX  23  CONNECTIVITY OR PART NUMBERS: <親> BONDS TO <相手 3 つ>` | AFIX 23（CH2）。親は PART 0。H は PART n と PART m（n≠m、どちらも 0 でない）に 2 つずつ、親の相手は PART 0 の C が 1 つと PART n の C と PART m の C。どれも結合は 1.5 Å 前後。対称像の相手を含む | `hfix.md` §3 と `bonds.py` の docstring（CH2 は結合が 2 つ）。PART の違う相手も数えていた。spec §5 の PART の行は「riding の H の相手を決める」と書くだけで、数え方の規則は無い | PART n（≠ 0）の H の群は、親の結合のうち PART 0 と PART n の原子へのものだけを数える（`HeavyAtoms.neighbours(…, part)`、`prune` は群ごと）。`BAD AFIX` の文の相手は PART で選ばず全部。PART 0 の H の群で相手が 2 つ以上の PART にあるときは「まだ確かめていない」で止める（§2.1） |
+| 2 | 2530726 | `shelx/policy.py:565`（`_check_swat`）から `_check_correction` の `:611`、`:637`、`:645` | `SWAT with SAME is not verified yet`（SAME の行ごと）、`SWAT with AFIX 13 and AFIX/HFIX 33/83/147/163 is not verified yet`、`SWAT with free variables is not verified yet` | SWAT g U。FVAR が複数（PART の占有率）。SAME が多数。AFIX 13 と AFIX 33 が同じ入力にある | D-104、`swat.md`（確かめた形だけ受け付ける、D-13）。EXTI は同じ検査に `plain_path=True` を渡して外した（`sponge-combinations.md` C）が、SWAT は渡していない | `plain_path=not is_hklf5(ins)`（HKLF 4 のデータ）。SAME、占有率の自由変数（PART）、AFIX 13 と 33 の併用は受け付ける。SUMP、EXYZ、表にない AFIX・HFIX、AFIX 13 と 83・147・163 の併用は止めたまま（§2.4） |
+| 3 | 2530726 | `restraints.py:537`、`:552`–`:555`（ISOR の特殊位置） | `Unverified ISOR special position for <原子>` | ISOR の原子 1 つ。等方性、二回軸の上、PART 7、sof 0.25 | D-97、`special-restraints.md`（二回軸・鏡面・対称心の PART 0 と、二回軸の PART 1 だけ確かめた） | 等方性の原子は（行が無いので）どの特殊位置・どの PART でも通す。異方性は、二回軸なら正の PART の番号に依らず通す。鏡面・対称心・四回軸の PART n と負の PART は名前を挙げて止める。SIMU・DELU・RIGU は変えない |
+| 4 | 2530726 | `reflections.py:315`（`d_max, d_min = options.shel`）、`shelx/insfile.py:814` | `** IndexError: index 0 out-of-bounds in add.reduceat [0, 0) **`（マージの前に反射が 0 になる） | `SHEL 0.7 999`（小さい限界が先） | spec §5 の SHEL の行（解像度で外す）。限界を (低分解能, 高分解能) の順と決めていた | 2 つの限界はどちらの順でもよい（`insfile` が大きい方を低分解能の限界として持つ）。SHEL・OMIT・消滅則で反射が 0 になったら、HKLF 4 も 5 も `** NO REFLECTION DATA **` で止まる（§2.3） |
+
+- #1 は 2 つの入力の両方にある（形は同じ）。2530726 では #3 の次に出る（#3 は model を作る途中の restraint の検査、#1 は H の検査）。#1 を仮に直すと 2530724 は L.S. 0 を最後まで通り、2530726 は #2、#3 を外したあとで #4 に当たる。#4 を直すと最後まで通る。
+- 止まる所はこの 4 つで全部。上の 4 つを外した状態で、2530726 は L.S. 0、3、6、2530724 は L.S. 0、1、3 まで回った。そのあとのサイクルで新しく止まる所は無かった。
+- 2530724 は policy の検査（`takanawa.shelx.policy`）は通る。2530726 の policy が出すのは #2（3 種類）だけだった。
+- 2530726 の `BIND 1 5`、`BIND 1 6`、`FREE`、負の PART（多数の原子）、AFIX 13・23・33・43、SIMU・RIGU・ISOR・DFIX・SAME は、ほかに止めるものが無かった。`BIND m n` が 2 本以上のときの分け方は `feat/same-parts` で直した（`same.md`）。この入力の restraint の数は、L.S. 0 でも途中のサイクルでも shelxl と一致した。
+- 仮に直した #1 の途中に、`prune` が別の PART の相手の結合まで外して smtbx が `InvalidConstraint: ... bad connectivity` を出す形があった（別の PART の H だけが親に付く入力。「親の PART の違う相手を外す」直し方をしたとき）。直し方への注意（§5）で、製品の `prune` は別の PART の結合に触らない。
+
+## 2. shelxl の規則
+
+### 2.1 riding の H の相手と PART（#1）
+
+合成の鎖（P-1、`C1 – C2 – C3(CH2) – C4A – C5A`、`C3 – C4B – C5B`、C3 は PART 0、C4A と C5A は PART 1、C4B と C5B は PART 2、H は座標 0 の AFIX 23）で、L.S. 0 の H の位置と統計量（R1・wR2・GooF）を shelxl と takanawa で比べた。
+
+1. **H の群が PART n（n≠0）にあるとき、親の相手として数えるのは PART 0 と PART n の原子だけ**。ほかの PART の相手は、距離が同じでも数えない。親が PART 0 で、PART 1 と PART 2 に H の群が 1 つずつあれば、それぞれが自分の PART の相手と PART 0 の相手の 2 つを使う。H の位置は shelxl と 0.0000 Å（5 桁）で一致、R1・wR2・GooF も一致した。H の群が PART 1 だけにあって、PART 2 の C が別に H を持つ形も通る。
+2. 数えた相手が多すぎれば（PART 0 の C が 2 つと PART n の C が 1 つ、など）shelxl は BAD AFIX を出す。**文言の相手の一覧は PART で選ばず、親の結合を距離の順にすべて並べる**（`C3 BONDS TO CX C2 C4A^a C4B^b`。H の群は PART 1 で、C4B は PART 2）。
+3. **H の群が PART 0 で、親が PART 0、相手が 2 つ以上の（0 でない）PART にあるとき、shelxl は BAD AFIX にしない。PART 0 の相手と、相手の PART の番号が一番小さい PART の相手を使う**。相手の距離（近い方ではなく）、ファイルの順（後ろにあっても）、PART の番号の大きさ（1 に限らず、2 と 3 なら 2）のどれとも関係なく、小さい番号の PART が選ばれる（番号を入れ替えた 3 入力と、距離を 0.04 Å 変えた 2 入力）。HFIX 23 で H を作るときも同じで、H は PART 0、sof は親と同じ（11）になる。この形は 2 つの入力に無い。
+4. H の PART と sof は、入力の H の行のとおり（`21`、`-21`、`10.5` も）。takanawa も同じ。
+
+**製品の扱い**（`shelx/hydrogens.py`、`shelx/bonds.py`）:
+
+- 1 は `HeavyAtoms.neighbours(親, m, part)` が、`part` に H の群の PART の番号（`abs`。負の PART も同じ群）を渡されると、PART 0 と PART n の相手だけを返す。`check_riding_groups` の数え方、`build` の rigid 群の参照、`_canonical_order`、OH の位置、CH3 の回転の探索（`torsion.py`）が同じ値を使う。
+- `prune` は群ごとに（PART で選んだ）結合を数え、**どの群も数えない結合だけ**を表から消す。群が数えない PART の結合には触らない（smtbx の conformer の規則が、PART n の H に PART 0 と PART n の相手だけを数えさせる。`remove_bond` は両方の原子から結合を外すので、別の PART の C の群が使う結合を消してしまう）。
+- 2 は `BAD AFIX` と `BAD CONNECTIVITY OR GEOMETRY FOR AFIX` の文の相手の一覧を、PART で選ばない（`counted` は距離で切る）一覧にした。
+- 3 は、数が合わなくて今まで BAD AFIX や `BAD CONNECTIVITY ...`・`NOT BONDED TO SUITABLE ATOM` になる形だけを、`takanawa has not verified the riding hydrogen atoms of C3 (AFIX 23, line n) in PART 0 on a parent that is bonded to atoms of two or more PARTs (…)` で止める（`policy.Refused`）。相手が 1 つの PART だけの形と PART n の群は変わらない。数が合って通る形（CH の相手が PART 0 と 2 つの PART に 1 つずつ、など）も今までどおり通すが、shelxl が PART 0 と一番小さい PART の相手だけを数えるなら数が違うはずで、確かめていない。
+
+### 2.2 ISOR と特殊位置（#3）
+
+二回軸の上に、等方性・異方性の原子を PART 0、1、2、3、7 に置いた合成（C2、sof 0.5 と 0.25）で、ISOR を 1 原子ずつ付けて L.S. 0 と L.S. 5 を比べた。
+
+- **等方性の原子の ISOR は restraint を作らない**（行は 0）。PART、特殊位置か否かに依らない。takanawa も 0 行。実装のとき、鏡面と対称心（P-1 の 8 つの中心のうち 4 つ）の等方性の原子（PART 7、1、2、3）でも、L.S. 5 の restraint の数・統計量・パラメータが shelxl と一致することを確かめた。
+- 異方性の原子は 6 行（U23 と U12 の 0 も数える）。PART 1、2、3、7 のどれでも、shelxl と takanawa（ISOR の特殊位置の検査を外した形）で restraint の数・統計量・パラメータが L.S. 5 で一致した。基準の外は極性方向（y）の su の 3 % 前後 2 項目だけ（I-9 の範囲）。
+- 製品: 等方性の原子は検査の前で通す。異方性の原子は、PART 0 の二回軸・対称心・鏡面・四回軸、または二回軸の**正の** PART（番号に依らない）を通す。鏡面・対称心・四回軸の PART n は確かめていないので、今までどおり原子の名前を挙げて止める。負の PART は、特殊位置の上では build が先に止める（`takanawa does not support a negative PART atom exactly on a special position`）ので、ここには来ないが、来ても止まるようにした。
+
+### 2.3 SHEL の限界の順と、反射が 0 になる形（#4）
+
+`SHEL a b` の 2 つの数は、順を入れ替えても同じ（`SHEL 999 0.9` と `SHEL 0.9 999`、`SHEL 4 1.0` と `SHEL 1.0 4` で、shelxl の `Data: n unique, m suppressed` が同じ）。小さい方が高分解能の限界、大きい方が低分解能の限界。takanawa は `(d_max, d_min)` の順だけ読み、逆に書くと反射が 0 になった。
+
+- 数が 1 つ（`SHEL 0.9`）は、どちらも `** WRONG NUMBER OF NUMERICAL PARAMETERS **`。
+- **反射が 0 になる形は、shelxl は `** NO REFLECTION DATA **` で止まる**。2 つが同じ（`SHEL 0.9 0.9`）、限界の間に反射が無い（どちらの順でも）、`OMIT 0 1` のように OMIT の 2θ の限界が全部を外す、`OMIT h k l` が唯一の反射のクラスを外す、消滅則が全部を外す、の 5 つで同じ（HKLF 4）。HKLF 5 でも同じ（限界、OMIT の限界、OMIT h k l、消滅則）。takanawa は `IndexError`（HKLF 4）、`ValueError`・`RuntimeError`（HKLF 5）で落ちていた。
+- 製品: `insfile` が 2 つの限界を（大きい方、小さい方）で持つ。`reflections.prepare` と `hklf5.prepare` は、限界・OMIT・消滅則を全部かけたあとに 0 なら、空のファイルと同じ `NoData` を出す。どちらも name.fcf は古いまま、name.res は空。
+- 残る差（表示だけ）: shelxl は、反射を読んだあとなので、`NO REFLECTION DATA` の前に `Reflections outside SHEL resolution limits rejected`・`Reflections read, of which n rejected`・指数の範囲・`Systematic absence violations` の行を .lst に書く。takanawa は書かない（`NO REFLECTION DATA` の行だけ）。HKLF 5 では、shelxl の標準出力に `MERG code changed to 0 …` の行が先にあるが takanawa には無い（空のファイルの HKLF 5 と同じ。.lst には出る）。記録して先へ進む。
+
+### 2.4 SWAT と SAME・自由変数・AFIX 13 と 33（#2）
+
+1. 合成の鎖（P-1）に SWAT を付け、データにも溶媒の項（A² を掛ける）を入れて、L.S. 10 で g と U を精密化した。次の 5 入力すべてで、R1・wR2・GooF・パラメータ数・restraint の数、g と U とその su、FVAR とその su が shelxl と一致し、基準の外は 0 項目: (a) SWAT だけ、(b) PART と占有率の自由変数、(c) (b) に SAME、(d) AFIX 13 の CH と、隣の C に付く AFIX 33 の CH3、(e) (b)(c)(d) をすべて。
+2. 実際の入力（2530726）に SWAT の初期値を変えて（真の値の 3 分の 2 前後から）L.S. 6 まで回した比べでも、SWAT の g と U の su と値、FVAR は基準の中だった。SWAT の項目で外れたものは無い。
+3. したがって、この組（SAME・複数の FVAR・AFIX 13 と 33）に対して SWAT の経路は EXTI の経路（`plain_path`）と同じに扱ってよい。
+
+**製品の `plain_path` が外す検査を 1 つずつ見た**（`policy._check_correction`。SWAT は `plain_path=not is_hklf5(ins)`）:
+
+| EXTI の `plain_path` が外すもの | SWAT | 理由 |
+|---|---|---|
+| SAME | 外した（受け付ける） | (c)(e) と 2530726 で比べた |
+| 占有率の自由変数（FVAR の 2 番以降）| 外した（受け付ける） | (b)(c)(e) と 2530726。座標と U の自由変数は今までどおり止める |
+| AFIX 13 と 33 の併用 | 外した（受け付ける） | (d)(e) と 2530726 |
+| SUMP | **止めたまま** | SUMP の番号の数え方に SWAT の g と U が入る（`swat.md`）。比べていない |
+| EXYZ | **止めたまま** | 比べていない |
+| 表にない AFIX・HFIX の形（`AFIX 93`、原子名が 2 つの `HFIX 43` など） | **止めたまま**（`not_plain` の `codes`） | SWAT で比べたのは `swat.md` の表の形だけ |
+| AFIX 13 と 83・147・163 の併用 | **止めたまま**（`pairs`） | 比べていない |
+
+SWAT と EXTI の同時、SWAT と HKLF 5・双晶、`XNPD`・`CGLS`、一部だけ固定の U と座標、L.S. 0 の osf が 1 の形は、今までどおり止まる。
+
+### 2.5 共有結合半径と結合表（2530724 の restraint の数）
+
+L.S. 0（`MORE 3` で全行を出した）の restraint の数を命令ごとに比べると、一致しないのは RIGU だけで、takanawa が少なかった（ほかの命令と Summary の列は一致）。RIGU の行を（成分、原子の組）で突き合わせると、shelxl だけにある行は、Zn と配位原子（N・O・C）の組 1,2 と、Zn を通る 1,3 の組。**組ごとに、shelxl は結合とし takanawa はしない**ものがある。
+
+- shelxl は `.lst` に「Covalent radii and connectivity table」として、その入力の元素の共有結合半径を印字する。takanawa の半径は cctbx（Cordero et al. 2008）の値で、印字される値と違う元素がある。結合の基準は半径の和 + 0.5 Å（`bond-table.md`）なので、基準の近くにある Zn と O・N・C の接触が、shelxl では結合、takanawa では結合でなくなることがある。
+- shelxl の印字の半径に差し替える仮の直しで、RIGU の組が shelxl と全部一致し（行の突き合わせで差 0）、restraint の数が全部の命令で一致した。
+- 規則 D-81（`|ΔZ| ≥ 8` の組は zz を数えない）は、Zn と N・O・C の組、S と C の組（1,2 と 1,3）でも shelxl に合った（突き合わせで、zz の過不足は無い）。
+- 影響は RIGU だけではない。結合表は DELU・SIMU（結合の組）、SAME・SADI の 1,2・1,3 の組、BOND・CONN の表、`.lst` の結合表、riding の H の相手の数え方に使われる。今の入力では、RIGU のほかの命令の数は一致していたが、金属の接触（配位の長い結合）がある入力では、DELU・SAME・結合表も同じ形で違いうる。
+- **製品は変えない**（D-22 で、半径の差から出る結合表の差は受け入れると決めてある。shelxl の内部の表の値は、AGENTS.md の約束事で、文書にもコードにも写さない）。配位の長い結合のある入力では、RIGU の行の数（とその su、Restrained GooF の第 3 位）が shelxl と違いうる、と記録する。
+
+### 2.6 そのほか
+
+- **shelxl の `-b`**: 全行列の精密化でパラメータが `-b` の既定（3000）を超えると、shelxl は `** ARRAYS TOO SMALL - INCREASE -b **` で L.S. 1 以上を始めない。2530724 はパラメータが数千あり、`-b7000` で回った。takanawa は `-b` を受け付けて無視するので、takanawa 側は何もしなくてよい。`takanawa.dev.compare` と `takanawa.dev.shelxl.run` は `-b` を渡せない（比べ合わせの道具）。
+- **restraint の数のサイクル間の 1**: shelxl の restraint の数は、polar な空間群で L.S. 1 から 1 増え（原点の固定、I-9）、2530724 ではさらにサイクルの途中で 1 変わることがあった（動いた原子の結合が変わる。`hfix.md` の「連結が変わる BAD AFIX」と同じ類）。最後のサイクルでは takanawa と一致した。
+- **FVAR の第 5 位**: 2530726 の L.S. 0 の .res で、占有率に使う自由変数の 1 つが入力と第 5 位で 1 違った（入力の 5 桁の値を、takanawa が 4 桁に丸めた値で書く。その占有率を使う原子の占有率も同じ丸め）。一般位置の原子が基準なので特殊位置の丸めではない。原因は未調査で、Fc への影響は 1e-5 の桁。L.S. 1 以上では精密化で動くので比べに出ない。
+- **統計量の最後の桁**: どちらの入力も、wR2・GooF・Restrained GooF が shelxl と最後の桁 1 つ違うことがある。R1 と restraint の数は一致する。LIST 6 の Fo²（と σ）が全反射で同じ比だけ違うので、最終の統計量に使う 1 回の尺度（D-133）が shelxl とごくわずか（1 万分の 1 以下）違うことに由来すると見える。SWAT の有無、restraint の有無には依らず、原因は未調査（`ls0-and-sigma0.md` と同じ類。受け入れる範囲の記録）。
+- **精密化の比べで残った差**（上の直しをすべて入れた L.S. 3 の比べ。値は書かない）: 極性方向以外も含む su の数 %（I-9・I-22 の類）、CH3 の H の名前の並び（`AFIX 137` の群。`hfix.md` の既知の差）、収束していない道での H の位置（数 mÅ）。どれもこの 2 つの入力で新しく出た類ではない。
+
+## 3. 速さと記憶
+
+ほかの作業が動いていたので、速さの結論は出さない。時間とメモリの実測は作業の報告（git の外）に書いた。takanawa の最大の常駐メモリは大きい方の入力でも数 GB。shelxl は L.S. 0 が数秒、L.S. 1 以上は大きい方で 1 サイクル数分（`-t1`）。
+
+## 4. 各入力の比べ
+
+**調べのとき**（4 つの直しと半径の差し替えを入れた形。L.S. 0〜3）:
+
+| 入力 | L.S. | R1 | wR2・GooF・Restrained GooF | restraint の数 | パラメータ | 外れた項目 |
+|---|---|---|---|---|---|---|
+| 2530726 | 0、3、6 | 一致 | 最後の桁 1 つ違う | 一致 | 一致 | 統計量の最後の桁だけ |
+| 2530724 | 0、1、3 | 一致 | 最後の桁 1 つ違う | 半径を直す前は RIGU が少ない。直すと一致 | 一致 | su の数 %、H の位置、CH3 の H の名前、収束していない道の差 |
+
+**製品**（何も外さず、`x.ins`（ACTA だけ外したもの）を L.S. 0 で回し、shelxl の前の出力と比べた）: 2 つとも最後まで通る。統計量・restraint の数・パラメータの数は調べのときの takanawa の出力と同じ（.res は日時の行以外が同じ、.lst も同じ）。shelxl との差も調べのときと同じ: 2530726 は restraint の数まで一致（`BIND` の鎖の規則も入った形）、2530724 は RIGU の行が少ない（§2.5。半径の差を受け入れた形）で、wR2・GooF・Restrained GooF は最後の桁 1 つ違う。riding の H の位置は shelxl との差が 1e-4 Å 未満（2 つの入力の全 H）、重い原子は 0。
+
+**合成の入力**（`tests/shelxl/test_cif_inputs.py`、2 つの CCDC の入力は使わない）:
+
+| 直し | 入力 | 結果 |
+|---|---|---|
+| A | 鎖（P-1）に `SHEL 1.0 999`、`SHEL 999 1.0`、`SHEL 3.0 1.5`、`SHEL 1.5 3.0`、L.S. 0 | 基準の外は 0、反射数が一致 |
+| A | 反射が 0 になる 5 つの形（HKLF 4）と 4 つの形（HKLF 5） | `** NO REFLECTION DATA **`、name.fcf は古いまま、name.res は空、shelxl と同じ |
+| B | 二回軸（C2）に、PART 0・1・7 と PART 1・2・3 の等方性の原子と異方性の原子、L.S. 5 | restraint の数・統計量・パラメータが一致。基準の外は極性方向の su だけ（2 項目まで） |
+| B | 鏡面（Pm）と対称心（P-1）に等方性の原子（PART 7・1・2・3）、L.S. 5 | restraint の数・統計量が一致。基準の外は Pm の極性方向（x、z）の su だけ |
+| C | 鎖に SWAT（5 入力: §2.4 の (a)〜(e)）、L.S. 10 | 基準の外は 0（g と U と su を含む） |
+| D | PART 0 の親に PART (1, 2)、(1, 3)、(−1, −2)、順を入れ替えた形、PART 1 だけの形、L.S. 0 と 6 | 基準の外は 0（H の位置を含む） |
+| D | 相手が多すぎる形の BAD AFIX の文 | shelxl と同じ（`C3 BONDS TO CX C2 C4A^a C4B^b`） |
+| D | PART 0 の群で相手が 2 つの PART にある形（AFIX 23 と HFIX 23） | shelxl は止まらない。takanawa は「まだ確かめていない」で止める |
+
+## 5. 直す所の一覧（済み）
+
+| # | 直す所 | 変えたファイル | 規則 | 状態 |
+|---|---|---|---|---|
+| A | SHEL の限界の順、反射が 0 になるときの文言 | `shelx/insfile.py`、`reflections.py`、`hklf5.py` | 小さい方を d_min、大きい方を d_max。0 反射は `NO REFLECTION DATA` | 済み |
+| B | ISOR の特殊位置の検査を広げる | `restraints.py` | 等方性の原子は通す（0 行）。異方性は二回軸なら正の PART の番号に依らない | 済み |
+| C | SWAT を EXTI と同じ `plain_path` に | `shelx/policy.py` | `plain_path=not is_hklf5(ins)`、SUMP・EXYZ・表にない AFIX/HFIX・13 と 83/147/163 の併用は止めたまま | 済み |
+| D | PART を見た riding の H の相手の数え方 | `shelx/hydrogens.py`、`shelx/bonds.py`、`shelx/build.py`、`shelx/model.py`、`torsion.py` | §2.1 の 1、2、3 | 済み |
+| E | 結合表の共有結合半径 | — | D-22 で差を受け入れる | 変えない（§2.5） |
+
+D の注意（直し方）: `prune` は群ごとに数え、どの群も数えない結合だけを消す。別の PART の C が自分の群で使う結合は、ほかの PART の群が数えなくても残す。
+
+## 6. 残る疑問
+
+- LIST 6 の Fo² が全反射で同じ比だけ違う原因（D-133 の尺度の細部）。
+- shelxl が H の群を PART 0 に置いたとき、相手に PART の番号が一番小さいものを選ぶ理由（番号 1 の特別扱いではなく、番号の小ささ。2 と 3 でも小さい方）。ほかの AFIX（13・33・43）と、相手が 2 つの PART にある形は 2530724・2530726 に無く、確かめていない（takanawa は AFIX 23 以外も数が合わなければ「確かめていない」で止める）。
+- 2530724 の CH3 の H の名前の並びと収束した後の su の差（I-9・I-22）。収束まで回していない。
+- 反射が 0 になって止まるときの .lst の行（§2.3）の、shelxl との差（表示だけ）。
