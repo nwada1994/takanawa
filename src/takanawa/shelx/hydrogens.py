@@ -103,6 +103,16 @@ class HeavyAtoms:
             return out
         return bonds.counted(out, m, lambda b: len(self.substituents(b[2], b[3], old_index)))
 
+    def listed(self, old_index, m=None, part=0):
+        """The bonds that SHELXL names in the text of a bad group (`BONDS TO`): the ones that `neighbours` counts, and every bond to
+        an atom of another PART than 0 and the PART n of the group, nearest first (it names them all, however far they are:
+        docs/findings/cif-inputs.md, 2.1)."""
+        counted = self.neighbours(old_index, m, part)
+        if not part:
+            return counted
+        others = [t for t in self.neighbours(old_index) if abs(self.parts[t[2]]) not in (0, part)]
+        return sorted(counted + others, key=lambda t: t[0])
+
     def near(self, old_index, cutoff, elements):
         """Positions (Cartesian) of the atoms of `elements` within `cutoff` of the atom,
         symmetry equivalents included, as (index, op, position); the atom itself (unit
@@ -150,7 +160,10 @@ def check_riding_groups(model, heavy=None):
     """The groups of hydrogen atoms (AFIX m = 1, 2, 3, 4, 8, 9, 12, 13, 14, 15, 16) must
     have the atoms they need and a parent with the bonds they need; SHELXL's texts.
     Raises a ShelxMessages (`reading` says whether SHELXL stops before it empties
-    name.fcf)."""
+    name.fcf), and a policy.Refused for a group in PART 0 whose parent bonds to atoms of
+    two or more PARTs where the bonds do not fit its AFIX: SHELXL goes on there (it takes
+    the bonds to the atoms of PART 0 and of the PART of the lowest number), takanawa has
+    not checked that (docs/findings/cif-inputs.md, 2.1)."""
     groups = [g for g in model.afix_groups
               if (g.kind == "riding_h" or g.placed) and g.pivot is not None]
     # a CH, CH2 or polyhedral BH group whose hydrogen atoms have no coordinates is only
@@ -169,7 +182,7 @@ def check_riding_groups(model, heavy=None):
     if no_place:
         raise ShelxMessages(
             [OpenStars("BAD AFIX%4d  CONNECTIVITY OR PART NUMBERS: %s BONDS TO %s" % (
-                g.mn, display_name(atoms[k.pivot]), _names(model, heavy.neighbours(k.pivot, g.m))))
+                g.mn, display_name(atoms[k.pivot]), _names(model, heavy.listed(k.pivot, g.m, heavy.group_part(g.atoms)))))
              for g, k in no_place] + [TERMINATING])
     # a group in PART n counts the bonds of its parent to the atoms of PART 0 and PART n (HeavyAtoms.neighbours); the atoms
     # that a message names are all the bonds of the parent, whichever their PART (docs/findings/cif-inputs.md, 2.1)
@@ -198,7 +211,7 @@ def check_riding_groups(model, heavy=None):
                 raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % name],
                                     reading=True)
             raise ShelxMessages(["BAD CONNECTIVITY OR GEOMETRY FOR AFIX: %s BONDS TO %s"
-                                 % (name, _names(model, heavy.neighbours(g.pivot, g.m)))], reading=True)
+                                 % (name, _names(model, heavy.listed(g.pivot, g.m, heavy.group_part(g.atoms))))], reading=True)
         if g.m in (13, 14) and len(nb) != 1:
             if several_parts(g, nb):
                 continue
@@ -218,14 +231,14 @@ def check_riding_groups(model, heavy=None):
             wrong = not heavy.substituents(nb[0][2], nb[0][3], g.pivot)
         if wrong and not several_parts(g, nb):
             lines.append(OpenStars("BAD AFIX%4d  CONNECTIVITY OR PART NUMBERS: %s BONDS TO %s"
-                                   % (g.mn, name, _names(model, heavy.neighbours(g.pivot, g.m)))))
+                                   % (g.mn, name, _names(model, heavy.listed(g.pivot, g.m, heavy.group_part(g.atoms))))))
     if lines:
         raise ShelxMessages(lines + [TERMINATING])
     if unverified:
         raise Refused(["takanawa has not verified the riding hydrogen atoms of %s (AFIX %d, line %d) in PART 0 on a parent "
                        "that is bonded to atoms of two or more PARTs (%s): SHELXL does not stop for it, takanawa does "
                        "not place them yet" % (display_name(atoms[g.pivot]), g.mn, g.line,
-                                                ", ".join(_names(model, heavy.neighbours(g.pivot, g.m)).split()))
+                                                ", ".join(_names(model, heavy.listed(g.pivot, g.m)).split()))
                        for g in unverified])
     return heavy
 

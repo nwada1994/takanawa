@@ -28,7 +28,7 @@ L.S. 0 が最後まで通るまで、止まった検査を 1 つずつ仮に外�
 合成の鎖（P-1、`C1 – C2 – C3(CH2) – C4A – C5A`、`C3 – C4B – C5B`、C3 は PART 0、C4A と C5A は PART 1、C4B と C5B は PART 2、H は座標 0 の AFIX 23）で、L.S. 0 の H の位置と統計量（R1・wR2・GooF）を shelxl と takanawa で比べた。
 
 1. **H の群が PART n（n≠0）にあるとき、親の相手として数えるのは PART 0 と PART n の原子だけ**。ほかの PART の相手は、距離が同じでも数えない。親が PART 0 で、PART 1 と PART 2 に H の群が 1 つずつあれば、それぞれが自分の PART の相手と PART 0 の相手の 2 つを使う。H の位置は shelxl と 0.0000 Å（5 桁）で一致、R1・wR2・GooF も一致した。H の群が PART 1 だけにあって、PART 2 の C が別に H を持つ形も通る。
-2. 数えた相手が多すぎれば（PART 0 の C が 2 つと PART n の C が 1 つ、など）shelxl は BAD AFIX を出す。**文言の相手の一覧は PART で選ばず、親の結合を距離の順にすべて並べる**（`C3 BONDS TO CX C2 C4A^a C4B^b`。H の群は PART 1 で、C4B は PART 2）。
+2. 数えた相手が多すぎれば（PART 0 の C が 2 つと PART n の C が 1 つ、など）shelxl は BAD AFIX を出す。**文言の相手の一覧は PART で選ばず、親の結合を距離の順にすべて並べる**（`C3 BONDS TO CX C2 C4A^a C4B^b`。H の群は PART 1 で、C4B は PART 2）。ほかの PART の相手は、数える相手より 0.3 Å 以上遠く（1.95 Å で、数える相手は 1.52 Å）ても名前に出る。距離が近ければ（1.40 Å）先頭に出る。
 3. **H の群が PART 0 で、親が PART 0、相手が 2 つ以上の（0 でない）PART にあるとき、shelxl は BAD AFIX にしない。PART 0 の相手と、相手の PART の番号が一番小さい PART の相手を使う**。相手の距離（近い方ではなく）、ファイルの順（後ろにあっても）、PART の番号の大きさ（1 に限らず、2 と 3 なら 2）のどれとも関係なく、小さい番号の PART が選ばれる（番号を入れ替えた 3 入力と、距離を 0.04 Å 変えた 2 入力）。HFIX 23 で H を作るときも同じで、H は PART 0、sof は親と同じ（11）になる。この形は 2 つの入力に無い。
 4. H の PART と sof は、入力の H の行のとおり（`21`、`-21`、`10.5` も）。takanawa も同じ。
 
@@ -36,7 +36,7 @@ L.S. 0 が最後まで通るまで、止まった検査を 1 つずつ仮に外�
 
 - 1 は `HeavyAtoms.neighbours(親, m, part)` が、`part` に H の群の PART の番号（`abs`。負の PART も同じ群）を渡されると、PART 0 と PART n の相手だけを返す。`check_riding_groups` の数え方、`build` の rigid 群の参照、`_canonical_order`、OH の位置、CH3 の回転の探索（`torsion.py`）が同じ値を使う。
 - `prune` は群ごとに（PART で選んだ）結合を数え、**どの群も数えない結合だけ**を表から消す。群が数えない PART の結合には触らない（smtbx の conformer の規則が、PART n の H に PART 0 と PART n の相手だけを数えさせる。`remove_bond` は両方の原子から結合を外すので、別の PART の C の群が使う結合を消してしまう）。
-- 2 は `BAD AFIX` と `BAD CONNECTIVITY OR GEOMETRY FOR AFIX` の文の相手の一覧を、PART で選ばない（`counted` は距離で切る）一覧にした。
+- 2 は `BAD AFIX` と `BAD CONNECTIVITY OR GEOMETRY FOR AFIX` の文の相手の一覧（`HeavyAtoms.listed`）を、数える相手（`counted` は距離で切る）に、PART 0 と PART n 以外の PART の結合を全部足して距離の順に並べたものにした。
 - 3 は、数が合わなくて今まで BAD AFIX や `BAD CONNECTIVITY ...`・`NOT BONDED TO SUITABLE ATOM` になる形だけを、`takanawa has not verified the riding hydrogen atoms of C3 (AFIX 23, line n) in PART 0 on a parent that is bonded to atoms of two or more PARTs (…)` で止める（`policy.Refused`）。相手が 1 つの PART だけの形と PART n の群は変わらない。数が合って通る形（CH の相手が PART 0 と 2 つの PART に 1 つずつ、など）も今までどおり通すが、shelxl が PART 0 と一番小さい PART の相手だけを数えるなら数が違うはずで、確かめていない。
 
 ### 2.2 ISOR と特殊位置（#3）
@@ -119,7 +119,7 @@ L.S. 0（`MORE 3` で全行を出した）の restraint の数を命令ごとに
 | B | 鏡面（Pm）と対称心（P-1）に等方性の原子（PART 7・1・2・3）、L.S. 5 | restraint の数・統計量が一致。基準の外は Pm の極性方向（x、z）の su だけ |
 | C | 鎖に SWAT（5 入力: §2.4 の (a)〜(e)）、L.S. 10 | 基準の外は 0（g と U と su を含む） |
 | D | PART 0 の親に PART (1, 2)、(1, 3)、(−1, −2)、順を入れ替えた形、PART 1 だけの形、L.S. 0 と 6 | 基準の外は 0（H の位置を含む） |
-| D | 相手が多すぎる形の BAD AFIX の文 | shelxl と同じ（`C3 BONDS TO CX C2 C4A^a C4B^b`） |
+| D | 相手が多すぎる形の BAD AFIX の文（ほかの PART の相手が 1.40、1.52、1.95 Å） | shelxl と同じ（`C3 BONDS TO CX C2 C4A^a C4B^b`、1.40 Å では `C4B^b` が先頭） |
 | D | PART 0 の群で相手が 2 つの PART にある形（AFIX 23 と HFIX 23） | shelxl は止まらない。takanawa は「まだ確かめていない」で止める |
 
 ## 5. 直す所の一覧（済み）

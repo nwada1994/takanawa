@@ -109,18 +109,18 @@ def with_solvent(hkl, g=0.5, u=3.0):
     return "\n".join(rows) + "\n"
 
 
-def chain(variant="two", parts=(1, 2), order="ab", extra=(), cycles=0, swat=None, same=False, methyl=False):
+def chain(variant="two", parts=(1, 2), order="ab", extra=(), cycles=0, swat=None, same=False, methyl=False, d4b=1.52):
     """A chain C0 - C1 - C2 - C3 with the CH2 groups of C1, C2 and C3 (AFIX 23, H without coordinates), C3 in PART 0 and its two
     neighbours C4A (PART a) and C4B (PART b), each followed by a C5.
     `variant`: 'two' H groups of C3 in PART a and PART b; 'one' in PART a only; 'part0' in PART 0 (C3 bonds to atoms of two PARTs);
     'hfix' the same made by HFIX 23; 'bad3' PART a and a third neighbour CX in PART 0 (the group of C3 has three bonds);
     'plain' no PART at all and only the first of the two neighbours.
-    `swat`: a SWAT line; `same`: SAME of the two C4 C5 pairs; `methyl`: a CH (AFIX 13) at the origin of a separate group with a methyl (AFIX 33)."""
+    `d4b`: the distance C3 - C4B; `swat`: a SWAT line; `same`: SAME of the two C4 C5 pairs; `methyl`: a CH (AFIX 13) at the origin of a separate group with a methyl (AFIX 33)."""
     rng = random.Random(7)
     p1 = np.array([2.0, 3.0, 4.0])
     p2 = p1 + np.array([1.52, 0, 0])
     p3 = p2 + 1.52 * np.array([math.cos(math.radians(68)), math.sin(math.radians(68)), 0])
-    c4a, c4b = nerf(p1, p2, p3, 1.52, 112, 180), nerf(p1, p2, p3, 1.52, 112, -65)
+    c4a, c4b = nerf(p1, p2, p3, 1.52, 112, 180), nerf(p1, p2, p3, d4b, 112, -65)
     c5a, c5b = nerf(p2, p3, c4a, 1.52, 112, 180), nerf(p2, p3, c4b, 1.52, 112, 170)
     c0 = nerf(p3, p2, p1, 1.52, 112, 180)
     lines = header([swat] if swat else [], cycles=cycles)
@@ -340,12 +340,15 @@ def test_riding_groups_of_two_parts_agree_with_shelxl(kwargs, tmp_path):
     agrees(chain(cycles=6, **kwargs), model_data(chain(**kwargs)), tmp_path / "ls6")
 
 
-def test_bad_afix_names_all_the_bonds_of_the_parent_as_shelxl_does(tmp_path):
+@pytest.mark.parametrize("d4b", [1.52, pytest.param(1.40, marks=pytest.mark.slow), pytest.param(1.95, marks=pytest.mark.slow)])
+def test_bad_afix_names_all_the_bonds_of_the_parent_as_shelxl_does(d4b, tmp_path):
     """A third neighbour in PART 0 makes three bonds for the CH2 group of PART 1: the text of shelxl names every bond of C3, distance
-    ordered, with the PART that the names of the atoms of other PARTs carry."""
-    ins = chain(variant="bad3")
+    ordered, with the PART that the names of the atoms of other PARTs carry; a bond to an atom of PART 2 is named at 1.95 A too, where
+    one of PART 0 would be too long to count."""
+    ins = chain(variant="bad3", d4b=d4b)
     r = stop.run_both(tmp_path, ins, model_data(chain(variant="two")))
-    assert r["shelxl"]["stars"][0].startswith("** BAD AFIX  23  CONNECTIVITY OR PART NUMBERS: C3 BONDS TO CX C2 C4A^a C4B^b")
+    assert r["shelxl"]["stars"][0].startswith("** BAD AFIX  23  CONNECTIVITY OR PART NUMBERS: C3 BONDS TO ")
+    assert "C4B^b" in r["shelxl"]["stars"][0]
     assert r["takanawa"]["stars"] == r["shelxl"]["stars"]
 
 

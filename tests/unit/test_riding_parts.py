@@ -9,8 +9,8 @@ CELL = 12.0
 TETRAHEDRON = [np.array(v) / np.sqrt(3) for v in ((1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1))]
 
 
-def atom(name, part, vector, sof="11.0"):
-    f = (np.array([6.0, 6.0, 6.0]) + 1.52 * vector) / CELL
+def atom(name, part, vector, sof="11.0", distance=1.52):
+    f = (np.array([6.0, 6.0, 6.0]) + distance * vector) / CELL
     return "PART %d\n%-4s 1 %.6f %.6f %.6f %s 0.05" % (part, name, *f, sof)
 
 
@@ -30,7 +30,7 @@ def text(groups, partners, parent_part=0):
              atom("C3", parent_part, np.zeros(3))]
     for g in groups:
         lines += g
-    lines += [atom(name, part, TETRAHEDRON[k], sof_of(part)) for name, part, k in partners]
+    lines += [atom(name, part, TETRAHEDRON[k], sof_of(part), *distance) for name, part, k, *distance in partners]
     return "\n".join(lines + ["PART 0", "HKLF 4", "END", ""])
 
 
@@ -77,6 +77,17 @@ def test_a_third_bond_in_part_0_is_a_bad_afix_that_names_every_bond_of_the_paren
     first = str(raised.value.messages[0])
     assert first.startswith("BAD AFIX  23  CONNECTIVITY OR PART NUMBERS: C3 BONDS TO ")
     assert sorted(first.split("BONDS TO ")[1].split()) == ["C2", "C4A^a", "C4B^b", "CX"]
+
+
+@pytest.mark.parametrize("distance,place", [(1.40, 0), (1.95, -1)])
+def test_the_bond_of_another_part_is_named_wherever_it_is_in_the_order(distance, place):
+    """The distance order of the names: the bond to the atom of PART 2 at 1.40 A comes first, at 1.95 A (too long to count in PART 0) it
+    is named all the same, last (tests/shelxl/test_cif_inputs.py)."""
+    chain = [("C2", 0, 0), ("C4A", 1, 1), ("C4B", 2, 2, distance), ("CX", 0, 3)]
+    with pytest.raises(insfile.ShelxMessages) as raised:
+        build.build(text([group(["H3A", "H3B"], 1)], chain))
+    names = str(raised.value.messages[0]).split("BONDS TO ")[1].split()
+    assert sorted(names) == ["C2", "C4A^a", "C4B^b", "CX"] and names[place] == "C4B^b"
 
 
 @pytest.mark.parametrize("m", [2, 3])
