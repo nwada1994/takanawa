@@ -11,7 +11,8 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 **Corrected**
 
 - `SAME` leaves out the distances from atoms that follow one without a bond, as SHELXL does.
-- `BIND m n` with two PART numbers acts on `DFIX`, `DANG`, `SADI` and `FLAT` as in SHELXL: distances between the two PARTs are restrained as well, and `FLAT` makes one plane.
+- `BIND m n` with two PART numbers acts on `DFIX`, `DANG`, `SADI` and `FLAT` as in SHELXL: distances between the two PARTs are restrained as well, and `FLAT` makes one plane. With three PARTs and two or more `BIND`, `FLAT` and `SAME` group the PARTs as SHELXL does (`BIND 1 2` and `BIND 2 3` make the planes {2, 3} and {1}, not one plane of all three). Four PARTs or more of which some are linked and some not (a chain) stop with a message that names them.
+- `CHIV` of a centre in a PART, with `BIND m n`: one volume of the partners of its own PART and of PART 0, as in SHELXL (it stopped before). `SAME` uses the 1,3 distance of two PARTs that `BIND` links with their signs (`BIND -1 3`).
 - The same atom name in PART 1 and PART -1 of a residue, or in PART 0 and another PART, now stops with `DUPLICATE ATOM`, as in SHELXL.
 
 ## 0.3.0

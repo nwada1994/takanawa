@@ -44,7 +44,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 - [`rigu.md`](rigu.md): The RIGU restraint: the local frame, the per-component sigma, and the rules checked against SHELXL.
 - [`rigu-triclinic.md`](rigu-triclinic.md): The RIGU and DELU coordinate formulas for triclinic cells, the formula that was found, and what remains. (step 16-3)
 - [`sadi.md`](sadi.md): The SADI restraint: grouping of equal-sigma distances, weights, counts and the Restrained GooF term. (step 14-2)
-- [`same.md`](same.md): The SAME restraint: how reference and following atoms are paired, and how the 1,2 and 1,3 distance groups form. (step 17)
+- [`same.md`](same.md): The SAME restraint: how reference and following atoms are paired, and how the 1,2 and 1,3 distance groups form; atoms in several PARTs, and how FLAT, SAME and CHIV group PARTs that `BIND m n` links (3 PARTs or more). (step 17, 0.4.0)
 - [`simu-isor.md`](simu-isor.md): The SIMU and ISOR restraints: their definitions, atom pairs, terminal atoms, weights and counts.
 - [`sump.md`](sump.md): The SUMP restraint: its definition, weight and checks against SHELXL on small inputs. (step 18-1)
 
