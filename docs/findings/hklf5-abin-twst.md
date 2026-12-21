@@ -1511,3 +1511,85 @@ Fo²・σ・位相・差フーリエ・Q ピーク・.lst の節と書式は、�
 - **slow の全部**（`-m slow`、同じコミット）: **946 passed、8 skipped、16 xfailed、0 failed**（51 分 20 秒。914 から 32 増）。
 - `tests/shelxl/test_abin.py`: 既定 49 本、slow 78 本。
 - **GitHub Actions**（`workflow_dispatch`、`gh workflow run tests.yml --ref feat/t3-abin`）: run **47752729003**（コミット `5eda268f`、コードは `82480973` と同じ）で unit (ubuntu-latest) **success**、unit (windows-latest) **success**。
+
+## ABIN と HKLF 5（issue #9 の 0.4.0 の 2 つめ）
+
+2026-12-22。ブランチ `feat/abin-hklf5`（`feat/same-parts` から）。HKLF 5 のデータに `ABIN`（name.fab の A + iB）を使えるようにした。道具は `scripts/dev/probe_abin_hklf5.py`（`exp_*`。入力は `out/abin5/`、git の外）、試験は `tests/shelxl/test_abin_hklf5.py` と `tests/unit/test_abin_factors.py`（末尾の節）。`plan-0.4.0.md` の 1 の見立て（検査を外すだけで計算は合う）は、L.S. 0・15 の合成と COD で確かめられた。足りなかったのは次の 3 つ。(1) `.fab` に無い類を名指しで止める所が、行ごとの数え方（下の 2 節）、(2) 組の系統消滅の行が A + iB を取らないこと、(3) 中心対称の群で B ≠ 0 のとき、代表の指数の反対の指数にある行は共役を取ること（下の 3 節）。
+
+### 1. 結論
+
+- **式**: Fc² = k² Σ xₖ |F(hₖ) + A(hₖ) + iB(hₖ)|²。各行（成分も、観測も）が自分の指数の A + iB を取る。`ABIN` と `BASF` の組、`EXTI`、`TWST` との組も合う。TWIN との組は shelxl が `** ILLEGAL TWIN/HKLF COMBINATION **` で止めるのを、ABIN があっても同じ所（`.fab` を開く前）で止める。
+- **C++ のカーネル（`native_rows`）でだけ動く**。HKLF 5 の行（成分の指数ごとの A + iB）はカーネルの `abin_lines` が作る。カーネルが無い環境（`scripts/build_native.sh` をしていない）では、反転双晶と ABIN の組の前例どおり、`Refinement` が `NotImplementedError("ABIN with a TWIN or HKLF 5 data needs takanawa's C++ kernel (scripts/build_native.sh)")` で止める（`job.run` の出力では ` ** NotImplementedError: … **`）。配る実行ファイルはカーネルを持つ。
+- **`.fab` に無い類**（2 節）、**系統消滅の行**、**同じ類の行が 2 つ以上**（後が効く）、**中心対称で B ≠ 0**（3 節）を、shelxl と同じにした。
+- 比べ合わせ（5 節）: 合成の 7 つの形、L.S. 0・15 とも shelxl と合う（極性の群は I-9 の差。4 節）。COD は 5 構造（6 入力）で一部を `.fab` に移し、L.S. 0・15 とも合う（2022814 の BASF の 1e-4 は ABIN なしでも同じ既知の差）。
+- 変えた所: `policy.py`（`_check_abin` の HKLF 5 の検査と BASF の除外を外した。`HKLF5_ACCEPTED` に `ABIN`。HKLF 5 の TWIN は ABIN の検査から外した）、`job.py`（`ValueError` を TWIN のときだけにした。HKLF 5 の足りない類の数え方と名前。止まりの .res に BASF）、`refine.py`（`NotImplementedError` を「カーネルが無いとき」に替えた）、`native_rows.py`（`usable` の `hklf5 and abin_f` を外した。行の A + iB に `lines=True`）、`normal_eqns.py`（`_refuse_unsupported_corrections` の HKLF 5 の分）、`abin.py`（`absent`、`at(lines=…)`、`missing` が系統消滅を除く）、`listing.py`（`(twin component n)`）。
+
+### 2. `.fab` に無い類（shelxl の振る舞い。`exp_missing`、`exp_missing_lines`、`exp_missing_filtered`）
+
+HKLF 4 は併合した類ごとに 1 度、代表の指数で数えた（T-3）。**HKLF 5 は行ごと**:
+
+- 数える対象は、**残る群（SHEL・OMIT・系統消滅で落ちなかった群）の行**で、成分の行も観測の行も。数は**行の数**（同じ類の 2 行は 2）。名前は**行の指数を書いてあるとおり**（代表の指数ではない）、**ファイルの順**（群の中は成分が先、観測が後）。最初の 20 を ` No partial structure factors A and B for reflection  -6  -4  -1 (twin component  2)` の形で書き、数は全部を `** TERMINATED BECAUSE n PARTIAL STRUCTURE FACTORS MISSING **` に書く。
+- 行の **batch の絶対値が 2 以上**なら ` (twin component  n)`（`%2d`。成分の行も、batch 2 以上の観測の行も）。batch 1 の行には付かない。
+- **系統消滅の指数の行は類を要求しない**（`.fab` に行が無くても止まらない）。**その行に A + iB を足さない**（`.fab` にその類の行があって 300 や 300 + 40i を書いても、足さない: Fc² が 0 のときと同じ。`exp_absent`）。takanawa も `abin.PartialFactors.at` が系統消滅の指数に 0 を返し、`missing` が除く。
+- **落ちた群の行は要らない**: SHEL の外の観測、`OMIT h k l` が当たった測定の群。ただしその群の**成分の行は、T-1a の規則のとおり次の群に残り**、次の群が残れば要る（SHEL の外の観測の群の成分の類を消すと、shelxl は次の群の行として名指しした）。SHEL の外の成分の行だけ（観測は中）なら、その行は要らない。
+- **同じ類の行が 2 つ以上のとき、最後の行が効く**（成分の指数の類でも。`exp_duplicates`: 悪い行（300）が先なら R1 0.0000、後なら 0.0194、shelxl も takanawa も）。
+- 止まりの出力（標準出力、name.lst、name.res、name.fcf）は HKLF 4 と同じ形。**name.res は BASF の開始値を、完了した .res と同じ位置（WGHT の後、`BASF   0.30000`）に書く**（takanawa は入力の位置のまま書いていたのを直した）。
+
+### 3. 中心対称で B ≠ 0（`.fab` の A + iB が複素数のとき）
+
+`.fab` を SQUEEZE のものとして B = 0 の中心対称の群で作ると、行の指数の書き方に関わらず A + iB は実数で、上の式で足りる。f″ のある部分（B ≠ 0）を `.fab` に入れると、HKLF 5 では **同じ類の行が ±h の両方にあり得る**（成分の指数は、観測の指数の反対側にもある）。shelxl は T-3 の規則（行 → 代表の指数）で類の値 S を決め、**行の指数 h で A + iB を引くときは、h が代表の指数 r から固有の操作で着くなら S の位相つき、反転を含む操作で着くなら S の共役**にする（Friedel の則）。HKLF 4 は併合した 1 つの指数（代表）で引くので共役は出ない（T-3 の「代表 → データの指数は共役なし」）。
+
+- 確かめ方（`exp_*` ではなく `tests/shelxl/test_abin_hklf5.py` の `test_lines_at_both_indices_of_a_class_with_b_not_0_agree_with_shelxl`）: P2₁/c の合成（f″ のある S が `.fab` 側）で、20 の類のそれぞれに ±r の行（観測 1 本ずつ。Fo² は構造の真の強度）、`.fab` は ±r の 2 行を両方の順に。一般の類（k ≠ 0）と、固有の操作が r を −r に運ぶ類（h0l）で、4 通りとも全部の Fc² が shelxl と合う。最初の実装は 1 つの類の 2 行を同じ値で引いていて、h0l でない類でも ±r の行で 1 % ずつずれ、合わなかった（COD 2023298 の I⁻ を f′・f″ つきで `.fab` に移すと L.S. 0 の wR2 が 0.1619 と 0.1636）。
+- 実装: `abin.PartialFactors.at(indices, lines=True)`（`native_rows.abin_lines` が HKLF 5 のとき）。代表の指数 r の類で、h が −r の類にあれば共役、h と −h が同じ類（帯）なら h = −r のとき共役、帯の 4 つの指数の類は触らない（確かめていない）。非中心対称の群は Friedel の対が 2 つの類なので、もとのまま。
+
+### 4. 比べ合わせの結果（`-t1`、shelxl 2025/1）
+
+`tests/shelxl/test_abin_hklf5.py`（合成は 7 原子のうち 5 つがモデル、2 つが `.fab`。データは全体の構造で、領域の線 `hs.hklf5`。`test_abin.agree` の全部: 統計、パラメータ、BASF と su、.lst の節と行、最も合わない反射の表、.fcf（LIST 6、LIST 4、LIST なし）、差フーリエと Q ピーク）:
+
+| 入力 | L.S. 0 | L.S. 15 |
+|---|---|---|
+| P2₁/c、2 領域（BASF 0.3）、雑音 3 %・2 カウント | 合う | 合う |
+| P-1、P2₁2₁2₁（f″）、3 領域の P2₁/c | 合う | 合う |
+| P2₁（f″。極性）、P4（f″。極性） | 合う | 座標・su が I-9 の範囲（下） |
+| P2₁/c で `.fab` 側の S が f″（B ≠ 0） | 合う | 合う |
+| P2₁/c、LIST 4 と LIST なし | 合う | 合う |
+| EXTI（データに消衰 0.05。P2₁/c、P2₁2₁2₁ + f″、3 領域） | 合う | 合う（開始値は 0.6 倍） |
+| TWST 0・1・2（2 領域）、0・1（3 領域） | 合う | 合う |
+| 系統消滅の観測の群、同 + EXTI | 合う | 合う |
+| SHEL、OMIT h k l（観測・成分）、OMIT の 2θ、OMIT s、HKLF の s | 合う | （L.S. 0 だけ） |
+
+- **極性の軸（P2₁ は y、P4 は z）**: 原点を決める行が shelxl と takanawa で違う（spec D-127、I-9）。ABIN のないときは構造全体が軸に沿って同じだけ動く（座標 6e-5 まで）が、**ABIN があると `.fab` の A + iB の位置が決まっているので、原子ごとに違う量だけ違う**（P2₁ の y で最大 1.5e-4 = 0.0009 Å = su の 0.3 倍、P4 の z で 7e-5、ほかの座標は 3e-5）。**同じ構造を HKLF 4 のデータにして ABIN をつけると同じ大きさ（逆の向き）で違う**（y で 2.5e-4。`test_the_polar_axis_with_abin_differs_as_much_for_hklf4_data`）ので、HKLF 5 のせいではない。L.S. 40 と 100 でも同じ（収束の差ではない）。試験の許しは、この値に 3 分の 1 の余裕（`POLAR_BOUNDS`、.fcf の Fc² は 0.12σ）。
+- **止まりと数え方**（2 節）: 試験 `test_the_lines_that_name_fab_has_no_class_for_are_named_as_shelxl_does`（9 形）、`test_the_lines_of_the_groups_that_are_dropped_or_absent_are_not_asked_for_as_in_shelxl`（7 形）、`test_a_class_that_only_a_component_has_…`。標準出力・name.lst の行、数、枠、name.res、name.fcf が shelxl と同じ。
+- **TWIN**: `TWIN`、`TWIN -1 0 0 0 -1 0 0 0 -1`、`TWIN 1 0 0 0 -1 0 0 0 -1 2` とも ILLEGAL で、標準出力・name.lst とも同じ。
+- **SHEL の試験の入力**: 限界をまたぐ群（観測は中で成分が外、またはその逆）は、成分が次の群に残るので、データに合わない群ができる。そのとき `最も合わない反射の表` の Fo² が 0.1 %（Error/esd が 4 %）shelxl と違う（`Recommended WGHT` も 0.07 %）。**ABIN のない同じ入力（全体の構造）でも同じ差**で、HKLF 5 + SHEL の L.S. 0 の、ABIN と関係ない差として記録し、試験は群をまたがない入力にした。
+
+**COD**（`tests/data/cod/hklf5/` の 5 構造、6 入力。どれも ABIN の規則を作るのに使っていない。`.res` の最後の値、L.S. 0 と 15、LIST 6、FMAP 2、PLAN 5。一部の原子を `.ins` から抜き、その A + iB（f′・f″ は入れない。SQUEEZE のものが密度だから）を、データの全部の行の指数で `.fab` に書いた）:
+
+| COD | 空間群 | 抜いたもの | L.S. 0 | L.S. 15 | 抜く前との R1 / wR2（L.S. 0、takanawa） |
+|---|---|---|---|---|---|
+| 2023283 | P2₁/n | 硝酸イオン（4 原子）。Ni の錯体のそば。5 batch | 合う | 合う | 差 1e-4 以下 |
+| 2023298 | P2₁/c | ヨウ化物イオン（1 原子） | 合う | 合う | R1 の差 2e-4、wR2 の差 0.0045（I の f′・f″ が無い） |
+| 2023298（f′・f″ つき） | 同 | 同（B ≠ 0） | 合う | 合う | R1 の差 3e-4、wR2 の差 0.003（3 節の規則の分） |
+| 2022623 | P2₁/c | 10 原子の陽イオン（H 4 つ）。EXTI | 合う | 合う | R1 の差 5e-4、wR2 の差 9e-4（f′・f″ が無い） |
+| 2022817 | C2/c | 15 原子の分子。EXTI | 合う | 合う | 差 1e-4 以下 |
+| 2022814 | P2₁ | 2 つの分子の 1 つ（34 原子）。極性。EXTI | 合う | BASF が shelxl 0.11497、takanawa 0.11507（0.08 su。限度 1.2e-4）。LIST 6 の Fo′² が 5.5σ（165 行） | 差 1e-4 以下 |
+
+- **2022814 の L.S. 15 の差は ABIN の差ではない**。BASF の 1e-4 は T-1c で見つけた同じ構造の既知の差（EXTI・f″・ABIN のないものでも同じ）で、LIST 6 の Fo′² の 5.5σ（`|F0|²/I` の I に BASF が入る）は、**同じ構造の全体（ABIN なし）を同じ試験で回しても 5.7σ（182 行）**。許しは `KNOWN_COD`（BASF 1.2e-4、`R1 after merging` 1 印字単位、Fo′² 6.0σ）。
+- 2023283 の `X-H distances` の行は、TEMP 19.85 の表示（shelxl 19.8、takanawa 19.9）。ABIN と関係のない既知の差（`test_hklf5.KNOWN_FORMAT`）。
+- 抜く前との差の理由: `.fab` に f′・f″ を入れないのが主（2023298 は f″ = 1.8 の I を抜いた）。f′・f″ を入れた 2023298 でも wR2 が 0.003 違うのは、3 節のとおり shelxl の規則（Friedel の則）が真の F とは違う値を作るため（T-3 の「行を代表の指数でない所に書くと wR2 は 0 にならない」と同じ）。
+
+### 5. 受け付ける組、エラーにする組、止めたまま
+
+- **受け付ける**: `ABIN`、`ABIN ±1`、`ABIN 1 n2`（n2 ≤ 1）、`ABIN 0` と HKLF 5 + BASF（`BASF` は HKLF 5 では ABIN の組から除かない）、`EXTI`、`TWST`、restraint・AFIX の HKLF 5 で受け付ける形。
+- **止めたまま**: `CGLS`、`SWAT`、`SUMP`・`EADP`・`SAME`（`HKLF5_NOT_YET`）。`ABIN n1`（n1 ≥ 2）と `ABIN n1 n2`（n2 ≥ 2）。LATT < 0 の SYMM の対称心。U が DW の下限より下の原子（HKLF 5 のものが先に止める）。座標のない CH3・OH（HFIX 137・147）と差フーリエ。`.fab` の整数でない指数。カーネルが無い環境。**帯の 4 つの指数の類（Pbca の hk0 など）で B ≠ 0 の HKLF 5 の行**は共役を足さない（確かめていない。名指しのエラーにはしていない）。
+
+### 6. 分からなかったこと
+
+1. **4 つの指数の帯の類の B ≠ 0 の行**（上）。P2₁/c と C2/c の 2 つの指数の帯だけ確かめた。
+2. **shelxl が行の指数を代表の指数へ運ぶ内部の規則**: 3 節の規則は観測（行ごと、20 の類 × 2 通りの順 × 一般と帯）に合う形で、shelxl の記述ではない。
+3. **中心対称の群で B ≠ 0 の `.fab` の実物の HKLF 5**（SQUEEZE の B ≠ 0 の例は HKLF 4 の 2 つ）。
+4. 極性の群の差（上）。ABIN があるときの原点の決まり方は、shelxl の行の中身を見ていない。
+
+### 7. 試験と結果
+
+- **新しい試験**: `tests/shelxl/test_abin_hklf5.py` 90 本（既定 4 本、slow 86 本）、`tests/unit/test_abin_factors.py` に 12 本。直した試験: `test_the_combinations_that_were_not_compared_are_refused`（「ABIN と HKLF 5 は止まる」を、受け付けるに）。

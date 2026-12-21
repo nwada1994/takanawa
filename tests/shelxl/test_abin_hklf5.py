@@ -162,7 +162,8 @@ def test_the_other_groups_and_three_domains_with_abin_agree_with_shelxl(tmp_path
 @pytest.mark.parametrize("ls", [0, 15])
 @pytest.mark.parametrize("lst", [4, None], ids=["LIST 4", "no LIST"])
 def test_the_fcf_of_list_4_and_without_a_list_agrees_with_shelxl(tmp_path, ls, lst):
-    ins, lines, fab = case("P2(1)/c", ls=ls, lists=("LIST 4",) if lst else (), fmap=True)
+    # (the map tool reads shelxl's .fcf as LIST 6, which is what an input with no LIST has)
+    ins, lines, fab = case("P2(1)/c", ls=ls, lists=("LIST 4",) if lst else (), fmap=not lst)
     agree(tmp_path, "P2(1)/c", ls, (ins, lines, fab))
 
 
@@ -433,12 +434,12 @@ def test_a_line_of_name_fab_for_a_systematically_absent_index_is_not_added_as_in
     assert r1.shelxl < 0.05 and r1.takanawa < 0.05, r1
 
 
-@pytest.mark.parametrize("twin", ["TWIN", "TWIN -1 0 0 0 -1 0 0 0 -1", "TWIN 1 0 0 0 -1 0 0 0 -1 2"])
-def test_a_twin_with_hklf5_and_abin_is_illegal_as_without_abin(tmp_path, twin):
-    ins, lines, fab = case("P2(1)/c", extra=("ABIN", twin), lists=("LIST 4",))
-    out = a.run_both(tmp_path, ins, lines, fab)
-    for which in (0, 1):
-        assert t.stars_and_ruler(out["shelxl"][which]) == t.stars_and_ruler(out["takanawa"][which]) == (["** ILLEGAL TWIN/HKLF COMBINATION **"], [])
+def test_a_twin_with_hklf5_and_abin_is_illegal_as_without_abin(tmp_path):
+    for k, twin in enumerate(["TWIN", "TWIN -1 0 0 0 -1 0 0 0 -1", "TWIN 1 0 0 0 -1 0 0 0 -1 2"]):
+        ins, lines, fab = case("P2(1)/c", extra=("ABIN", twin), lists=("LIST 4",))
+        out = a.run_both(tmp_path / str(k), ins, lines, fab)
+        for which in (0, 1):
+            assert t.stars_and_ruler(out["shelxl"][which]) == t.stars_and_ruler(out["takanawa"][which]) == (["** ILLEGAL TWIN/HKLF COMBINATION **"], [])
 
 
 @pytest.mark.slow

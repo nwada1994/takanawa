@@ -7,6 +7,7 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 **Accepted now**
 
 - `SAME` with atoms of several PARTs, in its list or among the atoms that follow it (a disordered guest). A range whose end is a name in two PARTs needs the PART written: `C3^a > C6^b`.
+- `ABIN` with HKLF 5 data (twinned data of TWINABS), with `BASF`, `EXTI` and `TWST`: every line of a group, the components too, takes the A + iB of its own index from name.fab. A line whose class name.fab lacks stops the run as in SHELXL, naming it with its twin component.
 
 **Corrected**
 

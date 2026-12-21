@@ -11,6 +11,10 @@ of the data (the opposite one too); how A and B are carried to the other indices
 they are anchored at (the one name.fcf shows), is `PartialFactors`' own rule.  A class that the file has twice has the values
 of its last line.
 
+HKLF 5 data take A + iB for every line of a group, the components too, at the index written on the line (docs/findings/hklf5-abin-twst.md,
+`ABIN and HKLF 5`): `at(indices, lines=True)`, in which a line on the other side of the representative index of its class has the
+conjugate where the group has a centre.  A systematically absent index has F = 0, takes no A + iB and needs no line.
+
 A group with its centre at the origin and a group with no centre are read (docs/findings/hklf5-abin-twst.md, T-3, and
 docs/findings/sponge-combinations.md, B); one with a centre away from the origin (I4(1)/a and P4/n of the first setting) was not
 compared.  For a group with no centre a Friedel pair is two classes: a line gives A + iB at its index (carried to the equivalent
