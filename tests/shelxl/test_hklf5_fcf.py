@@ -285,7 +285,7 @@ def map_forms():
     return forms
 
 
-def assert_map_agrees(tmp_path, ins, hkl, name, peaks=20, grid_known=False, known_fcf=None, known_r1=None, weak_peak=False):
+def assert_map_agrees(tmp_path, ins, hkl, name, peaks=20, grid_known=False, known_fcf=None, known_r1=None, weak_peak=False, known_flack=False):
     """The lines Highest peak and Deepest hole (takanawa's against shelxl's, and the map of shelxl's own .fcf against them), the REM
     line and the first `peaks` Q peaks of the .res (spec §2: positions 0.02 A, heights 0.02 e/A^3 or 2 %, the same order), on the grid
     takanawa sets; where that is not shelxl's (`grid_known`), takanawa is run again on the grid shelxl printed and the lists are
@@ -309,7 +309,8 @@ def assert_map_agrees(tmp_path, ins, hkl, name, peaks=20, grid_known=False, know
         # (the R1 line of the statistics is compared in test_hklf5.py; here, for the inputs that are named, a printed unit of it may
         # differ, where the model lacks an atom and R1 is on the border of the printing of its last digit)
         bad = [p for p in check.pairs if not (p.layout_ok and p.values_ok is not False) and not t.named_absolute(p)
-               and not (known_r1 and p.kind == "final R1" and p.layout_ok and t.lines_within(p, known_r1))]
+               and not (known_r1 and p.kind == "final R1" and p.layout_ok and t.lines_within(p, known_r1))
+               and not (known_flack and t.flack_near(p))]
         assert not bad, listing_check.format_report(check)
         assert set(check.missing) <= t.ABSOLUTE, check.missing
         assert any(p.kind == "R1 after merging" for p in check.pairs)
