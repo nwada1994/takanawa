@@ -156,10 +156,10 @@ def test_part_ranges_keep_unique_sites_and_separate_ordered_groups(parts):
     parts_input = part_atoms(*parts)
     item, = resolved('FLAT C1 > C3\n', part_atoms(*parts))
     assert len(item.atoms) == len(set(item.atoms)) == 5
-    assert lists(parts_input, item) == [(0,1,4), (2,3,4)]
+    assert lists(parts_input, item) == [(2,3,4), (0,1,4)]        # (the list of the first PART last, as shelxl lists them)
     # a tag chooses the start, not the atoms between: shelxl takes every atom from the first start to the last end
     tagged, = resolved('FLAT C1^a > C3\n', part_atoms(*parts))
-    assert lists(parts_input, tagged) == [(0,1,4), (2,3,4)]
+    assert lists(parts_input, tagged) == [(2,3,4), (0,1,4)]
     assert tagged.ambiguous_ends == ()
     assert item.ambiguous_ends == ('C1',)
 
@@ -169,7 +169,7 @@ def test_parts_that_bind_links_are_one_list():
     item, = resolved('FLAT C1 > C3\n', part_atoms(1, 2))
     assert lists(part_atoms(1, 2), item, 'BIND 1 2\n') == [(0, 1, 2, 3, 4)]
     item, = resolved('FLAT C1 > C3\n', part_atoms(-1, -2))
-    assert lists(part_atoms(-1, -2), item, 'BIND 1 2\n') == [(0, 1, 4), (2, 3, 4)]
+    assert lists(part_atoms(-1, -2), item, 'BIND 1 2\n') == [(2, 3, 4), (0, 1, 4)]
     assert lists(part_atoms(-1, -2), item, 'BIND -1 -2\n') == [(0, 1, 2, 3, 4)]
 
 
@@ -189,7 +189,7 @@ def test_part_range_groups_keep_each_parts_file_order_between_explicit_selectors
              'PART 0\nC4 1 .4 .5 .3 11 .03\nC5 1 .5 .5 .3 11 .03\n')
     parts_input = atoms
     item, = resolved('FLAT C5 C1 > C4\n', atoms)
-    assert lists(parts_input, item) == [(7,0,1,2,6), (7,3,4,5,6)]
+    assert lists(parts_input, item) == [(7,3,4,5,6), (7,0,1,2,6)]
 
 
 def test_eqiv_is_per_reference_and_allows_forward_definition():

@@ -123,7 +123,7 @@ def test_conn_takes_the_first_atom_of_a_name_in_two_parts():
     # a name in two PARTs: one plane for each PART (PART 0 in both, the atoms of the other PART only in their own)
     ('repeated', 'A1 > D3', ['A1 A2 A3 B1 B2 B3 B4 D1 D2 D3'] * 2),
     ('repeated', 'A1 > B2^a', ['A1 A2 A3 B1 B2']),
-    ('repeated', 'B3^a > B3^b', ['B3 B4', 'B1 B2 B3']),
+    ('repeated', 'B3^a > B3^b', ['B1 B2 B3', 'B3 B4']),         # (the plane of the first PART last, as shelxl lists them)
 ])
 def test_flat_planes(layout, names, planes):
     ins = read('FLAT .01 ' + names + '\n', layout)

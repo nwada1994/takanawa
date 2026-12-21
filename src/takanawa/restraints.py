@@ -635,36 +635,51 @@ class Flat:
     record: object
 
 
-def _linked_parts(ins):
-    """A function of a PART number: a number of its own for every PART, but the same for PARTs that `BIND m n` links (the PARTs m and n
-    themselves, not -m and -n)."""
-    links = source.part_links(ins)
+def _part_groups(links, parts, what, record):
+    """`parts` (signed PART numbers, in the order of their first atom in the list) in groups, for the PARTs that `BIND m n` links (links:
+    source.part_links; the PARTs m and n themselves, not -m and -n).  Shelxl takes the last PART and, one after the other from the end,
+    the PARTs that are linked to all of the group, and goes on with the PARTs left (BIND 1 2 and 2 3 make {3, 2} and {1}).  That was
+    found for 3 PARTs or fewer, and for more where the PARTs are linked each to each or not at all; where a PART is linked to some of
+    the others only (a chain, a star), the groups of shelxl depend on the places of the PARTs in a way that was not found."""
+    linked = {part: {other for other in parts if frozenset((part, other)) in links} | {part} for part in parts}
+    if len(parts) > 3 and any(linked[part] != linked[other] for part in parts for other in linked[part]):
+        raise insfile.ShelxError(record, 'Unverified %s: BIND m n links some of the PARTs %s but not each to each (shelxl groups more '
+                                 'than 3 PARTs of a chain or a star in an order not found; link every pair or none)'
+                                 % (what, ', '.join(str(part) for part in parts)))
+    todo, groups = list(reversed(parts)), []
+    while todo:
+        group = [todo.pop(0)]
+        for part in list(todo):
+            if all(part in linked[member] for member in group):
+                group.append(part)
+                todo.remove(part)
+        groups.append(group)
+    return groups
 
-    def group(part):
-        found, new = {part}, {part}
-        while new:
-            new = {n for link in links if link & found for n in link} - found
-            found |= new
-        return min(found)
 
-    return group
-
-
-def _lists_of_parts(ins, atoms):
+def _lists_of_parts(ins, atoms, what='FLAT or SAME', record=None):
     """The atom lists that shelxl makes of the atoms of a FLAT or SAME, in their order: one of all of them, whatever their PARTs, unless
-    atoms of one name are in several PARTs, by the name alone or with the PARTs written; then one for each PART, of its atoms and those
-    of PART 0.  PARTs that `BIND m n` links count as one (docs/findings/same.md and owner-reports.md)."""
-    if len({ref.part for ref in atoms if ref.part}) < 2:
+    atoms of one name are in several PARTs, by the name alone or with the PARTs written; then one for each group of PARTs, of its atoms
+    and those of PART 0.  PARTs that `BIND m n` links are in one group (`_part_groups`; docs/findings/same.md)."""
+    parts = list(dict.fromkeys(ref.part for ref in atoms if ref.part))
+    if len(parts) < 2:
         return (tuple(atoms),)
-    group = _linked_parts(ins)
     names = {}
     for ref in atoms:
         atom = ins.atoms[ref.index]
-        names.setdefault((atom.residue_number, atom.name.upper()), set()).add(group(ref.part))
-    if all(len(groups) == 1 for groups in names.values()):
+        names.setdefault((atom.residue_number, atom.name.upper()), set()).add(ref.part)
+    if all(len(found) == 1 for found in names.values()):
         return (tuple(atoms),)
-    return tuple(tuple(ref for ref in atoms if not ref.part or group(ref.part) == one)
-                 for one in dict.fromkeys(group(ref.part) for ref in atoms if ref.part))
+    links = source.part_links(ins)
+    groups = _part_groups(links, parts, what, record)
+    # the lists in the order of shelxl: by the first PART of each in the list, the one of the first PART last (BIND 1 2 and 1 3 for the
+    # PARTs 1, 2 and 3 in the list is the exception: the list of 1 and 3 first)
+    groups = sorted(groups, key=lambda group: min(parts.index(part) for part in group))
+    groups = [group for group in groups if parts[0] not in group] + [group for group in groups if parts[0] in group]
+    if len(parts) == 3 and set(groups[-1]) == {parts[0], parts[2]} and frozenset(parts[:2]) in links:
+        groups.reverse()
+    group_of = {part: number for number, group in enumerate(groups) for part in group}
+    return tuple(tuple(ref for ref in atoms if not ref.part or group_of[ref.part] == number) for number in range(len(groups)))
 
 
 def compile_flat(ins, xs):
@@ -705,7 +720,7 @@ def compile_flat(ins, xs):
                 raise insfile.ShelxError(instruction.record, 'Unverified FLAT range with an end that is in several PARTs: ' +
                                          ', '.join(resolved.ambiguous_ends) + ' (write the PART, as C1^a > C6^a)')
             # (the planes: one, or one for each PART)
-            for atoms in _lists_of_parts(ins, everything):
+            for atoms in _lists_of_parts(ins, everything, 'FLAT', instruction.record):
                 groups.extend(_flat_plane(ins, xs, instruction, atoms))
     return tuple(groups)
 
@@ -963,7 +978,7 @@ def same_correspondences(ins, instruction, resolver):
                 # (shelxl leaves out distances between an equivalent and an atom of a PART: docs/findings/same.md)
                 raise insfile.ShelxError(instruction.record, 'SAME with a symmetry equivalent (%s) and atoms of a PART is not supported'
                                          % ', '.join(equivalents))
-            references = _lists_of_parts(ins, ordered)
+            references = _lists_of_parts(ins, ordered, 'SAME', instruction.record)
         for reference in references:
             following = [a for a in heavy if a.index >= start][:len(reference)]
             target = tuple(source.AtomRef(a.index, part=a.part) for a in following)
