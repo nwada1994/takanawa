@@ -27,7 +27,7 @@ DROP = {"ACTA", "EXTI", "TWIN", "BASF"}
 def test_the_library_is_there_where_it_must_be():
     if os.environ.get("TAKANAWA_REQUIRE_NATIVE"):
         assert native_rows.LIB is not None
-        assert blas.dsyrk() is not None and lapack.functions() is not None
+        assert blas.dsyrk() is not None and blas.ssyrk() is not None and lapack.functions() is not None
 
 
 def test_the_library_is_built_from_the_source_beside_it():
