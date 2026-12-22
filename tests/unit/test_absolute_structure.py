@@ -211,10 +211,11 @@ def test_parsons_fit_against_shelxl_on_the_pairs_of_the_listing():
         assert su >= 0.999 or found[1] == pytest.approx(su, abs=0.0016), (position, value)
 
 
-@pytest.mark.parametrize("case", range(3))
+@pytest.mark.parametrize("case", range(4))
 def test_parsons_fit_stops_after_ten_steps_from_the_slope_0_as_shelxl_does(case, monkeypatch):
-    """Three made-up inputs with noise (the residuals are large, the fit settles in 20 to 67 steps): x and su that shelxl printed are those of the
-    10th step from the slope 0 (x = 1/2), not those of the settled fit (0.003 to 0.007 away in x), with or without ABIN."""
+    """Four made-up inputs with noise (the residuals are large, the fit settles in 20 to 76 steps): x that shelxl printed is that of the 10th step
+    from the slope 0 (x = 1/2), not that of the settled fit (0.002 to 0.007 away), with or without ABIN; su is made of the residuals and weights that
+    the 10th step started from (the fourth input, whose su is 0.239 against 0.237 of the residuals of the slope the step made)."""
     import json
     import numpy as np
     from pathlib import Path
