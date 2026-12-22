@@ -30,6 +30,10 @@ int main(int argc, char **argv)
     int i, c;
     for (i = 1; i < argc; i++) printf("[%s]", argv[i]);
     if (argc > 1 && !strcmp(argv[1], "launcher")) printf("{%s}", getenv("TAKANAWA_LAUNCHER") ? getenv("TAKANAWA_LAUNCHER") : "none");
+    if (argc > 1 && !strcmp(argv[1], "environment")) {
+        const char *names[] = {"PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "TAKANAWA_KEPT"};
+        for (i = 0; i < 5; i++) printf("{%s=%s}", names[i], getenv(names[i]) ? getenv(names[i]) : "none");
+    }
     if (argc > 1 && !strcmp(argv[1], "cat")) while ((c = getchar()) != EOF) putchar(c);
     printf("\n");
     return argc > 2 && !strcmp(argv[1], "exit") ? atoi(argv[2]) : 0;
@@ -135,6 +139,21 @@ def test_the_program_is_told_where_the_one_file_is_and_not_where_it_unpacked(mad
     result = subprocess.run([str(cache / name / PROGRAM), "launcher"], capture_output=True, timeout=60,
                             env={k: v for k, v in os.environ.items() if k != "TAKANAWA_LAUNCHER"})
     assert b"{none}" in result.stdout
+
+
+def test_the_environment_that_olex2_gives_is_not_the_programs(made, tmp_path):
+    """Olex2 starts a program with PYTHONHOME and LD_LIBRARY_PATH (macOS: DYLD_LIBRARY_PATH) set to folders of its own, and a
+    library of the name of one that the unpacked folder has, in one of them, would be taken in its place.  The program inside
+    does not get them; the rest of the environment it gets as it is."""
+    _, exe, _ = made
+    gone = ["PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"]
+    given = {name: str(tmp_path / "olex2" / name) for name in gone}
+    given["TAKANAWA_KEPT"] = "kept"
+    result = start(exe, tmp_path / "cache", "environment", env={"TAKANAWA_UNPACK_DIR": str(tmp_path / "cache"), **given})
+    told = output(result)
+    assert all("{%s=none}" % name in told for name in gone) and "{TAKANAWA_KEPT=kept}" in told
+    # started again, now that it is unpacked: the same
+    assert output(start(exe, tmp_path / "cache", "environment", env={"TAKANAWA_UNPACK_DIR": str(tmp_path / "cache"), **given})) == told
 
 
 def test_the_exit_code_and_the_standard_input_are_those_of_the_program(made, tmp_path):

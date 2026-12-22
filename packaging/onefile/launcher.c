@@ -20,6 +20,11 @@
  * file the user put somewhere, not of the folder it unpacked: `takanawa.exe --setup-olex2` registers that path in Olex2,
  * which then stays right when a new version is unpacked into another folder; docs/findings/olex2.md).
  *
+ * The environment of the program that started this one is not the program's: Olex2 starts a program with PYTHONHOME and, on
+ * Linux LD_LIBRARY_PATH and on macOS DYLD_LIBRARY_PATH, set to folders of its own (olex2/unirun/main.cpp), and a library of
+ * the same name in one of them would be taken in place of the one in the unpacked folder.  PYTHONHOME, PYTHONPATH,
+ * LD_LIBRARY_PATH and DYLD_LIBRARY_PATH are taken away before the program inside is started.
+ *
  * packaging/onefile/pack.py makes the packed file (its layout is described there) and compiles this with it.
  *
  * Only system calls and the C library are used: no zlib (the inflate below is takanawa's own).  On Linux the program
@@ -542,6 +547,13 @@ static void tell_where_this_file_is(void)
     SetEnvironmentVariableW(L"TAKANAWA_LAUNCHER", n > 0 && n < LONGEST ? self : NULL);
 }
 
+/* what a program that started this one (Olex2) has put into the environment for its own Python */
+static void leave_the_environment_of_others(void)
+{
+    SetEnvironmentVariableW(L"PYTHONHOME", NULL);
+    SetEnvironmentVariableW(L"PYTHONPATH", NULL);
+}
+
 static int run(const pchar *program, char **arguments)
 {
     static STARTUPINFOW start;
@@ -556,6 +568,7 @@ static int run(const pchar *program, char **arguments)
     GetStartupInfoW(&start);
     start.lpReserved = NULL;
     tell_where_this_file_is();
+    leave_the_environment_of_others();
     SetConsoleCtrlHandler(leave_it_to_the_child, TRUE);
     if (!CreateProcessW(program, GetCommandLineW(), NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &start, &child)) return -1;
     if (job) AssignProcessToJobObject(job, child.hProcess);
@@ -718,10 +731,20 @@ static void tell_where_this_file_is(void)
     unsetenv("TAKANAWA_LAUNCHER");
 }
 
+/* what a program that started this one (Olex2) has put into the environment for its own Python and libraries */
+static void leave_the_environment_of_others(void)
+{
+    unsetenv("PYTHONHOME");
+    unsetenv("PYTHONPATH");
+    unsetenv("LD_LIBRARY_PATH");
+    unsetenv("DYLD_LIBRARY_PATH");
+}
+
 static int run(const pchar *program, char **arguments)
 {
     arguments[0] = (char *)program;
     tell_where_this_file_is();
+    leave_the_environment_of_others();
     execv(program, arguments);
     return -1;
 }
