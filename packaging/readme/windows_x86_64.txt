@@ -127,8 +127,8 @@ set the path back.
 - Examples of what is supported: AFIX and HFIX, restraints (DFIX, SADI, SIMU,
   DELU, RIGU, FLAT, CHIV, SAME and others), PART and FVAR, EXTI, SWAT,
   inversion twins and the verified forms of general twins (TWIN/BASF),
-  HKLF 5, TWST, ABIN (also with an inversion twin or HKLF 5), difference Fourier and Q
-  peaks.
+  HKLF 5, TWST, ABIN (also with an inversion twin or HKLF 5), difference Fourier
+  and Q peaks.
 - Examples of what is not supported: ACTA (no CIF is written), R_free (the
   second number of L.S.), FRAG fits (AFIX m > 16), SPEC, MOVE, BUMP, twins of
   unverified forms, ABIN with a general twin.

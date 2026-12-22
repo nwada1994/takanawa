@@ -16,7 +16,7 @@ from smtbx.structure_factors import direct
 from smtbx.utils import connectivity_table
 
 from takanawa import abin, job, normal_eqns, reflections
-from takanawa.shelx import insfile, policy
+from takanawa.shelx import build, insfile, policy
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "dev"))
 import hklf5_synth as hs                                    # noqa: E402
@@ -232,6 +232,60 @@ def test_a_line_is_carried_to_an_index_of_its_class_by_the_last_operation_of_the
         checked += 1
         assert value == pytest.approx(at_r * fh / fr, abs=1e-5 * max(1.0, abs(fh))), (symbol, g, h, reps[h])
     assert checked
+
+
+def test_the_symm_lines_are_needed_for_a_group_with_more_than_the_identity_and_a_list_that_lacks_an_operation_is_refused():
+    pbca = crystal.symmetry(unit_cell=(7, 8, 9, 90, 90, 90), space_group_symbol="P b c a")
+    with pytest.raises(ValueError, match="SYMM lines"):
+        abin.PartialFactors(np.zeros((0, 3)), np.zeros(0), pbca)
+    lines = symm_of(pbca)
+    assert abin.PartialFactors(np.zeros((0, 3)), np.zeros(0), pbca, symm=lines).centric
+    with pytest.raises(abin.FabError, match="SYMM lines"):
+        abin.PartialFactors(np.zeros((0, 3)), np.zeros(0), pbca, symm=lines[:2])
+    # (the identity alone needs no list; the lines may be the products of the operations with the inversion)
+    assert abin.PartialFactors(np.zeros((0, 3)), np.zeros(0), crystal.symmetry(unit_cell=(7, 8, 9, 90, 95, 100), space_group_symbol="P -1")).centric
+    flipped = [sgtbx.rt_mx(sgtbx.rot_mx((-1, 0, 0, 0, -1, 0, 0, 0, -1)), sgtbx.tr_vec((0, 0, 0))).multiply(sgtbx.rt_mx(line)).as_xyz() for line in lines]
+    assert abin.PartialFactors(np.zeros((0, 3)), np.zeros(0), pbca, symm=flipped).centric
+
+
+def test_the_symm_lines_of_the_ins_in_the_order_written_reach_the_factors_through_the_job(tmp_path):
+    """Pbca with the SYMM lines of the .ins in another order (the last one first) and a line of name.fab for each class of the data at a
+    random index of it: `job._partial_factors` hands `ins.symm` to `PartialFactors`, and A + iB of a line of HKLF 5 data at each index of a
+    class is what the last operation of the file that reaches it gives (the plain `last_operation` of this file)."""
+    s = hs.structure("P b c a", seed=11, d_min=1.8, anomalous=3.0, elements={0: "S", 5: "S"})
+    keep = (0, 1, 2, 3, 4)
+    ins = hs.subset_ins(s, list(keep), ls=0, hklf="HKLF 5", extra_lines=["ABIN"], fvar="0.99", lists=("LIST 4",))
+    rows = ins.splitlines()
+    at = [i for i, line in enumerate(rows) if line.startswith("SYMM")]
+    block = [rows[i] for i in at][::-1]
+    for i, line in zip(at, block):
+        rows[i] = line
+    ins = "\n".join(rows) + "\n"
+    parsed = insfile.read(ins)
+    written = [sgtbx.rt_mx("".join(line.split())) for line in parsed.symm]
+    assert [op.as_xyz() for op in written] != [op.as_xyz() for op in list(s.xs.space_group().smx())[1:]]
+    rng = random.Random(4)
+    members = {}
+    for h in s.indices:
+        if not hs.is_absent(s, h):
+            m = tuple(sorted({tuple(int(v) for v in e.h()) for e in miller.sym_equiv_indices(s.xs.space_group(), tuple(h)).indices()}
+                             | {tuple(-int(v) for v in e.h()) for e in miller.sym_equiv_indices(s.xs.space_group(), tuple(h)).indices()}))
+            members[m] = m
+    chosen = [rng.choice(m) for m in members]
+    _, omitted = hs.partial_factors(s, list(keep), chosen)
+    (tmp_path / "t.fab").write_text(fab_of(chosen, omitted))
+    model = build.build(ins)
+    partial = job._partial_factors(tmp_path / "t.fab", model)
+    pairs = [(g, h) for g, m in zip(chosen, members) for h in m]
+    everything = [h for _, h in pairs]
+    f_omit_at = hs.partial_factors(s, list(keep), everything)[1]
+    got = partial.at(everything, lines=True)
+    conjugated = 0
+    for (g, h), t, value in zip(pairs, f_omit_at, got):
+        k, product = last_operation(written, g, h)
+        assert value == pytest.approx(np.conj(t) if product else t, abs=1e-4 * max(1.0, abs(t))), (g, h, k, product)
+        conjugated += product
+    assert conjugated
 
 
 ACENTRIC_GROUPS = ["P 1", "P 21", "C 2", "P 21 21 21", "P n a 21", "P 41 21 2", "R 3 :H", "P 61", "P 21 3"]

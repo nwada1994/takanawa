@@ -699,8 +699,11 @@ def test_every_index_of_a_class_with_b_not_0_agrees_with_shelxl(tmp_path, symbol
     s = hs.structure(symbol, seed=11, d_min=1.4, cell=cell, **a.BOTH_SIDES)
     ins, lines, fab = case_groups(s, every_index_of_each_class(s), lambda b: 1.0, ls=0, basf=(), lists=("LIST 4",), noise=0.0,
                                   fab_edit=one_line_per_class(s, anchor, seed=3))
+    # (P4(1)2(1)2 with the lines at the smallest indices: GooF 3.581 and 3.58 in the two programs, one unit of the last digit that shelxl prints
+    # beyond what `compare` allows, and wR2, R1 and every line of name.lst the same; spec §2)
+    boundary = {r"^(Restrained )?GooF$": 1.1e-3} if (symbol, anchor) == ("P 41 21 2", "first") else ()
     a.agree(tmp_path, ins, lines, fab, table=False, known_fcf={"header": {"symmetry": None}} if symbol.startswith(("I", "F")) else None,
-            known_check=known_absolute(symbol))
+            known_check=known_absolute(symbol), known=boundary)
 
 
 @pytest.mark.slow
