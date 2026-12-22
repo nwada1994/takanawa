@@ -504,15 +504,21 @@ def _kernel(ls, derivatives):
 
 
 def abin_lines(ls, lines):
-    """A + iB of ABIN at the index of every line of a twin (the index that the twin law makes of the measurement's: F(-h) of the
-    second component of an inversion twin takes A + iB of -h, docs/findings/sponge-combinations.md, B) or of HKLF 5 data (the
-    index written on the line), kept for the refinement; None for data without a twin or without ABIN, whose lines have the
-    A + iB of the least squares' own mask."""
+    """A + iB of ABIN of every line of an inversion twin or of HKLF 5 data, kept for the refinement; None for data without a twin or
+    without ABIN, whose lines have the A + iB of the least squares' own mask.  HKLF 5: the A + iB of the index written on the line.
+    HKLF 4 with TWIN (only the inversion twin is accepted with ABIN): the first component, F(h), takes A + iB at h, the second, F(-h),
+    **the conjugate of A + iB at h** (the Friedel law of the part's density, as the classical Flack x has it, absolute_structure.py;
+    not A + iB at -h, which is the value of another operation where B is not 0: docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 3.2)."""
     if getattr(ls, "abin", None) is None or lines.single:
         return None
     native = ls.native
     if "abin_lines" not in native:
-        native["abin_lines"] = np.asarray(ls.abin.at(lines.hkl, lines=lines.hklf5 is not None), dtype=complex)
+        if lines.hklf5 is not None:
+            values = ls.abin.at(lines.hkl, lines=True)
+        else:
+            at_h = np.asarray(ls.abin.at(lines.label_hkl), dtype=complex)[lines.owner]
+            values = np.where(lines.kind == 0, at_h, np.conj(at_h))
+        native["abin_lines"] = np.asarray(values, dtype=complex)
     return native["abin_lines"]
 
 

@@ -361,6 +361,12 @@ def document(refinement, ins, name, list_code):
                 indices = [tuple(sum(int(h[i]) * matrix[3*i+j] for i in range(3))
                                  for j in range(3)) for h in reps]
                 factors, _ = fourier_data.structure_factors(indices, cs, xs, held=refinement._held, parts="F")
+                partial = getattr(xs, "_takanawa_abin", None)
+                if partial is not None:
+                    # ABIN (only the inversion twin is accepted with it): the second component takes the conjugate of A + iB at h, not
+                    # A + iB at -h (native_rows.abin_lines, which the least squares uses)
+                    here = np.array(indices, dtype=np.int64).reshape(-1, 3)
+                    factors = np.asarray(factors) - partial.at(here) + np.conj(partial.at(np.array(reps, dtype=np.int64).reshape(-1, 3)))
                 mates.append(factors)
         magnitudes = list(abs(full))
         swat = getattr(refinement, "swat", None)

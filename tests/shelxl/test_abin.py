@@ -65,15 +65,17 @@ def case(s, ls=0, extra=("ABIN",), keep=KEEP, noise=1.0, seed=1, lists=("LIST 6"
     """(.ins, hkl lines, .fab text): the data are those of the whole structure (k^2 |F_kept + F_omitted|^2, k = 0.99, noise of 3 % and
     2 counts), the model has the atoms `keep`, the .fab has A and B of the others, one line for each class (at the index of the
     asymmetric unit of cctbx).  `edit(indices)` may change the indices written in the .fab.  `twin`: the fraction of an inversion twin,
-    whose data are k^2 ((1 - x) |F + A + iB|^2 (h) + x |F + A + iB|^2 (-h))."""
+    whose data are k^2 ((1 - x) |F + A + iB|^2 (h) + x |F(-h) + conj(A + iB at h)|^2): the second component has the conjugate of the
+    part's A + iB at h, as shelxl and takanawa model it (it is the part's true F at -h where the part has no f'', as the density of a
+    SQUEEZE has not; with f'' in the part the true F at -h is another number and the data would not be what the model can give)."""
     import random
     rng = random.Random(seed)
     indices = [tuple(int(v) for v in h) for h in s.indices]
     f_keep, f_omit = hs.partial_factors(s, list(keep), indices)
     values = np.abs(f_keep + f_omit) ** 2
     if twin:
-        f_keep_m, f_omit_m = hs.partial_factors(s, list(keep), [tuple(-v for v in h) for h in indices])
-        values = (1 - twin) * np.abs(f_keep + f_omit) ** 2 + twin * np.abs(f_keep_m + f_omit_m) ** 2
+        f_keep_m, _ = hs.partial_factors(s, list(keep), [tuple(-v for v in h) for h in indices])
+        values = (1 - twin) * np.abs(f_keep + f_omit) ** 2 + twin * np.abs(f_keep_m + np.conj(f_omit)) ** 2
     # (the scale of the model is K; a structure with very many atoms has intensities that the 8.2 columns of the file cannot hold, so that
     # its scale is smaller)
     k = float("%g" % min(K, (50000.0 / float(np.max(values))) ** 0.5))

@@ -685,8 +685,9 @@ def twin_synthetic(tmp_path, fraction=0.3, symbol="P 21 21 21", seed=20, ls=12, 
 
 
 def test_abin_with_an_inversion_twin_gives_the_second_line_the_a_plus_ib_of_its_own_index(tmp_path):
-    """Fc^2 of the least squares is (1 - x) |F + A + iB|^2 (h) + x |F + A + iB|^2 (-h), the A + iB of -h at the second (shelxl:
-    tests/shelxl/test_sponge_combinations.py), and the refinement finds BASF and the atoms of noise-free data back."""
+    """Fc^2 of the least squares is (1 - x) |F + A + iB|^2 (h) + x |F + A + iB|^2 (-h), the A + iB of -h at the second (the conjugate of A + iB
+    at h, which is the same where the part has no f'': shelxl, tests/shelxl/test_sponge_combinations.py; test_abin_flack.py has f''), and the
+    refinement finds BASF and the atoms of noise-free data back."""
     twin_synthetic(tmp_path)
     r = job.refine_files(tmp_path / "t.ins", tmp_path / "t.hkl", tmp_path / "t.res", strict=True).refinement
     assert r.abin is not None and r.ls.abin is r.abin
