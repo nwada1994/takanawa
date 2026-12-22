@@ -164,7 +164,7 @@ def _opposite_intensities(refinement, indices):
     # ABIN: the structure factor at -h is F(-h) + the conjugate of A + iB at h (the Friedel law of the part's density; not A + iB at -h,
     # which, where B is not 0, is the value of another operation; docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 6)
     partial = getattr(xs, '_takanawa_abin', None)
-    added = (np.conj(partial.at(np.array([tuple(h) for h in fo.indices()], dtype=np.int64).reshape(-1, 3)))
+    added = (np.conj(partial.at(np.array([tuple(h) for h in indices], dtype=np.int64).reshape(-1, 3)))
              if partial is not None else None)
     if added is None:
         inverted = (miller.set(xs.crystal_symmetry(), opposite, anomalous_flag=True)

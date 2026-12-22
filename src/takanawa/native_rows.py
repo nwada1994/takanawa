@@ -414,7 +414,8 @@ class Lines:
             laws = rows
             self.kind = np.tile(np.arange(len(laws)), n)
             self.offsets = np.arange(n + 1, dtype=np.int64) * len(laws)
-            self.label, self.label_hkl = self.offsets[:-1], hkl
+            # (the lines are those of the representative; ABIN takes A + iB of the measurement at that index, as F is made there)
+            self.label, self.label_hkl = self.offsets[:-1], base
         else:
             self.hkl, self.kind, self.offsets = hkl, np.zeros(n, dtype=np.int64), np.arange(n + 1, dtype=np.int64)
             self.label, self.label_hkl = self.offsets[:-1], hkl
