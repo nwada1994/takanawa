@@ -279,6 +279,20 @@ def is_verified_general_twin(ins):
             and abs(gamma-60) < 1e-4 and ins.latt == 1 and not symm)
 
 
+# What a general TWIN (is_verified_general_twin) was not compared with, so that the input is refused with it.  FMAP is one: a written
+# FMAP is refused, and the FMAP 2 that an ACTA implies is left out (general_twin_refuses_fmap).  When the general twins take an
+# FMAP, take "FMAP" out of this set and both stop at once.
+GENERAL_TWIN_UNVERIFIED = frozenset({"DFIX", "DANG", "SADI", "FLAT", "DELU", "SIMU", "RIGU", "ISOR", "AFIX", "HFIX", "EADP",
+                                     "FMAP", "PART"})
+
+
+def general_twin_refuses_fmap(ins):
+    """Whether the input has a general twin, with which an FMAP is not verified (the one place of this rule: `_check_twin` refuses
+    a written FMAP by it, and an ACTA gives no FMAP 2, so no difference map and no Q peaks, with it: `fourier.settings`,
+    `_check_fourier`, docs/findings/acta.md)."""
+    return "FMAP" in GENERAL_TWIN_UNVERIFIED and is_verified_general_twin(ins)
+
+
 def is_hklf5(ins):
     """Whether the .ins reads its reflections as HKLF 5 (batch numbers, nothing merged; step T-1a)."""
     return ins.hklf is not None and ins.hklf_format == 5
@@ -413,13 +427,11 @@ def _check_twin(ins, verdict, after_hklf):
         if general:
             # the inversion twin with EXTI takes what it takes without EXTI (sponge-combinations.md, C); the general twins with
             # EXTI were compared with BASF alone
-            blocked |= {"DFIX", "DANG", "SADI", "FLAT", "DELU", "SIMU", "RIGU", "ISOR",
-                        "AFIX", "HFIX", "EADP", "FMAP", "PART", "DAMP", "SUMP"}
+            blocked |= GENERAL_TWIN_UNVERIFIED | {"DAMP", "SUMP"}
         if not fractions:
             verdict.errors.append("TWIN with EXTI and fixed fractions is not verified yet")
     if general:
-        blocked |= {"DFIX", "DANG", "SADI", "FLAT", "DELU", "SIMU", "RIGU", "ISOR",
-                    "AFIX", "HFIX", "EADP", "FMAP", "PART"}
+        blocked |= GENERAL_TWIN_UNVERIFIED
         if count != 2:
             blocked.add("DAMP")
     for r in ins.records:
@@ -768,6 +780,12 @@ def _check_fourier(ins, v, after_hklf):
     if not fmap and ins.acta is None:
         if grids:
             v.warnings.append("Warning: GRID without FMAP is ignored (%s)" % _at(grids[0]))
+        return
+    if not fmap and general_twin_refuses_fmap(ins):
+        # the FMAP 2 that ACTA implies is not verified with a general twin: a written FMAP stops the run (`_check_twin`), this
+        # one does not (the owner: ACTA is a warning); only the outputs that need the map are left out
+        v.warnings.append("Warning: ACTA implies an FMAP 2, which is not verified with this TWIN: no difference map is "
+                          "calculated, so there are no highest peak, deepest hole or Q peaks (%s)" % _at(ins.acta.record))
         return
     # ACTA gives an FMAP 2 where the input has no FMAP (docs/findings/acta.md); then there is no line of its own to name
     fmap_record = fmap[-1] if fmap else ins.acta.record

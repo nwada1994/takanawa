@@ -533,12 +533,13 @@ static BOOL WINAPI leave_it_to_the_child(DWORD event)
     return TRUE;                /* Ctrl-C goes to both; the child ends, and this program with it */
 }
 
-/* TAKANAWA_LAUNCHER: the full path of this file, which the child inherits */
+/* TAKANAWA_LAUNCHER: the full path of this file, which the child inherits; where it cannot be found the variable of the
+ * parent is taken away (it is that of another launcher, not this one) */
 static void tell_where_this_file_is(void)
 {
     static wchar_t self[LONGEST];
     DWORD n = GetModuleFileNameW(NULL, self, LONGEST);
-    if (n > 0 && n < LONGEST) SetEnvironmentVariableW(L"TAKANAWA_LAUNCHER", self);
+    SetEnvironmentVariableW(L"TAKANAWA_LAUNCHER", n > 0 && n < LONGEST ? self : NULL);
 }
 
 static int run(const pchar *program, char **arguments)
@@ -693,7 +694,8 @@ static const pchar *find_base(pchar *base)
 #endif
 }
 
-/* TAKANAWA_LAUNCHER: the full path of this file (links resolved), which the program inherits */
+/* TAKANAWA_LAUNCHER: the full path of this file (links resolved), which the program inherits; where it cannot be found
+ * the variable of the parent is taken away (it is that of another launcher, not this one) */
 static void tell_where_this_file_is(void)
 {
     static char self[LONGEST];
@@ -703,14 +705,17 @@ static void tell_where_this_file_is(void)
     if (_NSGetExecutablePath(self, &size) == 0 && (real = realpath(self, NULL)) != NULL) {
         setenv("TAKANAWA_LAUNCHER", real, 1);
         free(real);
+        return;
     }
 #else
     ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
     if (n > 0) {
         self[n] = 0;
         setenv("TAKANAWA_LAUNCHER", self, 1);
+        return;
     }
 #endif
+    unsetenv("TAKANAWA_LAUNCHER");
 }
 
 static int run(const pchar *program, char **arguments)
