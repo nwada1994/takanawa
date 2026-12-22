@@ -102,14 +102,26 @@ def lowest(parts, partners, m=2, bonds_of=("C2", "C4A", "C4B")):
     return labels(model, heavy.neighbours(c3, m, 0)), sorted(set(model.riding_conformers.values()))
 
 
-@pytest.mark.parametrize("parts,counted", [((1, 2), "C4A"), ((2, 1), "C4B"), ((2, 3), "C4A"), ((3, 2), "C4B")])
+@pytest.mark.parametrize("parts,counted", [((1, 2), "C4A"), ((2, 1), "C4B"), ((2, 3), "C4A"), ((3, 2), "C4B"),
+                                           # the atoms of a negative PART are not counted when a PART is positive
+                                           ((-1, 2), "C4B"), ((2, -1), "C4A"), ((1, -2), "C4A")])
 def test_a_group_of_part_0_counts_the_bonds_of_part_0_and_of_the_lowest_part(parts, counted):
     """SHELXL takes the bonds to the atoms of PART 0 and of the PART of the lowest number, whichever atom is nearer or comes first
     (tests/shelxl/test_cif_inputs.py).  C2 is in PART 0; the bond to the atom of the lowest PART is the longer one."""
     a, b = parts
     partners = [("C2", 0, 0), ("C4A", a, 1, 1.45), ("C4B", b, 2, 1.59)]
     names, conformers = lowest(parts, partners)
-    assert names == sorted(["C2", counted]) and conformers == [min(parts)]
+    assert names == sorted(["C2", counted]) and conformers == [min(p for p in parts if p > 0)]
+
+
+def test_a_group_of_part_0_counts_every_bond_where_no_bonded_part_is_positive():
+    """No positive PART among the bonds (PART -1 and -2): shelxl counts them all (BAD AFIX for the CH2 group with three bonds), and the
+    names of the atoms of a negative PART carry the letter of the PART."""
+    names, conformers = lowest(None, [("C4A", -1, 1), ("C4B", -2, 2)])
+    assert names == ["C4A", "C4B"] and conformers == []
+    with pytest.raises(insfile.ShelxMessages) as raised:
+        build.build(text([group(["H3A", "H3B"], 0)], [("C2", 0, 0), ("C4A", -1, 1), ("C4B", -2, 2)]))
+    assert sorted(str(raised.value.messages[0]).split("BONDS TO ")[1].split()) == ["C2", "C4A^a", "C4B^b"]
 
 
 def test_a_group_of_part_0_counts_the_bonds_of_one_part_whichever_it_is():

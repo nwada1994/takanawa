@@ -81,21 +81,23 @@ def positive_links(ins):
 
 
 def allowed_parts(part, bonded_parts, links=()):
-    """The PARTs (numbers) of the bonds of a parent that a group of hydrogen atoms in PART `part` counts: PART 0 and its own PART; for
-    a group in PART 0, those of PART 0 and of the lowest PART among `bonded_parts` (the PART of each bonded atom) where the parent is
-    bonded to atoms of two or more PARTs (docs/findings/cif-inputs.md, 2.1, rule 3).  Each `BIND m n` in `links` (frozensets) adds the
-    other PART of a pair to that PART (not to the PARTs it added: the link is not transitive, 3).  None: every bond (also for `part`
-    None)."""
+    """The PARTs (signed numbers, as read) of the bonds of a parent that a group of hydrogen atoms in PART `part` (the number without its
+    sign) counts: PART 0 and its own PART, positive or negative.  For a group in PART 0 on a parent whose bonds are to atoms of two or more
+    PARTs (`bonded_parts`, the PART of each bonded atom, as read): PART 0 and the PART of the lowest number among the positive ones
+    (docs/findings/cif-inputs.md, 2.1, rule 3); the atoms of a negative PART are not counted, unless no PART is positive (shelxl then
+    counts every bond).  Each `BIND m n` in `links` (frozensets of positive numbers) adds the other PART of a pair to that PART (not
+    to the PARTs it added: the link is not transitive, 3).  None: every bond (also for `part` None)."""
     if part is None:
         return None
     if part:
-        base = {0, part}
+        base = {0, part, -part}
     else:
-        nonzero = {abs(p) for p in bonded_parts} - {0}
-        if len(nonzero) < 2:
+        nonzero = set(bonded_parts) - {0}
+        positive = {p for p in nonzero if p > 0}
+        if len(nonzero) < 2 or not positive:
             return None
-        base = {0, min(nonzero)}
-    return base | {q for pair in links for p in base - {0} if p in pair for q in pair}
+        base = {0, min(positive)}
+    return base | {q for pair in links for p in base if p > 0 and p in pair for q in pair}
 
 
 def indices_for_riding(model):
@@ -177,7 +179,7 @@ def prune(afix_groups, connectivity, parts=None, links=()):
             for op in operations(ops):
                 if is_hydrogen(j):
                     hydrogens.append((j, op))
-                elif allowed is None or abs(parts[j]) in allowed:
+                elif allowed is None or parts[j] in allowed:
                     bonds.append((uc.distance(scatterers[i].site, op * scatterers[j].site),
                                   j, op))
         for j, op in hydrogens:

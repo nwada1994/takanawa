@@ -449,7 +449,8 @@ def groups_of_two_parts(kind, parts, far=False):
 
 def group_of_part_0(kind, parts, far=False, hfix=False):
     neigh, g, parent = layout(kind, parts, far)
-    low = "C4A" if parts[0] < parts[1] else "C4B"
+    positive = [p for p in parts if p > 0]
+    low = "C4A" if parts[0] == min(positive) else "C4B"     # (the group counts the positive PART of the lowest number)
     return neigh, [] if hfix else [dict(g, part=0, x=low)], parent
 
 
@@ -493,6 +494,14 @@ def test_riding_groups_of_part_0_agree_with_shelxl(kind, parts, far, tmp_path):
     agrees(rig(neigh, groups, parent).replace("L.S. 0", "L.S. 6"), model_data(rig(neigh, [], parent)), tmp_path / "ls6")
 
 
+@pytest.mark.parametrize("kind,parts", slow_after_first([(k, p) for p in ((-1, 2), (2, -1), (1, -2), (-2, 1)) for k in ("ch2", "ene")]))
+def test_riding_groups_of_part_0_with_a_negative_part_agree_with_shelxl(kind, parts, tmp_path):
+    """The group of PART 0 counts the bonds of PART 0 and of the positive PART of the lowest number: the atoms of a negative PART are not
+    counted when a positive PART is among the bonds (PARTs -1 and 2: PART 2), whatever its number."""
+    neigh, groups, parent = group_of_part_0(kind, parts, True)
+    agrees(rig(neigh, groups, parent), model_data(rig(neigh, [], parent)), tmp_path)
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("kind", sorted(HFIX_OF))
 def test_hfix_on_a_parent_of_part_0_that_bonds_to_two_parts_agrees_with_shelxl(kind, tmp_path):
@@ -515,6 +524,9 @@ TOO_FEW = [
     ("me", 1, "BAD CONNECTIVITY OR GEOMETRY FOR AFIX", [("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.52), ("C4B", 2, 2, 1.52)]),
     ("me", 0, "BAD CONNECTIVITY OR GEOMETRY FOR AFIX", [("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.52), ("C4B", 2, 2, 1.52)]),
     ("me", 2, "BAD CONNECTIVITY OR GEOMETRY FOR AFIX", [("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.52), ("C4B", 2, 2, 1.52)]),
+    # no PART is positive: every bond counts (the CH2 has three, the CH3 two), and the atoms of a negative PART carry their letter
+    ("ch2", 0, "BAD AFIX  23", [("C2", 0, 0, 1.52), ("C4A", -1, 1, 1.52), ("C4B", -2, 2, 1.52)]),
+    ("me", 0, "BAD CONNECTIVITY OR GEOMETRY FOR AFIX", [("C4A", -1, 0, 1.52), ("C4B", -2, 1, 1.52)]),
 ]
 NAMES_OF = {"ch2": (2, ["H3A", "H3B"]), "ch": (1, ["H3"]), "ar": (4, ["H3"]), "ac": (16, ["H3"]), "me": (3, ["H3A", "H3B", "H3C"])}
 

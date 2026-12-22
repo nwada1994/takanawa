@@ -20,6 +20,7 @@ import smtbx.utils
 from cctbx.array_family import flex
 from scitbx.matrix import col
 
+from .. import listing
 from . import bonds, hfix, hgeom
 from .insfile import OpenStars, ShelxMessages, display_name
 from .pairs import operations
@@ -96,10 +97,10 @@ class HeavyAtoms:
         return [self.old[j] for j in self.table[self.new[old_index]]]
 
     def bonded_parts(self, old_index):
-        """The PARTs (numbers, not 0) of the atoms bonded to the atom."""
+        """The PARTs (as read, not 0) of the atoms bonded to the atom."""
         if old_index not in self.new:
             return set()
-        return {abs(self.parts[self.old[j]]) for j in self.table[self.new[old_index]]} - {0}
+        return {self.parts[self.old[j]] for j in self.table[self.new[old_index]]} - {0}
 
     def neighbours(self, old_index, m=None, part=None):
         """(distance, position, index, op) of the atoms bonded to the atom, nearest
@@ -115,7 +116,7 @@ class HeavyAtoms:
         allowed = self.allowed(old_index, part)
         out = []
         for j, ops in self.table[k].items():
-            if allowed is not None and abs(self.parts[self.old[j]]) not in allowed:
+            if allowed is not None and self.parts[self.old[j]] not in allowed:
                 continue
             for op in operations(ops):
                 if j == k and op.is_unit_mx():
@@ -135,7 +136,7 @@ class HeavyAtoms:
         allowed = self.allowed(old_index, part)
         if allowed is None:
             return counted
-        others = [t for t in self.neighbours(old_index) if abs(self.parts[t[2]]) not in allowed]
+        others = [t for t in self.neighbours(old_index) if self.parts[t[2]] not in allowed]
         return sorted(counted + others, key=lambda t: t[0])
 
     def near(self, old_index, cutoff, elements):
@@ -177,8 +178,11 @@ class HeavyAtoms:
 
 
 def _names(model, neighbours):
+    """The bonded atoms as SHELXL names them in its messages: the atoms of a negative PART have the letter too (PART -1 is ^a: the
+    texts of BAD AFIX and BAD CONNECTIVITY; docs/findings/cif-inputs.md, 2.1)."""
     atoms = model.ins.atoms
-    return " ".join(display_name(atoms[t[2]], with_part=True) for t in neighbours) or "NO ATOMS"
+    return " ".join(listing.display_name(a.name.upper(), a.element, a.residue_number, abs(a.part))
+                    for a in (atoms[t[2]] for t in neighbours)) or "NO ATOMS"
 
 
 # The AFIX mn whose groups were compared with SHELXL where the parent is bonded to atoms of two or more PARTs, for a group in PART n
@@ -196,8 +200,9 @@ def _counting(heavy, g):
     table (None: its own PART), and why the group is not verified (None: it is).
 
     Only a parent that is bonded to atoms of two or more PARTs, or where a BIND adds a PART to the PARTs that the group counts, is a
-    problem.  A group in PART n counts PART 0 and n, a group in PART 0 PART 0 and the lowest PART, each with the PARTs that a
-    `BIND m n` of two positive numbers links to it (not through a third PART); that is what `HeavyAtoms.neighbours` does.  smtbx counts
+    problem.  A group in PART n counts PART 0 and n, a group in PART 0 PART 0 and the lowest positive PART (every bond if no PART is
+    positive), each with the PARTs that a `BIND m n` of two positive numbers links to it (not through a third PART); that is what
+    `HeavyAtoms.neighbours` does.  smtbx counts
     the bonds to PART 0 and the conformer of the group, or all of them for the conformer 0, so a BIND that makes the group count more
     is taken only if the PARTs counted are all those of the parent.  The AFIX mn not in MULTIPART_VERIFIED, and a BIND with a negative
     number or atoms in a negative PART, are not verified."""
@@ -209,7 +214,9 @@ def _counting(heavy, g):
     linked = allowed is not None and plain is not None and (allowed & ({0} | parts)) != (plain & ({0} | parts))
     if len(parts) < 2 and not linked:
         return None, None
-    involved = parts | ({part} if part else set())
+    if any(-p in parts for p in parts if p > 0):
+        return None, "atoms of PART n and PART -n of one number"
+    involved = {abs(p) for p in parts} | ({part} if part else set())
     if any(len(pair & involved) == 2 and (not positive or any(
             heavy.parts[j] < 0 for j in heavy.bonded_atoms(g.pivot)) or part and heavy.parts[g.atoms[0]] < 0)
            for pair, positive in heavy.pairs):
@@ -233,7 +240,7 @@ def check_riding_groups(model, heavy=None):
     Raises a ShelxMessages (`reading` says whether SHELXL stops before it empties
     name.fcf), and a policy.Refused for a group on a parent that is bonded to atoms of two or more PARTs
     where the bonds that SHELXL counts were not compared (`_counting`).  A group in PART n counts the bonds to the atoms of
-    PART 0 and PART n, a group in PART 0 those to the atoms of PART 0 and of the PART of the lowest number (HeavyAtoms.neighbours;
+    PART 0 and PART n, a group in PART 0 those to the atoms of PART 0 and of the positive PART of the lowest number (HeavyAtoms.neighbours;
     docs/findings/cif-inputs.md, 2.1).  Sets `model.riding_conformers`, for the connectivity table (bonds.indices_for_riding)."""
     groups = [g for g in model.afix_groups
               if (g.kind == "riding_h" or g.placed) and g.pivot is not None]
