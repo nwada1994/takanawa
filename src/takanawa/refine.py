@@ -442,7 +442,8 @@ def _stable_least_squares(*args, **kwargs):
         def solve(self):
             """The step, from LAPACK's Cholesky factor; scitbx's where LAPACK is not used or the matrix is not
             positive definite (it raises the failure)."""
-            self._factor = lapack.factorise(self.normal_matrix_packed_u(), self.reparametrisation.n_independents)
+            self._factor = lapack.factorise(self.normal_matrix_packed_u(), self.reparametrisation.n_independents,
+                                            getattr(self, "_fp64_final", False))
             if self._factor is None:
                 return super().solve()
             self._lapack_step = self._factor.solve(self.opposite_of_gradient())
@@ -2033,6 +2034,7 @@ class Refinement:
 
     def _build_covariance_of(self, ls):
         if not getattr(ls, "matrix_built", False):
+            ls._fp64_final = True       # the matrix of the final su (TAKANAWA_FP32 `final64`, fp32.py)
             ls.build_up()
         if not getattr(ls, "covariance_damped", False):
             if self._linear_transform is None:

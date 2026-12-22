@@ -23,7 +23,7 @@ from cctbx import xray
 from cctbx.array_family import flex
 from smtbx.refinement import least_squares
 
-from . import blas, fork_blocks
+from . import blas, fork_blocks, fp32
 from . import swat as swat_module
 
 try:
@@ -31,8 +31,9 @@ try:
 except ImportError:
     CPU_FEATURES = {}
 
-VERSION = 4                 # of the interface (tk_version): a library of another version is not used
+VERSION = 5                 # of the interface (tk_version): a library of another version is not used
 SUFFIXES = {"darwin": ".dylib", "win32": ".dll"}
+SINGLE_PHASE64, SINGLE_SUM32, SINGLE_ROWS = 1, 2, 4     # flags of tk_rows_single
 SPARE_BYTES = 2 ** 28       # the parts of the normal matrix that may wait for their turn
 P = ctypes.c_void_p
 I = ctypes.c_int64
@@ -68,10 +69,20 @@ def _load():
             raise ImportError("the C++ kernel is not beside native_rows.py (scripts/build_native.sh)")
         return None
     lib.tk_rows.argtypes = [P, I, P, P, P, P, P, P, P, P, P]
+    lib.tk_rows_single.argtypes = [P, I, P, P, P, P, P, P, P, P, P, I]
+    lib.tk_rows_single.restype = ctypes.c_int
+    lib.tk_weigh_float.argtypes = [I, I, P, P, P, P, P, P]
+    lib.tk_weigh_float.restype = None
     lib.tk_weigh.argtypes = [I, I, P, P, P, P, P, P]
     lib.tk_reduce.argtypes = [I, P, P, P, ctypes.c_double, ctypes.c_double, ctypes.c_double, P]
     lib.tk_pack.argtypes = lib.tk_unpack.argtypes = lib.tk_add_upper.argtypes = [I, P, P]
-    for function in (lib.tk_weigh, lib.tk_reduce, lib.tk_pack, lib.tk_unpack, lib.tk_add_upper):
+    lib.tk_weigh32.argtypes = [I, I, P, P, P, P, P, P, P]
+    lib.tk_widen_upper.argtypes = [I, P, P]
+    lib.tk_scale_unpack32.argtypes = lib.tk_pack_unscale32.argtypes = lib.tk_pack_unscale64.argtypes = [I, P, P, P]
+    lib.tk_scale_unpack64.argtypes = [I, P, P, P, I]
+    for function in (lib.tk_weigh, lib.tk_reduce, lib.tk_pack, lib.tk_unpack, lib.tk_add_upper, lib.tk_weigh32,
+                     lib.tk_widen_upper, lib.tk_scale_unpack32, lib.tk_scale_unpack64, lib.tk_pack_unscale32,
+                     lib.tk_pack_unscale64):
         function.restype = None
     lib.tk_rows.restype = ctypes.c_int
     lib.tk_source.restype = ctypes.c_char_p
@@ -180,15 +191,27 @@ class Kernel:
         for row, value in zip(self.keep["jac_row"][start:end], self.keep["jac_value"][start:end]):
             design[:, row] += value * values
 
-    def rows(self, start, end, design=None, add=None, target=None, factor=None):
+    def rows(self, start, end, design=None, add=None, target=None, factor=None, single=None):
         """(F, I) of the lines start:end, and their rows dI/dp in `design`: line i in row i - start, or, with `target`
-        and `factor` (arrays over the lines start:end), factor[i] times it added to row target[i]."""
+        and `factor` (arrays over the lines start:end), factor[i] times it added to row target[i].  `single`: None, or the
+        flags of the float kernel (SINGLE_*; fp32.py) for the rows of `design` (a float32 array: rows in float32)."""
         s, n = self.s, end - start
         f = np.empty(n, dtype=complex)
         i = np.empty(n)
-        if LIB.tk_rows(ctypes.addressof(self.model), n, _address(s.hkl[start:end]), _address(s.f0[start:end]),
-                       _address(s.d_star_sq[start:end]), _address(None if add is None else add[start:end]),
-                       f.ctypes.data, i.ctypes.data, _address(design), _address(target), _address(factor)):
+        arguments = (ctypes.addressof(self.model), n, _address(s.hkl[start:end]), _address(s.f0[start:end]),
+                     _address(s.d_star_sq[start:end]), _address(None if add is None else add[start:end]),
+                     f.ctypes.data, i.ctypes.data, _address(design), _address(target), _address(factor))
+        if single is not None and design is not None:
+            flags = single | (SINGLE_ROWS if design.dtype == np.float32 else 0)
+            code = LIB.tk_rows_single(*arguments, flags)
+            if code == 2:       # a value left float's range (a very negative U): this block again in double
+                fp32.log("float kernel not finite", lines=n)
+                wide = np.zeros(design.shape)
+                code = LIB.tk_rows(*arguments[:8], wide.ctypes.data, *arguments[9:])
+                design[...] = wide
+            if code:
+                raise MemoryError("no memory for the rows of %d reflections" % n)
+        elif LIB.tk_rows(*arguments):
             raise MemoryError("no memory for the rows of %d reflections" % n)
         return f, i
 
@@ -304,19 +327,21 @@ def intensities(kernel, n_reflections, workers, add=None, block=1024):
     return f, i
 
 
-def threads_that_fit(threads, p, block):
+def threads_that_fit(threads, p, block, single=False):
     """`threads`, or as many as have their rows and their part of the normal matrix in the memory that takanawa may take
-    (fork_blocks.memory_limit: half of the physical memory)."""
+    (fork_blocks.memory_limit: half of the physical memory).  `single`: each thread also has float32 rows and product."""
     limit = fork_blocks.memory_limit()
     if limit is not None:
-        while threads > 1 and 8 * p * ((threads + 2) * p + threads * block) > limit:
+        while threads > 1 and 8 * p * ((threads + 2) * p + threads * block) + (4 * p * threads * (p + block) if single else 0) > limit:
             threads -= 1
     return threads
 
 
-def normal_sums(p, fo, make_rows, workers, block):
+def normal_sums(p, fo, make_rows, workers, block, single=False, rows_float=False):
     """(normal, yo_grad, yc_grad): sum w g g^T, sum w fo g and sum w c g over the measurements, where
-    `make_rows(start, end, design)` writes the rows g of start:end into `design` and returns (w, c)."""
+    `make_rows(start, end, design)` writes the rows g of start:end into `design` and returns (w, c).  `single`: the
+    product of each block is made in single precision (the rows are rounded to float32 for `ssyrk`), the sums stay double
+    (TAKANAWA_FP32 `P`); `rows_float`: `make_rows` makes them float32 (`J` with `P`)."""
     n = len(fo)
     normal, yo, yc = np.zeros((p, p)), np.zeros(p), np.zeros(p)
     blocks = (n + block - 1) // block
@@ -325,22 +350,41 @@ def normal_sums(p, fo, make_rows, workers, block):
         LIB.tk_add_upper(p, part[0].ctypes.data, normal.ctypes.data)
         np.add(yo, part[1], out=yo)
         np.add(yc, part[2], out=yc)
-    threads = threads_that_fit(max(1, min(workers, blocks)), p, block)
+    threads = threads_that_fit(max(1, min(workers, blocks)), p, block, single)
     spare = threads if 8 * p * p * threads < SPARE_BYTES else 1
     order = InOrder(add_part, lambda: (np.empty((p, p)), np.empty(p), np.empty(p)), threads + spare)
 
     def work(b, state):
         start, end = b * block, min((b + 1) * block, n)
         if "design" not in state:
-            state["design"] = np.empty((block, p))
+            state["design"] = np.empty((block, p), dtype=np.float32 if rows_float else float)
         design = state["design"][:end - start]
-        w, c = make_rows(start, end, design)
+        with fp32.timed("rows (J and the rest of make_rows)"):
+            w, c = make_rows(start, end, design)
         part = order.buffer(b)
         part[1].fill(0.0)
         part[2].fill(0.0)
-        LIB.tk_weigh(end - start, p, _address(w), _address(fo[start:end]), _address(c), design.ctypes.data,
-                     part[1].ctypes.data, part[2].ctypes.data)
-        syrk(design, part[0])
+        with fp32.timed("weigh and product (P)"):
+            if rows_float:
+                LIB.tk_weigh_float(end - start, p, _address(w), _address(fo[start:end]), _address(c),
+                                   design.ctypes.data, part[1].ctypes.data, part[2].ctypes.data)
+                if "product32" not in state:
+                    state["product32"] = np.empty((p, p), dtype=np.float32)
+                syrk32(design, state["product32"])
+                LIB.tk_widen_upper(p, state["product32"].ctypes.data, part[0].ctypes.data)
+            elif single:
+                if "design32" not in state:
+                    state["design32"] = np.empty((block, p), dtype=np.float32)
+                    state["product32"] = np.empty((p, p), dtype=np.float32)
+                rows = state["design32"][:end - start]
+                LIB.tk_weigh32(end - start, p, _address(w), _address(fo[start:end]), _address(c), design.ctypes.data,
+                               part[1].ctypes.data, part[2].ctypes.data, rows.ctypes.data)
+                syrk32(rows, state["product32"])
+                LIB.tk_widen_upper(p, state["product32"].ctypes.data, part[0].ctypes.data)
+            else:
+                LIB.tk_weigh(end - start, p, _address(w), _address(fo[start:end]), _address(c), design.ctypes.data,
+                             part[1].ctypes.data, part[2].ctypes.data)
+                syrk(design, part[0])
         order.put(b, part)
     run_blocks(work, blocks, threads, order.stop)
     return normal, yo, yc
@@ -354,6 +398,16 @@ def syrk(design, out):
         return
     n, p = design.shape
     function(101, 121, 112, p, n, 1.0, design.ctypes.data, p, 0.0, out.ctypes.data, p)      # row-major, upper, A^T A
+
+
+def syrk32(design, out):
+    """The upper triangle of design^T design into `out`, all float32."""
+    function = blas.ssyrk()
+    if function is None:
+        np.matmul(design.T, design, out=out)
+        return
+    n, p = design.shape
+    function(101, 121, 112, p, n, 1.0, design.ctypes.data, p, 0.0, out.ctypes.data, p)
 
 
 class Lines:
@@ -538,6 +592,16 @@ def build(ls, objective_only):
     else:
         scale = ls.scale_factor()
     kernel = _kernel(ls, not objective_only)
+    final = getattr(ls, "_fp64_final", False)
+    names = fp32.parts()
+    # TAKANAWA_FP32: J the float kernel for the rows, Js the same by rounding what the double kernel made, Jd Fc^2 of the
+    # weights and of the right-hand side from a pass of its own in double, P the product of the blocks in float
+    single_rows = None
+    if fp32.on("J", final):
+        single_rows = (SINGLE_PHASE64 if "Jp" in names else 0) | (SINGLE_SUM32 if "Ja" in names else 0)
+    rounded = "Js" in names and not final
+    separate_fc = "Jd" in names and not final and (single_rows is not None or rounded)
+    product_single = fp32.on("P", final)
     lines, fo, sigma = ls.native["lines"], ls.native["fo"], ls.native["sigma"]
     workers = fork_blocks.SETTINGS.workers
     n = lines.n
@@ -579,10 +643,18 @@ def build(ls, objective_only):
             if ls.dw_correction is not None:
                 extra = ls.dw_correction.differences(ls.native["structure"].indices[start:end], derivatives=True)[1]
             if lines.single:
-                f, i = kernel.rows(l0, l1, design, add)
+                f, i = kernel.rows(l0, l1, design, add, single=single_rows)
             else:
                 design.fill(0.0)
-                f, i = kernel.rows(l0, l1, design, add, lines.owner[l0:l1] - start, scales[lines.kind[l0:l1]])
+                f, i = kernel.rows(l0, l1, design, add, lines.owner[l0:l1] - start, scales[lines.kind[l0:l1]],
+                                   single=single_rows)
+            if rounded:
+                # the study's simulation of float rows: what the double kernel made, rounded to float32
+                design[...] = design.astype(np.float32)
+                re, im = f.real.astype(np.float32), f.imag.astype(np.float32)
+                f, i = re.astype(float) + 1j * im.astype(float), (re * re + im * im).astype(float)
+            if separate_fc:
+                f, i = kernel.rows(l0, l1, None, add)
             if extra:
                 # the derivatives that the correction adds to those of F, in the full parameters
                 for column, values in extra.items():
@@ -595,7 +667,8 @@ def build(ls, objective_only):
             weights[start:end] = weigh(start, end, calculated[start:end], m[start:end])
             return weights[start:end], calculated[start:end]
         with blas.threads(1):
-            ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n))
+            ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), product_single,
+                                         product_single and single_rows is not None)
     if lines.hklf5 is not None and not np.all(np.isfinite(calculated)):
         ls.refuse_not_finite(calculated)
     ls.reset()
