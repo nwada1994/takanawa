@@ -285,9 +285,10 @@ def abin_case(symbol, seed, matrix, n, fractions, keep=(0, 1, 2, 3, 4), anomalou
     cell = cell_for(cell0, group, matrix, n)
     if cell is None:
         raise ValueError("the law and the group generate no finite group")
-    elements = {0: "S", 5: "S"} if both_sides else None
-    synth = (hs.structure(symbol, seed=seed, d_min=d_min, cell=cell, anomalous=3.0 if anomalous else False, elements=elements)
-             if both_sides else hs.structure(symbol, seed=seed, d_min=d_min, cell=cell, anomalous=anomalous))
+    # (the omitted atoms have no f'' unless `both_sides`: a density that SQUEEZE makes has none, and the Friedel law of the part's A + iB,
+    # which is what shelxl takes for the lines of a component, is then true of the data)
+    synth = hs.structure(symbol, seed=seed, d_min=d_min, cell=cell, anomalous=3.0 if both_sides else anomalous,
+                         elements={0: "S", 5: "S"} if both_sides else ({0: "S", 5: "N", 6: "O"} if anomalous else None))
     laws = component_laws(matrix, n)
     sg = synth.xs.space_group()
     indices = np.array(synth.indices, dtype=np.int64).reshape(-1, 3)
@@ -318,3 +319,42 @@ def abin_case(symbol, seed, matrix, n, fractions, keep=(0, 1, 2, 3, 4), anomalou
     ins = hs.subset_ins(synth, list(keep), ls=cycles, extra_lines=list(extra) + [twin] + basf, fvar="%g" % K, lists=lists)
     hkl = "\n".join(lines) + "\n"
     return ins, hkl, hs.fab_text(fab_indices, f_omit_fab, layout), {"synth": synth, "components": components, "present": present}
+
+
+def without_hydrogen(res_text, hkl_text, layout="3I4-2F10.4"):
+    """(the .res of a deposit without its hydrogen atoms, AFIX and HFIX; name.fab text with their A + iB at the unique indices of the data
+    and of the components that a twin law makes of them): the hydrogen atoms of a COD structure as the part that SQUEEZE would have put
+    in name.fab (f'' of H is 0, so the Friedel law of its A + iB is true).  The data of the deposit are the data."""
+    import re
+    from cctbx import miller
+    from takanawa.shelx import build
+    lines = res_text.split("\n")
+    kept, skip = [], False
+    for line in lines:
+        words = line.split()
+        if words and re.match(r"^(AFIX|HFIX|HTAB|CONF|MPLA|RTAB|EQIV)$", words[0], re.I):
+            continue
+        if words and re.match(r"^H(\d|[A-Z]\d|'|_)", words[0]) and len(words) >= 5 and words[1].isdigit():
+            skip = line.rstrip().endswith("=")
+            continue
+        if skip:
+            skip = line.rstrip().endswith("=")
+            continue
+        kept.append(line)
+    model = build.build(res_text)
+    xs = model.xray_structure
+    flags = [s.scattering_type == "H" for s in xs.scatterers()]
+    xs_h = xs.select(flex.bool(flags))
+    cs = xs.crystal_symmetry()
+    data = []
+    for line in hkl_text.split("\n"):
+        if len(line) < 12 or line[:12].split() == ["0", "0", "0"]:
+            break
+        data.append(tuple(int(line[i:i + 4]) for i in (0, 4, 8)))
+    d_min = float(min(xs.unit_cell().d(h) for h in data)) * 0.999
+    friedel_apart = not xs.space_group().is_centric()
+    indices = xs.build_miller_set(anomalous_flag=friedel_apart, d_min=d_min).indices()
+    ms = miller.set(cs, indices, anomalous_flag=friedel_apart)
+    f = np.asarray(ms.structure_factors_from_scatterers(xs_h, algorithm="direct").f_calc().data())
+    import hklf5_synth as hs
+    return "\n".join(kept), hs.fab_text([tuple(int(v) for v in h) for h in indices], f, layout)

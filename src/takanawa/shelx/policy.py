@@ -576,10 +576,6 @@ def _check_abin(ins, verdict, after_hklf):
                                   "or with a number that is not an integer (%s)" % _at(r))
     if abin_used(ins):
         twins = [r for r in ins.by_keyword("TWIN") if id(r) not in after_hklf]
-        if any(not is_inversion_twin(r.words) for r in twins) and not is_hklf5(ins):
-            # (the inversion twin: A + iB of each line's own index, docs/findings/sponge-combinations.md, B; a TWIN with HKLF 5 data is
-            # `** ILLEGAL TWIN/HKLF COMBINATION **` whatever it is: job.refine_files stops with it, before it reads name.fab, as shelxl does)
-            verdict.errors.append("takanawa does not support ABIN with a TWIN other than the inversion twin yet (%s)" % _at(first))
         if ins.hklf is not None and ins.hklf_format not in (4, 5):
             verdict.errors.append("takanawa does not support ABIN with HKLF %s (%s)" % (ins.hklf_format, _at(first)))
         for r in ins.records:

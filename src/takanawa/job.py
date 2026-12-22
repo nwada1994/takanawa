@@ -386,11 +386,11 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                                   % pair])
     abin_wanted = policy.abin_used(parsed)
     if abin_wanted:
-        if not hklf5_mode and any(id(record) not in ignored and not policy.is_inversion_twin(record.words)
-                                  for record in ins.by_keyword("TWIN")):
-            # (the policy refuses this in the takanawa command; a development tool that skips it must not give a
-            # TWIN of another law one A + iB for the index of the measurement.  The lines of an inversion twin and of
-            # HKLF 5 data have the A + iB of their own index: native_rows.abin_lines)
+        if not hklf5_mode and not (strict or experimental_twin) and any(
+                id(record) not in ignored and not policy.is_inversion_twin(record.words) for record in ins.by_keyword("TWIN")):
+            # (a development tool that skips the policy, and does not ask for the general twin, must not give a TWIN of another
+            # law one A + iB for the index of the measurement: the lines of a general twin have A + iB of their own,
+            # native_rows.twin_partial)
             raise ValueError("ABIN with a TWIN other than the inversion twin is not supported")
         if strict and model.xray_structure.space_group().is_centric() and ins.latt is not None and ins.latt < 0:
             # (a centre written as SYMM with LATT -n: whether shelxl takes A + iB as for LATT n was not compared)
@@ -647,7 +647,8 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     if refusal is not None:
         raise policy.Refused([refusal])
     if partial is not None:
-        entries = _classes_without_partial_factors(partial, fo_all, hklf5_set, model, twinned=bool(twin_components))
+        entries = _classes_without_partial_factors(partial, fo_all, hklf5_set, model, twinned=bool(twin_components),
+                                                   law_rows=twin_law_rows)
         if entries:
             _stop_for_missing_factors(refinement, entries, n_cycles, res_path)
     initial = refinement.evaluate()
@@ -714,7 +715,7 @@ def _partial_factors(fab_path, model):
         raise Stop(str(e)) from None
 
 
-def _classes_without_partial_factors(partial, fo_sq, hklf5_set, model, twinned=False):
+def _classes_without_partial_factors(partial, fo_sq, hklf5_set, model, twinned=False, law_rows=None):
     """[(index, component number)] of what name.fab has no A + iB for, in the order SHELXL names them.  HKLF 4 data: the classes of
     the data, each once, by the largest (l, k, h) of the class (the order of name.fcf); with an inversion twin (`twinned`) each of them is
     two entries, the second component's at -h first (` (twin component  2)`) and the reflection's own after it, and the count is of
@@ -723,6 +724,30 @@ def _classes_without_partial_factors(partial, fo_sq, hklf5_set, model, twinned=F
     order of the file (a class that many lines are in is named for each of them), with the batch number of the line (the number of its
     domain: the name has ' (twin component n)' at 2 or more); a systematically absent line asks for no class, and the lines of the
     groups that SHEL, OMIT or a systematic absence dropped are not asked for (docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`)."""
+    if hklf5_set is None and law_rows is not None:
+        # a general twin: the lines of every component of every reflection, the reflections in the order of name.fcf (the largest
+        # (l, k, h) of the class), the components of a reflection from the last to the first, a line named at the index that the matrix
+        # makes of the representative with the number of its component (one that the symmetry extinguishes asks for no class),
+        # docs/findings/twin.md, `ABIN and general twins`
+        import numpy as np
+        from . import twin as twin_module
+        sg = model.xray_structure.space_group()
+        base = reflections.representatives(np.array([tuple(h) for h in fo_sq.indices()], dtype=np.int64).reshape(-1, 3), sg,
+                                           not fo_sq.anomalous_flag())
+        base = base[np.lexsort((base[:, 0], base[:, 1], base[:, 2]))]
+        entries = []
+        parts = [(np.asarray(base), np.zeros(len(base), dtype=bool))]
+        for law in law_rows:
+            rounded, exact = twin_module.component_indices(base, law)
+            parts.append((rounded, twin_module.absent_real(sg, exact)))
+        wanted = [partial.missing(rounded) for rounded, _ in parts]
+        missing_sets = [set(m) for m in wanted]
+        for i in range(len(base)):
+            for k in range(len(parts), 0, -1):       # (the last component first, the reflection's own line after the others)
+                rounded, absent = parts[k - 1]
+                if i in missing_sets[k - 1] and not absent[i]:
+                    entries.append((tuple(int(v) for v in rounded[i]), k))
+        return entries
     if hklf5_set is None:
         indices = [tuple(int(v) for v in h) for h in fo_sq.indices()]
         sg = model.xray_structure.space_group()

@@ -540,12 +540,27 @@ def _kernel(ls, derivatives):
     return Kernel(native["structure"], ls.xray_structure, jacobian)
 
 
+def twin_partial(partial, label_hkl, line_hkl, kind, general):
+    """A + iB of ABIN of the lines of a twin: `label_hkl` the index of the measurement's first line (the representative the matrices act
+    on), `line_hkl` the index of each line, `kind` the number of its component, `general` whether the twin is a general one (not the
+    inversion twin).  The first component takes A + iB at the measurement's index.  The inversion twin's second component takes the
+    conjugate of A + iB at h (the Friedel law of the part's density: docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 3.2).  A
+    component of a general twin takes A + iB at the index of its own line, carried from the class's row of name.fab by the rule of
+    the lines of HKLF 5 data (`PartialFactors.at(lines=True)`), the conjugate where the operation that carries it is a product with the
+    inversion: the same for the components that are proper rotations of the first, for those that have the inversion in them (a
+    negative n, a matrix whose determinant is -1) and for those that make an index of another class; 16 inputs in 8 forms, B different
+    from 0 (docs/findings/twin.md, `ABIN and general twins`)."""
+    at_h = np.asarray(partial.at(label_hkl), dtype=complex)
+    kind = np.asarray(kind)
+    if not general:
+        return np.where(kind == 0, at_h, np.conj(at_h))
+    return np.where(kind == 0, at_h, partial.at(np.asarray(line_hkl), lines=True))
+
+
 def abin_lines(ls, lines):
-    """A + iB of ABIN of every line of an inversion twin or of HKLF 5 data, kept for the refinement; None for data without a twin or
+    """A + iB of ABIN of every line of a twin or of HKLF 5 data, kept for the refinement; None for data without a twin or
     without ABIN, whose lines have the A + iB of the least squares' own mask.  HKLF 5: the A + iB of the index written on the line.
-    HKLF 4 with TWIN (only the inversion twin is accepted with ABIN): the first component, F(h), takes A + iB at h, the second, F(-h),
-    **the conjugate of A + iB at h** (the Friedel law of the part's density, as the classical Flack x has it, absolute_structure.py;
-    not A + iB at -h, which is the value of another operation where B is not 0: docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 3.2)."""
+    HKLF 4 with TWIN: `twin_partial`."""
     if getattr(ls, "abin", None) is None or lines.single:
         return None
     native = ls.native
@@ -553,8 +568,7 @@ def abin_lines(ls, lines):
         if lines.hklf5 is not None:
             values = ls.abin.at(lines.hkl, lines=True)
         else:
-            at_h = np.asarray(ls.abin.at(lines.label_hkl), dtype=complex)[lines.owner]
-            values = np.where(lines.kind == 0, at_h, np.conj(at_h))
+            values = twin_partial(ls.abin, lines.label_hkl[lines.owner], lines.hkl, lines.kind, getattr(ls, "twin_laws", None) is not None)
         native["abin_lines"] = np.asarray(values, dtype=complex)
     return native["abin_lines"]
 

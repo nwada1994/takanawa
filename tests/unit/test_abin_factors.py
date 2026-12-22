@@ -432,7 +432,6 @@ def test_the_forms_with_free_variables_are_refused(line, part):
 
 def test_the_combinations_that_were_not_compared_are_refused():
     cases = {"two ABIN": (["ABIN", "ABIN"], dict(), "more than one ABIN"),
-             "TWIN not the inversion": (["ABIN", "TWIN 0 1 0 1 0 0 0 0 -1 2", "BASF 0.2"], dict(latt=-1), "TWIN other than the inversion twin"),
              "SWAT": (["ABIN", "SWAT"], dict(), "SWAT"),
              "CGLS": (["ABIN", "CGLS 3"], dict(), "CGLS")}
     for name, (lines, kw, text) in cases.items():
@@ -440,7 +439,9 @@ def test_the_combinations_that_were_not_compared_are_refused():
         assert errors, name
     # (and none for a group with no centre, LATT -1: sponge-combinations.md, B; nor for the inversion twin of it, with its BASF)
     assert not [e for e in policy.check(ins_of("ABIN", latt=-1)).errors if "ABIN" in e]
-    for twin in (["TWIN", "BASF 0.2"], ["TWIN -1 0 0 0 -1 0 0 0 -1 2", "BASF 0.2"], ["TWIN"]):
+    # (the general twins take ABIN too, with the A + iB of each line's own index: docs/findings/twin.md, `ABIN and general twins`)
+    for twin in (["TWIN", "BASF 0.2"], ["TWIN -1 0 0 0 -1 0 0 0 -1 2", "BASF 0.2"], ["TWIN"], ["TWIN 0 1 0 1 0 0 0 0 -1 2", "BASF 0.2"],
+                 ["TWIN 0 1 0 1 0 0 0 0 -1 -4", "BASF 0.2 0.1 0.1"]):
         assert not [e for e in policy.check(ins_of("ABIN", *twin, latt=-1)).errors if "ABIN" in e or "BASF" in e], twin
     # (HKLF 5 data take ABIN, with the BASF that they have: tests/shelxl/test_abin_hklf5.py)
     assert not [e for e in policy.check(ins_of("ABIN", "BASF 0.3", hklf="HKLF 5")).errors if "ABIN" in e or "BASF" in e]
@@ -705,7 +706,7 @@ def test_abin_with_an_inversion_twin_gives_the_second_line_the_a_plus_ib_of_its_
     assert r.ls.wR2() < 0.05
 
 
-def test_abin_with_an_inversion_twin_needs_the_kernel_and_the_other_twins_stay_refused(tmp_path, monkeypatch):
+def test_abin_with_a_twin_needs_the_kernel_and_a_job_that_skips_the_policy_takes_no_general_twin(tmp_path, monkeypatch):
     from takanawa import native_rows
     twin_synthetic(tmp_path, ls=2)
     monkeypatch.setattr(native_rows, "LIB", None)
@@ -713,7 +714,8 @@ def test_abin_with_an_inversion_twin_needs_the_kernel_and_the_other_twins_stay_r
         job.refine_files(tmp_path / "t.ins", tmp_path / "t.hkl", tmp_path / "t.res", strict=True)
     ins = (tmp_path / "t.ins").read_text().replace("TWIN\n", "TWIN 0 1 0 1 0 0 0 0 -1 2\n")
     (tmp_path / "g.ins").write_text(ins)
-    with pytest.raises(policy.Refused, match="other than the inversion twin"):
+    (tmp_path / "g.fab").write_text((tmp_path / "t.fab").read_text())
+    with pytest.raises(NotImplementedError, match="needs takanawa's C"):             # (the general twin needs the kernel as well)
         job.refine_files(tmp_path / "g.ins", tmp_path / "t.hkl", tmp_path / "g.res", strict=True)
     with pytest.raises(ValueError, match="other than the inversion twin"):          # (a development tool that skips the policy)
         job.refine_files(tmp_path / "g.ins", tmp_path / "t.hkl", tmp_path / "g.res", strict=False)
