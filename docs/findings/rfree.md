@@ -111,7 +111,7 @@ shelxl は止めない。使う反射が 0 本（`L.S. 4 -1` で全部の測定�
 
 ## 3. 比べの数（shelxl 2025/1、`-t1`）
 
-`tests/shelxl/test_rfree.py`（通常 4 本、`-m slow` で 41 本。2026-12-23 に全部通った）と `tests/unit/test_rfree.py`（86 本）。比べたのは、統計と全部の原子（座標、U、su。`compare`）、`Reflection statistics` 以下の節、R1(Free) と Nfree の数と値（数は同じ、R1(Free) は最後の桁の 1 まで、和は Σ|Fo| が 1e-4、Σ|Fo−Fc| が 1 %）、Sigma-A（1.8 節の限度）、`.fcf`（LIST 4 の印 `x` を含む）、`Most Disagreeable` の表（99 行の行と値）、Analysis of variance、差フーリエの Q ピーク、`.lst` と標準出力の行（Flack x と Parsons の x を含む）、`.lst` の形式。
+`tests/shelxl/test_rfree.py`（通常 4 本、`-m slow` で 41 本。2026-12-22 に全部通った）と `tests/unit/test_rfree.py`（86 本）。比べたのは、統計と全部の原子（座標、U、su。`compare`）、`Reflection statistics` 以下の節、R1(Free) と Nfree の数と値（数は同じ、R1(Free) は最後の桁の 1 まで、和は Σ|Fo| が 1e-4、Σ|Fo−Fc| が 1 %）、Sigma-A（1.8 節の限度）、`.fcf`（LIST 4 の印 `x` を含む）、`Most Disagreeable` の表（99 行の行と値）、Analysis of variance、差フーリエの Q ピーク、`.lst` と標準出力の行（Flack x と Parsons の x を含む）、`.lst` の形式。
 
 どの構造をどの m・LIST・`L.S.` で比べたか（○: 試験が毎回比べる。探索: 規則を決めるときに `out/` で比べて合った。試験には入れていない）:
 
@@ -126,7 +126,7 @@ shelxl は止めない。使う反射が 0 本（`L.S. 4 -1` で全部の測定�
 | 2243787（Cc） | `L.S. 6 -10`（LIST 4、地図なし、極性）。探索: m = 3・10（su と Flack の n_F を決めた） | slow |
 | 1571068（Pca2₁、OMIT -4 と OMIT 2 0 0） | `L.S. 4 -10`（LIST 6）、HFIX の `L.S. 0 -10` | slow 2 本 |
 | 2023085（Pbca） | HFIX 137・147 の `L.S. 0 -10`。探索: `L.S. 4 -10`（LIST 4 と 6） | slow |
-| 2023477（P-1、EXTI） | `L.S. 6 -10`（LIST 6、地図あり、Q ピーク 6） | slow（2026-12-23 に足した） |
+| 2023477（P-1、EXTI） | `L.S. 6 -10`（LIST 6、地図あり、Q ピーク 6） | slow（2026-12-22 に足した） |
 | 2243994（Pna2₁） | 探索だけ: m = 3・10（su と Flack の n_F を決めた） | 無い |
 | 1573263（P2₁/c、等方性にして ANIS） | 正の nrf: `L.S. 8 2`、`10 3`、`6 9` | slow |
 
