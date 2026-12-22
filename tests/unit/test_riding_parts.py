@@ -686,6 +686,13 @@ def test_the_listing_names_the_bonds_and_the_substituent_that_the_group_counts()
     assert columns["H3A"] == ["X2", "C3B^b"]
 
 
+@pytest.mark.parametrize("n", [3, 7, 8])
+def test_the_listing_names_the_neighbour_and_the_first_hydrogen_atom_of_a_ch3_that_turns(n):
+    """SHELXL's table of the idealized hydrogen atoms gives `X2  H3A` for AFIX 37 and 38, as for AFIX 137 (the substituent for n = 3)."""
+    columns = conformation_columns(build.build(x_chain(0, 0, 0, 1.54, 1.50).replace("AFIX 33", "AFIX 3%d" % n)))
+    assert columns["H3A"] == (["X2", "C3B"] if n == 3 else ["X2", "H3A"])
+
+
 def test_the_listing_counts_the_equivalent_of_the_parent_among_the_substituents_of_x_on_a_special_position():
     """Me2O on a mirror plane: the one substituent of O2 is the equivalent of the parent, and SHELXL's table names it with the parent
     (docs/findings/cif-inputs.md, 2.1.4)."""

@@ -141,7 +141,23 @@ def test_a_ch3_of_afix_and_hfix_37_and_38_starts_where_shelxl_puts_it_and_turns(
     is a carbon: the acetyl group, an amide of C, a carbon that is the third of three), not on the nearest as n = 3 is, and then turns: the
     same H atoms and the same number of parameters (one more than n = 3, two for n = 8) as SHELXL's (L.S. 0)."""
     ins, hkl = synth.turning_case(kind, mn, form, 0)
-    assert _of_h_and_parameters(_compared(tmp_path, ins, hkl)) == []
+    assert _of_h_and_parameters(_compared(tmp_path / "compared", ins, hkl)) == []
+    # the table of the idealized hydrogen atoms: the same rows, with `X2  H1A` (the neighbour and the first hydrogen atom) for the conformation
+    (tmp_path / "both").mkdir()
+    r = run_both(tmp_path / "both", ins, hkl)
+    assert _idealized_rows(r["shelxl"]["lst"]) == _idealized_rows(r["takanawa"]["lst"]) != []
+
+
+def _idealized_rows(lst):
+    rows, on = [], False
+    for line in lst.splitlines():
+        if "Idealized hydrogen atom generation before cycle" in line:
+            on = True
+        elif on and line.strip() and not line.startswith((" Name", " **")):
+            rows.append(" ".join(line.split()))
+        elif on and rows and not line.strip():
+            break
+    return rows
 
 
 @pytest.mark.slow

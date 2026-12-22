@@ -103,7 +103,8 @@ def conformation(graph, ins, group, hydrogen):
         chosen = orientation.orient(orientation.rule_for(m, hfix.has_no_coordinates([ins.atoms[i] for i in group.atoms]), group.n), uc.orthogonalize(graph.sites[pivot]), uc.orthogonalize(x), [t[2] for t in found])
         return found[chosen.order[0]][0] if chosen.order else None
     first = near[0][0]
-    if m in NEIGHBOUR_AND_HYDROGEN:
+    if m in NEIGHBOUR_AND_HYDROGEN or (m == 3 and group.mn % 10 in (7, 8)):
+        # (a CH3 of n = 7 or 8, a turning group, names the neighbour and its first hydrogen atom as AFIX 137 does, with or without coordinates)
         # a group in PART 0 on a parent that bonds to the atoms of PARTs only has its hydrogen atom named with the PART of the bond it counts
         h = ins.atoms[group.atoms[0]]
         return [_name(ins.atoms[first]), listing.display_name(h.name, h.element, h.residue_number, h.part or ins.atoms[first].part)], None
