@@ -43,19 +43,29 @@ class Synth:
     atoms: list
     ins: str                            # the complete model, L.S. 0, HKLF 4, no FMAP and PLAN
     xs: object                          # its xray structure
-    anomalous: bool                     # S has f' = 0.3, f'' = 0.8 (DISP) in every model made from it
+    anomalous: object                   # S has f' = 0.3, f'' = 0.8 (DISP) in every model made from it (True), or the f'' given
     indices: list                       # the unique reflections of domain 1 (Friedel opposites apart
                                         # when the group has no centre), (h, k, l) tuples
 
 
-def structure(symbol="P 1 21/c 1", seed=7, d_min=0.9, anomalous=False, cell=None):
-    """The complete structure of `seed` and the unique reflections to `d_min`."""
+def with_disp(ins, anomalous):
+    """`ins` with the DISP of S that `anomalous` asks for: True is f' 0.3, f'' 0.8, a number is its f''."""
+    if not anomalous:
+        return ins
+    fpp = 0.8 if anomalous is True else float(anomalous)
+    return ins.replace("DISP $S 0 0 0", "DISP $S 0.3 %g 0" % fpp)
+
+
+def structure(symbol="P 1 21/c 1", seed=7, d_min=0.9, anomalous=False, cell=None, elements=None):
+    """The complete structure of `seed` and the unique reflections to `d_min`.  `anomalous`: True (S has f'' 0.8) or the f'' of S.
+    `elements`: {atom number: element} for the atoms whose element is not the seed's (so that the model and name.fab both have an
+    atom with f'')."""
     c, sg, atoms = groups_synth.make(symbol, seed, special=False)
     if cell is not None:
         c = cell
-    ins = fourier_synth.ins_text(c, sg, atoms, False, ls=0).replace("FMAP 2\nPLAN 20\n", "")
-    if anomalous:
-        ins = ins.replace("DISP $S 0 0 0", "DISP $S 0.3 0.8 0")
+    for k, element in (elements or {}).items():
+        atoms[k] = (element, atoms[k][1], atoms[k][2])
+    ins = with_disp(fourier_synth.ins_text(c, sg, atoms, False, ls=0).replace("FMAP 2\nPLAN 20\n", ""), anomalous)
     xs = build.build(ins).xray_structure
     ms = xs.build_miller_set(anomalous_flag=not sg.is_centric(), d_min=d_min)
     return Synth(c, sg, atoms, ins, xs, anomalous, [tuple(int(v) for v in h) for h in ms.indices()])
@@ -251,8 +261,7 @@ def subset_ins(synth, keep, ls=0, hklf="HKLF 4", extra_lines=(), fvar="1.0", lis
     """The .ins of the atoms `keep` (indices into synth.atoms) only; the omitted atoms come in the .fab."""
     sub = [a for k, a in enumerate(synth.atoms) if k in keep]
     ins = fourier_synth.ins_text(synth.cell, synth.sg, sub, False, ls=ls).replace("FMAP 2\nPLAN 20\n", "")
-    if synth.anomalous:
-        ins = ins.replace("DISP $S 0 0 0", "DISP $S 0.3 0.8 0")
+    ins = with_disp(ins, synth.anomalous)
     ins = ins.replace("HKLF 4", hklf)
     head = list(extra_lines) + list(lists)
     return ins.replace("FVAR 1.0", "\n".join(head + ["FVAR %s" % fvar]))
@@ -264,8 +273,7 @@ def partial_factors(synth, keep, indices):
     for subset in (set(keep), set(range(len(synth.atoms))) - set(keep)):
         sub = [a for k, a in enumerate(synth.atoms) if k in subset]
         ins = fourier_synth.ins_text(synth.cell, synth.sg, sub, False, ls=0).replace("FMAP 2\nPLAN 20\n", "")
-        if synth.anomalous:
-            ins = ins.replace("DISP $S 0 0 0", "DISP $S 0.3 0.8 0")
+        ins = with_disp(ins, synth.anomalous)
         xs = build.build(ins).xray_structure
         f, _ = fourier_data.structure_factors([tuple(h) for h in indices], xs.crystal_symmetry(), xs)
         out.append(np.asarray(f))

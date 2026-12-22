@@ -280,6 +280,114 @@ def exp_cod(name="2023283", ls="0", anomalous=""):
     print("compare failures:", [(r.item, r.shelxl, r.takanawa) for r in result.failures][:20])
 
 
+
+# ---- B is not 0 and the class has more than two indices (docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 3) --------------------------
+#
+# Both the model and name.fab have an atom with f'' (S: the model has atom 1, name.fab atoms 6 and 7, `BAND_ELEMENTS`), so that F of the
+# model is complex: with a real F, |F + A + iB| = |F + A - iB| and a conjugate that is wrong is not seen.  Every index of a class is a line
+# (HKLF 5, one group of one line each) and name.fab has one line for the class, at an index of the class that changes from run to run
+# (`g`), with the true A + iB at that index.  shelxl's Fc^2 at each line (LIST 4, L.S. 0) is then |F + S|^2 with S the true A + iB or its
+# conjugate, and `observed_conjugates` reads which.
+
+BAND_ELEMENTS = {0: "S", 5: "S"}
+BAND_FPP = 3.0
+BAND_GROUPS = {
+    "P2(1)/c": dict(symbol="P 1 21/c 1", cell=(7.9, 6.4, 10.8, 90.0, 97.5, 90.0), seed=11),
+    "C2/c": dict(symbol="C 1 2/c 1", cell=None, seed=11),
+    "Pbca": dict(symbol="P b c a", cell=None, seed=11),
+    "P4(2)/n:2": dict(symbol="P 42/n :2", cell=None, seed=11),
+    "I4(1)/a:2": dict(symbol="I 41/a :2", cell=None, seed=11),
+    "P6(3)/m": dict(symbol="P 63/m", cell=None, seed=11),
+    "Fddd:2": dict(symbol="F d d d :2", cell=None, seed=11),
+    "Pa-3": dict(symbol="P a -3", cell=None, seed=11),
+    "I4/m": dict(symbol="I 4/m", cell=None, seed=11),
+    "R-3:H": dict(symbol="R -3 :H", cell=None, seed=11),
+}
+
+
+def band_structure(group, d_min):
+    f = BAND_GROUPS[group]
+    return hs.structure(f["symbol"], seed=f["seed"], d_min=d_min, cell=f["cell"], anomalous=BAND_FPP, elements=BAND_ELEMENTS)
+
+
+def band_classes(s):
+    """[(representative index of cctbx's asymmetric unit, [the indices of its class])] of the unique reflections that are not systematically
+    absent."""
+    out = []
+    for h in s.indices:
+        if hs.is_absent(s, h):
+            continue
+        out.append((tuple(h), equivalents_of(s, h)))
+    return out
+
+
+def operations(s):
+    """[(k, parity, the 3x3 integer matrix R)] in the order of the symmetry operations of the .ins (SYMM, the identity first) with each
+    followed by its product with the inversion (parity -1): h R is the index that an operation takes h to."""
+    out = []
+    for k, op in enumerate(s.xs.space_group().smx()):
+        r = np.array(op.r().num(), dtype=int).reshape(3, 3) // op.r().den()
+        out.append((k, +1, r))
+        out.append((k, -1, -r))
+    return out
+
+
+def reached(s, g, h):
+    """[(k, parity)] of the operations of the group (rotation parts, in the order of the .ins) that take the index g to h."""
+    return [(k, parity) for k, parity, r in operations(s) if tuple(int(v) for v in np.array(g) @ r) == tuple(h)]
+
+
+def band_run(group, name, d_min, g_of, lines_of="all", ls=0):
+    """Run shelxl (L.S. 0, LIST 4) on the HKLF 5 data with a line for every index of each class and name.fab with one line for each class
+    at `g_of(class number, indices of the class)`.  Returns (s, classes, the index of the .fab line of each class, the rows of the .fcf)."""
+    from takanawa.dev import fcf_check, shelxl
+    s = band_structure(group, d_min)
+    classes = band_classes(s)
+    groups = [[(h, 1)] for _, members in classes for h in members]
+    lines = hs.raw_lines(s, groups, lambda b: 1.0, noise=0.0, scale=3000.0)
+    anchors = [g_of(i, members) for i, (_, members) in enumerate(classes)]
+    keep = [0, 1, 2, 3, 4]
+    _, omitted = hs.partial_factors(s, keep, anchors)
+    fab = hs.fab_text(anchors, omitted, "3I4-2F10.4")
+    ins = hs.subset_ins(s, keep, ls=ls, hklf="HKLF 5", extra_lines=["ABIN"], fvar="%g" % T.K, lists=("LIST 4",))
+    directory = OUT / "band" / name
+    shelxl_dir = directory / "shelxl"
+    shelxl_dir.mkdir(parents=True, exist_ok=True)
+    for suffix, text in ((".ins", ins), (".hkl", "\n".join(lines) + "\n"), (".fab", fab)):
+        (shelxl_dir / ("x" + suffix)).write_text(text, encoding="latin-1")
+    (shelxl_dir / "x.fcf").unlink(missing_ok=True)
+    result = shelxl.run(shelxl_dir, "x", flags=("-t1",), mem="2g")
+    fcf = shelxl_dir / "x.fcf"
+    if not fcf.exists():
+        raise RuntimeError("no .fcf: " + result.stdout[-400:])
+    return s, classes, anchors, fcf_check.read(fcf.read_text(encoding="latin-1")).rows
+
+
+def observed_conjugates(s, classes, anchors, rows, limit=0.5):
+    """[(class number, g, h, p, reached)] for the lines of the .fcf: p is 0 when Fc^2 of shelxl is that of the true A + iB at h
+    (|F + A + iB|^2), 1 when it is that of the conjugate, None when the two are not told apart (closer than `limit` in Fc^2) or neither."""
+    keep = [0, 1, 2, 3, 4]
+    where = {h: i for i, (_, members) in enumerate(classes) for h in members}
+    indices = [row.hkl for row in rows]
+    f_keep, f_omit = hs.partial_factors(s, keep, indices)
+    out = []
+    for row, fk, fo in zip(rows, f_keep, f_omit):
+        i = where[row.hkl]
+        a = abs(fk + fo) ** 2
+        b = abs(fk + np.conj(fo)) ** 2
+        tolerance = 0.02 + 2e-4 * max(a, b, 1.0)            # the printed 0.01 and single precision
+        if abs(a - b) < max(limit, 4 * tolerance):
+            p = None
+        elif abs(row.values["fc2"] - a) <= tolerance:
+            p = 0
+        elif abs(row.values["fc2"] - b) <= tolerance:
+            p = 1
+        else:
+            p = -1                      # neither
+        out.append((i, anchors[i], row.hkl, p, reached(s, anchors[i], row.hkl)))
+    return out
+
+
 if __name__ == "__main__":
     # `probe_abin_hklf5.py exp_missing exp_rows` or `probe_abin_hklf5.py exp_cod 2023298 15 anomalous`
     if sys.argv[1:2] == ["exp_cod"]:
