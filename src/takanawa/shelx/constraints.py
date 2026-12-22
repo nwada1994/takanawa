@@ -131,6 +131,7 @@ class _nearest_substituent_of_x:
     docs/findings/cif-inputs.md, 2.1.4)."""
 
     afix_m = None                   # the AFIX m of the group: 3 (CH3) or 9 (=CH2)
+    afix_n = 3                      # its n (a CH3 of n = 7 or 8 starts on the substituent of `orientation.TURNING`)
     no_coordinates = False          # the hydrogen atoms of the group have the coordinates 0 0 0 as written (build sets it)
     substituent_parts = None        # the PARTs (signed numbers) the substituent is taken from; None: every
     part_of_atom = None             # the PART of each atom (signed, as read)
@@ -168,7 +169,7 @@ class _nearest_substituent_of_x:
                     continue
                 site = op * scatterers[k].site
                 candidates.append((k, op, (uc.distance(site, x_site), uc.orthogonalize(site), scatterers[k].scattering_type.upper() == "C")))
-        chosen = orientation.orient(orientation.rule_for(self.afix_m, self.no_coordinates), parent, x_cartesian, [c[2] for c in candidates])
+        chosen = orientation.orient(orientation.rule_for(self.afix_m, self.no_coordinates, self.afix_n), parent, x_cartesian, [c[2] for c in candidates])
         # the stops are those of `hydrogens.check_riding_groups`, which reads them from the input as SHELXL does; the geometry moves during
         # the refinement, and a group that went on where it started must go on when the substituent comes in line (docs/findings/cif-inputs.md,
         # 2.1.4).  This is for no reference at all (no substituent; a plane with every substituent in line)

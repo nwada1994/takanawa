@@ -15,8 +15,10 @@ the stage at which it places the group:
   carbon) lies in line with P and X (the cosine above LINE_STAGGERED).  A nearest that is no carbon and has the cosine between LINE_STAGGERED
   and LINE_BEYOND is the reference and does not stop when the second is a carbon that does not lie in line.
 
-The n of the AFIX does not change either rule: SHELXL places a CH3 or an OH of no coordinates as n = 3 first, so AFIX and HFIX 30, 31, 32,
-33, 34, 37, 38 and 80 to 88 stop alike.  The stops are read once, from the input (`hydrogens.check_riding_groups`); the constraint built at
+The n of the AFIX does not change the stops: SHELXL places a CH3 or an OH of no coordinates as n = 3 first, so AFIX and HFIX 30, 31, 32,
+33, 34, 37, 38 and 80 to 88 stop alike.  The place where the CH3 of n = 7 or 8 (AFIX and HFIX 37, 38) of no coordinates starts is not that of
+n = 3 where the nearest substituent is no carbon and the second is: TURNING staggers it on the substituent that decides the stop (the first
+carbon of the two nearest, the nearest where neither is a carbon; docs/findings/cif-inputs.md, 2.1.4).  The stops are read once, from the input (`hydrogens.check_riding_groups`); the constraint built at
 every cycle takes the reference of the same rule and does not stop (the two rules choose the same reference where PLACED does not stop).  A
 CH3 of n = 7 or 8 that has coordinates (AFIX 37, 38) is a rotating group as AFIX 137 and 138 are: SHELXL does not stop on it, and takanawa
 gives it their constraint (`build._riding_hydrogen`).
@@ -36,11 +38,15 @@ TIE = 1e-6          # A: distances of substituents that differ by less are equal
 
 PLANE = "plane"
 PLACED = "placed"
+TURNING = "turning"
 
 
 def rule_for(m, no_coordinates, n=3):
-    """The rule (PLANE or PLACED) of a group with the AFIX mn whose hydrogen atoms have no coordinates (`no_coordinates`) or have.  A CH3 of
-    n = 7 or 8 that has coordinates is a rotating group, as AFIX 137 and 138 are (`PLACED`)."""
+    """The rule (PLANE, PLACED or TURNING) of a group with the AFIX mn whose hydrogen atoms have no coordinates (`no_coordinates`) or have.  A
+    CH3 of n = 7 or 8 that has coordinates is a rotating group, as AFIX 137 and 138 are (`PLACED`); one that has none is put staggered on the
+    substituent that decides the stop and then turns (`TURNING`)."""
+    if m == 3 and no_coordinates and n in (7, 8):
+        return TURNING
     return PLACED if m in (8, 13, 14) or (m == 3 and (no_coordinates or n in (7, 8))) else PLANE
 
 
@@ -85,6 +91,6 @@ def orient(rule, parent, x, candidates):
     first = nearest[0]
     decides = next((i for i in nearest[:2] if candidates[i][2]), first)
     stop = cosine[decides] > LINE_STAGGERED
-    reference = decides if cosine[first] > LINE_BEYOND else first
+    reference = decides if cosine[first] > LINE_BEYOND or rule == TURNING else first
     listed = [decides] + [i for i in nearest if i != decides]
     return Orientation([reference] + [i for i in nearest if i != reference], stop, listed)

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from takanawa.shelx import build, hydrogens, insfile, orientation, policy
-from takanawa.shelx.orientation import PLACED, PLANE, orient
+from takanawa.shelx.orientation import PLACED, PLANE, TURNING, orient
 
 PARENT = (0.0, 0.0, 0.0)
 X = (1.5, 0.0, 0.0)          # P at the origin, X 1.5 A along the first axis
@@ -332,3 +332,101 @@ def test_a_ch2_and_a_ch3_with_coordinates_are_built_again_where_the_plane_has_mo
     model = build.build(model_text(group, [("N", substituent(1.30, 0.9985, "N")), ("C", cis(1.50, "C", 40.0))]))
     moved_to(model, "N1", substituent(1.30, 0.9995, "N")[1])
     rebuilt(model)           # the second substituent is not in line: the plane is that of it
+
+
+# ------------------------------------------------------------------ AFIX and HFIX 37, 38: staggered first, then turning
+
+def refined(tmp_path, text):
+    import oh_synth
+    from takanawa import job
+    (tmp_path / "x.hkl").write_text(oh_synth.random_hkl(n=400))
+    (tmp_path / "x.ins").write_text(text)
+    return job.refine_files(tmp_path / "x.ins", hkl_path=tmp_path / "x.hkl", strict=True)
+
+
+@pytest.mark.parametrize("hfix", [False, True])
+def test_a_ch3_of_afix_37_and_38_of_no_coordinates_is_put_staggered_and_then_turns_with_its_torsion_angle_refined(tmp_path, hfix):
+    """SHELXL puts AFIX and HFIX 37 and 38 staggered, as n = 3, and then refines the torsion angle (one parameter more, two for n = 8 that
+    refines the distance too: 29, 30 and 31 of the made-up structure), as it does for AFIX 137 and 138.  The staggered constraint of smtbx
+    does not turn whatever it is told (`rotating` is dropped for a staggered class): the group is turned into that of AFIX 137 and 138 after
+    its first placing (docs/findings/cif-inputs.md, 2.1.4)."""
+    models, counts = {}, {}
+    for n in (3, 7, 8):
+        text = model_text([] if hfix else afix_group(3, n), [("C", cis(1.50, "C", 40.0))])
+        if hfix:
+            text = with_hfix(text, 30 + n, "C3")
+        models[n] = build.build(text)
+        (tmp_path / ("p%d" % n)).mkdir()
+        counts[n] = refined(tmp_path / ("p%d" % n), text).refinement.n_parameters
+    kinds = {n: [(type(c).__name__, c.rotating, c.stretching) for c in m.constraints if hasattr(c, "constrained_site_indices")]
+             for n, m in models.items()}
+    assert kinds[3] == [("staggered_terminal_tetrahedral_xh3_sites", False, False)]
+    assert kinds[7] == [("terminal_tetrahedral_xh3_sites", True, False)]
+    assert kinds[8] == [("terminal_tetrahedral_xh3_sites", True, True)]
+    assert counts[7] == counts[3] + 1 and counts[8] == counts[3] + 2
+    # the hydrogen atoms are where the staggered group has them, and the constraint of the turning group puts them there again
+    for n in (7, 8):
+        assert torsions_about(models[n], "C1") == torsions_about(models[3], "C1") == [60, 60, 180]
+
+
+def test_the_order_of_the_hydrogen_atoms_of_afix_37_is_that_of_the_staggered_group():
+    """The hydrogen atoms of AFIX 37 keep the order of the staggered group (H3A first, then the one 120 degrees on) in the sites of the
+    turning constraint, which counts its atoms by the first one."""
+    from takanawa.shelx import hgeom
+    from scitbx.matrix import col
+    sites = {}
+    for n in (3, 7):
+        model = build.build(model_text(afix_group(3, n), [("C", cis(1.50, "C", 40.0))]))
+        cell = model.xray_structure.unit_cell()
+        sites[n] = {a.label: col(cell.orthogonalize(tuple(model.xray_structure.scatterers()[a.index].site))) for a in model.ins.atoms}
+    for name in ("H3A", "H3B", "H3C"):
+        assert (sites[3][name] - sites[7][name]).length() < 1e-6
+
+
+@pytest.mark.parametrize("first,second,third,expected", [
+    ("O", "C", None, 1),           # the nearest is no carbon and the second is: the carbon (an acetyl group)
+    ("N", "C", None, 1), ("S", "C", None, 1),
+    ("C", "O", None, 0),           # the nearest is a carbon
+    ("O", "N", None, 0),           # no carbon
+    ("O", "N", "C", 0),            # the carbon is the third: it does not count
+    ("O", "C", "C", 1)])
+def test_a_ch3_that_turns_starts_staggered_on_the_first_carbon_of_the_two_nearest_where_the_group_of_n_3_takes_the_nearest(first, second, third, expected):
+    """AFIX and HFIX 37, 38 of no coordinates: SHELXL puts the CH3 staggered on the atom that decides the stop (the first carbon of the two
+    nearest, the nearest where neither is a carbon), not on the nearest as it does for n = 3 (acetyl, amide of C: 18 forms of the planar X,
+    docs/findings/cif-inputs.md, 2.1.4)."""
+    candidates = [cis(1.22, first), cis(1.30 if third else 1.52, second, 180.0)] + ([cis(1.52, third, 90.0)] if third else [])
+    assert orient(PLACED, PARENT, X, candidates).order[0] == 0
+    turning = orient(TURNING, PARENT, X, candidates)
+    assert turning.order[0] == expected
+    assert turning.stop == orient(PLACED, PARENT, X, candidates).stop is False
+
+
+def test_the_stops_of_the_ch3_that_turns_are_those_of_the_staggered_one_and_its_reference_is_the_one_that_decides():
+    import random
+    rng = random.Random(7)
+    for _ in range(2000):
+        candidates = random_substituents(rng, rng.choice([1, 2, 3, 4]))
+        placed, turning = orient(PLACED, PARENT, X, candidates), orient(TURNING, PARENT, X, candidates)
+        assert turning.stop == placed.stop
+        if candidates:
+            assert turning.order[0] == placed.listed[0]
+            assert sorted(turning.order) == sorted(placed.order)
+
+
+def test_the_rule_of_a_ch3_that_turns():
+    assert orientation.rule_for(3, True, 7) == orientation.rule_for(3, True, 8) == TURNING
+    assert orientation.rule_for(3, True, 3) == orientation.rule_for(3, True, 0) == PLACED
+    assert orientation.rule_for(3, False, 7) == PLACED and orientation.rule_for(3, False, 3) == PLANE
+    assert orientation.rule_for(8, True, 7) == PLACED
+
+
+@pytest.mark.parametrize("hfix", [False, True])
+@pytest.mark.parametrize("n", [7, 8])
+def test_a_ch3_of_afix_and_hfix_37_and_38_on_an_acetyl_group_is_staggered_on_the_carbon(n, hfix):
+    substituents = [("O", cis(1.22, "O", 0.0, 120.0)), ("C", cis(1.52, "C", 180.0, 120.0))]
+    stag = build.build(model_text(afix_group(3, 3), substituents))
+    assert torsions_about(stag, "O1") == [60, 60, 180]                     # n = 3: on the nearest
+    text = model_text([] if hfix else afix_group(3, n), substituents)
+    model = build.build(with_hfix(text, 30 + n, "C3") if hfix else text)
+    assert torsions_about(model, "C2") == [60, 60, 180]                    # n = 7, 8: on the carbon
+    assert torsions_about(model, "O1") == [0, 120, 120]

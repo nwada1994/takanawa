@@ -24,6 +24,8 @@ from .. import listing
 from . import bonds, connectivity, hfix, hgeom, orientation
 from .insfile import OpenStars, ShelxMessages, display_name
 from .pairs import operations
+from .constraints import riding_hydrogen_type
+from .model import RIDING_H_CONSTRAINTS
 from .policy import Refused
 from .restraints import AtomRef
 
@@ -571,6 +573,7 @@ def idealise_riding_hydrogens(model, heavy=None):
     heavy = heavy or HeavyAtoms(model)
     group_of = {tuple(g.atoms): g for g in model.afix_groups
                 if g.kind == "riding_h" or g.placed}
+    group_before = {id(c): group_of.get(tuple(c.constrained_site_indices)) for c in constraints}      # (the order of the atoms changes below)
     dummies = [c for c in constraints
                if tuple(c.constrained_site_indices) in group_of
                and _is_dummy(scatterers, c, group_of[tuple(c.constrained_site_indices)])]
@@ -614,6 +617,8 @@ def idealise_riding_hydrogens(model, heavy=None):
                 model.torsion_groups.append(TorsionGroup(c, m, n))
     for c in dummies:
         group = group_of.get(tuple(c.constrained_site_indices))
+        if group_before[id(c)] is not None and group_before[id(c)].m == 3 and group_before[id(c)].n in (7, 8):
+            _turn_from_staggered(model, c, group_before[id(c)])
         if group is not None and group.m == 8:
             # an OH or SH group: the torsion angle is where the best hydrogen bond is
             i = c.constrained_site_indices[0]
@@ -624,6 +629,19 @@ def idealise_riding_hydrogens(model, heavy=None):
         for i in c.constrained_site_indices:
             scatterers[i].site = ideal[i].site
     return len(constraints)
+
+
+def _turn_from_staggered(model, constraint, group):
+    """A CH3 of n = 7 or 8 (AFIX and HFIX 37, 38) with no coordinates is put staggered, as one of n = 3 is, and then turns about the bond to
+    its parent, as AFIX 137 and 138 do (SHELXL refines its torsion angle from there: its parameters are one more; the staggered constraint of
+    smtbx does not turn, whatever it is told).  Its constraint is replaced by that of AFIX 137 and 138, the first atom of which
+    gives the starting angle (docs/findings/cif-inputs.md, 2.1.4)."""
+    turning = riding_hydrogen_type(RIDING_H_CONSTRAINTS[13])(
+        rotating=True, stretching=group.n == 8, bond_length=constraint.bond_length, pivot=constraint.pivot)
+    turning.constrained_site_indices = tuple(constraint.constrained_site_indices)
+    for k, existing in enumerate(model.constraints):
+        if existing is constraint:
+            model.constraints[k] = turning
 
 
 def _canonical_order(model, heavy, c, m, n, positions, given_h0):

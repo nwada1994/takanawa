@@ -350,6 +350,7 @@ def _riding_hydrogen(group, ins_group, parts=None, pairs=(), atoms=()):
         c.part_of_atom = parts
         # the rule that orients a CH3 depends on whether its hydrogen atoms have coordinates (orientation.py)
         c.no_coordinates = hfix.has_no_coordinates([atoms[i] for i in group.atoms])
+        c.afix_n = group.n
     return c
 
 
