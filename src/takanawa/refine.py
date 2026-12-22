@@ -861,10 +861,13 @@ class Refinement:
         return self.n_parameters + self.n_extra
 
     def extra_parameters_refusal(self):
-        """The words of a refusal when nextra leaves one reflection or less to GooF (n - p - nextra <= 1) or to the su (n_F - p -
-        nextra <= 1), or None.  SHELXL runs on there with GooF 99.999 and Restrained GooF 100.000 and, in the su, a bound of its own
-        that the calculation here does not follow (docs/findings/lsx-nextra.md)."""
-        if not self.n_extra:
+        """The words of a refusal when nextra or R_free leave one reflection or less to GooF (n - p - nextra <= 1) or to the su
+        (n_F - p - nextra <= 1), or None.  SHELXL runs on there with GooF 99.999 and Restrained GooF 100.000 and, in the su, a bound
+        of its own that the calculation here does not follow (docs/findings/lsx-nextra.md); with no reflection left in the
+        refinement (`L.S. 4 -1` with every measurement of a negative batch number) it writes `wR2 = 99.9999 before cycle 1 for
+        0 data`, GooF 99.999 and ` ** REFINEMENT UNSTABLE - CANNOT INVERT L.S. MATRIX **` (docs/findings/rfree.md).  Without nextra
+        and R_free nothing is refused here."""
+        if not self.n_extra and self.free is None:
             return None
         n = self.fo_sq.size()
         n_f = self._n_f_of_su()
@@ -872,6 +875,11 @@ class Refinement:
         for what, count in (("n", n), ("n_F", n_f)):
             left = count - p - self.n_extra
             if left <= 1:
+                if not self.n_extra:
+                    return ("takanawa does not support L.S./CGLS nrf < 0 (R_free) with %d reflections in the refinement and %d "
+                            "parameters: n - p = %d is not more than 1 (SHELXL prints GooF 99.999 there%s)"
+                            % (n, p, left, ", and stops with REFINEMENT UNSTABLE - CANNOT INVERT L.S. MATRIX when no reflection is left"
+                               if not n else ""))
                 return ("takanawa does not support L.S./CGLS nextra = %s with %d reflections%s and %d parameters: %s - p - "
                         "nextra = %s is not more than 1 (shelxl prints GooF 99.999 there)"
                         % (("%g" % self.n_extra), n, "" if what == "n" else " (n_F = %d, the reflections the su counts)" % n_f,

@@ -33,6 +33,26 @@ def read(line):
                         "C1 1 0.1 0.2 0.3 11 0.05\nHKLF 4\nEND\n" % line)
 
 
+# ---- the last L.S. or CGLS line decides --------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("lines, cycles, extra, keyword", [
+    (["L.S. 4 -10", "L.S. 5"], 5, (), "L.S."),                    # a number left out is 0: the nrf of the line before is not kept
+    (["L.S. 5", "L.S. 4 -10"], 4, (-10.0,), "L.S."),
+    (["CGLS 4 -10", "L.S. 5"], 5, (), "L.S."),
+    (["L.S. 4 -10", "CGLS 5"], 5, (), "CGLS"),
+    (["L.S. 4 -10 6", "L.S. 5 -3"], 5, (-3.0,), "L.S."),          # and the nextra neither
+    (["L.S. 4 -10", "L.S."], 0, (), "L.S."),                      # a bare line is L.S. 0 0 0
+    (["L.S. 4 -10", "CGLS"], 0, (), "CGLS"),
+    (["L.S."], 0, (), "L.S."),
+])
+def test_the_last_l_s_or_cgls_line_decides_the_cycles_the_nrf_and_the_nextra(lines, cycles, extra, keyword):
+    ins = read("\n".join(lines))
+    assert (ins.ls_cycles, ins.ls_extra) == (cycles, extra)
+    assert (ins.nrf, ins.nextra) == ((extra[0] if extra else 0.0), (extra[1] if len(extra) > 1 else 0.0))
+    from takanawa import listing_values
+    assert listing_values.conjugate_gradient(ins) == (keyword == "CGLS")
+
+
 # ---- which reflections are free ---------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("line, every, batches", [("L.S. 4", 0, False), ("L.S. 4 0", 0, False), ("L.S. 4 -10", 10, False),
@@ -412,6 +432,38 @@ def test_the_free_reflections_enter_the_table_of_the_most_disagreeable_with_the_
     assert [row[3] for row in rows] == sorted((row[3] for row in rows), reverse=True)
     # the six values of a row are those of the call without the flag
     assert [row[:6] for row in rows] == result.refinement.most_disagreeable(50)
+
+
+def truncated(hkl, n):
+    lines = [line for line in hkl.splitlines() if len(line) >= 28 and line[:12].split() != ["0", "0", "0"]]
+    return "\n".join(lines[:n] + ["   0   0   0    0.00    0.00"]) + "\n"
+
+
+@pytest.mark.parametrize("n, nrf, left", [(108, -2, 54), (110, -2, 55), (112, -2, 56), (116, -2, 58), (600, -1, 0)])
+def test_too_few_reflections_in_the_refinement_are_named_where_shelxl_prints_goof_99_999(tmp_path, micro, n, nrf, left):
+    """The micro structure has 55 parameters.  With R_free the reflections that are left must outnumber them by 2 at least; SHELXL runs on
+    with GooF 99.999 where they do not, and with none left it stops with REFINEMENT UNSTABLE - CANNOT INVERT L.S. MATRIX
+    (-1 with every measurement of a negative batch number); the input without R_free is not looked at."""
+    ins, hkl = micro
+    if nrf == -1:
+        hkl = "\n".join(line if len(line) < 28 or line[:12].split() == ["0", "0", "0"] else "%s%4d" % (line[:28], -1)
+                         for line in hkl.splitlines()) + "\n"
+    else:
+        hkl = truncated(hkl, n)
+    lst, out = listing_of(tmp_path, "few", with_nrf(ins, nrf), hkl)
+    refused = re.search(r"takanawa does not support L\.S\./CGLS nrf < 0 \(R_free\) with (\d+) reflections in the refinement and 55 parameters: "
+                        r"n - p = (-?\d+) is not more than 1", out)
+    if left - 55 <= 1:
+        assert refused and (int(refused.group(1)), int(refused.group(2))) == (left, left - 55) and "GooF = S" not in out, out[-1500:]
+        assert ("REFINEMENT UNSTABLE" in refused.string) == (left == 0)
+    else:
+        assert not refused and "GooF = S" in out
+
+
+def test_without_r_free_the_few_reflections_are_not_refused_by_this_rule(tmp_path, micro):
+    ins, hkl = micro
+    _, out = listing_of(tmp_path, "few", ins, truncated(hkl, 56))
+    assert "R_free" not in out and "GooF = S" in out
 
 
 def test_cgls_takes_the_free_reflections_as_l_s_does(tmp_path, micro):

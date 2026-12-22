@@ -825,10 +825,11 @@ def resolve(records, apply_shared=True):
             ins.shel = (v[0] if v else 999.0, v[1] if len(v) > 1 else 0.0)
         elif kw in ("L.S.", "CGLS"):
             check_unit(record)
-            if numbers:
-                v = numbers
-                ins.ls_cycles = int(v[0])
-                ins.ls_extra = tuple(v[1:])
+            # the last line decides all its numbers: one that leaves a number out has SHELXL's default for it (0), as the nrf of
+            # `L.S. 4 -10` followed by `L.S. 5` is 0, and a bare `L.S.` is `L.S. 0 0 0` (docs/findings/rfree.md, section 1.9)
+            v = numbers
+            ins.ls_cycles = int(v[0]) if v else 0
+            ins.ls_extra = tuple(v[1:])
         elif kw == "DAMP":
             # a number left out is SHELXL's default for it: damp 0.7, limse 15 (damp.md)
             v = numbers

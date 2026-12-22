@@ -303,6 +303,29 @@ def test_cgls_with_r_free(tmp_path):
 
 
 @slow
+@pytest.mark.parametrize("lines, free", [
+    (("L.S. 3 -3", "L.S. 2"), False),                 # the last line has no nrf: none is kept from the line before
+    (("L.S. 2", "L.S. 3 -3"), True),
+    (("CGLS 300 -3", "L.S. 2"), False),
+    (("L.S. 2", "CGLS 300 -3"), True),
+    (("L.S. 3 -3 4", "L.S. 2 -3"), True),            # nor is the nextra
+    (("L.S. 3 -3", "L.S."), False),                   # a bare line is L.S. 0 0 0
+    (("L.S. 2", "CGLS"), False),
+])
+def test_the_last_l_s_or_cgls_line_decides_the_nrf_as_in_shelxl(tmp_path, lines, free):
+    import probe_lsx_nextra as probe
+    ins, hkl = probe.micro(dmin=1.6, relative=0.06, cycles=3)
+    ins = ins.replace("L.S. 3\n", "\n".join(lines) + "\n")
+    out = listing_check.run_both(ins, hkl, tmp_path, "x")
+    counts = lambda text: re.findall(r"R1\(Free\) = \S+ for (\d+) Fo > 4sig\(Fo\) and \S+ for all (\d+) data", text)
+    cycles = lambda text: len(re.findall(r"before cycle", text))
+    final = lambda text: [float(v) for v in re.search(r"wR2 = (\S+), GooF = S = (\S+),", text).groups()]
+    assert bool(counts(out["shelxl"][0])) == free
+    assert counts(out["shelxl"][0]) == counts(out["takanawa"][0]) and cycles(out["shelxl"][0]) == cycles(out["takanawa"][0])
+    assert final(out["shelxl"][0]) == pytest.approx(final(out["takanawa"][0]), abs=6e-4)
+
+
+@slow
 def test_hklf_5_data_with_r_free_are_named(tmp_path):
     ins, lines = cod_input("2243923", "L.S. 4 -10", nomap=True)
     (tmp_path / "x.ins").write_text(ins.replace("HKLF 4", "HKLF 5"))
