@@ -18,13 +18,11 @@ version, made by `scripts/dev/lgpl_sources.py` from the recipe and the upstream 
 package that the library came from; the build stops if the LGPL libraries of a folder are not the ones its
 `NOTICE.txt` names). The texts are LF line endings (`.gitattributes`).
 
-`common/` holds the texts of a package whose conda package carries no license text, copied from the
-source named in the note (`PACKAGE_TEXTS` in `packaging/third_party_licenses.py`):
-
-- `common/sqlite-public-domain.txt`: the libsqlite package states its license as `blessing`, and has no
-  text. The text is the section "SQLite Is Public Domain" of https://www.sqlite.org/copyright.html,
-  taken on 2026-12-08 through a fetch of that page (the wording is the page's; it is not byte-checked
-  against the page).
+`common/` would hold the texts of a package whose conda package carries no license text, copied from the
+source named in the note (`PACKAGE_TEXTS` in `packaging/third_party_licenses.py`). It holds no file now:
+the one such text, the section "SQLite Is Public Domain" of https://www.sqlite.org/copyright.html (for
+libsqlite, whose conda package states its license as `blessing` and has no text), went with libsqlite,
+which no folder has (`packaging/left_out.py`).
 
 Every folder also gets `licenses/THIRD_PARTY_LICENSES.txt` at build time (not in git): it lists every
 part of the folder (libraries, DLLs, extension modules, the modules inside the executable, the Python

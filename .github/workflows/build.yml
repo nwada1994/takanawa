@@ -281,6 +281,30 @@ jobs:
           for layer in TBB GNU SEQUENTIAL; do
             python scripts/dev/compare_binary.py "$EXE" tests/data/cod/stage4/2023221.cif --exe-env "MKL_THREADING_LAYER=$layer" --work "out/compare-layer-$layer"
           done
+          # which path of MKL this runner's CPU takes: one input with MKL_VERBOSE=1, and the heading of MKL's verbose output (the
+          # version of MKL and the kind of CPU) once in the log.  Only the exit code of the run is checked, not the heading (the
+          # verbose lines are not in the output that the runs above are compared with).
+          python - "$EXE" <<'PY'
+          import sys
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts/dev")
+          import compare_binary as cb
+          from takanawa.dev import cifref
+
+          exe = str(Path(sys.argv[1]).resolve())
+          (deposit,) = cifref.read_deposits(Path("tests/data/cod/stage4/2023221.cif").resolve())
+          folder = Path("out/mkl-verbose").resolve()
+          folder.mkdir(parents=True, exist_ok=True)
+          cb.write_inputs("2023221", deposit, folder)
+          env = cb.executable_environment()
+          env["MKL_VERBOSE"] = "1"
+          code, seconds = cb.run([exe], "2023221", folder, 1, env)
+          text = (folder / "stdout.txt").read_text(encoding="latin-1")
+          heading = next((line for line in text.splitlines() if line.startswith("MKL_VERBOSE Intel")), None)
+          print("MKL_VERBOSE heading (exit code %d, %.2f s): %s" % (code, seconds, heading or "not found in the output"))
+          sys.exit(0 if code == 0 else 1)
+          PY
       - name: The one file, started as a user starts it
         env:
           TAKANAWA_REQUIRE_NATIVE: "1"

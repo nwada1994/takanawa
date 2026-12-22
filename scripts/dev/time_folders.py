@@ -1,5 +1,5 @@
-"""Time two takanawa executables on the same inputs, one after the other, and check that they give the same output (for
-.github/workflows/build.yml, when the folders of two builds are to be compared, and by hand).
+"""Time two takanawa executables on the same inputs, one after the other, and check that they give the same output (a tool
+for hand use: .github/workflows/build.yml does not run it; the times of docs/findings/ci-build.md, section 13, are from it).
 
     python scripts/dev/time_folders.py BEFORE AFTER [CIF[@LINE]...] [--list FILE] [--repeat N] [-t N ...] [--work DIR]
 

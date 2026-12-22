@@ -2,8 +2,9 @@
 scripts/dev/check_left_out.py, which .github/workflows/build.yml runs, checks that none is left in the folder).
 
 PyInstaller's hook for numpy collects every shared library of numpy's conda dependencies, which brings in the libraries of
-Python's own dependencies that takanawa and cctbx do not use.  The names are matched without regard to case, on the file name
-only, with the wildcards of fnmatch.
+Python's own dependencies that takanawa and cctbx do not use.  The dependencies of Python that come in this way are SQLite and
+ICU only; MKL, TBB, hwloc and libxml2 come in as dependencies of numpy's BLAS (mkl), and are in the list for Windows only.  The
+names are matched without regard to case, on the file name only, with the wildcards of fnmatch.
 """
 import fnmatch
 import re

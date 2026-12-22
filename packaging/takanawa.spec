@@ -103,7 +103,7 @@ if sys.platform == "win32":
 # (docs/findings/ci-build.md, section 13).
 sys.path.insert(0, here)
 import left_out
-keep_all = bool(os.environ.get("TAKANAWA_KEEP_LEFT_OUT"))
+keep_all = os.environ.get("TAKANAWA_KEEP_LEFT_OUT") == "1"
 def leave_out(entry):
     return not keep_all and left_out.is_left_out(entry[0], sys.platform)
 left = [e for e in list(a.binaries) + list(a.datas) if leave_out(e)]
