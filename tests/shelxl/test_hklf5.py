@@ -115,7 +115,7 @@ def fcf_agrees(report, known=None):
     difference of a cell parameter (a display edge of the cell: the angle written 90.656 or 90.657) that the `cell` item of the header
     may have} for the known differences.  No other item of the header may differ."""
     known = known or {}
-    if not report.same_reflections or report.phase_over:
+    if not report.same_reflections or report.phase_over or report.status_over:
         return False
     for item in report.header:
         if "cell" in known and item.startswith("cell "):

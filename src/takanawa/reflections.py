@@ -232,6 +232,15 @@ def read_hklf4(text, crystal_symmetry):
     return array.set_observation_type_xray_intensity()
 
 
+def read_batch_numbers(text):
+    """The batch numbers of the lines of an HKLF 4 file (the I4 after the sigma, columns 29 to 32, as iotbx and SHELXL read
+    them: blanks are ignored and an unreadable field is no number), in the order of the array that `read_hklf4` gives; None
+    when no line has one."""
+    reader = iotbx.shelx.hklf.reader(file_object=io.StringIO(text))
+    numbers = reader.batch_numbers()
+    return None if numbers is None else np.asarray(numbers.as_numpy_array(), dtype=int)
+
+
 def _clip(array, s):
     if s > 0:
         raise NotImplementedError(

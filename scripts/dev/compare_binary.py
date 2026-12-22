@@ -25,8 +25,9 @@ executable has to stand (MKL_THREADING_LAYER=TBB on Windows).  `--reference` may
 a first word that is an existing file is made an absolute path, since the runs are in other folders.
 
 `--olex2-environment FOLDER` starts the executable in the environment that Olex2 gives a program (olex2/unirun/main.cpp,
-DoLaunch): PYTHONHOME, and on Linux LD_LIBRARY_PATH or on macOS DYLD_LIBRARY_PATH, set to folders of its own (on Windows
-PYTHONHOME alone), and on macOS and Linux the two BOOST_ADAPTBX variables.  FOLDER is the folder of PyInstaller that the one file
+DoLaunch, and setup_cctbx in path_utils.py of its GUI): PYTHONHOME, LIBTBX_BUILD (a folder with a libtbx_env that cannot be read),
+and on Linux LD_LIBRARY_PATH or on macOS DYLD_LIBRARY_PATH, set to folders of its own, and on macOS and Linux the two
+BOOST_ADAPTBX variables.  FOLDER is the folder of PyInstaller that the one file
 holds: the library folder has, for each shared library that FOLDER has, a library of that name with nothing in it, which a program
 that takes it in place of its own stops at.  (A C compiler is needed on Linux and macOS: $CC or cc.)
 
@@ -124,8 +125,12 @@ def olex2_environment(folder, work):
     base = Path(work).resolve() / "olex2-like"
     python = base / "Python"
     python.mkdir(parents=True)
+    build = base / "cctbx" / "cctbx_build"
+    build.mkdir(parents=True)
+    (build / "libtbx_env").write_bytes(b"not the libtbx_env of takanawa")
+    given = {"PYTHONHOME": str(python), "LIBTBX_BUILD": str(build)}
     if sys.platform == "win32":
-        return {"PYTHONHOME": str(python)}
+        return given
     library = base / "lib"
     library.mkdir()
     source = base / "decoy.c"
@@ -138,7 +143,7 @@ def olex2_environment(folder, work):
         shutil.copy2(decoy, library / name)
     decoy.unlink()
     print("olex2 environment: %d libraries of the names of those in %s are in %s" % (len(names), folder, library))
-    return {"PYTHONHOME": str(python), "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH": str(library),
+    return {**given, "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH": str(library),
             "BOOST_ADAPTBX_FPE_DEFAULT": "1", "BOOST_ADAPTBX_SIGNALS_DEFAULT": "1", "OLEX2_DIR": str(base)}
 
 

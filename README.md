@@ -25,7 +25,7 @@ Use something else for
 
 - the final refinement and the CIF for publication: shelxl (ACTA gives a warning that no CIF is written)
 - structure solution, powder or neutron data, and macromolecules
-- inputs with an instruction that takanawa does not support yet, among others R_free (the second number of L.S.),
+- inputs with an instruction that takanawa does not support yet, among others R_free with HKLF 5 data,
   AFIX m > 16 (a FRAG fit), SPEC, MOVE, BUMP, twins of forms not compared with shelxl, and ABIN with HKLF 5 data or a
   twin other than an inversion twin
 
@@ -116,8 +116,8 @@ settings in an Olex2 without it). `takanawa --setup-olex2 /path/to/Olex2` (on ma
 is not found. Where the file cannot be written: Windows asks for the rights of an administrator; macOS and Linux print the
 `sudo` line to run; a signed macOS application is left as it is. Olex2 starts a program by its file name from its own PATH,
 so an Olex2 that was not started from a shell (macOS, from the Finder) is also given the path of the file that ran the
-command. Use the one file of takanawa in Olex2 (not pip or conda): Olex2 starts a program with a `PYTHONHOME` and library
-path of its own, which the one file takes away. On macOS and Linux Olex2 does not start a takanawa whose path has a space
+command. Use the one file of takanawa in Olex2 (not pip or conda): Olex2 starts a program with a `PYTHONHOME`,
+`LIBTBX_BUILD` and library path of its own, which the one file takes away. On macOS and Linux Olex2 does not start a takanawa whose path has a space
 in it. `--remove-olex2 <folder>` also takes the script away, unless another Olex2 in the usual places has the part.
 takanawa still writes no CIF. The commands were tried only with folders made like the three distributions of
 Olex2 1.5 and stand-ins for its Python, not in Olex2 itself (`docs/findings/olex2.md` has the steps for trying them).

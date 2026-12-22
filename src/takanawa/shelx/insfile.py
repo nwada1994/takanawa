@@ -113,10 +113,19 @@ class Atom:
     u_reference: int | None = None  # atom whose Ueq a U = -T refers to
     generated: bool = False         # a hydrogen atom HFIX made (docs/findings/hfix.md)
     sof_read: Coded | None = None   # the sof as written, where build gave a special position its share
+    # ANIS with a positive nrf (L.S. n nrf): the atom stays isotropic for the first nrf cycles and refine.Refinement gives it
+    # the six Uij of its round U after them (docs/findings/rfree.md)
+    anis_delayed: bool = False
 
     @property
     def is_isotropic(self):
         return len(self.u) == 1
+
+    @property
+    def is_or_becomes_anisotropic(self):
+        """Anisotropic now, or isotropic only until the cycle that ANIS acts in (nrf > 0).  A check that must stop what takanawa
+        has not compared for anisotropic atoms asks this, not `is_isotropic`."""
+        return not self.is_isotropic or self.anis_delayed
 
     @property
     def riding_u_factor(self):
@@ -279,6 +288,7 @@ class InsFile:
     # the ACTA before HKLF: SHELXL reads every ACTA line (its numbers are checked) and the last one counts
     acta: Acta | None = None
     ls_extra: tuple[float, ...] = ()    # the numbers of L.S./CGLS after the cycles: nrf, nextra (docs/findings/lsx-nextra.md)
+    anis_atoms: list = field(default_factory=list)      # (atom, its U as written) of the atoms ANIS made anisotropic
     # DAMP damp limse, as the input writes them (the diagonal is multiplied by 1 + damp/1000;
     # SHELXL's defaults when the line is missing: docs/findings/damp.md)
     damp: tuple[float, float] = (0.7, 15.0)
@@ -566,6 +576,7 @@ def _make_anisotropic(ins, atom):
     if ins.cell is None:
         raise ShelxError(atom.record, "CELL MISSING")
     values = hfix.iso_to_cif_u(u.value(ins.fvar), ins.cell)
+    ins.anis_atoms.append((atom, atom.u))
     atom.u = tuple(Coded(v) for v in values)
 
 
@@ -850,10 +861,11 @@ def resolve(records, apply_shared=True):
             ins.acta = _read_acta(record)
         elif kw in ("L.S.", "CGLS"):
             check_unit(record)
-            if numbers:
-                v = numbers
-                ins.ls_cycles = int(v[0])
-                ins.ls_extra = tuple(v[1:])
+            # the last line decides all its numbers: one that leaves a number out has SHELXL's default for it (0), as the nrf of
+            # `L.S. 4 -10` followed by `L.S. 5` is 0, and a bare `L.S.` is `L.S. 0 0 0` (docs/findings/rfree.md, section 1.9)
+            v = numbers
+            ins.ls_cycles = int(v[0]) if v else 0
+            ins.ls_extra = tuple(v[1:])
         elif kw == "DAMP":
             # a number left out is SHELXL's default for it: damp 0.7, limse 15 (damp.md)
             v = numbers
@@ -949,6 +961,11 @@ def resolve(records, apply_shared=True):
     _drop_empty_afix_groups(ins)
     _check_free_variables(ins)
     _no_match_warnings(ins, state)
+    if ins.nrf > 0:
+        # L.S. n nrf with nrf > 0: ANIS acts only after nrf cycles (docs/findings/rfree.md); until then the atoms are
+        # isotropic as written, and refine.Refinement makes them anisotropic then (anis_delayed)
+        for atom, written in ins.anis_atoms:
+            atom.anis_delayed, atom.u = True, written
     if apply_shared:
         from . import shared
         shared.apply(ins)

@@ -32,6 +32,8 @@ class Statistics:
     # nextra of L.S. or CGLS: the parameters that GooF, Restrained GooF, the su and the WGHT suggestion count beyond p
     # (n_parameters is the number that the cycle lines and the REM line print)
     n_extra: float = 0.0
+    # R_free (rfree.FreeStatistics): the numbers and sums of the reflections left out of the refinement, None without them
+    free: object = None
 
 
 def gt_mask(fo_sq, sigmas):

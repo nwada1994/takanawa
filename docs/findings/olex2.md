@@ -59,7 +59,7 @@
 - **書き方**（`edit_custom_scripts`）: ファイルがシンボリックリンクなら、リンク先を書き換える（リンクは残る）。書く前に、新しい全体が `ast.parse(バイト列, feature_version=(3, 8))` で読めることを確かめる（Olex2 が読めない文字コード、たとえば coding の行の無い cp932 のファイルは、Olex2 自身も import できないので、触らずに「Python 3.8 の文法でない」と知らせる）。元のファイルが読めないとき（Python 3.8 の文法でないもの）は触らずに知らせ、ほかの Olex2 を続ける。次の順で書く: 新しいファイル（`.takanawa-new`）と元の写し（`.takanawa-backup`、あれば `.1`、`.2`）を横に、**それぞれ `flush` と `os.fsync` をしてから**、`os.replace` で入れ替える。入れ替えのあとに読み戻してもう一度確かめる。**`os.replace` の前に何かが失敗すれば、元のファイルには触っていない**（新しいファイルと書きかけの写しは消す）。入れ替えのあとの確かめが失敗すれば、元に戻す（これも横のファイルと `os.replace`。戻せなければ、写しの場所を知らせて写しを残す）。元のファイルの権限は新しいファイルと写しと戻すファイルに移す（持ち主は移さない）。何も変えない 2 回目には写しを作らない。写しは**残る**（`--remove-olex2` も消さない。取ったあとの写しは前の写しに番号を付ける）。
 - **書けないとき**（`PermissionError`）:
   - **Windows**: `ShellExecuteExW` の `runas`（UAC）で自分を起動し直す: `--setup-olex2 --elevated <Olex2 のフォルダ>`。**問いはフォルダごとに 1 回**。上がった側は customScripts.py を書くだけ（追加スクリプトは上がる前の側が利用者のフォルダに書く。上がった先に利用者のフォルダを教えないので、渡されたのが絶対パスで Olex2 であることだけを確かめる）。報告のファイルは使わない（予想できる名前のファイルを管理者の権限で開く道を作らない）: 上がった側の終了コードは 0（できた）か 1。上がる前の側は、それと **customScripts.py を読み直した結果**で、フォルダごとに 1 行知らせる（「管理者の権限で足した」、または「管理者の権限でも変わらなかった（読み取り専用か、ほかのプログラムが持っているか）」）。プロセスのハンドルが取れないときは、読み直した結果だけで判断する。取り消されたら「いいえと答えたので何も変えなかった」と知らせて終了コード 1。`ctypes.WinDLL(…, use_last_error=True)` と `ctypes.get_last_error()`。
-  - **macOS と Linux**: 自分を起動し直さない。書けなかった Olex2 ごとに、1 行で `sudo <この takanawa の絶対パス> --setup-olex2 <フォルダ>` を知らせて終了コード 1（macOS には、App Management の許可の知らせも 1 行）。**`sudo` の側は `customScripts.py` だけを書く**（Windows の上がった側と同じ）。`SUDO_USER` の家は見ない、作ったファイルの持ち主を変えない、root の家には何も書かない。初めから `sudo takanawa --setup-olex2` で起動されたとき（root で、`SUDO_USER` が root でない）は、`customScripts.py` を書き、「追加スクリプトは書かなかった。`sudo` を付けずにもう 1 度実行して書く」と 1 行で知らせる（`--remove-olex2` も同じ。追加スクリプトが無くても、Olex2 は何もせず起動する）。PATH の知らせは出さない（`sudo` の PATH は利用者のものでない）。
+  - **macOS と Linux**: 自分を起動し直さない。書けなかった Olex2 ごとに、1 行で `sudo <この takanawa の絶対パス> --setup-olex2 <フォルダ>` を知らせて終了コード 1（macOS には、App Management の許可の知らせも 1 行）。**`sudo` の側は `customScripts.py` だけを書く**（Windows の上がった側と同じ）。`SUDO_USER` の家は見ない、`customScripts.py` と写しは元のファイルの持ち主と権限のまま（root の 600 のファイルになると Olex2 が読めない）、root の家には何も書かない。初めから `sudo takanawa --setup-olex2` で起動されたとき（root で、`SUDO_USER` が root でない）は、`customScripts.py` を書き、「追加スクリプトは `sudo` なしで書く。まだなら次の行を実行する」と、フォルダも付けた 1 行で知らせる（`--remove-olex2` も同じ。追加スクリプトが無くても、Olex2 は何もせず起動する）。PATH の知らせは出さない（`sudo` の PATH は利用者のものでない）。
 - **macOS の署名**: `olex2.app` に `Contents/_CodeSignature` があれば、書き換えず（署名が壊れる）、知らせて終了コード 1（追加スクリプトは、その前に書かれている）。署名の無い `.app`（公式の zip）は書く。**`--remove-olex2` は、署名のあるアプリに takanawa の部分が無ければ「無かった」で終了コード 0**。部分があれば、書き換えずに、**手で消す行（何行目から何行目、どの印から印まで）**を知らせて終了コード 1。
 - **takanawa が PATH にあるか**を、終わりに知らせる（登録はして、終了コードは 0）: 見つかれば「PATH にある（パス）」、見つからなければ「PATH に置くこと（shelxl と同じ）」と、控えとして渡したパス。**macOS と Linux で、見つかった（または控えの）takanawa のパスに空白があれば**、「Olex2 は見つけたフルパスを引用符なしでシステムに渡すので、空白のあるフォルダの takanawa は起動されない」と 1 行知らせる。**1 個の実行ファイルでない takanawa（pip、conda、フォルダ版、ソース。`TAKANAWA_LAUNCHER` が無い）で実行したときは、「Olex2 では 1 個の実行ファイルを使う（Olex2 が渡す PYTHONHOME とライブラリのパスに Python 版は耐えない）」と知らせる**。macOS では、見つかった takanawa か、実行した takanawa に `com.apple.quarantine`（ブラウザで取ったものの印。GUI から起動した Olex2 が takanawa を起こせなくなる）が付いていれば、外し方（`xattr -d com.apple.quarantine <パス>`）を知らせる（勝手に外さない）。
 - 終わりに、Olex2 を起動し直すこと、CIF は shelxl で作ること（ACTA は警告で続く）を知らせる。`--remove-olex2` は、目印の部分と追加スクリプト（とログ、`__pycache__`、空になったフォルダ）だけを消す。**追加スクリプトは 1 つで、どの Olex2 の部分も同じものを読む**ので、`--remove-olex2 <フォルダ>` でそれを消すと、決まった場所に無い別の Olex2（フォルダを渡して setup したもの）からも takanawa が消える（部分は残るが、読むものが無いので何もしない。もう 1 度 `--setup-olex2` で戻る）。決まった場所の別の Olex2 にまだ部分（壊れた形も）があれば、追加スクリプトは残す。takanawa を選んだまま保存した構造の設定が読めなくなることを知らせる。
@@ -121,17 +121,25 @@ except Exception:
 
 ### 3.6 Olex2 が渡す環境変数と 1 個の実行ファイル
 
-Olex2 の起動（`olex2/unirun/main.cpp` の `DoLaunch`）は、本体の `olex2_exe`（Windows は `olex2.dll`）を起こす前に、環境を変える: Windows は `PYTHONHOME=<本体>Python`。macOS と Linux は `PYTHONHOME=<本体>`、Linux は `LD_LIBRARY_PATH`、macOS は `DYLD_LIBRARY_PATH` を `<本体>lib:<本体>ilib:<本体>cctbx/cctbx_build/lib` に**置き換え**、`PATH` の先頭に本体のフォルダを足し、`BOOST_ADAPTBX_FPE_DEFAULT=1`、`BOOST_ADAPTBX_SIGNALS_DEFAULT=1`、`OLEX2_DIR`（macOS）を入れる。Olex2 が起こす takanawa はこれを継ぐ。
+Olex2 の起動（`olex2/unirun/main.cpp` の `DoLaunch`）は、本体の `olex2_exe`（Windows は `olex2.dll`）を起こす前に、環境を変える: Windows は `PYTHONHOME=<本体>Python`。macOS と Linux は `PYTHONHOME=<本体>`、Linux は `LD_LIBRARY_PATH`、macOS は `DYLD_LIBRARY_PATH` を `<本体>lib:<本体>ilib:<本体>cctbx/cctbx_build/lib` に**置き換え**、`BOOST_ADAPTBX_FPE_DEFAULT=1`、`BOOST_ADAPTBX_SIGNALS_DEFAULT=1`、`OLEX2_DIR`（macOS）を入れる。3 つの OS とも `PATH` の先頭に本体のフォルダを足す（Windows はコロンでつなぐので、PATH の 1 番目のフォルダが壊れる。takanawa がそこにあると名前では見つからず、控えで動く見込み）。Olex2 が起こす takanawa はこれを継ぐ。
 
-- **1 個の実行ファイル**（PyInstaller のフォルダを launcher が包んだもの）: launcher が、中の takanawa を起こす前に `PYTHONHOME`、`PYTHONPATH`、`LD_LIBRARY_PATH`、`DYLD_LIBRARY_PATH` を消す（Windows は前の 2 つ）。**なぜ**: macOS で、Olex2 の `lib` に takanawa のフォルダにあるのと同じ名前のライブラリがあると、`DYLD_LIBRARY_PATH` の先に引かれて中身の違うものが読まれる。2026-12-22 に、macOS（arm64）の古い 1 個の実行ファイル（launcher が変数を消さない）で、takanawa のフォルダにある全部の共有ライブラリと同じ名前の空のライブラリを入れたフォルダを `DYLD_LIBRARY_PATH` に入れると、`Failed to import symbol Py_DecRef from Python shared library` で止まった（`PYTHONHOME` だけ、`PYTHONPATH`、`BOOST_ADAPTBX_*`、`DYLD_FALLBACK_LIBRARY_PATH` では止まらなかった）。今の launcher では同じ入力が最後まで通る。
-- **試験**: `tests/unit/test_one_file.py`（launcher が 4 つを消し、ほかの変数は渡す）。`scripts/dev/compare_binary.py --olex2-environment <PyInstaller のフォルダ>` が、その環境（`PYTHONHOME`、Linux は `LD_LIBRARY_PATH`、macOS は `DYLD_LIBRARY_PATH` に、フォルダにある共有ライブラリと同じ名前の中身の無いライブラリを置いたフォルダ。macOS と Linux は `BOOST_ADAPTBX_*` も。Windows は `PYTHONHOME` だけ）で 1 個の実行ファイルを走らせ、env 版と同じ結果か確かめる。`build.yml` の「The one file in the environment that Olex2 gives a program」が、Linux 2 つ（x86_64、arm64）と Windows で走らせる（macOS は `applesilicon=true` のとき）。
+そのあと、Olex2 の Python も環境を変える（`util/pyUtil/PyToolLib/path_utils.py` の `setup_cctbx()` など。1.5-ac7 と trunk）:
+
+| 変数 | takanawa への害 |
+|---|---|
+| `LIBTBX_BUILD`（`<本体>/cctbx/cctbx_build`） | **ある**。libtbx は自分のファイルより先にこれを見て（`env_config.unpickle`）、Olex2 の Python 3.8 の `libtbx_env` を開いて止まる。launcher が消す（2026-12-22 の 3 回目のレビューで見つかった。前の試験は C++ の側の変数しか入れていなかった） |
+| `OPENBLAS_NUM_THREADS`（コア数の 2/3、上限 24） | 止まらない。Linux の takanawa のスレッドの数がこれになる |
+| `OLEX2_CCTBX_DIR`、`FORT_BUFFERED`、trunk の `OMP_WAIT_POLICY` | 見当たらない |
+
+- **1 個の実行ファイル**（PyInstaller のフォルダを launcher が包んだもの）: launcher が、中の takanawa を起こす前に `PYTHONHOME`、`PYTHONPATH`、`LIBTBX_BUILD`、`LD_LIBRARY_PATH`、`DYLD_LIBRARY_PATH` を消す（Windows は前の 3 つ）。**なぜ**: macOS で、Olex2 の `lib` に takanawa のフォルダにあるのと同じ名前のライブラリがあると、`DYLD_LIBRARY_PATH` の先に引かれて中身の違うものが読まれる。2026-12-22 に、macOS（arm64）の古い 1 個の実行ファイル（launcher が変数を消さない）で、takanawa のフォルダにある全部の共有ライブラリと同じ名前の空のライブラリを入れたフォルダを `DYLD_LIBRARY_PATH` に入れると、`Failed to import symbol Py_DecRef from Python shared library` で止まった（`PYTHONHOME` だけ、`PYTHONPATH`、`BOOST_ADAPTBX_*`、`DYLD_FALLBACK_LIBRARY_PATH` では止まらなかった）。今の launcher では同じ入力が最後まで通る。
+- **試験**: `tests/unit/test_one_file.py`（launcher が 5 つを消し、ほかの変数は渡す）。`scripts/dev/compare_binary.py --olex2-environment <PyInstaller のフォルダ>` が、その環境（`PYTHONHOME`、読めない `libtbx_env` を置いたフォルダの `LIBTBX_BUILD`、Linux は `LD_LIBRARY_PATH`、macOS は `DYLD_LIBRARY_PATH` に、フォルダにある共有ライブラリと同じ名前の中身の無いライブラリを置いたフォルダ。macOS と Linux は `BOOST_ADAPTBX_*` も。Windows は `PYTHONHOME` と `LIBTBX_BUILD`）で 1 個の実行ファイルを走らせ、env 版と同じ結果か確かめる。`build.yml` の「The one file in the environment that Olex2 gives a program」が、Linux 2 つ（x86_64、arm64）と Windows で走らせる（macOS は `applesilicon=true` のとき）。
 - **pip や conda の `takanawa`** は、Olex2 が渡す `PYTHONHOME` と `LD_LIBRARY_PATH` では動かない見込み（Python のホームが Olex2 の Python 3.8 を指す）。試していない。**Olex2 では 1 個の実行ファイルを使う**（コマンドは、1 個の実行ファイルでない takanawa で実行されたとき、これを知らせる。readme にも書いた）。
 
 ## 4. 試験
 
 - `tests/unit/test_olex2.py`（Mac、Linux、Windows の単体試験。どれも `tmp_path` の中だけで、計算機の home やプログラムの場所は読み書きしない。共通の部品は `tests/unit/olex2_support.py`）: 偽の Olex2 のフォルダ（`util/pyUtil` つき）と、OS を `platform` で替えて、足す、2 回足す、外す、外したあと元とバイト単位で同じ（LF、CRLF、CR だけ、末尾に改行なし、空、日本語の UTF-8 と、coding の行のある cp932、BOM、改行が混ざったもの）、目印が整っていない 17 通り（END だけ消えた、BEGIN だけ消えた、2 つある、順が逆、BEGIN・END に書き足し、BEGIN の前に利用者の文、部分の中に利用者の行、部分の行が欠けた）を 3 種の改行で（**どれも、ファイルが 1 バイトも変わらず、おかしい行が知らされる**）、部分の前後に利用者の行がある（元の末尾に改行が無い場合も）、150 通りの乱数のファイル（利用者の行が 1 行も失われず、つながらない）、**0.4.0 の部分の形を今のまま固定して、見つかる・外れる（`PART_OF_0_4_0`）、後の形を足したとき古い形が新しい形に置き換わり、どちらも外せる**、書く各段（新しいファイルを開く、書く、`fsync`、写しを開く、書く、`fsync`、`os.replace`、権限なし）で `OSError` を起こしたとき元のバイト列が変わらず横のファイルが残らないこと、入れ替えのあとの確かめの失敗で元に戻る（権限も戻る）こと、戻せないとき写しの場所が知らされること、シンボリックリンク、権限の移し、壊れた customScripts.py と新しい文法のもの、coding の行の無い cp932 のもの（触らない）、ファイルが無いとき、`customScripts.py` の部分を各 OS で実行して追加スクリプトのフォルダ（コマンドの `addon_directory` と同じ）を選ぶこと、書けないとき（Windows の UAC を偽物で: 引数、終了コード、読み直し、ハンドルが取れないとき、取り消し、管理者でも書けないとき。macOS と Linux の `sudo` の 1 行、追加スクリプトが `sudo` の行より前に利用者の権限で書かれること、`sudo` で動いたときは `customScripts.py` だけ書いて 1 行知らせること）、署名のある macOS のアプリ（setup は書かず追加スクリプトは書く、remove は部分が無ければ 0、あれば消す行を知らせて 1）、`com.apple.quarantine`、別名の takanawa、空白のあるパス、1 個の実行ファイルでない takanawa、Olex2 の探し方（3 つの OS）。
 - `tests/unit/test_olex2_versions.py`: 追加スクリプトを、**2 つの形の `Program`**（1.5 と trunk。引数の名前・順・必須は本物のとおり。偽物の引数が本物と同じことも試験する）の偽の Olex2 で読み込む。登録・一覧・選ぶ・走らせるときに Olex2 が `Program` から読むもの・CIF の参照・外したあとの次の起動まで通し、選択肢がファイルの有無によらず足されること（本物の `libtbx.phil` で、保存した構造の設定が読めること）、一覧が起動前に作られていても作り直されること、trunk が `olexex` をあとで import するとき追加スクリプトが先に import しないこと、知らない必須の引数をログとコンソールに名前で知らせて Olex2 が起動すること、2 回読んでも二重にならないこと、PATH に足すのは takanawa が見つからないときだけ、片方が失敗してももう片方が動くこと、ログが UTF-8 で大きくならないこと（本物の Olex2 のコードは repo に入れていない）。
-- `tests/unit/test_one_file.py`: launcher が `TAKANAWA_LAUNCHER` に置いた場所（コピーした先でも、広がった先でもない）を渡すこと、`PYTHONHOME` などの 4 つ（Windows は 2 つ）を消してほかは渡すこと。
+- `tests/unit/test_one_file.py`: launcher が `TAKANAWA_LAUNCHER` に置いた場所（コピーした先でも、広がった先でもない）を渡すこと、`PYTHONHOME` などの 5 つ（Windows は 3 つ）を消してほかは渡すこと。
 
 ## 5. 確かめていないこと（持ち主が試す）
 
@@ -145,7 +153,7 @@ Olex2 の起動（`olex2/unirun/main.cpp` の `DoLaunch`）は、本体の `olex
 - `/Applications` に管理者が置いた `olex2.app` の持ち主と権限。
 - macOS の Gatekeeper が、`com.apple.quarantine` の付いた takanawa を、Olex2 の起動（`wxExecute`）でも止めるか（知らせは出すが、止める条件は確かめていない）。
 - Olex2 の macOS 版の配布は Intel 用の 1 つだけ（`olex2-mac64-intel.zip`）で、Apple Silicon では Rosetta 2 で動くはず。そこから arm64 の takanawa を起こせるか。
-- `BOOST_ADAPTBX_FPE_DEFAULT=1` の下で takanawa の計算が最後まで通ること（macOS arm64 の古い 1 個の実行ファイルで通った。Linux は `build.yml` の新しい段が確かめる）。
+- Olex2 が入れるほかの環境変数の影響（3.6 の表は、読んだ範囲のもの。`BOOST_ADAPTBX_FPE_DEFAULT` と `BOOST_ADAPTBX_SIGNALS_DEFAULT` は、今の cctbx では読まれない）。
 - Olex2 1.5 の配布（`1.5-ac6`、`1.5-ac7` の見込み）以外の版の `Program` の引数。知らない必須の引数は名前を知らせて止まるだけ。
 - Olex2 が .ins を書くときにプログラム名で何かを変えるか、Olex2 の画面で takanawa での精密化を最後まで通すこと。
 
@@ -162,7 +170,7 @@ Olex2 の起動（`olex2/unirun/main.cpp` の `DoLaunch`）は、本体の `olex
 5. Olex2 を起動。コンソールに `takanawa_olex2: added takanawa (…)` が**出たことに加えて、`%LOCALAPPDATA%\takanawa\olex2\takanawa_olex2.log` に今の時刻の更新で `added takanawa` が書かれたこと**を見る（コンソールの行だけでは、前に試した跡の行かもしれない）。出なければ `takanawa_olex2.log` を見る。
 6. 構造を開き、精密化プログラムの一覧に takanawa（ShelXL も olex2.refine も今までどおり）、方法に L.S. と CGLS。PATH に `C:\Tools` が無いまま takanawa で精密化できるか（控えと PATH の追加）。ACTA のある構造で警告 `ACTA is read but takanawa writes no CIF` と、最後まで通ること。最初の 1 回が `Failed to start the refinement` なら 5 分以内にもう一度。
 7. takanawa を選んで保存し、開き直しても選ばれたまま。`C:\Tools\takanawa.exe` を新しい版に置き換えて、`--setup-olex2` のやり直し無しで新しい版が動く。
-8. UAC を「いいえ」で: `answered no`、終了コード 1、customScripts.py は変わらない。`C:\Tools\takanawa.exe --remove-olex2`: customScripts.py が写しと同じ、`%LOCALAPPDATA%\takanawa\olex2` が消え、一覧から takanawa が消える（写しは残る）。
+8. `C:\Tools\takanawa.exe --remove-olex2` を実行し、UAC に「いいえ」: `answered no`、終了コード 1、customScripts.py は変わらない。もう一度実行して「はい」: customScripts.py が写しと同じ、`%LOCALAPPDATA%\takanawa\olex2` が消え、一覧から takanawa が消える（写しは残る）。
 
 **macOS**
 
@@ -175,9 +183,9 @@ Olex2 の起動（`olex2/unirun/main.cpp` の `DoLaunch`）は、本体の `olex
 **Linux**
 
 1. `~/bin/takanawa` に置く（PATH にあること。空白のないフォルダに）。Olex2 は `olex2-linux64.zip` を `~/olex2` に広げたもの。
-2. `~/bin/takanawa --setup-olex2`。`takanawa added`、終了コード 0。`/opt/olex2` など利用者の書けない所なら、`sudo <絶対パス> --setup-olex2 /opt/olex2` の行が出て終了コード 1（追加スクリプトは、その前に、自分の `~/.local/share/takanawa/olex2` に書かれている）。その行を実行する（`customScripts.py` だけが書かれ、追加スクリプトは書かなかったと 1 行知らされる）。
+2. `~/bin/takanawa --setup-olex2`。`takanawa added`、終了コード 0。`/opt/olex2` など利用者の書けない所なら、`sudo <絶対パス> --setup-olex2 /opt/olex2` の行が出て終了コード 1（追加スクリプトは、その前に、自分の `~/.local/share/takanawa/olex2` に書かれている）。その行を実行する（`customScripts.py` だけが書かれる。追加スクリプトは `sudo` なしで書くものだと 1 行知らされるが、もう書いてあるので何もしなくてよい）。`customScripts.py` の持ち主が変わっていないことも見る（`ls -l`）。
 3. `<olex2>/etc/scripts/customScripts.py` の末尾に部分、横に写し、`~/.local/share/takanawa/olex2/takanawa_olex2.py`。
 4. `<olex2>/start` で起動（端末から、またはデスクトップのランチャーから）。コンソールに `takanawa_olex2: added takanawa (…)`、ログの時刻。takanawa で精密化。ランチャーから起動して PATH が継がれないとき、控えで動くか。
 5. `~/bin/takanawa --remove-olex2`: 元に戻り、`~/.local/share/takanawa/olex2` が消える（`/opt` の Olex2 は `sudo` の行を実行してから、もう 1 度 `--remove-olex2`）。
 
-うまくいかないときに見るファイル: `customScripts.py`（と `.takanawa-backup`）、`takanawa_olex2.log`（追加スクリプトのフォルダ）、Olex2 のコンソール、Windows は `%APPDATA%\Olex2Data\<hash>\PythonError.log`、構造のフォルダの `olex2.refine_srv.log`（クライアントモード）。
+うまくいかないときに見るファイル: `customScripts.py`（と `.takanawa-backup`）、`takanawa_olex2.log`（追加スクリプトのフォルダ）、Olex2 のコンソール、Windows は `%APPDATA%\Olex2Data\<hash>\PythonError.log`、構造のフォルダの `olex2.refine_srv.log`（クライアントモード）。精密化だけが失敗するときは、構造の作業用フォルダ（`<構造のフォルダ>/.olex/temp`）の `.lst` と、Olex2 で `spy.SetParam('snum.shelx_output', True)` にしたときに画面へ出る takanawa の出力。

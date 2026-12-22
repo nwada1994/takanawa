@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import __version__, abin, adp, atom_listing, cellsummary, cycle_tables, fcf, fork_blocks, fourier, geometry_listing, grids, hklf5, hydrogen_listing, listing, listing_values, peaks_listing, reflections, restraint_summary, rms, torsion, variance, weighting
+from . import __version__, abin, adp, atom_listing, cellsummary, cycle_tables, fcf, fork_blocks, fourier, geometry_listing, grids, hklf5, hydrogen_listing, listing, listing_values, peaks_listing, reflections, restraint_summary, rfree, rms, torsion, variance, weighting
 from . import swat as swat_module
 
 gl = geometry_listing       # the tables of the geometry (CONF, RTAB, MPLA, HTAB)
@@ -502,6 +502,17 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
         fo_sq, report = reflections.prepare(
             raw, model.wavelength,
             reflections.options_for(model, merge_algorithm=merge_algorithm))
+    fo_all = fo_sq          # the merged reflections as they are: the refinement's (fo_sq) and, with R_free, the free ones
+    free_set = None
+    if hklf5_set is None and rfree.free_every(parsed):
+        # L.S. n -m (docs/findings/rfree.md): every m-th reflection of the .fcf's order is left out of the refinement
+        free_set = rfree.split(fo_all, rfree.free_every(parsed))
+        fo_sq = free_set.work
+    elif hklf5_set is None and rfree.flags_from_batches(parsed):
+        # L.S. n -1: the reflections whose measurements all have a negative batch number in the file
+        numbers = reflections.read_batch_numbers(hkl_path.read_text(encoding="latin-1"))
+        free_set = rfree.FreeSet(fo_all, rfree.batch_free_mask(raw, numbers, fo_all))
+        fo_sq = free_set.work
     # the instructions: everything up to here but the reading of the intensities
     timing["Read and process instructions"] = (prepare_started - started
                                                - timing["Read intensity data, sort/merge etc."])
@@ -538,7 +549,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                  report.twst_stop) = listing_values.hklf5_statistics_of(hklf5_set, ins, has_basf)
             else:
                 (report.statistics, report.statistics_heading,
-                 report.twst_stop) = listing_values.reflection_statistics_of(fo_sq, ins)
+                 report.twst_stop) = listing_values.reflection_statistics_of(fo_all, ins)
         except Exception as e:      # noqa: BLE001 - a line of the listing only
             report.statistics_error = "%s: %s" % (type(e).__name__, e)
         on_data(report)
@@ -610,14 +621,14 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                             hklf5=hklf5_set,
                             basf=[float(word.replace("D", "E").replace("d", "e")) for word in basf_values]
                             if hklf5_set is not None and has_basf else None,
-                            abin=partial)
+                            abin=partial, free=free_set)
     refusal = refinement.extra_parameters_refusal()
     if refusal is not None:
         raise policy.Refused([refusal])
     if partial is not None:
-        missing = partial.missing(fo_sq.indices())
+        missing = partial.missing(fo_all.indices())
         if missing:
-            _stop_for_missing_factors(refinement, fo_sq, missing, n_cycles, res_path)
+            _stop_for_missing_factors(refinement, fo_all, missing, n_cycles, res_path)
     initial = refinement.evaluate()
     cycles = refinement.run(n_cycles, callback=log,
                             should_stop=_name_fin_requests_stop(stop_file))
@@ -639,6 +650,8 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
         k_res = fvar[0] ** 2
         final = refinement.statistics_at_osf(k_res)
     refinement.k_res = k_res
+    if free_set is not None:
+        final.free = refinement.free_statistics(final.r1_scale)
     fourier_started = time.perf_counter()
     difference, difference_error = _difference_map(refinement, k_res)
     timing["Fourier summations"] = time.perf_counter() - fourier_started
@@ -1630,6 +1643,15 @@ def _final(out, result, tables=None):
         out.lst_only(listing.weight_line(*weights))
     out.gap(1)
     out.line(listing.final_wr2(s.wr2, s.goof, restrained))
+    if s.free is not None and s.free.n_all and refinement.abin is not None:
+        out.stars(rfree.ABIN_WARNING)
+    if s.free is not None:
+        # R_free: the sums of the free reflections (name.lst only), then R1(Free) before R1
+        out.gap(1)
+        for text in rfree.nfree_lines(s.free):
+            out.lst_only(text)
+        out.gap(1)
+        out.line(" " + rfree.r1_free_line(s.free))
     out.line(listing.final_r1(s.r1_gt, s.n_gt, s.r1_all, s.n_all))
     from . import absolute_structure
     absolute = absolute_structure.ordinary(refinement)
@@ -1664,6 +1686,12 @@ def _final(out, result, tables=None):
         out.gap(0)
         out.lst_only(listing.final_swat(*refinement.swat.values))
     _principal_displacements(out, refinement, more0)
+    if s.free is not None and s.free.n_gt:
+        # SHELXL's line `Sigma-A = ... for reference set and ... for working set, ratio = ...` follows the table of the principal
+        # displacements, when a free reflection has I > 2 sigma; its shells are not known, so the values can differ
+        # from its own in the third or fourth decimal (docs/findings/rfree.md, section 1.8)
+        out.gap(1)
+        out.line(" " + rfree.sigma_a_line(*refinement.sigma_a()))
     if refinement.extinction is None and refinement.swat is None:
         # SHELXL may write ` ** Extinction (EXTI) or solvent water (SWAT) correction may be required **` here, under a
         # condition that was not found (not the K of the analysis of variance, which has its own warning with EXTI)
@@ -1686,13 +1714,13 @@ def _final(out, result, tables=None):
         out.gap(1)
         sg = refinement.model.xray_structure.crystal_symmetry().space_group()
         friedel = not refinement.ls.observations.fo_sq.anomalous_flag()
-        for hkl, fo_sq, fc_sq, error_esd, fc_rel, d in refinement.most_disagreeable(
-                listing_values.most_disagreeable_rows(listing_values.listing_level(ins))):
+        for hkl, fo_sq, fc_sq, error_esd, fc_rel, d, is_free in refinement.most_disagreeable(
+                listing_values.most_disagreeable_rows(listing_values.listing_level(ins)), with_free_flag=True):
             # the index is that of the .fcf: the largest (l, k, h) of the class; of HKLF 5 data the index of
             # the measurement as it is written (nothing is merged; step T-1a)
             if refinement.hklf5 is None:
                 hkl = fcf.representative(hkl, sg, friedel=friedel)
-            out.lst_only(listing.worst_row(hkl, fo_sq, abs(fc_sq), error_esd, fc_rel, d, starred=fc_sq < 0))
+            out.lst_only(listing.worst_row(hkl, fo_sq, abs(fc_sq), error_esd, fc_rel, d, starred=fc_sq < 0 or is_free))
     # shelxl writes the BOND tables before the FMAP and GRID lines, and a failure of the tables
     # must not stop the lines after them (R1 after merging, the peaks)
     try:

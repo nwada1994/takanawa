@@ -547,11 +547,13 @@ static void tell_where_this_file_is(void)
     SetEnvironmentVariableW(L"TAKANAWA_LAUNCHER", n > 0 && n < LONGEST ? self : NULL);
 }
 
-/* what a program that started this one (Olex2) has put into the environment for its own Python */
+/* what a program that started this one (Olex2) has put into the environment for its own Python and cctbx: libtbx reads
+ * LIBTBX_BUILD before it looks for the files that takanawa brings, and stops at those of another Python */
 static void leave_the_environment_of_others(void)
 {
     SetEnvironmentVariableW(L"PYTHONHOME", NULL);
     SetEnvironmentVariableW(L"PYTHONPATH", NULL);
+    SetEnvironmentVariableW(L"LIBTBX_BUILD", NULL);
 }
 
 static int run(const pchar *program, char **arguments)
@@ -731,11 +733,13 @@ static void tell_where_this_file_is(void)
     unsetenv("TAKANAWA_LAUNCHER");
 }
 
-/* what a program that started this one (Olex2) has put into the environment for its own Python and libraries */
+/* what a program that started this one (Olex2) has put into the environment for its own Python, cctbx and libraries: libtbx
+ * reads LIBTBX_BUILD before it looks for the files that takanawa brings, and stops at those of another Python */
 static void leave_the_environment_of_others(void)
 {
     unsetenv("PYTHONHOME");
     unsetenv("PYTHONPATH");
+    unsetenv("LIBTBX_BUILD");
     unsetenv("LD_LIBRARY_PATH");
     unsetenv("DYLD_LIBRARY_PATH");
 }

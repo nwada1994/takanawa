@@ -531,7 +531,7 @@ def build(res_text, disp_defaults=None):
             unsupported.append('partly fixed coordinates %s of the negative PART atom %s near a '
                                'special position are not verified' % (fields, atom.label))
         # Near-special anisotropic comparisons are not yet reliable (step 22b).
-        if (atom.part < 0 and not atom.is_isotropic
+        if (atom.part < 0 and atom.is_or_becomes_anisotropic
                 and not aniso_near_settings.site_symmetry(
                     site=xs.scatterers()[atom.index].site).is_point_group_1()
                 and not site_symmetry.is_special_position(atom.index)):

@@ -31,8 +31,8 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; i++) printf("[%s]", argv[i]);
     if (argc > 1 && !strcmp(argv[1], "launcher")) printf("{%s}", getenv("TAKANAWA_LAUNCHER") ? getenv("TAKANAWA_LAUNCHER") : "none");
     if (argc > 1 && !strcmp(argv[1], "environment")) {
-        const char *names[] = {"PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "TAKANAWA_KEPT"};
-        for (i = 0; i < 5; i++) printf("{%s=%s}", names[i], getenv(names[i]) ? getenv(names[i]) : "none");
+        const char *names[] = {"PYTHONHOME", "PYTHONPATH", "LIBTBX_BUILD", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "TAKANAWA_KEPT"};
+        for (i = 0; i < 6; i++) printf("{%s=%s}", names[i], getenv(names[i]) ? getenv(names[i]) : "none");
     }
     if (argc > 1 && !strcmp(argv[1], "cat")) while ((c = getchar()) != EOF) putchar(c);
     printf("\n");
@@ -142,13 +142,13 @@ def test_the_program_is_told_where_the_one_file_is_and_not_where_it_unpacked(mad
 
 
 def test_the_environment_that_olex2_gives_is_not_the_programs(made, tmp_path):
-    """Olex2 starts a program with PYTHONHOME and LD_LIBRARY_PATH (macOS: DYLD_LIBRARY_PATH) set to folders of its own, and a
-    library of the name of one that the unpacked folder has, in one of them, would be taken in its place.  The program inside
-    does not get them (Windows: PYTHONHOME and PYTHONPATH); the rest of the environment it gets as it is."""
+    """Olex2 starts a program with PYTHONHOME, LIBTBX_BUILD and LD_LIBRARY_PATH (macOS: DYLD_LIBRARY_PATH) set to folders of its
+    own; libtbx would stop at the libtbx_env of Olex2's Python, and a library of the name of one that the unpacked folder has
+    would be taken in its place.  The program inside does not get them (Windows: the library paths stay); the rest of the environment it gets as it is."""
     _, exe, _ = made
-    gone = ["PYTHONHOME", "PYTHONPATH"] + ([] if WINDOWS else ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"])
+    gone = ["PYTHONHOME", "PYTHONPATH", "LIBTBX_BUILD"] + ([] if WINDOWS else ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"])
     kept = ["TAKANAWA_KEPT"] + (["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"] if WINDOWS else [])
-    given = {name: str(tmp_path / "olex2" / name) for name in ("PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")}
+    given = {name: str(tmp_path / "olex2" / name) for name in gone + kept}
     given["TAKANAWA_KEPT"] = "kept"
     environment = {"TAKANAWA_UNPACK_DIR": str(tmp_path / "cache"), **given}
     told = output(start(exe, tmp_path / "cache", "environment", env=environment))

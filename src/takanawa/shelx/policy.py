@@ -821,6 +821,33 @@ def _check_fourier(ins, v, after_hklf):
                           "the grid is set automatically (%s)" % _at(fmap_record))
 
 
+def _check_nrf(ins, v):
+    """The second number nrf of L.S. and CGLS (docs/findings/rfree.md): nrf = -m of 2 or more leaves every m-th reflection out of
+    the refinement (R_free), and a positive nrf makes ANIS act only after nrf cycles.  The forms that were compared with shelxl
+    are accepted; the others are errors that name them."""
+    nrf = ins.nrf
+    if nrf == 0:
+        return
+    if not float(nrf).is_integer():
+        v.errors.append("takanawa does not support a non-integer nrf (%g) of L.S./CGLS yet" % nrf)
+        return
+    if nrf > 0:
+        if not ins.anis_atoms:
+            return          # nothing for ANIS to act on: the cycles are the same as with nrf 0
+        if nrf == (ins.ls_cycles or 0):
+            v.errors.append("takanawa does not support L.S./CGLS nrf equal to the number of cycles with ANIS yet (the atoms "
+                            "become anisotropic only for the final calculation)")
+        if any(written[0].kind != "free" for _, written in ins.anis_atoms):
+            v.errors.append("takanawa does not support L.S./CGLS nrf > 0 with ANIS for an atom whose U is fixed or tied to a free "
+                            "variable yet")
+        if any(r.keyword in ("DELU", "SIMU", "ISOR", "RIGU", "EADP") and id(r) not in {id(x) for x in ins.after_hklf}
+               for r in ins.records if r.kind == lexer.INSTRUCTION):
+            v.errors.append("takanawa does not support L.S./CGLS nrf > 0 with ANIS together with DELU, SIMU, ISOR, RIGU or EADP yet")
+        return
+    if is_hklf5(ins):
+        v.errors.append("takanawa does not support L.S./CGLS nrf < 0 (R_free) with HKLF 5 data yet")
+
+
 def _check_settings(ins, v):
     if any(len(r.words) > 1 and insfile.is_number(r.words[1]) for r in ins.sfac_records):
         v.errors.append("takanawa does not support SFAC with scattering factor "
@@ -843,9 +870,7 @@ def _check_settings(ins, v):
     if (c, d, e) != (0, 0, 0) or abs(f - _WGHT_DEFAULTS[5]) > WGHT_F_TOLERANCE:
         v.errors.append("takanawa does not support WGHT c, d, e, f other than "
                         "0 0 0 0.3333 yet")
-    if ins.nrf != 0:
-        # nextra (the third number) is read and used (docs/findings/lsx-nextra.md); nrf (the second) is not
-        v.errors.append("takanawa does not support L.S./CGLS nrf other than 0 yet (R_free reflections)")
+    _check_nrf(ins, v)
     twins = ins.by_keyword("TWIN")
     if ins.nextra != 0 and (is_hklf5(ins) or (twins and not is_inversion_twin(twins[0].words))):
         # nextra was compared with shelxl with an inversion twin, EXTI and SWAT, not with HKLF 5 data or a general twin

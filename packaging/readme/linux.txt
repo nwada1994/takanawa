@@ -79,24 +79,24 @@ run once, with Olex2 closed
 It adds takanawa to the refinement programs of the Olex2 that it finds (the
 folder where you unpacked olex2-linux64.zip, in your home folder, ~/Downloads,
 /opt or /usr/local), by adding a part between two marks to
-etc/scripts/customScripts.py of it (the file that Olex2 does not update; a
-copy of the old file stays beside it, and --remove-olex2 does not delete it)
-and by writing a small script in ${XDG_DATA_HOME:-~/.local/share}/takanawa/olex2.
-Give the folder if it is not found: takanawa --setup-olex2 /path/to/olex2.
-If the file cannot be written (an Olex2 in /opt, say), the command prints the
-sudo line to run; run that, with the full path of takanawa. It writes
-customScripts.py and nothing else: the script is written, for you and not for
-root, by the command that printed the line, before it printed it. Restart Olex2. Olex2 starts takanawa by
-its file name from its own PATH; an Olex2 that was started from a launcher
-without the PATH of your shell is also given the path of the file that you
-ran; Olex2 hands the path that it found to the system without quotes, so
-takanawa must be in a folder whose path has no space. takanawa
---remove-olex2 takes the part and the script out again (a structure saved with
-takanawa as its refinement program cannot read its settings in an Olex2 without
-it); with a folder given, the script goes too, unless another Olex2 in the
-usual places has the part (an Olex2 that was set up by its folder elsewhere then
-has the part but nothing to import: run --setup-olex2 again). Use the one file
-takanawa in Olex2: Olex2 sets PYTHONHOME and LD_LIBRARY_PATH for the programs it
+etc/scripts/customScripts.py of it (the file that Olex2 does not update; a copy
+of the old file stays beside it, and --remove-olex2 does not delete it) and by
+writing a small script in ${XDG_DATA_HOME:-~/.local/share}/takanawa/olex2. Give
+the folder if it is not found: takanawa --setup-olex2 /path/to/olex2. If the
+file cannot be written (an Olex2 in /opt, say), the command prints the sudo line
+to run; run that, with the full path of takanawa. It writes customScripts.py and
+nothing else: the script is written, for you and not for root, by the command
+that printed the line, before it printed it. Restart Olex2. Olex2 starts
+takanawa by its file name from its own PATH; an Olex2 that was started from a
+launcher without the PATH of your shell is also given the path of the file that
+you ran; Olex2 hands the path that it found to the system without quotes, so
+takanawa must be in a folder whose path has no space. takanawa --remove-olex2
+takes the part and the script out again (a structure saved with takanawa as its
+refinement program cannot read its settings in an Olex2 without it); with a
+folder given, the script goes too, unless another Olex2 in the usual places has
+the part (an Olex2 that was set up by its folder elsewhere then has the part but
+nothing to import: run --setup-olex2 again). Use the one file takanawa in Olex2:
+Olex2 sets PYTHONHOME, LIBTBX_BUILD and LD_LIBRARY_PATH for the programs it
 starts, which the one file takes away. takanawa writes no CIF: make the CIF with
 shelxl. Only folders made like the Olex2 1.5 distribution and stand-ins for
 Olex2's own Python were used to try this, not Olex2.
@@ -116,9 +116,9 @@ Olex2's own Python were used to try this, not Olex2.
   HKLF 5, TWST, ABIN (also with an inversion twin), difference Fourier and Q
   peaks.
 - Examples of what is not supported: the CIF of ACTA (no CIF is written; the
-  ACTA gives a warning and the run goes on), R_free (the second number of
-  L.S.), FRAG fits (AFIX m > 16), SPEC, MOVE, BUMP, twins of unverified forms,
-  ABIN with HKLF 5 or a general twin.
+  ACTA gives a warning and the run goes on), R_free with HKLF 5 data, FRAG fits
+  (AFIX m > 16), SPEC, MOVE, BUMP, twins of unverified forms, ABIN with HKLF 5
+  or a general twin.
 
 
 5. What is inside
