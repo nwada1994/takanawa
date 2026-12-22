@@ -252,8 +252,8 @@ NOT_COMPARED = ("which of the bonds SHELXL counts for that AFIX was not compared
                     ", ".join(str(mn) for mn in sorted(MULTIPART_VERIFIED)),
                     ", ".join(str(10 * m + 4) for m in MULTIPART_M) + " and " + ", ".join(
                         str(10 * m + n) for m in ROTATING_M for n in (7, 8))))
-SHARED = ("SHELXL refines the X-H distance and the torsion angle of the groups of one parent with one parameter fewer than takanawa "
-          "does for two of them")
+SHARED = ("two groups of one parent that refine the X-H distance or the torsion angle did not agree with SHELXL where a bond of the "
+          "parent is left out because of its PART (where none is, the values agree and only the number of parameters differs)")
 NOT_NEAREST = ("the torsion angle that SHELXL refines ends elsewhere than takanawa's where a bond of another PART is as near as the "
                "bond that the group counts, or nearer")
 

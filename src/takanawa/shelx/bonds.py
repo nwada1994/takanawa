@@ -81,8 +81,8 @@ def positive_links(pairs):
 
 
 def allowed_parts(part, bonded_parts, links=()):
-    """The PARTs (signed numbers, as read) of the bonds of a parent that a group of hydrogen atoms in PART `part` (as read; its sign
-    makes no difference here) counts: PART 0 and its own PART, positive or negative.  For a group in PART 0 on a parent whose bonds are
+    """The PARTs (signed numbers, as read) of the bonds of a parent that a group of hydrogen atoms in PART `part` (as read) counts: PART 0
+    and its own PART, with its sign (a group in PART 1 does not count a bond to an atom of PART -1: docs/findings/cif-inputs.md, 2.1).  For a group in PART 0 on a parent whose bonds are
     to atoms of two or more PARTs (`bonded_parts`, the PART of each bonded atom, as read): PART 0 and the PART of the lowest number among the positive ones
     (docs/findings/cif-inputs.md, 2.1, rule 3); the atoms of a negative PART are not counted, unless no PART is positive (shelxl then
     counts every bond).  Each `BIND m n` in `links` (frozensets of positive numbers) adds the other PART of a pair to that PART (not
@@ -90,7 +90,7 @@ def allowed_parts(part, bonded_parts, links=()):
     if part is None:
         return None
     if part:
-        base = {0, part, -part}
+        base = {0, part}
     else:
         nonzero = set(bonded_parts) - {0}
         positive = {p for p in nonzero if p > 0}

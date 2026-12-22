@@ -706,8 +706,8 @@ def test_a_torsion_angle_where_a_bond_of_another_part_is_as_near_is_refused_wher
 @pytest.mark.slow
 @pytest.mark.parametrize("m,n,parent", [(13, 7, "C"), (14, 7, "O"), (2, 4, "C"), (3, 4, "C")])
 def test_two_groups_that_refine_the_same_parameter_on_one_parent_are_refused_where_shelxl_goes_on(m, n, parent, tmp_path):
-    """The groups of PART 1 and PART 2 on a parent: SHELXL has one parameter fewer than takanawa (the X-H distance of n = 4, the torsion
-    angle of n = 7) and takanawa stops with the name of the group."""
+    """The groups of PART 1 and PART 2 on a parent where a bond is left out: SHELXL goes on (the X-H distance of n = 4, the torsion angle of
+    n = 7; no agreement was found there) and takanawa stops with the name of the group."""
     k = 1 if m in (3, 13, 14) else 2
     neigh = [("C4A", 1, 0, BOND_OF_M[m]), ("C4B", 2, 1, BOND_OF_M[m])] if k == 1 else [("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.52), ("C4B", 2, 2, 1.52)]
     g = dict(m=m, n=n, names=NAMES_OF_M[m], coords=m in (13, 14), t0=-40.0)
@@ -715,7 +715,7 @@ def test_two_groups_that_refine_the_same_parameter_on_one_parent_are_refused_whe
     r = stop.run_both(tmp_path, rig(neigh, groups, parent), model_data(rig(neigh, [], parent)))
     stars = listed_stars(r)
     assert not stars["shelxl"], stars
-    assert "one parameter fewer" in stars["takanawa"][0]
+    assert "two groups of one parent that refine" in stars["takanawa"][0]
 
 
 def far_atoms(case):
@@ -993,3 +993,230 @@ def test_the_ordinary_disordered_group_that_refines_its_torsion_angle_agrees_wit
     assert [r.item for r in result.failures] == ["parameters"], compare.format_comparison(result)
     count = row(result, "parameters")
     assert count.takanawa - count.shelxl == (2 if n == 8 else 1), (count.shelxl, count.takanawa)
+
+
+# ------------------------------------------------------------------ H: the substituent of X that orients a CH3, =CH2 or OH (2.1.4)
+
+OR_P = np.array([0.8, 0.5, 0.2]) / np.linalg.norm([0.8, 0.5, 0.2])      # from X to P
+OR_N = np.cross(OR_P, [0.0, 0.0, 1.0]) / np.linalg.norm(np.cross(OR_P, [0.0, 0.0, 1.0]))
+OR_B = np.cross(OR_P, OR_N)
+OR_SFAC = {"C": 1, "N": 3, "O": 4}
+
+
+def in_line(cosine, d, dp=1.5):
+    """The angle P-X-Z (degrees) at which the cosine of the angle X-P-Z, with P at `dp` and Z at `d` from X, is `cosine`."""
+    f = lambda a: (dp - d * math.cos(a)) / math.sqrt(dp ** 2 + d ** 2 - 2 * dp * d * math.cos(a)) - cosine
+    lo, hi = math.radians(90), math.radians(179.99)
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        lo, hi = (mid, hi) if f(mid) < 0 else (lo, mid)
+    return math.degrees(0.5 * (lo + hi))
+
+
+def orient_ins(subs, m="33", coordinates=False, parent="C", dp=1.5, hfix=None):
+    """P (C3, O3 for an OH) bonded to X2 at `dp`, and the substituents of X2 `subs`: (element, angle P-X-Z in degrees, azimuth, distance).
+    The group of AFIX m with hydrogen atoms of coordinates 0 0 0 or, with `coordinates`, at the torsion angle 20 degrees."""
+    rng = random.Random(3)
+    x = np.array(UC.orthogonalize((.3, .2, .3)))
+    p = x + dp * OR_P
+    lines = header([])
+    if hfix:
+        lines.insert(lines.index("UNIT 14 20 2 2") + 1, hfix)
+    lines.append(atom_line("O3" if parent == "O" else "C3", OR_SFAC[parent], frac(p), "11.0", aniso(rng, 0.04)))
+    if not hfix:
+        count = {"3": 3, "8": 1, "9": 2, "13": 3, "14": 1}[m[:-1]]
+        lines.append("AFIX %s" % m)
+        for k in range(count):
+            if coordinates:
+                t = math.radians(20.0 + 120.0 * k)
+                direction = math.cos(math.radians(70.5)) * (-OR_P) + math.sin(math.radians(70.5)) * (math.cos(t) * OR_N + math.sin(t) * OR_B)
+                site = p + (0.82 if parent == "O" else 0.96) * direction
+                lines.append("H3%s 2 %9.5f %9.5f %9.5f 11.0 -1.5" % ("ABC"[k], *frac(site)))
+            else:
+                lines.append("H3%s 2 0 0 0 11.0 -1.5" % "ABC"[k])
+        lines.append("AFIX 0")
+    lines.append(atom_line("X2", 1, frac(x), "11.0", aniso(rng, 0.04)))
+    for k, (element, angle, azimuth, distance) in enumerate(subs):
+        a, f = math.radians(angle), math.radians(azimuth)
+        site = x + distance * (math.cos(a) * OR_P + math.sin(a) * (math.cos(f) * OR_N + math.sin(f) * OR_B))
+        lines.append(atom_line("%s%d" % (element, k + 1 + (k >= 2)), OR_SFAC[element], frac(site), "11.0", aniso(rng, 0.04)))      # (not C3: the parent)
+    return "\n".join(lines + ["HKLF 4", "END", ""])
+
+
+def line(element, d, cosine=0.99995):
+    return (element, in_line(cosine, d), 0.0, d)
+
+
+def cis(element, d, azimuth=40.0, angle=110.0):
+    return (element, angle, azimuth, d)
+
+
+# (m, coordinates, the substituents of X, the stop of shelxl or None where it goes on): the hypotheses and the limits are in 2.1.4 (the cosines of
+# the angle X-P-Z at P: 0.995 where a CH3 of no coordinates stops, 0.999 for the others, and where the nearest that is not a carbon gives way)
+ORIENT = [
+    ("33", False, [line("N", 1.30), cis("C", 1.80)], None),                              # in line N, the carbon of the two nearest is the reference
+    ("33", False, [line("C", 1.30), cis("N", 1.50)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: C3 BONDS TO X2 C1 N2"),
+    ("33", False, [line("N", 1.30, 0.997), cis("C", 1.80)], None),                       # between 0.995 and 0.999: the nearest, and no stop
+    ("33", False, [cis("N", 1.30, 0.0), line("C", 1.80, 0.997)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: C3 BONDS TO X2 C2 N1"),
+    ("33", False, [line("N", 1.30, 0.997), cis("O", 1.80)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: C3 BONDS TO X2 N1 O2"),
+    ("33", False, [line("N", 1.30)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: C3 BONDS TO X2 N1"),
+    ("33", False, [line("N", 1.30), cis("O", 1.45), cis("C", 1.60, 160.0)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: C3 BONDS TO X2 N1 O2 C4"),
+    ("33", False, [cis("N", 1.30, 0.0), cis("O", 1.45), line("C", 1.60)], None),         # only the two nearest count
+    ("33", True, [line("C", 1.30), cis("N", 1.50)], None),                               # the first that is not in line
+    ("33", True, [line("C", 1.30, 0.997), cis("N", 1.50)], None),
+    ("33", True, [line("N", 1.30)], "BAD AFIX  33  CONNECTIVITY OR PART NUMBERS: C3 BONDS TO X2"),
+    ("93", False, [line("N", 1.30), cis("C", 1.80)], None),
+    ("93", False, [line("N", 1.30, 0.9995), line("C", 1.80)], "BAD AFIX  93  CONNECTIVITY OR PART NUMBERS: C3 BONDS TO X2"),
+    ("133", True, [line("N", 1.30)], None),
+    ("137", True, [line("N", 1.30), cis("C", 1.80)], None),
+    ("83", False, [line("N", 1.30)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: O3 BONDS TO X2 N1"),
+    ("83", False, [], "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    ("83", True, [line("N", 1.30)], None),
+    ("147", True, [line("N", 1.30), cis("C", 1.80)], None),
+]
+
+
+@pytest.mark.parametrize("m,coordinates,subs,stops", slow_after_first(ORIENT))
+def test_the_substituent_of_x_that_orients_a_group_is_that_of_shelxl_and_the_stops_are_its_stops(m, coordinates, subs, stops, tmp_path):
+    """A CH3 (AFIX 33, 133, 137), =CH2 (93) and OH (83, 147) on a parent P bonded to X, with the substituents of X in line with P and X or not:
+    the same H atoms (L.S. 0; AFIX 83 of no coordinates is not compared, D-46) or the same stop, with the same atoms named and the same
+    stage (name.fcf)."""
+    parent = "O" if m in ("83", "147") else "C"
+    ins = orient_ins(subs, m, coordinates, parent, dp=1.43 if parent == "O" else 1.5)
+    hkl = model_data(ins)
+    if stops:
+        r = stop.run_both(tmp_path, ins, hkl)
+        stars = listed_stars(r)
+        assert stars["shelxl"][0].startswith("** " + stops), stars
+        assert stars["takanawa"] == stars["shelxl"]
+        assert r["shelxl"]["fcf"] == r["takanawa"]["fcf"]
+    else:
+        agrees(ins, hkl, tmp_path)
+
+
+def image_ins(kind, group_lines, parent="C", hfix=None):
+    """P3 (the group on it) bonded to the symmetry equivalent of C2 (an inversion centre or a two-fold axis along y), which has the substituent C3
+    in the asymmetric unit."""
+    rng = random.Random(3)
+    op = (lambda f: np.array([-f[0], -f[1], -f[2]])) if kind == "inversion" else (lambda f: np.array([-f[0], f[1], -f[2]]))
+    c2 = np.array([0.30, 0.25, 0.20])
+    c2_cartesian = np.array(UC.orthogonalize(tuple(c2)))
+    x_image = np.array(UC.orthogonalize(tuple(op(c2))))
+    away = np.array((-3.0, -2.75, -2.4) if kind == "inversion" else (-1.0, 0.2, -0.8))
+    p3 = x_image + 1.52 * away / np.linalg.norm(away)
+    p3_image = np.array(UC.orthogonalize(tuple(op(np.array(UC.fractionalize(tuple(p3)))))))
+    ghost = p3_image + 1.4 * np.cross(away, [0.0, 0.0, 1.0]) / np.linalg.norm(np.cross(away, [0.0, 0.0, 1.0]))
+    c3 = nerf(ghost, p3_image, c2_cartesian, 1.52, 112.0, 60.0)
+    lines = header([], symmetry=("LATT 1",) if kind == "inversion" else ("LATT -1", "SYMM -X, Y, -Z"))
+    if hfix:
+        lines.insert(lines.index("UNIT 14 20 2 2") + 1, hfix)
+    lines.append(atom_line("P3", OR_SFAC[parent], frac(p3), "11.0", aniso(rng, 0.04)))
+    lines += group_lines
+    lines.append(atom_line("C2", 1, frac(c2_cartesian), "11.0", aniso(rng, 0.04)))
+    lines.append(atom_line("C3", 1, frac(c3), "11.0", aniso(rng, 0.04)))
+    return "\n".join(lines + ["HKLF 4", "END", ""])
+
+
+def image_group(mn, names, coordinates=False):
+    lines = ["AFIX %d" % mn]
+    for k, name in enumerate(names):
+        lines.append("%-4s 2 %.3f 0.600 0.700 11.0 -1.5" % (name, 0.1 + 0.01 * k) if coordinates else "%-4s 2 0 0 0 11.0 -1.5" % name)
+    return lines + ["AFIX 0"]
+
+
+IMAGE = [       # (AFIX or HFIX, the group lines, the first line of shelxl's stop; None: shelxl goes on)
+    ("AFIX 33", image_group(33, ["H3A", "H3B", "H3C"]), "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    ("AFIX 34", image_group(34, ["H3A", "H3B", "H3C"]), "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    ("AFIX 33 with coordinates", image_group(33, ["H3A", "H3B", "H3C"], True), r"BAD AFIX  33  CONNECTIVITY OR PART NUMBERS: P3 BONDS TO C2_\$1"),
+    ("AFIX 93", image_group(93, ["H3A", "H3B"]), r"BAD AFIX  93  CONNECTIVITY OR PART NUMBERS: P3 BONDS TO C2_\$1"),
+    ("AFIX 93 with coordinates", image_group(93, ["H3A", "H3B"], True), r"BAD AFIX  93  CONNECTIVITY OR PART NUMBERS: P3 BONDS TO C2_\$1"),
+    ("AFIX 83", image_group(83, ["H3A"]), "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    ("HFIX 33", None, "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    ("HFIX 83", None, "H3 NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    ("HFIX 93", None, r"BAD AFIX  93  CONNECTIVITY OR PART NUMBERS: P3 BONDS TO C2_\$1"),
+]
+
+
+@pytest.mark.parametrize("kind", ["inversion", pytest.param("axis", marks=pytest.mark.slow)])
+@pytest.mark.parametrize("name,lines,text", slow_after_first(IMAGE))
+def test_a_group_on_a_parent_bonded_to_a_symmetry_equivalent_of_x_stops_as_shelxl_does(kind, name, lines, text, tmp_path):
+    """P3 is bonded to the equivalent of C2 (an inversion centre, or a two-fold axis): SHELXL stops on the CH3, the =CH2 and the OH of no
+    coordinates, with the equivalent named `C2_$1` where it names the bonds; the same text, atoms and stage here."""
+    hfix = name if name.startswith("HFIX") else None
+    ins = image_ins("inversion" if kind == "inversion" else "axis", [] if hfix else lines, "O" if name.endswith("83") else "C",
+                    hfix=(hfix + " P3") if hfix else None)
+    r = stop.run_both(tmp_path, ins, model_data(ins.replace(hfix + " P3\n", "") if hfix else ins))
+    stars = listed_stars(r)
+    assert re.match(r"\*\* " + text, stars["shelxl"][0]), stars
+    assert stars["takanawa"] == stars["shelxl"]
+    assert r["shelxl"]["fcf"] == r["takanawa"]["fcf"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("kind", ["inversion", "axis"])
+@pytest.mark.parametrize("mn,names,parent", [(133, ["H3A", "H3B", "H3C"], "C"), (137, ["H3A", "H3B", "H3C"], "C"), (143, ["H3A"], "O"), (147, ["H3A"], "O"),
+                                             (83, ["H3A"], "O")])
+def test_a_group_with_coordinates_that_keeps_its_torsion_angle_agrees_where_the_parent_is_bonded_to_an_equivalent_of_x(kind, mn, names, parent, tmp_path):
+    """SHELXL goes on with these (the hydrogen atoms at a torsion angle from the equivalent of C3 about P3-X'), and the H atoms agree."""
+    base = image_ins(kind, [], parent)
+    # the hydrogen atoms: the torsion angle t0 from the equivalent of C3 about the bond P3 - equivalent of C2
+    op = (lambda f: np.array([-f[0], -f[1], -f[2]])) if kind == "inversion" else (lambda f: np.array([-f[0], f[1], -f[2]]))
+    atoms = {l.split()[0]: np.array([float(v) for v in l.split()[2:5]]) for l in base.split("\n") if l[:2] in ("P3", "C2", "C3")}
+    cart = lambda f: np.array(UC.orthogonalize(tuple(f)))
+    zi, xi, pc = cart(op(atoms["C3"])), cart(op(atoms["C2"])), cart(atoms["P3"])
+    length = 0.82 if parent == "O" else 0.96
+    group = ["AFIX %d" % mn] + ["%-4s 2 %9.5f %9.5f %9.5f 11.0 -1.5" % (n, *frac(nerf(zi, xi, pc, length, 109.5, 20.0 + 120.0 * k))) for k, n in enumerate(names)] + ["AFIX 0"]
+    ins = image_ins(kind, group, parent)
+    agrees(ins, model_data(ins), tmp_path)
+
+
+@pytest.mark.parametrize("name,neigh,part,m,names,text", slow_after_first([
+    # the group of PART 1 does not count the bond to an atom of PART -1 (nor PART -1 the bond to PART 1): the CH2 and CH have too few bonds
+    ("ch2", [("C2", 0, 0, 1.52), ("C4B", -1, 1, 1.52)], 1, 2, ["H3A", "H3B"], "BAD AFIX  23"),
+    ("ch2", [("C2", 0, 0, 1.52), ("C4B", 1, 1, 1.52)], -1, 2, ["H3A", "H3B"], "BAD AFIX  23"),
+    ("ch", [("C2", 0, 0, 1.52), ("C1", 0, 1, 1.52), ("C4B", -1, 2, 1.52)], 1, 1, ["H3"], "BAD AFIX  13"),
+    ("me", [("C4B", -1, 1, 1.52)], 1, 3, ["H3A", "H3B", "H3C"], "C3 NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    ("ene", [("C2", 0, 0, 1.52), ("C4B", -1, 1, 1.45)], 1, 9, ["H3A", "H3B"], None)]))
+def test_a_group_of_part_n_does_not_count_the_bond_to_an_atom_of_part_minus_n(name, neigh, part, m, names, text, tmp_path):
+    ins = rig(neigh, [dict(part=part, m=m, names=names)])
+    hkl = model_data(rig(neigh, []))
+    if text is None:
+        agrees(ins, hkl, tmp_path)
+        return
+    r = stop.run_both(tmp_path, ins, hkl)
+    stars = listed_stars(r)
+    assert stars["shelxl"][0].startswith("** " + text), stars
+    assert stars["takanawa"] == stars["shelxl"]
+
+
+MIRROR_CASES = {        # the equivalent of P on a mirror plane is a substituent of X: Me2O, iPr (SMe2 agrees to 1e-5 in the last digit of some H: not here)
+    "me2o": ("O", 1.42, []), "ipr": ("C", 1.52, [("C", 1.56, (-1.0, 0.0, 0.3))])}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ["me2o", "ipr"])
+@pytest.mark.parametrize("m", ["33", "93"])
+def test_the_equivalent_of_the_parent_is_a_substituent_of_x_on_a_mirror_plane(name, m, tmp_path):
+    """X on a mirror plane (y = 0): the equivalent P3' of the parent is a substituent of X and counts (Me2O, CH of iPr), as in SHELXL."""
+    element, d, others = MIRROR_CASES[name]
+    rng = random.Random(3)
+    lines = header([], symmetry=("LATT -1", "SYMM X, -Y, Z"))
+    k = lines.index("SFAC C H N O")
+    lines[k] = "SFAC C H N O S"
+    lines[lines.index("UNIT 14 20 2 2")] = "UNIT 14 20 2 2 2"
+    x = np.array(UC.orthogonalize((.3, 0.0, .3)))
+    direction = np.array([0.5, 0.83, 0.2]) / np.linalg.norm([0.5, 0.83, 0.2])
+    sfac = {"C": 1, "O": 4, "S": 5}[element]
+    mirror = lambda u: np.array([u[0], 0.0, u[2]])
+
+    def special(name_, s, site, sof):
+        u = aniso(rng, 0.04)
+        u[3] = u[5] = 0.0
+        return atom_line(name_, s, frac(site), sof, u)
+    lines.append(atom_line("P3", 1, frac(x + d * direction), "11.0", aniso(rng, 0.04)))
+    lines += ["AFIX %s" % m] + ["H3%s 2 0 0 0 11.0 -1.5" % c for c in "ABC"[:3 if m == "33" else 2]] + ["AFIX 0"]
+    lines.append(special("X2", sfac, x, "10.5"))
+    for e, dist, v in others:
+        lines.append(special("C1", 1, x + dist * np.array(v) / np.linalg.norm(v), "10.5"))
+    ins = "\n".join(lines + ["HKLF 4", "END", ""])
+    agrees(ins, model_data(ins), tmp_path, polar=2)

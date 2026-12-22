@@ -56,8 +56,8 @@ def test_each_group_counts_the_bonds_to_the_atoms_of_part_0_and_its_own_part(par
     model = build.build(text([group(["H3A", "H3B"], a), group(["H3C", "H3D"], b)], chain))
     heavy = hydrogens.HeavyAtoms(model)
     c3 = next(a_.index for a_ in model.ins.atoms if a_.label == "C3")
-    assert labels(model, heavy.neighbours(c3, 2, abs(a))) == ["C2", "C4A"]
-    assert labels(model, heavy.neighbours(c3, 2, abs(b))) == ["C2", "C4B"]
+    assert labels(model, heavy.neighbours(c3, 2, a)) == ["C2", "C4A"]
+    assert labels(model, heavy.neighbours(c3, 2, b)) == ["C2", "C4B"]
     assert labels(model, heavy.neighbours(c3, 2)) == ["C2", "C4A", "C4B"]
     assert [heavy.group_part(g.atoms) for g in model.afix_groups if g.pivot == c3] == [a, b]
 
@@ -247,13 +247,13 @@ def test_a_torsion_angle_is_taken_where_the_bond_it_counts_is_the_nearest_of_the
 
 def test_two_groups_of_one_parent_that_refine_the_same_parameter_are_refused():
     chain = [("C4A", 1, 0), ("C4B", 2, 1)]
-    with pytest.raises(policy.Refused, match="one parameter fewer than takanawa does for two of them"):
+    with pytest.raises(policy.Refused, match="two groups of one parent that refine the X-H distance or the torsion angle did not agree with SHELXL"):
         build.build(text([rotating(1), rotating(2, ("H4A", "H4B", "H4C"))], chain))
     # one group that refines the distance, with another that does not: taken
     build.build(text([group(["H3A", "H3B"], 1, 2), group(["H3C", "H3D"], 2, 2)], [("C2", 0, 0), ("C4A", 1, 1), ("C4B", 2, 2)]))
     two = [["PART 1", "AFIX 24", "H3A 2 0 0 0 21.0 -1.2", "H3B 2 0 0 0 21.0 -1.2", "AFIX 0"],
            ["PART 2", "AFIX 24", "H3C 2 0 0 0 21.0 -1.2", "H3D 2 0 0 0 21.0 -1.2", "AFIX 0"]]
-    with pytest.raises(policy.Refused, match="one parameter fewer"):
+    with pytest.raises(policy.Refused, match="two groups of one parent that refine"):
         build.build(text(two, [("C2", 0, 0), ("C4A", 1, 1), ("C4B", 2, 2)]))
     build.build(text(two[:1], [("C2", 0, 0), ("C4A", 1, 1), ("C4B", 2, 2)]))     # the one that refines the distance: taken
 

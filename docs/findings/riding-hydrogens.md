@@ -12,6 +12,7 @@
 - smtbx の `terminal_planar_xh2_sites` は、X の置換基のうち結合表で**最初に見つかったもの**を使う。さらに、X が対称操作で生成された原子のときに、その操作を置換基の操作に合成していない（`ops_k[0]` だけを使う）。
 - CCDC 2333601 では 2 つの原子で SHELXL と別の置換基が選ばれ、2 個の H が入れ替わったうえに位置がずれた。
 - takanawa は `terminal_planar_xh2_sites_nearest_substituent` で、最も近い置換基を対称操作を合成したうえで選ぶ。builder の `make_geometrical_constraint_type` を差し替えて使う。直したあとはずれが 0.0001 Å 以下になった。
+- 一番近い置換基が P と X の一直線に近いとき（余弦 0.995 と 0.999）、X が特殊位置で親の写しが X の置換基になるとき、X が親の対称の写しのときは、shelxl は別の置換基を選ぶか止まる。takanawa は `orientation.orient` の 1 つの関数でそれに合わせる（`cif-inputs.md` 2.1.4）。
 
 ## CH2・CH3 の H の順番
 
