@@ -54,6 +54,10 @@ BASES = {"ccdc2333601": lambda: _deposit(DATA / "2333601.cif"), "ccdc2506278": l
 
 
 def base(name):
+    if name.startswith("swat-"):                # the micro models of scripts/dev/probe_swat.py, whose data carry a SWAT multiplier
+        import probe_swat
+        ins, hkl, _ = probe_swat.case(name[5:])
+        return ins, hkl
     if name.startswith("synth-"):
         import fp32_synth
         ins, hkl = fp32_synth.build(name[6:])
@@ -65,7 +69,7 @@ def base(name):
 
 def build_case(case):
     """(.ins text, .hkl text) of a case: `<base>` or `<base>+<change>+<change>...`.  A change is one of
-    dfix, restr (strong restraints), exti, swat, twin (inversion twin: data made from the model), cgls, strong
+    dfix, restr (strong restraints), damp0 (no damping), exti, swat, twin (inversion twin: data made from the model), cgls, strong
     (the strongest reflections multiplied), free (free occupancies of a few atoms), trunc<d> (data up to d Angstrom)."""
     from takanawa.dev import shelxl
     import sponge_inputs
@@ -80,6 +84,10 @@ def build_case(case):
             frame_lines = sponge_inputs.restraint_lines(ins, ["DELU", "RIGU", "SIMU"])
             add += [l.replace(" 0.01 ", " 0.001 ").replace(" 0.002 ", " 0.001 ").replace(" 0.04 ", " 0.001 ") for l in frame_lines]
             add = [l.replace(" 0.02 ", " 0.001 ", 1) if l.startswith("DFIX") else l for l in add]
+        elif change == "conv":
+            pass                                # only a name: a case that starts from shelxl's minimum (prepare --converge)
+        elif change == "damp0":
+            add.append("DAMP 0 15")
         elif change == "exti":
             add.append("EXTI 0.002")
         elif change == "swat":
@@ -95,11 +103,48 @@ def build_case(case):
         elif change == "free":
             ins, extra = free_occupancies(ins)
             add += extra
+        elif change == "perturb":
+            ins = perturbed(ins)
         elif change.startswith("trunc"):
             hkl = truncated(ins, hkl, float(change[5:]))
         else:
             raise ValueError(change)
     return shelxl.edited(ins, drop=drop, add=add), hkl
+
+
+def perturbed(ins_text, seed=3, site=0.0012, u_factor=0.2):
+    """The .ins with the sites of the atoms that are not hydrogen atoms moved by about `site` (fractional) and their U
+    scaled by 1 +- u_factor, as a start that is not at the minimum (the number of cycles to converge)."""
+    import random
+    rng = random.Random(seed)
+    out, factor = [], None
+    for line in ins_text.split("\n"):
+        words = line.split()
+        if factor is not None:                     # the continuation line of an atom: more U
+            new = [("%.5f" % (float(w) * factor)) if _is_number(w) else w for w in words]
+            out.append("      " + " ".join(new))
+            factor = factor if words and words[-1] == "=" else None
+            continue
+        is_atom = (len(words) >= 7 and words[1].isdigit() and all(_is_number(w) for w in words[2:7])
+                   and not line.startswith((" ", "AFIX", "PART", "RESI", "EQIV", "CELL", "SFAC", "UNIT", "ZERR")))
+        if is_atom and not words[0].upper().startswith(("H", "Q")) and float(words[5]) > 5:
+            factor = 1 + rng.uniform(-u_factor, u_factor)
+            x = [float(w) + rng.gauss(0, site) for w in words[2:5]]
+            rest = [("%.5f" % (float(w) * factor)) if _is_number(w) else w for w in words[6:]]
+            out.append("%s %s %.6f %.6f %.6f %s %s" % (words[0], words[1], *x, words[5], " ".join(rest)))
+            if not (rest and rest[-1] == "="):
+                factor = None
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
+def _is_number(word):
+    try:
+        float(word)
+        return True
+    except ValueError:
+        return False
 
 
 def strong_reflections(hkl_text, count=6, factor=40.0):
@@ -266,6 +311,15 @@ def worker(case, n, variant, threads):
         records.append((step, su))
         return original(self)
     refine._OnceInverted.step_forward = step_forward
+    from takanawa import lapack
+    matrices = []
+    factorise = lapack.factorise
+
+    def recording_factorise(packed, n, final=False):
+        if n <= 2600:
+            matrices.append((packed.deep_copy(), n))
+        return factorise(packed, n, final)
+    lapack.factorise = recording_factorise
     started = time.perf_counter()
     tk = job.refine_files(d / (name + ".ins"), strict=True)
     wall = time.perf_counter() - started
@@ -320,14 +374,16 @@ def worker(case, n, variant, threads):
         np.fill_diagonal(corr, 0.0)
         result["max_correlation"] = float(np.max(np.abs(corr)))
         result["n_independent"] = int(len(diag))
-        if len(diag) <= 2600:
-            a = r.covariance_ls().normal_matrix_packed_u().matrix_packed_u_as_symmetric().as_numpy_array()
+        if matrices:
+            # the matrix the last solution was made of (the final su's), scaled to a unit diagonal
+            a = matrices[-1][0].matrix_packed_u_as_symmetric().as_numpy_array()
             dd = np.sqrt(np.maximum(np.diag(a), 1e-300))
             w = np.linalg.eigvalsh(a / dd[:, None] / dd[None, :])
             result["condition"] = float(w[-1] / max(w[0], 1e-300))
             result["lowest_eigenvalue"] = float(w[0])
     except Exception as error:                              # noqa: BLE001
         result["covariance_error"] = repr(error)
+    lapack.factorise = factorise
     if comparison is not None:
         original_su = compare.takanawa_su
         compare.takanawa_su = lambda refinement: su
@@ -509,7 +565,7 @@ def condition_table(prefixes, variants, ls_list):
             for v in variants:
                 f = variant_dir_of(p.name, n, v) / "result.json"
                 if not f.exists():
-                    cells.append("-")
+                    cells.append("STOP" if (variant_dir_of(p.name, n, v) / "log.jsonl").exists() else "-")
                     continue
                 res = json.loads(f.read_text())
                 c = versus_double(double, res)
@@ -522,6 +578,46 @@ def condition_table(prefixes, variants, ls_list):
     print("|---|---:|---:|---:|---:|" + "---:|" * len(variants))
     for cond, name, n, corr, fails, cells in sorted(rows):
         print("| %s | %d | %.2g | %s | %s | %s |" % (name, n, cond, "%.6f" % corr if corr else "-", fails, " | ".join(cells)))
+
+
+GROUPS = [("CCDC (2)", r"^ccdc\d+$"), ("COD deposits", r"^cod\d+$"), ("COD, changed (restraints, EXTI, SWAT, strong, CGLS, twin, free)", r"_(restr|exti|swat|strong|cgls|twin|free)$"),
+          ("COD, from a moved start", r"_perturb$"), ("synthetic 5000 parameters", r"^synth-big"),
+          ("synthetic, shelxl's minimum", r"^synth-(pair|occ|pairocc)[0-9.]+$"), ("synthetic, true start (conditioning)", r"^synth-.*_raw$")]
+
+
+def summary(variants, ls_list):
+    """For each group of cases and variant: the largest difference from the double run (values in su, su relative) over
+    all runs of the group, the number of cases that fail more of §2 against shelxl than double does, and the stops."""
+    import re
+    names = sorted(p.name for p in OUT.iterdir() if (p / "input.ins").exists())
+    print("| group (cases, runs) | " + " | ".join(v or "double" for v in variants) + " |")
+    print("|---|" + "---:|" * len(variants))
+    for label, pattern in GROUPS:
+        members = [n for n in names if re.search(pattern, n)]
+        cells, cases_found, runs = [], set(), 0
+        for v in variants:
+            worst_v, worst_s, new, stops, found = (0.0, ""), (0.0, ""), [], 0, 0
+            for name in members:
+                for n in ls_list:
+                    double_file = variant_dir_of(name, n, "") / "result.json"
+                    f = variant_dir_of(name, n, v) / "result.json"
+                    if not double_file.exists():
+                        continue
+                    if not f.exists():
+                        if variant_dir_of(name, n, v).exists() and (variant_dir_of(name, n, v) / "log.jsonl").exists():
+                            stops += 1      # a run that double does and this variant did not finish (or is still going)
+                        continue
+                    found += 1
+                    cases_found.add(name)
+                    double, res = json.loads(double_file.read_text()), json.loads(f.read_text())
+                    c = versus_double(double, res)
+                    worst_v = max(worst_v, (c["value_su"][0], name + " L.S. %d " % n + c["value_su"][1]))
+                    worst_s = max(worst_s, (c["su_rel"][0], name + " L.S. %d " % n + c["su_rel"][1]))
+                    if new_failures(double, res):
+                        new.append("%s L.S. %d" % (name, n))
+            runs = max(runs, found)
+            cells.append("%.1e / %.1e%s%s" % (worst_v[0], worst_s[0], " F%d" % len(new) if new else "", " stop%d" % stops if stops else ""))
+        print("| %s (%d, %d) | %s |" % (label, len(cases_found), runs, " | ".join(cells)))
 
 
 def variant_dir_of(dirname, n, variant):
@@ -587,9 +683,32 @@ def case_variant_line(args, v):
         args.case, args.ls[0], v or "double", r["first_same"], r["sums_same"], r["n_sums"], r["res_same"], r["fcf_same"])
 
 
+def breakdown(case, n, variant, threads=8):
+    """One run with `time` on: the seconds of the parts (the sum over the threads for the rows and the product, wall for the
+    Cholesky factor, the solution and the inverse) from the log, and the wall time of the run."""
+    d = variant_dir(case, n, variant) / "breakdown"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "m.ins").write_text(with_cycles(case, (case_dir(case) / "input.ins").read_text(encoding="latin-1"), n), encoding="latin-1")
+    shutil.copy(case_dir(case) / "input.hkl", d / "m.hkl")
+    log = d / "log.jsonl"
+    log.unlink(missing_ok=True)
+    env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), TAKANAWA_FP32=(variant + ",time,log=" + str(log)).lstrip(","),
+               OMP_NUM_THREADS=str(threads), OPENBLAS_NUM_THREADS=str(threads))
+    started = time.time()
+    subprocess.run([sys.executable, "-c", "from takanawa import cli, fp32; cli.main(['m', '-t%d']); fp32.report()" % threads],
+                   cwd=d, env=env, capture_output=True, text=True)
+    wall = time.time() - started
+    seconds = {}
+    for line in log.read_text().splitlines():
+        record = json.loads(line)
+        if record["event"] == "times":
+            seconds = record["seconds"]
+    return {"case": case, "ls": n, "variant": variant, "wall": wall, "seconds": seconds}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("prepare", "run", "worker", "table", "time", "matrix", "tcheck", "cond"))
+    parser.add_argument("command", choices=("prepare", "run", "worker", "table", "time", "matrix", "tcheck", "cond", "summary", "breakdown"))
     parser.add_argument("case")
     parser.add_argument("variants", nargs="*")
     parser.add_argument("--ls", type=int, nargs="+", default=[1])
@@ -606,10 +725,20 @@ def main(argv=None):
     elif args.command == "run":
         for n in args.ls:
             for v in args.variants or [""]:
-                result, seconds = run(args.case, n, v, args.threads)
+                try:
+                    result, seconds = run(args.case, n, v, args.threads)
+                except SystemExit as stop:          # a run that the policy refuses (L.S. 0 with TWIN, say) goes on to the next
+                    print("%s L.S. %d %-12s FAILED: %s" % (args.case, n, v or "double", stop), flush=True)
+                    continue
                 print("%s L.S. %d %-12s %.1f s (in %s)" % (args.case, n, v or "double", result["wall"], "%.1f" % seconds), flush=True)
     elif args.command == "table":
         table(args.case, args.ls, args.variants or [""])
+    elif args.command == "breakdown":
+        for n in args.ls:
+            for v in args.variants or [""]:
+                print(json.dumps(breakdown(args.case, n, v, args.threads)), flush=True)
+    elif args.command == "summary":
+        summary(args.variants, args.ls)
     elif args.command == "cond":
         condition_table(args.case.split(","), args.variants, args.ls)
     elif args.command == "tcheck":

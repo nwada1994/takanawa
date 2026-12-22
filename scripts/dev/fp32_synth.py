@@ -5,6 +5,8 @@ them with noise, so that the size and the conditioning of the normal matrix can 
     pair<d>             15 anisotropic atoms, two of them (the same element) d Angstrom apart, both refined
     occ<d_min>          a bromine atom of free occupancy and an isotropic U among 10 light ones, the data up to d_min
     pairocc<d>          both: the pair of atoms d apart and the data cut at 1.2 A (ill-conditioned in the occupancy too)
+    shell<w>            a bromine atom of free occupancy and an isotropic U with three light atoms, the data only from a shell of
+                        w Angstrom in d (1.6 A and up): the occupancy, U and the scale factor become correlated as w goes to 0
 
 Nothing here is a real structure: the atoms are random, the data are |Fc|^2 of them plus noise (3% and a floor).
 """
@@ -51,7 +53,7 @@ def _atoms(n, cell, seed, elements=("C", "N", "O"), weights=(0.7, 0.15, 0.15), m
     return out
 
 
-def _ins(title, cell, atoms, cycles=10, free=None, extra=()):
+def _ins(title, cell, atoms, cycles=10, free=None, extra=(), osf=1.0):
     """The .ins: atoms as (element, site, u, sof) with u a 6-list (U11 U22 U33 U23 U13 U12) or a number."""
     elements = []
     for atom in atoms:
@@ -61,7 +63,7 @@ def _ins(title, cell, atoms, cycles=10, free=None, extra=()):
     lines = ["TITL " + title, "CELL 0.71073 %.4f %.4f %.4f %.3f %.3f %.3f" % cell, "ZERR 1 0 0 0 0 0 0", "LATT -1" if False else "LATT 1",
              "SFAC " + " ".join(elements), "UNIT " + " ".join(str(counts[e] * 1) for e in elements), "MERG 2", *extra,
              "L.S. %d" % cycles, "WGHT 0.05 0.0",
-             "FVAR 1.0" + ("" if free is None else " " + " ".join("%.4f" % v for v in free))]
+             "FVAR %.6f" % osf + ("" if free is None else " " + " ".join("%.4f" % v for v in free))]
     count = {}
     for atom in atoms:
         element, site, u = atom[:3]
@@ -78,12 +80,15 @@ def _ins(title, cell, atoms, cycles=10, free=None, extra=()):
     return "\n".join(lines) + "\n"
 
 
-def _hkl(ins_text, d_min, seed, relative=0.03, floor=2.0, scale=3000.0):
+def _hkl(ins_text, d_min, seed, relative=0.03, floor=2.0, scale=3000.0, d_max=None):
     from cctbx.array_family import flex
     from takanawa.shelx import build
     xs = build.build(ins_text).xray_structure
     from cctbx import miller
     indices = xs.build_miller_set(anomalous_flag=True, d_min=d_min).indices()
+    if d_max is not None:
+        unit_cell = xs.unit_cell()
+        indices = flex.miller_index([h for h in indices if unit_cell.d(h) <= d_max])
     f = miller.set(xs.crystal_symmetry(), indices, anomalous_flag=True).structure_factors_from_scatterers(
         xs, algorithm="direct").f_calc().norm().data()
     k = scale / max(f)
@@ -94,7 +99,7 @@ def _hkl(ins_text, d_min, seed, relative=0.03, floor=2.0, scale=3000.0):
         sigma = relative * abs(value) + floor
         lines.append("%4d%4d%4d%8.2f%8.2f" % (*h, value + rng.gauss(0, sigma), sigma))
     lines.append("   0   0   0    0.00    0.00")
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n", math.sqrt(k)
 
 
 def _disturbed(atoms, rng, amount=0.012):
@@ -120,13 +125,27 @@ def build(spec):
         cell = _cell(17.0 * n)
         atoms = _atoms(n, cell, seed)
         truth = _ins("synthetic big", cell, atoms)
-        hkl = _hkl(truth, 0.85, seed)
-        return _ins("synthetic big", cell, _disturbed(atoms, rng)), hkl
+        hkl, osf = _hkl(truth, 0.85, seed)
+        return _ins("synthetic big", cell, _disturbed(atoms, rng), osf=osf), hkl
     if spec.startswith("pairocc"):
         delta, d_min = float(spec[7:]), 1.2
         return _pair(delta, d_min, seed, rng, free_occ=True)
     if spec.startswith("pair"):
         return _pair(float(spec[4:]), 0.8, seed, rng, free_occ=False)
+    if spec.startswith("shell"):
+        width = float(spec[5:])
+        cell = _cell(5000.0)
+        light = _atoms(3, cell, seed, aniso=False, min_distance=1.45)
+        rng2 = random.Random(seed + 5)
+        uc = _orthogonalise(cell)
+        while True:
+            site = (rng2.random(), rng2.random(), rng2.random())
+            if min(uc.distance(site, a[1]) for a in light) > 2.0:
+                break
+        truth = [("BR", site, 0.04, "21.0")] + light
+        d_lo = 1.6
+        hkl, osf = _hkl(_ins("synthetic shell", cell, truth, free=[0.85]), d_lo, seed, d_max=d_lo + width)
+        return _ins("synthetic shell", cell, [truth[0]] + _disturbed(light, rng), free=[0.85], osf=osf), hkl
     if spec.startswith("occ"):
         d_min = float(spec[3:])
         cell = _cell(1100.0)
@@ -139,8 +158,8 @@ def build(spec):
                 break
         truth = [("BR", site, 0.04, "21.0")] + light
         ins_true = _ins("synthetic occupancy", cell, truth, free=[0.85])
-        hkl = _hkl(ins_true, d_min, seed)
-        return _ins("synthetic occupancy", cell, [truth[0]] + _disturbed(light, rng), free=[0.85]), hkl
+        hkl, osf = _hkl(ins_true, d_min, seed)
+        return _ins("synthetic occupancy", cell, [truth[0]] + _disturbed(light, rng), free=[0.85], osf=osf), hkl
     raise ValueError(spec)
 
 
@@ -160,7 +179,8 @@ def _pair(delta, d_min, seed, rng, free_occ):
         atoms[0] = atoms[0] + ("21.0",)
         free = [0.9]
     truth = _ins("synthetic pair", cell, atoms, free=free)
-    hkl = _hkl(truth, d_min, seed)
+    hkl, osf = _hkl(truth, d_min, seed)
     # the starting model: the true one with the pair a little moved
-    start = _disturbed(atoms[:-1], rng) + [(twin[0], tuple(np.array(twin[1]) + rng.gauss(0, 0.0005)), twin[2])]
-    return _ins("synthetic pair", cell, start, free=free), hkl
+    # (the pair itself is not moved: its distance is what the conditioning is made of; the other atoms are)
+    start = [atoms[0]] + _disturbed(atoms[1:-1], rng) + [twin]
+    return _ins("synthetic pair", cell, start, free=free, osf=osf), hkl

@@ -75,9 +75,10 @@ def factorise(packed, n, final=False):
 def _factorise(packed, n, final=False):
     """The Factor of the packed matrix of order n, or None (no library, a small matrix, or one that is not positive
     definite: scitbx then says so itself).  `final`: the matrix of the final su (TAKANAWA_FP32 `final64`)."""
-    if n < MIN_ORDER or native_rows.LIB is None or functions() is None:
+    single = fp32.on("C", final) or fp32.on("I", final)
+    if n < (2 if single else MIN_ORDER) or native_rows.LIB is None or functions() is None:     # (a study takes small matrices too)
         return None
-    if fp32.on("C", final) or fp32.on("I", final):
+    if single:
         mixed = MixedFactor.make(packed, n, fp32.on("C", final), fp32.on("I", final), final)
         if mixed is not None:
             return mixed

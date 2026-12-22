@@ -634,8 +634,8 @@ TK_API void tk_widen_upper(int64_t n, const float *part32, double *part) {
     }
 }
 
-// out (float, the upper triangle of a row-major n x n matrix) = packed[i][j] dinv[i] dinv[j], and the same into a
-// double matrix (the full symmetric one when `full`).
+// The packed upper triangle (by rows) scaled by dinv[i] dinv[j] (a unit diagonal) into the upper triangle of a row-major
+// n x n matrix, as float or as double (the double one also symmetric when `full`).
 TK_API void tk_scale_unpack32(int64_t n, const double *packed, const double *dinv, float *out) {
     for (int64_t i = 0; i < n; i++) {
         for (int64_t j = i; j < n; j++) out[i * n + j] = static_cast<float>(packed[j - i] * dinv[i] * dinv[j]);

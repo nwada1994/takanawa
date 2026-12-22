@@ -628,8 +628,8 @@ def build(ls, objective_only):
     single_rows = None
     if fp32.on("J", final):
         single_rows = (SINGLE_PHASE64 if "Jp" in names else 0) | (SINGLE_SUM32 if "Ja" in names else 0)
-    rounded = "Js" in names and not final
-    separate_fc = "Jd" in names and not final and (single_rows is not None or rounded)
+    rounded = fp32.on("Js", final)
+    separate_fc = fp32.on("Jd", final) and (single_rows is not None or rounded)
     product_single = fp32.on("P", final) and not (fp32.on("T1", final) or fp32.on("T3", final))
     lines, fo, sigma = ls.native["lines"], ls.native["fo"], ls.native["sigma"]
     workers = fork_blocks.SETTINGS.workers
@@ -671,12 +671,13 @@ def build(ls, objective_only):
             extra = None
             if ls.dw_correction is not None:
                 extra = ls.dw_correction.differences(ls.native["structure"].indices[start:end], derivatives=True)[1]
-            if lines.single:
-                f, i = kernel.rows(l0, l1, design, add, single=single_rows)
-            else:
-                design.fill(0.0)
-                f, i = kernel.rows(l0, l1, design, add, lines.owner[l0:l1] - start, scales[lines.kind[l0:l1]],
-                                   single=single_rows)
+            with fp32.timed("kernel rows (J)"):
+                if lines.single:
+                    f, i = kernel.rows(l0, l1, design, add, single=single_rows)
+                else:
+                    design.fill(0.0)
+                    f, i = kernel.rows(l0, l1, design, add, lines.owner[l0:l1] - start, scales[lines.kind[l0:l1]],
+                                       single=single_rows)
             if rounded:
                 # the study's simulation of float rows: what the double kernel made, rounded to float32
                 design[...] = design.astype(np.float32)
