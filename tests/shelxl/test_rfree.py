@@ -359,6 +359,21 @@ def test_a_general_twin_of_two_components_with_r_free(tmp_path):
 
 
 @slow
+@pytest.mark.parametrize("name", ["pm1_three", "c2c_two", "p212121_neg4"])
+def test_the_general_twins_of_0_4_0_with_r_free(tmp_path, name):
+    """Three of the forms of tests/shelxl/test_general_twin.py (three components in P-1, two with the lines that the centring
+    extinguishes in C2/c, four with the Friedel opposites in P2(1)2(1)2(1)): the free reflections are counted as shelxl counts them,
+    and R1(Free), the sums and the .fcf (LIST 4: the free reflections are `x`) are shelxl's.  No Flack x is written for a twin."""
+    import test_general_twin as gt
+    symbol, law, n, seed, fractions = gt.LAWS[name]
+    import twin_inputs as ti
+    ins, hkl, _ = ti.make(symbol, seed, law, n, fractions=list(fractions), cycles=6)
+    ins = ins.replace("HKLF 4", "LIST 4\nHKLF 4")
+    synthetic_free(tmp_path, ins, hkl.rstrip("\n").split("\n"), known_check={"Flack x": None, "Parsons x": None,
+                                                                              "absolute structure block": None})
+
+
+@slow
 def test_cgls_with_r_free(tmp_path):
     """CGLS 300: shelxl's conjugate gradients are not quite at the minimum, so five U of the micro structure differ by a unit of their
     last digit (docs/findings/lsx-nextra.md names the same with nextra)."""

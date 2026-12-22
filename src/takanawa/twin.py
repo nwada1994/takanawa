@@ -56,6 +56,21 @@ def uncertain_lines(group, hkl, law_rows):
     return count
 
 
+def needs_kernel(unit_cell, group, law_rows):
+    """The reason why the components of this twin need takanawa's C++ kernel (None where cctbx's own route gives shelxl's
+    numbers: matrices of integers that keep the metric of the lattice and a lattice with no centring).  cctbx's route takes the
+    form factors of the component's own index and has the factor of the centring translations whatever the index; the kernel has
+    shelxl's rules (docs/findings/twin.md, 0.4.0)."""
+    laws = [np.asarray(law) for law in law_rows]
+    if any(not np.array_equal(law, np.rint(law)) for law in laws):
+        return "a matrix with numbers that are not integers"
+    if group.n_ltr() > 1:
+        return "a lattice with a centring"
+    if not keeps_metric(unit_cell, laws):
+        return "a matrix that does not keep the metric of the lattice"
+    return None
+
+
 def point_group(group):
     """The matrices P (h -> P h) of the point-group operations of a space group (the inversion included where the group has
     one); two indices that one of them takes to each other have the same intensity."""

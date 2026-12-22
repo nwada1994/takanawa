@@ -2083,7 +2083,10 @@ def _print_difference_map(out, result):
     with FMAP 2 (shelxl calculates no map without FMAP); the Q peaks went to the
     .res, and their table with the nearest atoms and the shortest distances between
     the peaks follows in the .lst (`_print_peaks`; none with a negative PLAN)."""
-    if result.refinement.twin_components and fourier_map_is_made(result.refinement):
+    if (result.refinement.twin_components and result.refinement.twin_law_rows is None
+            and fourier_map_is_made(result.refinement)):
+        # (the map of a general twin is shelxl's: the Q peaks, the highest peak and the deepest hole and the R1 after merging
+        # agree on five twins of two to four components, docs/findings/twin.md, 0.4.0)
         out.stars("Twin difference Fourier map, R1 and Q peaks may differ from SHELXL")
     if result.difference_error is not None:
         out.stars(result.difference_error)

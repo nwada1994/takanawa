@@ -551,6 +551,11 @@ class Refinement:
         self.twin_components = tuple(twin_components)
         # the matrices of the components after the first as the TWIN instruction has them (twin.law_rows); None: those of the components
         self.twin_law_rows = None if twin_law_rows is None else [np.asarray(law) for law in twin_law_rows]
+        if self.twin_law_rows and native_rows.LIB is None:
+            from . import twin as twin_module
+            reason = twin_module.needs_kernel(model.xray_structure.unit_cell(), model.xray_structure.space_group(), self.twin_law_rows)
+            if reason:
+                raise NotImplementedError("a general TWIN with %s needs takanawa's C++ kernel (scripts/build_native.sh)" % reason)
         self.k_res = None       # osf^2 of an L.S. 0 run that keeps the osf of the input (job.py)
         self._restrained = bool(model.distance_restraints or model.chiv_restraints or model.sump_restraints or model.delu_restraints or model.rigu_restraints or model.similar_adp_restraints or any(len(g.atoms) > 3 for g in model.flat_restraints)) or any(len(g.pairs) > 1 for g in model.sadi_restraints) or any(
             name.endswith('proxies') and proxies is not None and len(proxies)
@@ -2169,7 +2174,9 @@ class Refinement:
                 if self._twin_n_f is None:
                     component, stop = reflections.hklf4_twst(ins)
                     component = None if stop else component
-                    self._twin_n_f = (n_f if component == 1 else reflections.laue_count(
+                    # (the set of the statistics has the systematic absences of the component left out: the data of a twin keep the
+                    # reflection that another component makes present, which is no point of the count)
+                    self._twin_n_f = (n_f if component == 1 and not self.twin_law_rows else reflections.laue_count(
                         reflections.twin_statistics_set(fo_sq, ins, component)))
                 n_f = self._twin_n_f
         return n_f
