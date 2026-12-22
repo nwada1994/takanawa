@@ -16,20 +16,20 @@
 
 平均したあと（MERG 2 は Friedel の相手を別に、MERG 3 は合わせて）の反射を、`.fcf` の順に並べ、**m、2m、3m … 番目**（1 から数える）を外す。`.fcf` の順は、類の代表（類の中で (l, k, h) が最大の指数。`fcf.representative`）の l、k、h の昇順。対称心の無い群でも同じで、Friedel の相手とは別々に選ばれる。OMIT h k l や SHEL で消えた反射、系統的な消滅の反射は並びに入らない（残った反射を数える）。
 
-前の調べ（COD 2243923、2244034）の m = 2・3・7・10・20 に加えて、今回 m = 3・10・20 を COD 11 本（P1、P-1、P2₁/c、Pn、C2、Cc、Pca2₁、Pna2₁、P2₁2₁2₁、Pbca、R-3）と、合成の入力（反転双晶、EXTI、SWAT、ABIN、一般の双晶、CGLS）で確かめた。**規則（選び方、su の n_F、Flack、`-1`、ANIS）を決めるのに見たのは** 2243923、2244034 と、Flack と su の n_F を見た 2244206、2243787、2243994。**使っていないのは** 2023475、2023600、2023450、1571068、2023085、2023477。MERG 3 の P1（COD 2244034）は、外れた反射の数と R1(Free) の数が shelxl と同じ（236 と 240。R1 の値の差は MERG 3 そのものの差で、nrf の無い入力にもある）。
+どの構造をどの m・LIST・`L.S.` で比べたかは 3 節の表。規則（選び方、su の n_F、Flack、`-1`、ANIS）を決めるのに見たのは 2243923 と 2244034（選び方、su の n_F、Parsons）、2244206・2243787・2243994（Flack と su の n_F）。ほかの構造は規則を決めるのに使っていない。MERG 3 の P1（COD 2244034）は、外れた反射の数と R1(Free) の数が shelxl と同じ（236 と 240。R1 の値の差は MERG 3 そのものの差で、nrf の無い入力にもある）。
 
 ### 1.3 出力
 
 外した反射があるとき（外した数が 0 でも `L.S. n -m` なら書く）:
 
-- **標準出力・`.lst`・`.res` の REM**: `R1(Free) = 0.0384 for 436 Fo > 4sig(Fo) and 0.0388 for all 442 data`（R1 の行の**前**。`.res` は `REM ` を付ける）。外した反射が 0 本のときは `R1(Free) = 0.0000 for 0 Fo > 4sig(Fo) and 0.0000 for all 0 data`。
-- **`.lst` だけ**: R1(Free) の前に 2 行（前後に空行 1 つ）。` Nfree(I>2sig)    436   Sum|Fo-Fc| 0.160237E+03   Sum(Fo) 0.417383E+04` と ` Nfree(all)       442   Sum|Fo-Fc| …`。数は `%7d` と `%10d`、和は Fortran の E 形式（`0.160237E+03`）。**和は Fc の尺度**（`.fcf` の Fo²/K と Fc²）で、R1 そのものは尺度によらない。0 本のときは 0 の 3 つ。
-- **`Sigma-A = 0.9969 for reference set and 0.9975 for working set, ratio = 0.9994`**: `Principal mean square atomic displacements` の表と `atoms may be split and … NPD` の行の後（標準出力にもある）。外した反射が 1 本以上のときだけ。**式は見つからなかった**（4 節）。
+- **標準出力・`.lst`・`.res` の REM**: `R1(Free) = 0.0412 for 300 Fo > 4sig(Fo) and 0.0420 for all 310 data`（R1 の行の**前**。`.res` は `REM ` を付ける）。外した反射が 0 本のときは `R1(Free) = 0.0000 for 0 Fo > 4sig(Fo) and 0.0000 for all 0 data`。
+- **`.lst` だけ**: R1(Free) の前に 2 行（前後に空行 1 つ）。` Nfree(I>2sig)    300   Sum|Fo-Fc| 0.123456E+03   Sum(Fo) 0.301234E+04` と ` Nfree(all)       310   Sum|Fo-Fc| …`。数は `%7d` と `%10d`、和は Fortran の E 形式（`0.160237E+03`）。**和は Fc の尺度**（`.fcf` の Fo²/K と Fc²）で、R1 そのものは尺度によらない。0 本のときは 0 の 3 つ。
+- **`Sigma-A = 0.9969 for reference set and 0.9975 for working set, ratio = 0.9994`**（値は書式の例）: `Principal mean square atomic displacements` の表と `atoms may be split and … NPD` の行の後（標準出力にもある。前に空行 1 つ、後に 3 つ）。**「I > 2σ の外した反射が 1 本以上」のときだけ**（`Nfree(I>2sig)` が 0 なら行は無い）。式と殻は 1.8 節。
 - `.fcf`: LIST 4 は全部の反射を書き、外したものの印が `x`（ふつうは `o`）。**LIST 6 は外した反射を書かない**（類の全部の反射が外れた類は行が無く、一部が外れた類は残りの反射から作る。P1 の m = 10 で 2408 の類が 2352 になり、減った 56 は全部の反射が外れた類）。ただし**ヘッダの `_shelx_F_calc_maximum` と `_reflns_d_resolution_high` は外した反射も数える**（LIST 4 も LIST 6 も）。
 - `Most Disagreeable Reflections`: 外した反射も入り、行の頭に `*`（99 行か 50 行の中に数える）。外した反射の重みは重みの式（`.ins` の WGHT a b、尺度 K）、Error/esd の平均 <wD²> は**精密化に使った反射だけ**の平均。`Fc/Fc(max)` の Fc(max) は**全部の反射**の最大。
 - wR2・GooF・R1・重みの提案（WGHT）・フーリエ（`R1 = … for N unique reflections after merging for Fourier`、Q ピーク）・`Analysis of variance` は、精密化に使った反射だけ。Analysis of variance の組の境目は、使った反射の十分位（shelxl の `.fcf` から計算すると、外した反射を入れない場合が shelxl の境目に 8/9 合い、全部の反射の場合は 5/9）。
 - 標準偏差（su）: n_F（Friedel の相手を 1 つと数えた反射の数）は**外した反射も入れた全部**の数。使った反射だけの n_F で takanawa が su を作ると、shelxl より大きく出た: 比（takanawa / shelxl）は P1 の m = 10 で 1.0138、m = 3 で 1.108、P2₁2₁2₁ の m = 3 で 1.107、R-3 の m = 10 で 1.058。√((n_F,全部 − p) / (n_F,使った − p)) が 1.0139、1.108、1.058 で、全部の反射を使うと 1.000 になる。限度 limse の掛かる途中のサイクルも、この su を通して変わる（これで P1 の最終の値も合った）。
-- 古典の Flack x: 精密化に使った反射で当てはめ、su の自由度（n_F）だけ全部の反射で数える（P1 の m = 10 で 0.007(15) は shelxl と同じ）。**Parsons の x**: 外した反射も含めた対（`from 1889 selected quotients` は nrf = 0 の数と同じ）。外した反射の Fc² は、精密化で得たモデルから。
+- 古典の Flack x: 精密化に使った反射で当てはめ、su の自由度（n_F）だけ全部の反射で数える（P1 の m = 10 で shelxl と同じ）。**Parsons の x**: 外した反射も含めた対（`from … selected quotients` の数は nrf = 0 のときと同じ）。外した反射の Fc² は、精密化で得たモデルから。
 - `Reflection statistics`、`Unique reflections, of which … suppressed`、`Data:`、`Reflections read`: nrf = 0 と同じ（全部の反射の数）。
 
 ### 1.4 L.S. 0
@@ -38,7 +38,9 @@
 
 ### 1.5 外した反射の Fc
 
-LIST 4 の Fc² と R1(Free) は、最終のモデルの F から（EXTI は Fo²/m と補正前の Fc²、SWAT は A²|F|²、双晶は成分を混ぜた強度）。**ABIN だけは、外した反射の Fc に `.fab` の A + iB を足さない**（shelxl は足さない。A + iB が大きく効く入力では R1(Free) が 0.36 と大きくなる）。`.fcf`（LIST 4 の `x` の行）、表の行の Fc²、R1(Free)、Nfree の和が全部その値で shelxl と合う。takanawa も同じにして、`Warning: the free reflections of R_free have no A + iB …` と書く。
+LIST 4 の Fc² と R1(Free) は、最終のモデルの F から（EXTI は Fo²/m と補正前の Fc²、SWAT は A²|F|²、双晶は成分を混ぜた強度）。**ABIN だけは、外した反射の Fc に `.fab` の A + iB を足さない**（shelxl は足さない。A + iB が大きく効く入力では R1(Free) が 0.36 と大きくなる）。`.fcf`（LIST 4 の `x` の行）、表の行の Fc²、R1(Free)、Nfree の和が全部その値で shelxl と合う。takanawa も同じにして、`Warning: the free reflections of R_free have no A + iB …` と書く（R1(Free) は ABIN のあるモデルの指標にならないことも）。
+
+**非対称心の群と反転双晶**（合成の入力。LIST 4、`ABIN`、`L.S. 6 -m`）: P2₁（異常散乱あり、`.fab` の B ≠ 0）、P2₁2₁2₁、P1 で m = 3・5・10・20 を shelxl と比べた。R1(Free)・Nfree・`.fcf` の `x`・Sigma-A（P2₁ の m = 10 の 0.6581/0.9964 に対し 0.6577/0.9962）・古典の Flack x は全部合う。**Parsons の x**: 外した反射は A + iB 無し、その相手（作業の反射）は A + iB 付きで商に入れる規則で、15 通りのうち 12 は 0.002 以内で合う。m = 10 で 3 通り違う: P2₁ は 0.189(15) に対し 0.178(15)（0.7 su）、P2₁2₁2₁ は 0.170(20) に対し 0.163(20)、P1 は 0.282(8) に対し 0.281(8) で商が 3196 と 3195。外した反射にも A + iB を足すと x は 0（−0.003）、外した反射とその相手の両方で足さないと 0.001 で、shelxl の 0.19 から遠いので、規則は違わない。**shelxl 自身の `.fcf` から takanawa の `parsons_fit` で x を作ると 0.178（P2₁ の m = 10）で、shelxl の印字の 0.189 に合わない**（m = 3・5・20 では `.fcf` から作った値が印字と合う）ので、m = 10 では shelxl の商の Fc² が `.fcf` のとおりではない。理由は見つけていない（外した反射と相手の組み替えも、1 つの組の入れ替えも、尺度も試した）。試験は m = 10 の Parsons の x に 0.012 の幅を許す。反転双晶 + ABIN（P2₁2₁2₁、TWIN、BASF 0.2、m = 10）は R1(Free)・Nfree・`.fcf` が合う（両方の成分の F に A + iB、外した反射は両方とも無し）。
 
 ### 1.6 `-1`: バッチ番号
 
@@ -51,7 +53,7 @@ LIST 4 の Fc² と R1(Free) は、最終のモデルの F から（EXTI は Fo�
 
 - 番号は −1 でなくてよい（−2 も外す）。正の番号（5）は外さない。番号の無い行（28 桁まで）は外さない。
 - 書式: `%4d`、左詰め（`-1  `）、列 29 から `' -1'`、タブ+`-1` は負と読む。列 30 から右詰めにして 33 桁に延びる（`'   -1'`）形は数として読まれず、外さない（iotbx の `batch_numbers` も同じ）。takanawa は iotbx の読み（`reflections.read_batch_numbers`）をそのまま使う。
-- 外した反射が 0 本でも、R1(Free)・Nfree の行は書く（`Sigma-A` の行は書かない）。
+- 外した反射が 0 本でも、R1(Free)・Nfree の行は書く（`Sigma-A` の行は書かない: I > 2σ の外した反射が無いので）。
 - 仮説は 3 つで決まった（全部 / 最初 / 最後 …）。
 
 ### 1.7 正の nrf（ANIS）
@@ -69,30 +71,77 @@ LIST 4 の Fc² と R1(Free) は、最終のモデルの F から（EXTI は Fo�
 
 ANIS で変わる原子は、その時の等方性の U から丸い原子の Uij（`anis.md` の 3 節）。takanawa はこれと同じパラメータの数と、収束した値になる（`L.S. 8 2`、`10 3` で shelxl の全部の値が合う）。途中のサイクルの値は shelxl と違う（`D-10`、ANIS の直後のサイクルの wR2 は 0.1035 と 0.1185）。`nrf = n` と、ANIS の原子の U が固定・自由変数につながるとき、DELU・SIMU・ISOR・RIGU・EADP との組は shelxl と比べていないので止める。
 
+### 1.8 Sigma-A
+
+`Sigma-A = x for reference set and y for working set, ratio = z`（reference は外した反射、working は使った反射。ratio は x / y を丸める前の値で割った値で、0.9996 と 0.9997 が 0.9998 になる）。
+
+- **式**（レビュー役が見つけた。shelxl の 46 値との差は中央値 0.00005、最大 0.0014）: σA = √[ Σ(Eo²−1)(Ec²−1) / √( Σ(Eo²−1)² · Σ(Ec²−1)² ) ]。Eo² = Fo²/⟨Fo²⟩殻、Ec² = Fc²/⟨Fc²⟩殻。**殻の平均は全部の反射（外したものも）で取り**、和は外した反射と使った反射で別々に取る。重みは 1。平均は組の平均でなく 1 に固定する。Fo²・Fc² は `.fcf` の値（EXTI は Fo²/m と補正前の Fc²、ABIN の外した反射は A + iB 無し）。前の調べで式が見つからなかったのは、強度（E²）でなく振幅（E）で試したため。外した反射が 1 本になるように m を変えた 105 通り（`L.S. 0 -m`、COD 2243923）のうち、行があった 99 通りは全部 `1.0000`（a b > 0 なので）。
+- **根の中が負**（相関が負）なら `   NaN`（`%6.4f` の幅で `NaN`）、ratio も `NaN`。Fo² を反射の間で並べ替えて相関を壊した入力（COD 2243923 の 12 通り、半分ほどが NaN）で shelxl が書いた。takanawa も同じにした。
+- **行が無い**のは「外した反射に I > 2σ が 1 本も無い」とき: 外した反射が 1 本で Fo²/σ が 1.70 以下の 6 通りは行が無く、2.94 以上の 99 通りは行がある（`Nfree(I>2sig)` が 0 と 1）。ただし和には I < 2σ の反射も入る（2 本の外した反射の組で、弱い 1 本を除くと 1.0000 になるのに shelxl は 0.9992 で、弱い方も入れると合う）。
+- **殻**は見つからなかった。いちばん近いのは **15 殻、各殻の反射の数が等しい（1/d の順）**（反射が 30 本より少ないときは n // 2 殻）。調べ方: 18 の構造（2243923・2244034・2244206・2243787・2243994・1571068・2023085・2023450・2023475・2023600 と、1566848・1570811・2022811・2022948・2023204・2244157・1569783・1570560）で殻の数を決め、**調整に使っていない 38 の構造**（`tests/data/cod` の COD の残り。`L.S. 0 -4` と `-12`、LIST 4）で差を測った。
+
+| 差（takanawa − shelxl の絶対値。外した反射・使った反射が 100 本以上の組） | 値の数 | 中央値 | 90 % | 最大 |
+|---|---|---|---|---|
+| 殻を決めた 18 構造 | 72 | 0.00007 | 0.0004 | 0.0014（1571068） |
+| **調整に使っていない 38 構造** | 140 | 0.00008 | 0.0005 | **0.0027（1572657）**、次が 0.0021（2023023）、0.0013（2022820） |
+| ratio（同じ 38 構造） | 69 | 0.00009 | - | 0.0049 |
+
+0.001 を超えるのは 140 のうち 7、0.002 を超えるのは 3（どれも σA が 0.97 以下の質の悪いデータ）。反射が 100 本より少ない組は、外した反射が 2・5 本（COD 2243923）なら 0.0001 以内で合い、37 本の構造（1569783）は 0.004、77 本の外した反射の ABIN の合成（3 節）は 0.0125 違う。
+- 仮説 4 つ（調整に使った 18 構造と使っていない 38 構造の、100 本以上の組の二乗平均の差）: ① 殻の切り方（反射の数が等しい殻、s³ が等しい殻。殻の数 8〜25 の掃引。15 殻が最小: 0.00026 / 0.00049（反射の数）、0.00027 / 0.00057（s³）。10〜18 殻はどれも同じ程度で、構造ごとに合う殻の数が 2〜25 とばらつく）、② ε で割る（0.00064 / 0.00149、悪くなる）、③ 殻の平均を使った反射だけで取る（0.00040 / 0.00085、悪くなる）、④ 隣の殻との補間（0.00023 / 0.00062、調整した構造では良くなるが、使っていない構造では変わらない）。反射の数が殻ごとに一定（100〜700）、1/d の等間隔の殻、Wilson 型の滑らかな関数での規格化も試したが、良くならなかった。
+- listing_check の許容は、測った最大の 1.5 倍（値 0.004、ratio 0.0075）。
+- **警告**: 差が 0.001 を超えうるので、行を書くとき `Warning: Sigma-A of R_free: SHELXL's resolution shells were not found …` を 1 行書く。
+
+### 1.9 `L.S.` と `CGLS` が何行もあるとき
+
+**最後の行が全部を決める**（サイクルの数、nrf、nextra、L.S. か CGLS か）。数が足りない行は、足りない数が 0 になる: `L.S. 4 -10` の後の `L.S. 5` の nrf は 0（前の −10 は残らない）、`L.S. 4 -10 6` の後の `L.S. 5 -3` の nextra は 0。`L.S.` だけの行は `L.S. 0 0 0`（`L.S. 2` の後の `L.S.` で 0 サイクル）。順を替えても同じ（`L.S. 2` の後の `L.S. 3 -3` は R_free）。CGLS と L.S. の組も同じ（`CGLS 300 -3` の後の `L.S. 2` は R_free 無し、`L.S. 2` の後の `CGLS 300 -3` は有り）。takanawa は前から最後の行が決める形だったが、**数の無い `L.S.`・`CGLS` の行を無視して前の行の数を残していた**（nrf の無い入力でも `L.S. 2` の後の `L.S.` で 2 サイクル回った）ので、数が無ければ 0 とした。
+
+### 1.10 使う反射が足りないとき
+
+shelxl は止めない。使う反射が 0 本（`L.S. 4 -1` で全部の測定が負の番号）なら `wR2 = 99.9999 before cycle 1 for 0 data and 55 / 55 parameters`、`GooF = S = 99.999; Restrained GooF = 100.000`、` ** REFINEMENT UNSTABLE - CANNOT INVERT L.S. MATRIX **` で止まる。0 本より多く n − p が 1 以下（55 個のパラメータで `-2` の反射が 54、55、56 本）なら、GooF 99.999・Restrained GooF 100.000 のまま回りきる。nrf = 0 でも同じ（n = 54、55、56 でも回る）。takanawa は nrf < 0 のとき、**n − p − nextra が 1 以下なら止める**（nextra と同じ規則。`takanawa does not support L.S./CGLS nrf < 0 (R_free) with 54 reflections in the refinement and 55 parameters: n - p = -1 is not more than 1 (SHELXL prints GooF 99.999 there)`。0 本のときは `REFINEMENT UNSTABLE` も名指す）。nrf = 0 の入力は変えていない（n < p で `ValueError`、n = p + 1 で shelxl と違う GooF になる今の振る舞いのまま）。
+
 ## 2. takanawa の実装
 
-- `rfree.py`（新）: 選び方（`free_mask`）、バッチ番号（`batch_free_mask`）、`FreeSet`（全部・精密化に使う・外した反射）、R1(Free) の数え方（`statistics`）、行の形（`nfree_lines`、`r1_free_line`）、Sigma-A と ABIN の警告。
+- `rfree.py`（新）: 選び方（`free_mask`）、バッチ番号（`batch_free_mask`）、`FreeSet`（全部・精密化に使う・外した反射）、R1(Free) の数え方（`statistics`）、行の形（`nfree_lines`、`r1_free_line`）、Sigma-A（`sigma_a_shells`、`sigma_a`、`sigma_a_line`）と Sigma-A・ABIN の警告。
 - `job.refine_files`: 平均のあとで分け、`Refinement` には精密化に使う反射を渡す（`Refinement.free` に外した反射）。`reflection_statistics` と ABIN の欠けた因子の検査は全部の反射。L.S. の後に `final.free = refinement.free_statistics(r1_scale)`。
-- `Refinement`: `free_statistics`（外した反射の Fc²。`fcf.calculated_intensities` の写し）、`most_disagreeable(…, with_free_flag)`（外した反射を表に入れて星を付ける）、`_n_f_of_su`（全部の反射）、`apply_delayed_anis`（正の nrf の ANIS）。
+- `Refinement`: `free_statistics`（外した反射の Fc²。`fcf.calculated_intensities` の写し）、`sigma_a`（作業の反射と外した反射の `.fcf` の値から `rfree.sigma_a`）、`most_disagreeable(…, with_free_flag)`（外した反射を表に入れて星を付ける）、`_n_f_of_su`（全部の反射）、`apply_delayed_anis`（正の nrf の ANIS）、`extra_parameters_refusal`（nextra と R_free で使う反射が足りないとき止める）。
 - `fcf.py`: LIST 4 の行の計算を `calculated_intensities` にまとめ（nrf = 0 の結果は変わらない）、外した反射の行（`x`）と、ヘッダの最大と分解能に外した反射を入れる。
 - `absolute_structure.ordinary`: 古典の Flack x と Parsons の x の反射の分け方（1.3 節）。
-- `listing`、`job._final`、`write_res.tail_lines`: 行。`policy._check_nrf`: 受け付ける形と止める形。
-- 開発の道具: `dev/listing_check`（R1(Free)・Nfree・Sigma-A の種類）、`dev/fcf_check`（状態の印）。
+- `listing`、`job._final`（Sigma-A の行は主変位の表の後）、`write_res.tail_lines`: 行。`policy._check_nrf`: 受け付ける形と止める形。`insfile`: `L.S.`・`CGLS` の最後の行が全部を決める（1.9 節）、ANIS の遅れ（`Atom.anis_delayed`、`is_or_becomes_anisotropic`）。
+- 開発の道具: `dev/listing_check`（R1(Free)・Nfree の種類、Sigma-A は値の差の限度つき）、`dev/fcf_check`（状態の印）。
 
 ## 3. 比べの数（shelxl 2025/1、`-t1`）
 
-`tests/shelxl/test_rfree.py`（通常 3 本、`-m slow` で 27 本。2026-12-22 に全部通った）:
+`tests/shelxl/test_rfree.py`（通常 4 本、`-m slow` で 41 本。2026-12-23 に全部通った）と `tests/unit/test_rfree.py`（86 本）。比べたのは、統計と全部の原子（座標、U、su。`compare`）、`Reflection statistics` 以下の節、R1(Free) と Nfree の数と値（数は同じ、R1(Free) は最後の桁の 1 まで、和は Σ|Fo| が 1e-4、Σ|Fo−Fc| が 1 %）、Sigma-A（1.8 節の限度）、`.fcf`（LIST 4 の印 `x` を含む）、`Most Disagreeable` の表（99 行の行と値）、Analysis of variance、差フーリエの Q ピーク、`.lst` と標準出力の行（Flack x と Parsons の x を含む）、`.lst` の形式。
 
-- COD 11 本の m = 3・10・20、L.S. 0 と 4〜6 サイクル: 統計と全部の原子（座標、U、su。`compare`）、`Reflection statistics` 以下の節、R1(Free) と Nfree の数と値（数は同じ、R1(Free) は最後の桁の 1 まで、和は Σ|Fo| が 1e-4、Σ|Fo−Fc| が 1 %）、`.fcf`（LIST 4 の印 `x` を含む）、`Most Disagreeable` の表（99 行の行と値）、差フーリエの Q ピーク。
-- 反転双晶、EXTI、反転双晶 + EXTI、SWAT、ABIN（A + iB 無しの癖を含む）、3 成分の一般の双晶、CGLS 300、nextra 20 との組、OMIT -4 と OMIT 2 0 0、HFIX 137 の CH3 と OH（L.S. 0 −10、位置 0.1 Å）、MERG 3 の数。
+どの構造をどの m・LIST・`L.S.` で比べたか（○: 試験が毎回比べる。探索: 規則を決めるときに `out/` で比べて合った。試験には入れていない）:
+
+| COD（群） | 比べた m・`L.S.`・LIST | 試験 |
+|---|---|---|
+| 2243923（R-3、規則を決めた） | `L.S. 4 -10`（LIST 6、地図あり）、`L.S. 4 -1`（バッチ番号、全部 / 一つ残し）。探索: `L.S. 0 -10`、`4 -10`、`4 -20`（LIST 4 と 6）、`-1` の書式 8 通り、m = 2〜364 の Sigma-A | 通常 2 本 |
+| 2244206（P2₁2₁2₁、Flack の su を決めた） | `L.S. 4 -3`（LIST 6、地図あり、Q ピーク 5）、HFIX 137・147 の `L.S. 0 -10`。探索: `L.S. 4 -10`（LIST 4） | 通常 1 本、slow 1 本 |
+| 2244034（P1、規則を決めた） | `L.S. 4 -10`（LIST 6、地図なし、MERG 2）、MERG 3 の `L.S. 4 -10`（数だけ）。探索: LIST 4、m = 3 | 通常 1 本、slow 1 本 |
+| 2023475（P2₁/c） | `L.S. 6 -10`、`0 -20`、`6 -20`、`0 -10`、`L.S. 4 -10 20`（LIST 6、地図あり） | slow |
+| 2023600（Pn） | 同じ 4 通り | slow |
+| 2023450（C2） | `L.S. 6 -10`（LIST 4、地図なし。極性の軸の原点の行だけ許す）。探索: `L.S. 0 -20` | slow |
+| 2243787（Cc） | `L.S. 6 -10`（LIST 4、地図なし、極性）。探索: m = 3・10（su と Flack の n_F を決めた） | slow |
+| 1571068（Pca2₁、OMIT -4 と OMIT 2 0 0） | `L.S. 4 -10`（LIST 6）、HFIX の `L.S. 0 -10` | slow 2 本 |
+| 2023085（Pbca） | HFIX 137・147 の `L.S. 0 -10`。探索: `L.S. 4 -10`（LIST 4 と 6） | slow |
+| 2023477（P-1、EXTI） | `L.S. 6 -10`（LIST 6、地図あり、Q ピーク 6） | slow（2026-12-23 に足した） |
+| 2243994（Pna2₁） | 探索だけ: m = 3・10（su と Flack の n_F を決めた） | 無い |
+| 1573263（P2₁/c、等方性にして ANIS） | 正の nrf: `L.S. 8 2`、`10 3`、`6 9` | slow |
+
+- 合成: 反転双晶、EXTI、反転双晶 + EXTI、SWAT、ABIN（P2₁/c の A + iB 無しの癖。P2₁ と P2₁2₁2₁ の m = 3・10、反転双晶つき P2₁2₁2₁）、3 成分と 2 成分の一般の双晶、CGLS 300、nextra 20 との組。
 - `-1`: 全部の等価な測定に負 / 一部だけ（2 組）、書式（iotbx）。
-- 正の nrf: `L.S. 8 2`、`10 3`（全部の値）、`6 9`（ANIS が働かない）、サイクルごとのパラメータの数。
+- `L.S.` が 2 行（1.9 節）: 7 通りを shelxl と比べた（slow）。
+- 使う反射が足りない（1.10 節）: 単体試験。
+- Sigma-A: 1.8 節の表（COD 56 構造の `.fcf` と `.lst`、`out/rfree/sa/`）。
 
 ## 4. 見つからなかったこと・記録だけ
 
-- **Sigma-A の式**。shelxl の 10 本の `.lst`（外した反射が 2 本、5 本、100 本あまり）の値に合わせて仮説を試した: 振幅 |Fo|、|Fc| と、分解能の殻（1・5・10・20 の殻、等しい数）で規格化した E の、補正しない相関・補正した相関・積の平均・1 − 残差の比（重み 1 と 1/σ²）。いちばん近いものでも 0.0007〜0.0009 離れ、4 桁の値に合わなかった（P1 の m = 10 の 0.9969 と 0.9975 に対して、補正しない相関の 0.9992 と 0.9993）。外した反射が 2 本のとき 0.9992 と 0.9997、5 本のとき 0.9999 と 0.9997。持ち主の判断が要る点: 行を書かず警告で名指す（`Warning: the Sigma-A line … is not written`）形のままにしてよいか。
-- 古典の Flack x の su は、n_F を全部の反射にすると shelxl より 0.2〜0.7 % 小さい（P2₁2₁2₁ の m = 3 で 0.1023 と 0.103）。nrf = 0 の入力にも COD では古典の Flack の差がある（COD 2243787 で x が 0.004、2243994 で 0.003）。記録だけ。
-- Parsons の選んだ商の数が m = 3 で 1 つ違う入力がある（2243787 で 3000 と 3001、2244034 で 1886 と 1885）。境目の 3σ の差で、nrf = 0 の入力にもある。
+- **Sigma-A の殻**（1.8 節）。式は決まったが殻は見つからず、反射の数が等しい 15 殻がいちばん近い。構造ごとに合う殻の数が 2〜25 とばらつくので、shelxl の殻は反射の数や s³ の等分とは別の切り方だろう。差の中央値は 0.00008、質の悪いデータで 0.003 まで。
+- **ABIN と R_free の Parsons の x**（1.5 節）: 非対称心の群の m = 10 で 0.007〜0.011 違う入力がある（shelxl 自身の `.fcf` からは takanawa の値が出る）。理由は見つけていない。
+- 古典の Flack x の su は、n_F を全部の反射にすると shelxl より 0.2〜0.7 % 小さい（P2₁2₁2₁ の m = 3）。nrf = 0 の入力にも COD では古典の Flack の差がある（COD 2243787 と 2243994 で x が 0.003〜0.004）。記録だけ。
+- Parsons の選んだ商の数が m = 3 で 1 つ違う入力がある（2243787 と 2244034 で 1 つ）。境目の 3σ の差で、nrf = 0 の入力にもある。
 - Q ピークの弱い極大（0.22 e/Å³、ノイズ）の位置が 0.03 Å 動くのは、nrf = 0 の L.S. 0 にもある（2023475）。
 - 極性のある群（C2、Cc）で、原点を決める行（`spec` §8.1、D-127）のために、極性の軸に沿った座標と su が、外した反射があると shelxl と 0.1 su ほど違う（2023450 の ZN01 y で 7e-6、2243787 の BR1 z で 5e-6。su は 7e-5 と 1.1e-4）。nrf = 0 でも su は違う。
 - 2023085 の H01（自由に精密化した水素、U の su が 0.014）の U の su が 1.5 % 違う（1 % の限度の外。nrf = 0 では合う）。
@@ -102,4 +151,5 @@ ANIS で変わる原子は、その時の等方性の U から丸い原子の Ui
 
 - `nrf` が整数でない（`L.S. 4 -2.5`、`4 1.5`）。
 - `nrf < 0` と HKLF 5（外す反射の選び方を比べていない）。
-- 正の nrf で ANIS がある入力のうち、`nrf` = サイクル数、ANIS の原子の U が固定（10.04）や自由変数（21.0）、DELU・SIMU・ISOR・RIGU・EADP との組。
+- `nrf < 0` で使う反射が足りない: n − p − nextra が 1 以下（1.10 節）。
+- 正の nrf で ANIS がある入力のうち、`nrf` = サイクル数、ANIS の原子の U が固定（10.04）や自由変数（21.0）、DELU・SIMU・ISOR・RIGU・EADP との組。特殊位置の近く（像との距離 0.4〜0.5 Å）の負の PART の原子に ANIS を掛けて `L.S. 6 2` とする形も、`L.S. 6` のときと同じく止める（等方性のあいだは見えないので、最初に調べる検査は `Atom.is_or_becomes_anisotropic`）。

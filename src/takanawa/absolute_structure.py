@@ -147,7 +147,7 @@ class Result(NamedTuple):
     pairs: int                  # the Friedel pairs among the data
 
 
-def _opposite_intensities(refinement, indices, abin=True):
+def _opposite_intensities(refinement, indices):
     """|F|^2 at -h of the miller indices `indices` for the current model (the single structure, before the scale): with ABIN
     the structure factor at -h is F(-h) + A + iB of -h, as the one at h is (docs/findings/sponge-combinations.md, B); with
     EXTI and SWAT the corrections of the reflection at h are applied to it."""
@@ -159,7 +159,7 @@ def _opposite_intensities(refinement, indices, abin=True):
     xs = refinement.model.xray_structure
     opposite = flex.miller_index([tuple(-v for v in h) for h in indices])
     native = native_rows.structure_factors(xs, opposite)
-    partial = getattr(xs, '_takanawa_abin', None) if abin else None
+    partial = getattr(xs, '_takanawa_abin', None)
     added = (partial.at(np.array([tuple(h) for h in opposite], dtype=np.int64).reshape(-1, 3))
              if partial is not None else None)
     if added is None:
@@ -185,9 +185,9 @@ def _opposite_intensities(refinement, indices, abin=True):
     return inverted
 
 
-def ordinary(refinement, with_free=True):
-    """Both methods for an anomalous non-twinned model, including EXTI, SWAT and ABIN; None for the others.  With R_free the free
-    reflections take part (`with_free`; docs/findings/rfree.md)."""
+def ordinary(refinement):
+    """Both methods for an anomalous non-twinned model, including EXTI, SWAT and ABIN; None for the others.  With R_free the
+    classical fit uses the reflections of the refinement and Parsons' method all of them (docs/findings/rfree.md)."""
     # no classical fit for a twin (TWIN with BASF) or for HKLF 5 data (domain fractions, lines of components,
     # indices that repeat), whose absolute structure the job names instead (D-107, D-130)
     if refinement.twin_components or refinement.twin_fractions:

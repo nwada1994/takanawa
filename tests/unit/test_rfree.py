@@ -147,7 +147,7 @@ def test_free_statistics_of_no_reflection_are_zero():
                                        " Nfree(all)         0   Sum|Fo-Fc| 0.000000E+00   Sum(Fo) 0.000000E+00")
 
 
-@pytest.mark.parametrize("value, text", [(0.0, "0.000000E+00"), (160.237, "0.160237E+03"), (4173.83, "0.417383E+04"),
+@pytest.mark.parametrize("value, text", [(0.0, "0.000000E+00"), (123.456, "0.123456E+03"), (3012.34, "0.301234E+04"),
                                          (0.5, "0.500000E+00"), (0.05, "0.500000E-01"), (999.9999996, "0.100000E+04"),
                                          (1e-7, "0.100000E-06")])
 def test_the_sums_are_written_as_fortran_writes_an_e_format(value, text):
@@ -155,10 +155,10 @@ def test_the_sums_are_written_as_fortran_writes_an_e_format(value, text):
 
 
 def test_the_free_lines_are_shelxls_form():
-    free = rfree.FreeStatistics(n_gt=436, sum_diff_gt=160.237, sum_fo_gt=4173.83, n_all=442, sum_diff_all=162.169, sum_fo_all=4179.97)
-    assert rfree.nfree_lines(free) == (" Nfree(I>2sig)    436   Sum|Fo-Fc| 0.160237E+03   Sum(Fo) 0.417383E+04",
-                                       " Nfree(all)       442   Sum|Fo-Fc| 0.162169E+03   Sum(Fo) 0.417997E+04")
-    assert rfree.r1_free_line(free) == "R1(Free) = 0.0384 for 436 Fo > 4sig(Fo) and 0.0388 for all 442 data"
+    free = rfree.FreeStatistics(n_gt=300, sum_diff_gt=123.456, sum_fo_gt=3012.34, n_all=310, sum_diff_all=126.789, sum_fo_all=3043.21)
+    assert rfree.nfree_lines(free) == (" Nfree(I>2sig)    300   Sum|Fo-Fc| 0.123456E+03   Sum(Fo) 0.301234E+04",
+                                       " Nfree(all)       310   Sum|Fo-Fc| 0.126789E+03   Sum(Fo) 0.304321E+04")
+    assert rfree.r1_free_line(free) == "R1(Free) = 0.0410 for 300 Fo > 4sig(Fo) and 0.0417 for all 310 data"
 
 
 def test_the_rem_line_of_the_res_is_in_front_of_r1():
@@ -182,8 +182,8 @@ def test_the_fcf_has_the_status_x_for_a_free_reflection():
 
 def test_the_worst_row_of_a_free_reflection_has_the_star():
     from takanawa import listing
-    assert listing.worst_row((2, 2, 3), 792.38, 555.94, 3.42, 0.053, 2.89, starred=True) == (
-        " *   2   2   3        792.38        555.94       3.42       0.053       2.89")
+    assert listing.worst_row((3, 1, 2), 412.38, 301.20, 5.67, 0.041, 1.98, starred=True) == (
+        " *   3   1   2        412.38        301.20       5.67       0.041       1.98")
 
 
 # ---- Sigma-A ----------------------------------------------------------------------------------------------------------------------
@@ -270,8 +270,9 @@ def test_sigma_a_of_degenerate_sets_does_not_fail(fo_sq, fc_sq, free):
 
 
 def test_the_sigma_a_line_is_shelxls_form_with_nan_and_the_ratio_of_the_unrounded_values():
-    assert (rfree.sigma_a_line(0.99691, 0.99749) == "Sigma-A = 0.9969 for reference set and 0.9975 for working set, ratio = 0.9994")
-    # 0.99957 / 0.99973 = 0.99984 prints 0.9998, though the two values print 0.9996 and 0.9997 (0.9999 as a ratio of the printed ones)
+    assert (rfree.sigma_a_line(0.98691, 0.98249) == "Sigma-A = 0.9869 for reference set and 0.9825 for working set, ratio = 1.0045")
+    # 0.99957 / 0.99973 = 0.99984 prints 0.9998, though the two values print 0.9996 and 0.9997 (0.9999 as a ratio of the printed ones): the
+    # ratio is that of the unrounded values, as SHELXL's is
     assert rfree.sigma_a_line(0.99957, 0.99973) == "Sigma-A = 0.9996 for reference set and 0.9997 for working set, ratio = 0.9998"
     assert rfree.sigma_a_line(0.3939, float("nan")) == "Sigma-A = 0.3939 for reference set and    NaN for working set, ratio =    NaN"
     assert rfree.sigma_a_line(float("nan"), 0.1073) == "Sigma-A =    NaN for reference set and 0.1073 for working set, ratio =    NaN"

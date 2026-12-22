@@ -8,7 +8,9 @@ most disagreeable reflections (the free ones with the star), the .fcf (LIST 4 wi
 analysis of variance, the next WGHT, and the difference map and the Q peaks (those of the reflections of the refinement).  The Sigma-A line is
 compared within the differences that were measured (listing_check.SIGMA_A_TOLERANCE): its shells are not shelxl's (docs/findings/rfree.md).
 
-COD structures that no rule was fitted to (the rules were seen on 2243923 and 2244034); the synthetic inputs of the tests of the corrections.
+COD structures: the rules (which reflections are free, the su, Parsons' x) were found on 2243923 and 2244034, and the Flack x and the n_F of the su on
+2244206, 2243787 and 2243994; no rule was fitted to 2023475, 2023600, 2023450, 1571068, 2023477 and 2023085.  Which structure is compared at which m, LIST
+and `L.S.` is the table of docs/findings/rfree.md (section 3).  The synthetic inputs are those of the tests of the corrections, ABIN and the twins.
 """
 
 import re
@@ -19,7 +21,7 @@ import pytest
 
 import test_abin as ab
 import test_hklf5 as t
-from takanawa import job, rfree
+from takanawa import rfree
 from takanawa.dev import (cifref, compare, fcf_check, listing_check, listing_diagnostics_check as ldc, listing_format_check as lfc,
                           listing_reflections_check as lrc, shelxl)
 
@@ -129,15 +131,36 @@ def test_every_tenth_reflection_of_a_centric_structure_is_free_as_in_shelxl(tmp_
     assert s[2] == tk[2]
 
 
+def flack_agrees(shelxl_values, takanawa_values):
+    """The (x, su) of the classical Flack x and of Parsons' x as listing_check compares them: x within half a unit of its su in 1e-4
+    and the last digit of x printed, and the su within one unit."""
+    return all(abs(float(a[0]) - float(b[0])) < int(a[1]) * 5e-5 + 1e-3 and abs(int(a[1]) - int(b[1])) <= 1
+               for a, b in zip(shelxl_values, takanawa_values))
+
+
 def test_a_chiral_structure_with_friedel_pairs_agrees_with_shelxl_in_both_flack_x(tmp_path):
     """COD 2244206 (P212121), L.S. 4 -3: a third of the reflections free; the classical Flack x is that of the reflections of the refinement
     with the Friedel classes of all of them for its su, Parsons' method has all the pairs (docs/findings/rfree.md)."""
     ins, lines = cod_input("2244206", "L.S. 4 -3")
-    out, o2 = agree_free(tmp_path, ins, lines, peaks=5)
+    _, o2 = agree_free(tmp_path, ins, lines, peaks=5)
+    # (the run of listing_check has the DISP that shelxl wrote, the format run takanawa's own, which moves x by 0.003)
     flack = lambda text: re.findall(r"Flack x =\s+(-?\d+\.\d+)\((\d+)\)", text)
-    s, tk = flack(out["shelxl"][0]), flack(out["takanawa"][0])
+    s, tk = flack(o2["shelxl"][0]), flack(o2["takanawa"][0])
     assert len(s) == len(tk) == 2
-    assert abs(float(s[0][0]) - float(tk[0][0])) < 0.01 and abs(int(s[0][1]) - int(tk[0][1])) <= 12
+    assert flack_agrees(s, tk), (s, tk)
+
+
+def test_a_structure_without_symmetry_agrees_with_shelxl_in_the_su_and_in_parsons_x(tmp_path):
+    """COD 2244034 (P1, every class is its own Friedel pair), L.S. 4 -10 with MERG 2: the su of every parameter (n_F of all the merged
+    reflections, 1.000 against shelxl; the work set alone gives 1.014), the classical Flack x of the reflections of the refinement and
+    Parsons' x of all the pairs."""
+    ins, lines = cod_input("2244034", "L.S. 4 -10", nomap=True)
+    # (the su of x and y of CL1, the atom that holds the origin of P1, differ from shelxl's by 1.8e-5 and 1.3e-5 with or without R_free: D-127)
+    _, o2 = agree_free(tmp_path, ins, lines, known={r"^CL1 [xy] su$": 2e-5})
+    flack = lambda text: re.findall(r"Flack x =\s+(-?\d+\.\d+)\((\d+)\) (?:by classical fit|from (\d+) selected)", text)
+    s, tk = flack(o2["shelxl"][0]), flack(o2["takanawa"][0])
+    assert len(s) == len(tk) == 2 and s[1][2] == tk[1][2]            # the same number of quotients
+    assert flack_agrees(s, tk), (s, tk)
 
 
 def batch_input(name, every, mode="all"):
@@ -184,6 +207,15 @@ def test_cod_structures_that_nothing_was_fitted_to_agree_with_shelxl(tmp_path, n
     # (flat: the maps of these structures are noise, 0.26 e/A^3 at the highest, where the place of a weak maximum moves by 0.03 A with the last
     # digit of the map, with or without R_free: spec §2, docs/findings/rfree.md)
     agree_free(tmp_path, ins, lines, flat=0.3)
+
+
+@slow
+def test_a_cod_structure_with_extinction_agrees_with_shelxl(tmp_path):
+    """COD 2023477 (P-1, EXTI in the deposited .ins): L.S. 6 -10; the free reflections have the Fo^2/m and the uncorrected Fc^2 of the .fcf, and
+    R1(Free), the .fcf and the table are those of shelxl (docs/findings/rfree.md)."""
+    ins, lines = cod_input("2023477", "L.S. 6 -10")
+    assert "EXTI" in ins
+    agree_free(tmp_path, ins, lines, peaks=6, flat=0.3)
 
 
 @slow
@@ -397,7 +429,6 @@ def isotropic_ueq(ins):
 def test_anis_acts_after_nrf_cycles_as_in_shelxl(tmp_path, ls):
     """COD 1573263 with every atom isotropic (its Ueq) and ANIS: the parameters of every cycle (44 until nrf, then 94, and the final calculation
     anisotropic when the cycles reach nrf), the REM line and, after enough cycles, the final values.  nrf above the number of cycles leaves the atoms isotropic."""
-    from takanawa import job as jobs
     ins, lines = cod_input("1573263", ls, lst="LIST 4", nomap=True)
     ins = isotropic_ueq(ins)
     hkl = "\n".join(lines) + "\n"

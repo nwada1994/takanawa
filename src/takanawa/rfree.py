@@ -1,11 +1,12 @@
-"""R_free reflections: `L.S. n -m` and `CGLS n -m`, the second number nrf of the instruction (docs/findings/rfree.md).
+"""R_free reflections: `L.S. n -m`, `CGLS n -m` and `L.S. n -1`, the second number nrf of the instruction (docs/findings/rfree.md).
 
 A negative nrf = -m of 2 or more leaves out of the refinement the m-th, 2m-th, 3m-th ... of the merged reflections, counted in
-the order of the .fcf (ascending (l, k, h) of the index that the .fcf writes: the largest of the class).  The refinement,
-wR2, GooF, R1, the weights, the suggestion of WGHT, the analysis of variance and the Fourier calculations use the rest (the
-work set); the reflections left out (the free set) have R1(Free), a status `x` in the .fcf (LIST 4; LIST 6 has none of them),
-a star in the table of the most disagreeable reflections, and the weighted squared residuals of the table are normalised with
-the mean of the work set.
+the order of the .fcf (ascending (l, k, h) of the index that the .fcf writes: the largest of the class).  nrf = -1 leaves out the
+reflections whose measurements all have a negative batch number in the .hkl.  The refinement, wR2, GooF, R1, the weights, the
+suggestion of WGHT, the analysis of variance and the Fourier calculations use the rest (the work set); the reflections left out (the
+free set) have R1(Free), a status `x` in the .fcf (LIST 4; LIST 6 has none of them), a star in the table of the most disagreeable
+reflections, and the weighted squared residuals of the table are normalised with the mean of the work set.  Sigma-A of the two sets
+is written after the principal displacements.
 """
 
 from __future__ import annotations
@@ -137,7 +138,7 @@ def statistics(fo_sq, sigma, fc_sq, scale, multiplier=1.0):
 
 
 def fortran_e(value, digits=6):
-    """The value as Fortran's E format with a leading 0: 0.160237E+03 (0.000000E+00 for 0)."""
+    """The value as Fortran's E format with a leading 0: 0.123456E+03 (0.000000E+00 for 0)."""
     if value == 0:
         return "0." + "0" * digits + "E+00"
     exponent = int(math.floor(math.log10(abs(value)))) + 1
