@@ -230,4 +230,5 @@ SIGMA_A_WARNING = ("Warning: Sigma-A of R_free: SHELXL's resolution shells were 
 # SHELXL calculates the free reflections without the A + iB of the .fab (R1(Free) of a run with ABIN is that of a model that lacks
 # what the .fab adds), and so does takanawa
 ABIN_WARNING = ("Warning: the free reflections of R_free have no A + iB of the .fab in R1(Free), the .fcf and the table of the "
-                "most disagreeable reflections, as in SHELXL")
+                "most disagreeable reflections, as in SHELXL, so R1(Free) is no measure of a model with ABIN (its free reflections "
+                "lack what the .fab adds)")

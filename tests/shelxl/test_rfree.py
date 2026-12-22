@@ -266,13 +266,48 @@ def test_swat_with_r_free(tmp_path):
 @slow
 def test_abin_with_r_free_has_no_a_plus_ib_for_the_free_reflections(tmp_path):
     """shelxl calculates the free reflections without the A + iB of the .fab: R1(Free) of this run is 0.36, and the .fcf and the table have the
-    same values (docs/findings/rfree.md)."""
+    same values (docs/findings/rfree.md).  Sigma-A of the 77 free reflections (a correlation of 0.92 where the free reflections lack A + iB)
+    differs by 0.0125, the sets of that size being sensitive to the shells (docs/findings/rfree.md, section 1.8)."""
     s = ab.synth()
     ins, lines, fab = ab.case(s, ls=4, keep=(0, 1, 2, 3, 4), fmap=False)
-    out, _ = synthetic_free(tmp_path, ins, lines, 10, fab, variance=False)
+    out, _ = synthetic_free(tmp_path, ins, lines, 10, fab, variance=False, known_check={"Sigma-A": 0.0135})
     value = float(re.search(r"R1\(Free\) = (\S+)", out["shelxl"][0]).group(1))
     assert value > 0.2 and abs(value - float(re.search(r"R1\(Free\) = (\S+)", out["takanawa"][0]).group(1))) < 1e-4
+    assert rfree.ABIN_WARNING in out["takanawa"][0] and "no measure of a model with ABIN" in rfree.ABIN_WARNING
+
+
+# P2(1) and P2(1)2(1)2(1) with an anomalous scatterer (f'' in the .fab: B different from 0), LIST 4: Parsons' x of a model whose free
+# reflections lack A + iB is far from 0 (0.19 where the data have none of it) and is that of shelxl to 0.002 for m = 3, 5 and 20 in P2(1), P2(1)2(1)2(1)
+# and P1; at m = 10 it differs by 0.011 (0.7 su) in P2(1) and 0.007 in P2(1)2(1)2(1), and by one quotient in P1 (3195 and 3196), where shelxl's own
+# .fcf gives takanawa's value: the Fc^2 of shelxl's quotients are not quite those of its .fcf (docs/findings/rfree.md, section 1.5)
+ABIN_FREE_GROUPS = [("P 1 21 1", 5), ("P 21 21 21", 20)]
+
+
+@slow
+@pytest.mark.parametrize("symbol, seed", ABIN_FREE_GROUPS, ids=[g[0] for g in ABIN_FREE_GROUPS])
+@pytest.mark.parametrize("m", [3, 10])
+def test_abin_with_r_free_in_a_group_without_a_centre(tmp_path, symbol, seed, m):
+    """LIST 4, ABIN and L.S. 6 -m in a group without a centre (the one centrosymmetric ABIN run had LIST 6 only): the free reflections have no
+    A + iB in R1(Free), the .fcf and the table; the classical Flack x (the reflections of the refinement) and Parsons' x (all of them, the free ones
+    without A + iB) are shelxl's, Parsons' x within the 0.012 that m = 10 has.  The warning says that R1(Free) is no measure of the model."""
+    s = ab.synth(symbol, seed=seed, d_min=1.0, cell=None, anomalous=True)
+    ins, lines, fab = ab.case(s, ls=6, keep=(0, 1, 2, 3, 4), lists=("LIST 4",))
+    known = {r"^\S+ [xyz]( su)?$": 2e-5} if symbol == "P 1 21 1" else ()
+    out, _ = synthetic_free(tmp_path, ins, lines, m, fab, variance=False, known=known, known_check={"Parsons x": 0.012})
+    parsons = lambda text: float(re.search(r"Flack x =\s+(-?\d\.\d+)\(\d+\) from \d+ selected quotients", text).group(1))
+    assert abs(parsons(out["shelxl"][0]) - parsons(out["takanawa"][0])) <= (0.012 if m == 10 else 0.0015) and parsons(out["takanawa"][0]) > 0.1
     assert rfree.ABIN_WARNING in out["takanawa"][0]
+
+
+@slow
+def test_abin_and_an_inversion_twin_with_r_free(tmp_path):
+    """P2(1)2(1)2(1) with TWIN and BASF: both components of a measurement have F + A + iB, the free reflections have neither: the .fcf (LIST 4),
+    the sums and R1(Free) are shelxl's.  (No Flack x is written for the twin.)"""
+    s = ab.synth("P 21 21 21", seed=20, d_min=1.0, cell=None, anomalous=True)
+    ins, lines, fab = ab.case(s, ls=6, extra=["ABIN", "TWIN", "BASF 0.2"], lists=("LIST 4",), twin=0.3)
+    out, _ = synthetic_free(tmp_path, ins, lines, 10, fab, variance=False, known_check={"Flack x": None, "Parsons x": None})
+    value = lambda text: float(re.search(r"R1\(Free\) = (\S+)", text).group(1))
+    assert abs(value(out["shelxl"][0]) - value(out["takanawa"][0])) < 1e-4
 
 
 @slow
