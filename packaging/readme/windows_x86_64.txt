@@ -28,7 +28,7 @@ Extract the zip and put the file in it, takanawa.exe, wherever you like.
 Example: C:\takanawa\takanawa.exe. It needs no other file beside it.
 
 takanawa is one file. The first time it is started it unpacks itself (Python,
-cctbx and the rest, about 710 MB) into a folder of your cache:
+cctbx and the rest, about 540 MB) into a folder of your cache:
 
     %LOCALAPPDATA%\takanawa\@VERSION@-<letters and digits>
 
@@ -171,25 +171,25 @@ Python @PYTHON@, cctbx/smtbx, numpy, scipy and the libraries and DLLs they
 use. Most are under licenses that allow redistribution (BSD, MIT, Boost, PSF,
 Apache and others). The others are:
 
-- The numerical library (BLAS, LAPACK) is Intel oneMKL (mkl_*.dll). It may be
-  redistributed under the Intel Simplified Software License (October 2022
-  version). The conditions are: include Intel's copyright notice and these
-  terms with the distribution, do not use Intel's name to promote it, and do
-  not modify or disassemble the DLLs. The terms are mkl\license.txt in the
-  licenses folder, and Intel's third-party software notices are mkl\tpp.txt.
+- The numerical library (BLAS, LAPACK) is Intel oneMKL (mkl_*.dll). Only the
+  parts that takanawa uses are in the folder (the library with the Intel
+  OpenMP threading layer and the code for each kind of CPU); the parts for MPI
+  (ScaLAPACK, BLACS), the TBB and sequential threading layers and the vector
+  math library are not. takanawa sets MKL_THREADING_LAYER to INTEL itself,
+  whatever the environment has. It may be redistributed under the Intel
+  Simplified Software License (October 2022 version). The conditions are:
+  include Intel's copyright notice and these terms with the distribution, do
+  not use Intel's name to promote it, and do not modify or disassemble the
+  DLLs. The terms are mkl\license.txt in the licenses folder, and Intel's
+  third-party software notices are mkl\tpp.txt.
 - Microsoft's run-time (the Visual C++ run-time and the Universal CRT DLLs) is
   not included. As in section 1, install Microsoft's Visual C++
   Redistributable (the latest version) on the PC that runs it.
 - The start-up part of the executable (the PyInstaller bootloader) is
   GPL-2.0-or-later with the bootloader exception.
-- The libiconv DLLs (iconv.dll, charset.dll) are LGPL-2.1 (separate files in
-  _internal that can be replaced). The text is COPYING.LIB in the licenses
-  folder. The source is the file takanawa-@VERSION@-windows_x86_64-lgpl-sources.tar.gz
-  attached to the GitHub release of the same version.
 - Also included are the OpenMP DLLs (libomp.dll, libiomp5md.dll; Apache-2.0
-  with the LLVM exception), the TBB and hwloc DLLs (Apache-2.0,
-  BSD-3-Clause), libwinpthread-1.dll (MIT) and others. All are under licenses
-  that allow redistribution.
+  with the LLVM exception), libwinpthread-1.dll (MIT) and others. All are
+  under licenses that allow redistribution.
 
 The license text of every part is in licenses\THIRD_PARTY_LICENSES.txt: for
 each part, the package it came from, the license the package states, and the

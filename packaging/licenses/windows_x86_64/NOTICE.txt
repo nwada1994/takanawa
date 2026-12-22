@@ -7,21 +7,7 @@ packaging/licenses/README.md of the takanawa project.
 The versions and builds of the parts are in THIRD_PARTY_LICENSES.txt in this
 folder; they are not written here, so that they do not go stale.
 
-1. libiconv (GNU Lesser General Public License, version 2.1)
-   Name: libiconv (conda-forge package libiconv)
-   Files in this folder: _internal/charset.dll and _internal/iconv.dll
-   License text: COPYING.LIB in this folder
-   These are separate DLLs, so they can be replaced by another build of libiconv
-   of a compatible version (put the replacement in the same place).
-   Source: attached to the GitHub release of the same version of takanawa, as the file
-   takanawa-<version>-windows_x86_64-lgpl-sources.tar.gz (the recipe of the conda-forge package
-   libiconv that these DLLs come from, with its patches and build scripts, and the libiconv
-   source archive that the recipe names, checked against the sha256 of the recipe; its
-   README.txt says which file came from which package and build).
-   Upstream: GNU libiconv, https://www.gnu.org/software/libiconv/ ;
-   conda-forge feedstock, https://github.com/conda-forge/libiconv-feedstock
-
-2. Intel oneAPI Math Kernel Library (oneMKL)
+1. Intel oneAPI Math Kernel Library (oneMKL)
    The BLAS and LAPACK DLLs (mkl_*.dll and others) are under the Intel Simplified
    Software License (Version October 2022). The license text is mkl/license.txt, and
    the third-party notices that the license refers to are in mkl/tpp.txt. Intel's
@@ -29,7 +15,7 @@ folder; they are not written here, so that they do not go stale.
    section 5.
    Source: conda-forge package mkl, https://github.com/conda-forge/mkl-feedstock
 
-3. Microsoft Visual C++ runtime and Universal CRT: not in this folder
+2. Microsoft Visual C++ runtime and Universal CRT: not in this folder
    The Visual C++ runtime DLLs (vcruntime140*.dll, msvcp140*.dll, concrt140.dll,
    vccorlib140.dll, vcamp140.dll, vcomp140.dll) and the Universal CRT (ucrtbase.dll,
    api-ms-win-*.dll) are not put in this folder. The user installs Microsoft's

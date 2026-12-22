@@ -24,7 +24,7 @@ Put the file takanawa wherever you like. Example: /usr/local/bin/takanawa or
 ~/bin/takanawa. It needs no other file beside it.
 
 takanawa is one file. The first time it is started it unpacks itself (Python,
-cctbx and the rest, about 200 MB) into a folder of your cache:
+cctbx and the rest, about 170 MB) into a folder of your cache:
 
     ~/Library/Caches/takanawa/@VERSION@-<letters and digits>
 
