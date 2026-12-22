@@ -20,10 +20,10 @@
  * file the user put somewhere, not of the folder it unpacked: `takanawa.exe --setup-olex2` registers that path in Olex2,
  * which then stays right when a new version is unpacked into another folder; docs/findings/olex2.md).
  *
- * The environment of the program that started this one is not the program's: Olex2 starts a program with PYTHONHOME and, on
- * Linux LD_LIBRARY_PATH and on macOS DYLD_LIBRARY_PATH, set to folders of its own (olex2/unirun/main.cpp), and a library of
- * the same name in one of them would be taken in place of the one in the unpacked folder.  PYTHONHOME, PYTHONPATH,
- * LD_LIBRARY_PATH and DYLD_LIBRARY_PATH are taken away before the program inside is started.
+ * The environment of the program that started this one is not the program's: Olex2 starts a program with PYTHONHOME, LIBTBX_BUILD
+ * and, on Linux LD_LIBRARY_PATH and on macOS DYLD_LIBRARY_PATH, set to folders of its own (docs/findings/olex2.md, 3.6): libtbx
+ * would read the files of Olex2's cctbx, and a library of the same name in one of them would be taken in place of the one in the
+ * unpacked folder.  PYTHONHOME, PYTHONPATH, LIBTBX_BUILD, LD_LIBRARY_PATH and DYLD_LIBRARY_PATH are taken away before the program inside is started.
  *
  * packaging/onefile/pack.py makes the packed file (its layout is described there) and compiles this with it.
  *
