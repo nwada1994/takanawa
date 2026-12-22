@@ -81,9 +81,10 @@ def parsons_fit(observed, sigmas, calculated, pairs):
     `observed`, `sigmas` and `calculated` are the intensities on one scale, `pairs` the positions (h, -h) of the Friedel pairs.
     The quotients Qo = (Io+ - Io-)/(Io+ + Io-) are fitted to those of the model, Qc, by a line through the origin of the slope
     1 - 2x.  The weight of a quotient is 1/(var(Qo) + 0.2 (Qo - slope Qc)^2), with var(Qo) from the sigmas alone (WGHT has no
-    part in it); the fit is repeated 10 times from the slope 0 (x = 1/2), the weights of each step being those of the slope before it,
-    and not until the slope stays: shelxl stops after 10 steps, so that where the slope has not settled (noisy data, a few hundred
-    quotients: the slope still moves in the second decimal after 10 steps) its value is what the 10th step gives.
+    part in it); the fit is made in 10 steps from the slope 0 (x = 1/2), the weights of each step being those of the slope before it,
+    and not until the slope stays: shelxl stops after 10 steps, so that where the slope has not settled (noisy data: 20 to 90 steps are
+    needed, the slope still moves in the second or third decimal after 10) its value is what the 10th step gives.  The su is made of the
+    residuals and weights that the 10th step started from: su = 1/2 sqrt(sum((Qo - g Qc)^2/var(Qo)) / ((n - 1) sum(w Qc^2))).
     """
     i, j = (np.asarray(k, dtype=int) for k in pairs)
     obs, sig, calc = (np.asarray(a, dtype=float) for a in (observed, sigmas, calculated))
@@ -102,10 +103,10 @@ def parsons_fit(observed, sigmas, calculated, pairs):
         return None, None, n
     slope = 0.0
     for _ in range(PARSONS_STEPS):
-        weights = 1 / (variance + RESIDUAL_SHARE * (quotient - slope * model) ** 2)
+        residual = quotient - slope * model
+        weights = 1 / (variance + RESIDUAL_SHARE * residual ** 2)
         slope = np.sum(weights * quotient * model) / np.sum(weights * model ** 2)
-    residual = quotient - slope * model
-    weights = 1 / (variance + RESIDUAL_SHARE * residual ** 2)
+    # (x is that of the slope the last step made; su is made of the residuals and weights that last step started from)
     su = 0.5 * np.sqrt(np.sum(residual ** 2 / variance) / ((n - 1) * np.sum(weights * model ** 2)))
     return float((1 - slope) / 2), float(su), n
 
