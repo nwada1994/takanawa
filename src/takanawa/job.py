@@ -374,8 +374,16 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     ignored = {id(record) for record in ins.after_hklf}
     if (strict and not hklf5_mode and any(id(record) not in ignored for record in ins.by_keyword("TWIN"))
             and model.xray_structure.space_group().is_centric()
-            and not policy.is_verified_general_twin(ins)):
+            and not policy.is_general_twin(ins)):
         raise policy.Refused(["TWIN with centrosymmetric symmetry is not verified yet"])
+    if strict and not hklf5_mode and policy.is_general_twin(ins):
+        from . import twin as twin_module
+        matrix, number = policy.general_twin(ins)
+        pair = twin_module.equivalent_components(model.xray_structure.space_group(), matrix, number)
+        if pair is not None:
+            raise policy.Refused(["TWIN components %d and %d are related by a symmetry operation of the space group, so they have "
+                                  "the same intensities and BASF cannot be determined (SHELXL's values there are not verified)"
+                                  % pair])
     abin_wanted = policy.abin_used(parsed)
     if abin_wanted:
         if hklf5_mode or any(id(record) not in ignored and not policy.is_inversion_twin(record.words)
@@ -588,13 +596,14 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     basf_records = [record for record in ins.by_keyword("BASF")
                     if id(record) not in after_hklf]
     twin_components = ()
+    twin_law_rows = None
     if twin_records:
         from cctbx import sgtbx, xray
-        general_twin = experimental_twin or (strict and policy.is_verified_general_twin(ins))
+        general_twin = experimental_twin or (strict and policy.is_general_twin(ins))
         if general_twin:
             if (experimental_twin and strict) or len(twin_records) != 1:
                 raise ValueError("experimental TWIN requires one instruction and strict=False")
-            from .twin import integer_components
+            from .twin import components_of, law_rows
             words = twin_records[0].words
             if len(words) not in (9, 10):
                 raise ValueError("experimental TWIN requires an explicit matrix")
@@ -605,7 +614,8 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
             fractions = ([float(word.replace('D', 'E').replace('d', 'e'))
                           for record in basf_records for word in record.words]
                          if basf_records else None)
-            twin_components = integer_components(matrix, int(number), fractions)
+            twin_components = components_of(matrix, int(number), fractions)
+            twin_law_rows = law_rows(matrix, int(number))
         elif len(twin_records) != 1 or not policy.is_inversion_twin(twin_records[0].words):
             # the policy refuses these in the takanawa command; a development tool that skips
             # it (strict=False) must not take another matrix, or a second TWIN, for the inversion
@@ -617,7 +627,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                 sgtbx.rot_mx((-1, 0, 0, 0, -1, 0, 0, 0, -1)), value, bool(basf_records))
             twin_components = (component,)
     refinement = Refinement(model, fo_sq, damping=damping, limse=limse,
-                            extinction=extinction, twin_components=twin_components, swat=swat,
+                            extinction=extinction, twin_components=twin_components, twin_law_rows=twin_law_rows, swat=swat,
                             hklf5=hklf5_set,
                             basf=[float(word.replace("D", "E").replace("d", "e")) for word in basf_values]
                             if hklf5_set is not None and has_basf else None,

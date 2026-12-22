@@ -24,6 +24,7 @@ from cctbx.array_family import flex
 from smtbx.refinement import least_squares
 
 from . import blas, fork_blocks
+from . import twin as twin_module
 from . import swat as swat_module
 
 try:
@@ -103,10 +104,13 @@ class Structure:
     """What does not change over the cycles for one set of reflections: the symmetry, the order of the atoms by
     type, the form factors of every reflection."""
 
-    def __init__(self, xs, indices):
+    def __init__(self, xs, indices, scalar_indices=None):
         self.indices = indices
         self.hkl = np.ascontiguousarray(indices.as_vec3_double().as_numpy_array().reshape(-1, 3)).astype(np.int32)
-        self.d_star_sq = np.array(xs.unit_cell().d_star_sq(indices).as_numpy_array(), dtype=float)
+        # the form factors and the isotropic Debye-Waller factor of a line of a twin are those of the measured index, not of the
+        # index that the twin law makes of it (shelxl's rule: docs/findings/twin.md, 0.4.0), so they are made from `scalar_indices`
+        scalar = indices if scalar_indices is None else scalar_indices
+        self.d_star_sq = np.array(xs.unit_cell().d_star_sq(scalar).as_numpy_array(), dtype=float)
         registry = xs.scattering_type_registry()
         types = np.array(registry.unique_indices(xs.scatterers()), dtype=np.int64)
         dispersion = np.stack([np.array(xs.scatterers().extract_fps().as_numpy_array()),
@@ -356,6 +360,17 @@ def syrk(design, out):
     function(101, 121, 112, p, n, 1.0, design.ctypes.data, p, 0.0, out.ctypes.data, p)      # row-major, upper, A^T A
 
 
+def centring_absent(group, hkl):
+    """A boolean array over the rows of `hkl`: the index is extinguished by the centring of `group` (None for a primitive lattice).
+    The structure factor of such an index is 0 (a line of a twin can have one: an index that a twin law makes of a measurement);
+    the kernel has cctbx's factor, the number of centring translations whatever the index."""
+    translations = np.array([t.as_double() for t in group.ltr()], dtype=float).reshape(-1, 3)
+    if len(translations) <= 1:
+        return None
+    total = np.exp(2j * np.pi * (np.asarray(hkl, dtype=float) @ translations.T)).sum(axis=1)
+    return np.abs(total) < 0.5 * len(translations)
+
+
 class Lines:
     """The lines whose intensities a measurement is the sum of: the reflection itself; with TWIN also the index that each
     twin law makes of it; with HKLF 5 the lines of its group.  Line l belongs to the measurement `owner[l]` and has the
@@ -381,9 +396,22 @@ class Lines:
             self.label = first + self.hklf5.label_component + 1      # the line that names the measurement
             self.label_hkl = np.asarray(self.hklf5.labels, dtype=np.int64)
         elif len(components):
-            laws = [np.eye(3, dtype=np.int64)]
-            laws += [np.array(c.twin_law.num(), dtype=np.int64).reshape(3, 3) for c in components]
-            self.hkl = np.stack([hkl @ law for law in laws], axis=1).reshape(-1, 3)
+            # the matrices as the TWIN instruction has them (`ls.twin_laws`: those of the components after the first; the
+            # laws of cctbx's components are their transposes); the index of a line is the nearest integer to the matrix's
+            # product with the measured index (docs/findings/twin.md, 0.4.0)
+            rows = getattr(ls, "twin_laws", None)
+            if rows is None:
+                rows = [np.array(c.twin_law.num(), dtype=np.int64).reshape(3, 3).T for c in components]
+            rows = [np.eye(3, dtype=np.int64)] + [np.asarray(law) for law in rows]
+            # (the matrices act on the index that shelxl lists the class under, the largest (l, k, h): the .fcf has the same, and
+            # where a matrix does not keep the point group the intensity of the component depends on it)
+            from .reflections import representatives
+            fo_set = ls.observations.fo_sq
+            base = representatives(hkl, fo_set.space_group(), not fo_set.anomalous_flag())
+            made = [twin_module.component_indices(base, law) for law in rows]
+            self.hkl = np.stack([rounded for rounded, _ in made], axis=1).reshape(-1, 3)
+            exact = np.stack([real for _, real in made], axis=1).reshape(-1, 3)
+            laws = rows
             self.kind = np.tile(np.arange(len(laws)), n)
             self.offsets = np.arange(n + 1, dtype=np.int64) * len(laws)
             self.label, self.label_hkl = self.offsets[:-1], hkl
@@ -392,6 +420,13 @@ class Lines:
             self.label, self.label_hkl = self.offsets[:-1], hkl
             self.single = True
         self.owner = np.repeat(np.arange(n, dtype=np.int64), np.diff(self.offsets))
+        # (the lines of a twin: the index of the measurement for the form factors, and the lines that the centring extinguishes)
+        self.scalar = hkl[self.owner] if (len(components) and self.hklf5 is None) else None
+        self.absent = None
+        if len(components) and self.hklf5 is None:
+            # (an index that the symmetry extinguishes, tested on the index before it was rounded: F = 0, as shelxl has it)
+            absent = twin_module.absent_real(ls.xray_structure.space_group(), exact)
+            self.absent = absent if absent.any() else None
 
     def scales(self, ls):
         """(the scale of every scale number, [(scale number, column) of the refined fractions])."""
@@ -496,8 +531,9 @@ def _kernel(ls, derivatives):
     if native.get("structure") is None:
         native["lines"] = lines = Lines(ls)
         indices = ls.observations.fo_sq.indices()
-        native["structure"] = Structure(ls.xray_structure, indices if lines.single else
-                                        flex.miller_index([tuple(h) for h in lines.hkl.tolist()]))
+        native["structure"] = Structure(
+            ls.xray_structure, indices if lines.single else flex.miller_index([tuple(h) for h in lines.hkl.tolist()]),
+            None if lines.scalar is None else flex.miller_index([tuple(h) for h in lines.scalar.tolist()]))
         native["fo"] = np.array(ls.observations.fo_sq.data().as_numpy_array(), dtype=float)
         native["sigma"] = np.array(ls.observations.fo_sq.sigmas().as_numpy_array(), dtype=float)
     jacobian = ls.reparametrisation.jacobian_transpose_matching_grad_fc() if derivatives else None
@@ -521,7 +557,10 @@ def _line_intensities(ls, kernel, add, workers):
     state = [np.array(kernel.keep[name]) for name in ("x", "y", "z", "u", "u_iso", "occ")] + [add]
     kept = getattr(ls, "_native_intensities", None)
     if kept is None or not all(np.array_equal(a, b) for a, b in zip(kept[0], state)):
-        kept = state, intensities(kernel, len(ls.native["lines"].hkl), workers, add)[1]
+        values = intensities(kernel, len(ls.native["lines"].hkl), workers, add)[1]
+        if ls.native["lines"].absent is not None:
+            values[ls.native["lines"].absent] = 0.0
+        kept = state, values
         ls._native_intensities = kept
     return kept[1]
 
@@ -582,7 +621,14 @@ def build(ls, objective_only):
                 f, i = kernel.rows(l0, l1, design, add)
             else:
                 design.fill(0.0)
-                f, i = kernel.rows(l0, l1, design, add, lines.owner[l0:l1] - start, scales[lines.kind[l0:l1]])
+                factor = scales[lines.kind[l0:l1]]
+                absent = None if lines.absent is None else lines.absent[l0:l1]
+                if absent is not None:
+                    factor = np.where(absent, 0.0, factor)
+                f, i = kernel.rows(l0, l1, design, add, lines.owner[l0:l1] - start, factor)
+                if absent is not None:
+                    f[absent] = 0.0
+                    i[absent] = 0.0
             if extra:
                 # the derivatives that the correction adds to those of F, in the full parameters
                 for column, values in extra.items():

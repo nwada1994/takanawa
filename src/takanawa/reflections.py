@@ -126,6 +126,26 @@ def representative(hkl, space_group, friedel):
     return max(members, key=lambda m: (m[2], m[1], m[0]))
 
 
+def representatives(hkl, space_group, friedel):
+    """`representative` for the rows of an integer array (n x 3), made at once: the largest (l, k, h) among the symmetry
+    equivalents of each row (and their Friedel opposites when `friedel`)."""
+    hkl = np.asarray(hkl, dtype=np.int64).reshape(-1, 3)
+    best = None
+    members = [np.array(op.r().num(), dtype=np.int64).reshape(3, 3).T for op in space_group.smx()]
+    if friedel or space_group.is_centric():
+        members += [-m for m in members]
+    for matrix in members:
+        candidate = hkl @ matrix.T
+        if best is None:
+            best = candidate
+            continue
+        better = ((candidate[:, 2] > best[:, 2])
+                  | ((candidate[:, 2] == best[:, 2]) & ((candidate[:, 1] > best[:, 1])
+                  | ((candidate[:, 1] == best[:, 1]) & (candidate[:, 0] > best[:, 0])))))
+        best = np.where(better[:, None], candidate, best)
+    return best
+
+
 SIGMA_ZERO = 0.1       # shelxl's sigma for a reflection read with sigma 0 (D-32)
 LIST_LIMIT = 50        # `Why rejected (first 50 of each listed)`, `Inconsistent equivalents (first 50 only)`
 # an equivalent is inconsistent when the esd of its mean (the internal sigma) exceeds this many times
@@ -548,11 +568,13 @@ def _words_of_twin(ins):
 
 
 def twin_laws(ins):
-    """(laws, n) of the TWIN of the instructions: the integer matrices of its components in SHELXL's order (the identity
+    """(laws, n) of the TWIN of the instructions: the matrices of its components in SHELXL's order (the identity
     first; for n > 0 the powers of the matrix, for a negative n the first |n|/2 powers and then the same with the sign
-    changed) as numpy arrays that make the index of the component from h as `law @ h`, and the n written (2 when there is
-    none).  None without a TWIN, and for a TWIN that is not nine integers and an integer n (the policy refuses it; a
-    development tool that skips the policy meets it in `job.refine_files`)."""
+    changed) as numpy arrays that make the index of the component from h as `law @ h` (and `twin.nint` of it, where the matrix has
+    numbers that are not integers: only where the matrix is used once, n = 2, -2 and -4), and the n written (2 when there is
+    none).  None without a TWIN, and for a TWIN that is not nine numbers and an integer n, and a power of a matrix with
+    numbers that are not integers (the policy refuses it; a development tool that skips the policy meets it in
+    `job.refine_files`)."""
     words = _words_of_twin(ins)
     if words is None:
         return None
@@ -563,14 +585,17 @@ def twin_laws(ins):
         return None
     numbers = [float(word.replace("D", "E").replace("d", "e")) for word in words]
     matrix = np.array(numbers[:9])
-    if not np.array_equal(matrix, np.rint(matrix)) or (len(numbers) == 10 and numbers[9] != int(numbers[9])):
+    if len(numbers) == 10 and numbers[9] != int(numbers[9]):
         return None
-    matrix = matrix.astype(np.int64).reshape(3, 3)
+    integral = bool(np.array_equal(matrix, np.rint(matrix)))
+    matrix = (matrix.astype(np.int64) if integral else matrix).reshape(3, 3)
     n = int(numbers[9]) if len(numbers) == 10 else 2
     if abs(n) < 2:
         return None
     count = abs(n)
     ordinary = count if n > 0 else count // 2
+    if not integral and ordinary > 2:
+        return None
     powers = [identity]
     for _ in range(1, ordinary):
         powers.append(powers[-1] @ matrix)
@@ -608,12 +633,15 @@ def twin_statistics_set(fo, ins, component):
     if twin is None or component == 1:
         return fo
     laws = twin[0] if component is None else [twin[0][component - 1]]
+    from . import twin as twin_module
     indices = np.array(list(fo.indices()), dtype=np.int64).reshape(-1, 3)
-    made = np.concatenate([indices @ np.asarray(law).T for law in laws])
+    parts = [twin_module.component_indices(indices, law) for law in laws]
+    made = np.concatenate([rounded for rounded, _ in parts])
     cs = fo.crystal_symmetry()
     anomalous = fo.anomalous_flag()
     lines = miller.set(cs, flex.miller_index([tuple(int(v) for v in h) for h in made]), anomalous_flag=anomalous)
-    present = ~np.asarray(lines.sys_absent_flags().data().as_numpy_array(), dtype=bool)
+    # (the absence is that of the index before it is rounded, which matters for a matrix with numbers that are not integers)
+    present = ~twin_module.absent_real(cs.space_group(), np.concatenate([exact for _, exact in parts]))
     unique = lines.select(flex.bool(present.tolist())).map_to_asu()
     rows = np.unique(np.array(list(unique.indices()), dtype=np.int64).reshape(-1, 3), axis=0)
     return miller.set(cs, flex.miller_index([tuple(int(v) for v in h) for h in rows]), anomalous_flag=anomalous)

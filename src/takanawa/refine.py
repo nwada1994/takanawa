@@ -519,7 +519,8 @@ class Refinement:
 
     def __init__(self, model, fo_sq, damping=0.7, limse=15.0,
                  weighting_b="smtbx", riding_u="shelxl", may_parallelise=True,
-                 extinction=None, twin_components=(), swat=None, hklf5=None, basf=None, abin=None, free=None):
+                 extinction=None, twin_components=(), swat=None, hklf5=None, basf=None, abin=None, free=None,
+                 twin_law_rows=None):
         self.model = model
         # R_free (rfree.FreeSet): `fo_sq` is the work set, and `free.free` the reflections left out of it
         self.free = free
@@ -548,6 +549,8 @@ class Refinement:
         # seconds of the rows of name.lst's time profile that the cycles take (listing.py)
         self.timing = {"Structure factors and derivatives": 0.0, "Solve l.s. equations": 0.0}
         self.twin_components = tuple(twin_components)
+        # the matrices of the components after the first as the TWIN instruction has them (twin.law_rows); None: those of the components
+        self.twin_law_rows = None if twin_law_rows is None else [np.asarray(law) for law in twin_law_rows]
         self.k_res = None       # osf^2 of an L.S. 0 run that keeps the osf of the input (job.py)
         self._restrained = bool(model.distance_restraints or model.chiv_restraints or model.sump_restraints or model.delu_restraints or model.rigu_restraints or model.similar_adp_restraints or any(len(g.atoms) > 3 for g in model.flat_restraints)) or any(len(g.pairs) > 1 for g in model.sadi_restraints) or any(
             name.endswith('proxies') and proxies is not None and len(proxies)
@@ -795,6 +798,7 @@ class Refinement:
         # HKLF 5: the set that the rows of the measurements take the lines of their components from
         # (normal_eqns.hklf5_rows); its measurements are the observations of the least squares
         self.ls.hklf5 = self.hklf5
+        self.ls.twin_laws = self.twin_law_rows
         self.ls.swat = self.swat
         self.ls.distance_restraints = self.model.distance_restraints
         self.ls.sadi_restraints = self.model.sadi_restraints

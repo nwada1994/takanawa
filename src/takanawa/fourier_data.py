@@ -85,6 +85,31 @@ def structure_factors(indices, symmetry, xs, held=None, parts="both", abin=True)
     return full, zero
 
 
+def component_factors(indices, scalar_indices, symmetry, xs, held=None, abin=True, absent=None):
+    """F of the lines that a twin law makes of measured reflections: `indices` are the indices of the lines and `scalar_indices`
+    those of the measurements.  The form factors and the isotropic Debye-Waller factor are those of the measured index and the
+    anisotropic one and the phases those of the line's own index, and an index that the centring extinguishes has F = 0
+    (shelxl's rule for the components of a twin: docs/findings/twin.md, 0.4.0).  Without the C++ kernel, or with atoms held at
+    a floor of the Debye-Waller exponent, the form factors are those of the line's index (the same where the twin law keeps
+    the metric of the lattice).  `absent`: a boolean array of the lines that the symmetry extinguishes (tested on the index before
+    it was rounded: twin.absent_real); None tests the indices."""
+    from . import native_rows, twin
+
+    indices = np.array([tuple(h) for h in indices], dtype=np.int64).reshape(-1, 3)
+    if absent is None:
+        absent = twin.absent_real(xs.space_group(), indices)
+    if native_rows.LIB is not None and not held:
+        scalar = [tuple(int(v) for v in h) for h in scalar_indices]
+        lines = flex.miller_index([tuple(int(v) for v in h) for h in indices])
+        kernel = native_rows.Kernel(native_rows.Structure(xs, lines, flex.miller_index(scalar)), xs, None)
+        partial = getattr(xs, "_takanawa_abin", None) if abin else None
+        add = None if partial is None else np.asarray(partial.at(indices), dtype=complex)
+        full = native_rows.intensities(kernel, len(indices), 1, add)[0]
+    else:
+        full = structure_factors(indices, symmetry, xs, held, parts="F", abin=abin)[0]
+    return np.where(absent, 0.0, full)
+
+
 class KeptFactors:
     """F or F0 at one list of miller indices (`structure_factors`), kept while the structure is the same: the
     Fourier map, the .fcf and the R1 after merging all take F0 at the observed indices of the final

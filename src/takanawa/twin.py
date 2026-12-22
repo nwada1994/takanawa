@@ -1,7 +1,106 @@
-"""Construct integer HKLF 4 twin laws for development comparisons."""
+"""Construct HKLF 4 twin laws, and the indices that they make of the measured reflections."""
 
 import numpy as np
 from cctbx import sgtbx, xray
+
+# the tolerance of the tests of the real indices of a twin component (an index that the matrix makes of an integer index is
+# a sum of products of numbers with a few digits)
+EPS = 1e-6
+
+
+def nint(x):
+    """The nearest integer, ties away from zero (Fortran's NINT, which shelxl rounds the indices of a component with:
+    docs/findings/twin.md, 0.4.0)."""
+    x = np.asarray(x, dtype=float)
+    return np.sign(x) * np.floor(np.abs(x) + 0.5)
+
+
+def component_indices(hkl, law):
+    """(the indices of the component that the matrix `law` (3 x 3, the rows as the TWIN instruction has them) makes of the
+    reflections `hkl`, rounded; the same before the rounding): `law @ h`."""
+    exact = np.asarray(hkl, dtype=float) @ np.asarray(law, dtype=float).T
+    return nint(exact).astype(np.int64), exact
+
+
+def absent_real(group, indices):
+    """A boolean array: the systematic absence of the space group `group` (the lattice centring, the screw axes and the glide
+    planes) tested on the real indices `indices` (n x 3), as shelxl does with the index that a twin matrix makes before it is
+    rounded: an index that no operation leaves alone is not absent, and one that an operation leaves alone is absent when its
+    product with the operation's translation is not an integer.  For integers it is the ordinary systematic absence."""
+    indices = np.asarray(indices, dtype=float).reshape(-1, 3)
+    out = np.zeros(len(indices), dtype=bool)
+    for op in group:
+        rotation = np.array(op.r().as_double()).reshape(3, 3)
+        translation = np.array(op.t().as_double())
+        same = np.all(np.abs(indices @ rotation - indices) < EPS, axis=1)
+        phase = indices @ translation
+        out |= same & (np.abs(phase - np.rint(phase)) > EPS)
+    return out
+
+
+def point_group(group):
+    """The matrices P (h -> P h) of the point-group operations of a space group (the inversion included where the group has
+    one); two indices that one of them takes to each other have the same intensity."""
+    matrices = [np.array(op.r().num(), dtype=float).reshape(3, 3).T / op.r().den() for op in group.smx()]
+    if group.is_centric():
+        matrices += [-m for m in matrices]
+    return matrices
+
+
+def equivalent_components(group, matrix, n):
+    """(i, j), 1 <= i < j, of two components whose intensities are the same for every reflection (the law of one is the law of
+    the other times an operation of the point group, so BASF cannot tell them apart), or None."""
+    laws = [np.eye(3)] + [np.asarray(law, dtype=float) for law in law_rows(matrix, n)]
+    operations = point_group(group)
+    for j in range(len(laws)):
+        for i in range(j):
+            if any(np.allclose(laws[i], p @ laws[j], atol=1e-6) for p in operations):
+                return i + 1, j + 1
+    return None
+
+
+def keeps_metric(unit_cell, laws, tolerance=1e-9):
+    """Whether every matrix of `laws` (the components' laws, the first included) keeps the metric of the lattice, so that an
+    index and the index that the matrix makes of it have the same d* (the form factors and the Debye-Waller factor of a
+    component, which shelxl takes at the measured index, are then those of the component's own index)."""
+    m = unit_cell.reciprocal_metrical_matrix()
+    g = np.array([[m[0], m[3], m[4]], [m[3], m[1], m[5]], [m[4], m[5], m[2]]])
+    scale = np.abs(g).max()
+    return all(np.abs(np.asarray(law).T @ g @ np.asarray(law) - g).max() <= tolerance * scale for law in laws)
+
+
+def law_rows(matrix, n):
+    """The matrices of the components after the first, as the TWIN instruction has them (rows; the index of the component is
+    `law @ h`): for n > 0 the powers of the matrix, for a negative n the first |n|/2 powers and the same with the sign changed.
+    A matrix with numbers that is not integers is used once only (n = 2, -2, -4)."""
+    matrix = np.asarray(matrix, dtype=float).reshape(3, 3)
+    integral = bool(np.array_equal(matrix, np.rint(matrix)))
+    if integral:
+        matrix = matrix.astype(np.int64)
+    ordinary = n if n > 0 else abs(n) // 2
+    if not integral and ordinary > 2:
+        raise ValueError("a power of a twin matrix with numbers that are not integers")
+    powers = [np.eye(3, dtype=np.int64)]
+    for _ in range(1, ordinary):
+        powers.append(powers[-1] @ matrix)
+    return (powers if n > 0 else powers + [-p for p in powers])[1:]
+
+
+def components_of(matrix, n, fractions=None):
+    """The `xray.twin_component`s of a twin whose matrix may have numbers that are not integers: the laws of cctbx's components
+    are those of `integer_components` where the matrix is integer, and the identity where it is not (the indices of the components
+    are then made by `law_rows` and `component_indices`, in the rows of the kernel, and cctbx's own route, which would use the
+    identity, is not used)."""
+    matrix = np.asarray(matrix, dtype=float)
+    if matrix.size == 9 and np.array_equal(matrix, np.rint(matrix)):
+        return integer_components(matrix, n, fractions)
+    count = abs(n)
+    refined = fractions is not None
+    if fractions is None:
+        fractions = [1 / count] * (count - 1)
+    if len(fractions) != count - 1:
+        raise ValueError("wrong number of twin fractions")
+    return tuple(xray.twin_component(sgtbx.rot_mx((1, 0, 0, 0, 1, 0, 0, 0, 1)), float(f), refined) for f in fractions)
 
 
 def integer_components(matrix, n, fractions=None):

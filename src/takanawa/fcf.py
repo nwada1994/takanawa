@@ -307,15 +307,16 @@ def calculated_intensities(refinement, fo, abin=True):
     components = getattr(refinement, "twin_components", ())
     mates = []
     if components:
-        for component in components:
-            law = component.twin_law
-            if law.den() != 1:
-                raise NotImplementedError("non-integral twin laws are not verified")
-            matrix = law.num()
-            indices = [tuple(sum(int(h[i]) * matrix[3*i+j] for i in range(3))
-                             for j in range(3)) for h in reps]
-            factors, _ = fourier_data.structure_factors(indices, cs, xs, held=refinement._held, parts="F", abin=abin)
-            mates.append(factors)
+        from . import twin
+        rows = getattr(refinement, "twin_law_rows", None)
+        if rows is None:
+            rows = [np.array(component.twin_law.num(), dtype=np.int64).reshape(3, 3).T for component in components]
+        reps_array = np.array(reps, dtype=np.int64).reshape(-1, 3)
+        for law in rows:
+            rounded, exact = twin.component_indices(reps_array, law)
+            mates.append(fourier_data.component_factors(
+                [tuple(int(v) for v in h) for h in rounded], reps, cs, xs, held=refinement._held, abin=abin,
+                absent=twin.absent_real(cs.space_group(), exact)))
     a = np.ones(len(reps))
     swat = getattr(refinement, "swat", None)
     if swat is not None:
