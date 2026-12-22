@@ -187,10 +187,6 @@ Apache and others). The others are:
   Redistributable (the latest version) on the PC that runs it.
 - The start-up part of the executable (the PyInstaller bootloader) is
   GPL-2.0-or-later with the bootloader exception.
-- The libiconv DLLs (iconv.dll, charset.dll) are LGPL-2.1 (separate files in
-  _internal that can be replaced). The text is COPYING.LIB in the licenses
-  folder. The source is the file takanawa-@VERSION@-windows_x86_64-lgpl-sources.tar.gz
-  attached to the GitHub release of the same version.
 - Also included are the OpenMP DLLs (libomp.dll, libiomp5md.dll; Apache-2.0
   with the LLVM exception), libwinpthread-1.dll (MIT) and others. All are
   under licenses that allow redistribution.

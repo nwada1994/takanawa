@@ -41,7 +41,7 @@
 #              with that tag that an earlier run left), with a text that says it is being built
 #   build      per platform, after the checks: the executable in the archive must report the
 #              version; the archive takanawa-<version>-<platform>.tar.gz (.zip on Windows) with the one file and, for a
-#              folder with an LGPL library (libquadmath on Mac and Linux x86_64, libiconv on Windows),
+#              folder with an LGPL library (libquadmath on Mac and Linux x86_64; none on Windows),
 #              takanawa-<version>-<platform>-lgpl-sources.tar.gz (scripts/dev/lgpl_sources.py: the complete
 #              corresponding source of the conda-forge package that went in) are put in the draft
 #   finalize   downloads the files, writes SHA256SUMS.txt, reads the oldest macOS and glibc off the folders,

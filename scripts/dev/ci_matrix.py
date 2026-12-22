@@ -34,8 +34,9 @@ PLATFORMS = [
     # environment.yml gives win-64 Intel MKL.  OpenBLAS (libblas=*=*openblas in create-args) makes a folder
     # 5 times smaller (140 MB), but python then crashed (access violation in numpy's A.T @ A) on the runners
     # with an AMD EPYC 9V45; see docs/findings/ci-build.md.
+    # No LGPL library since libiconv (iconv.dll, charset.dll) is left out (packaging/left_out.py; docs/findings/ci-build.md, 13).
     {"platform": "windows_x86_64", "os": "windows-latest", "arch": "x86_64", "archive": "zip",
-     "lgpl": "libiconv", "max_mb": 192},   # iconv.dll and charset.dll
+     "lgpl": "none", "max_mb": 188},
 ]
 
 

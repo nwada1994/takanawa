@@ -3,8 +3,9 @@ scripts/dev/check_left_out.py, which .github/workflows/build.yml runs, checks th
 
 PyInstaller's hook for numpy collects every shared library of numpy's conda dependencies, which brings in the libraries of
 Python's own dependencies that takanawa and cctbx do not use.  The dependencies of Python that come in this way are SQLite and
-ICU only; MKL, TBB, hwloc and libxml2 come in as dependencies of numpy's BLAS (mkl), and are in the list for Windows only.  The
-names are matched without regard to case, on the file name only, with the wildcards of fnmatch.
+ICU only; MKL, TBB, hwloc and libxml2 come in as dependencies of numpy's BLAS (mkl), and are in the list for Windows only, and so
+is libiconv, which libxml2 uses.  The names are matched without regard to case, on the file name only, with the wildcards of
+fnmatch.
 """
 import fnmatch
 import re
@@ -39,9 +40,19 @@ MKL_NOT_USED = (
 )
 
 
+# Windows: libiconv (LGPL-2.1, the conda package libiconv: these two DLLs, and no versioned names in the folder).  libxml2, which
+# used it, is left out above, and no other file of the folder asks for iconv (`check_left_out.py --who iconv.dll`), so these go
+# too.  Then the Windows folder has no LGPL library: the LGPL that cctbx-base's license states is for parts that the folder does
+# not have (scripts/dev/lgpl_sources.py, LGPL_NOT_IN_FOLDER).
+LIBICONV = (
+    "iconv.dll",            # Windows
+    "charset.dll",          # Windows
+)
+
+
 def patterns(system):
     """The patterns of the files left out of the folder of `system` (sys.platform)."""
-    return SQLITE_AND_ICU + (MKL_NOT_USED if system == "win32" else ())
+    return SQLITE_AND_ICU + (MKL_NOT_USED + LIBICONV if system == "win32" else ())
 
 
 def is_left_out(path, system):

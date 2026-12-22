@@ -89,7 +89,7 @@ curl -L https://github.com/nwada1994/takanawa/releases/download/v0.3.0/takanawa-
 On Windows SmartScreen asks once ("More info", then "Run"). The Windows zip does not contain Microsoft's Visual C++ run-time:
 install the latest Microsoft Visual C++ Redistributable (x64) before the first run, even if an older one
 is installed. The release also has `SHA256SUMS.txt` and, for the systems whose program contains an LGPL
-library (libquadmath on macOS and Linux x86_64, libiconv on Windows), its complete source as
+library (libquadmath on macOS and Linux x86_64), its complete source as
 `takanawa-<version>-<platform>-lgpl-sources.tar.gz`.
 
 The oldest macOS and glibc are the versions that the program files declare (macOS 11.0

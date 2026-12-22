@@ -70,6 +70,6 @@ the `libgcc` package, under `share/licenses/gcc-libs/`, not in `info/licenses/`.
   ucrtbase and api-ms-win-*) are not in the folder at all; `packaging/takanawa.spec` drops them on Windows.
   Their conda packages (`vc14_runtime`, `vcomp14`, `ucrt`) carry Microsoft's terms, which forbid shipping
   them with an application. Users install Microsoft's Visual C++ Redistributable (`windows_x86_64/NOTICE.txt`,
-  item 3).
+  item 2).
 - The LGPL-2.1 text of libquadmath (Mac and Linux x86_64) is `COPYING.LIB` of the folder: the package that
   carries libquadmath (libgcc) has no LGPL text, so the libiconv text is used.

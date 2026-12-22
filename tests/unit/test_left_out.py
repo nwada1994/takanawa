@@ -29,6 +29,7 @@ MKL = ("mkl_scalapack_lp64.2.dll", "mkl_scalapack_ilp64.2.dll", "mkl_blacs_intel
        "MKL_VML_AVX512.2.DLL", "mkl_scalapack_lp64.3.dll", "mkl_blacs_intelmpi_lp64.3.dll", "mkl_cdft_core.3.dll",
        "mkl_tbb_thread.3.dll", "mkl_sequential.3.dll", "mkl_vml_avx2.3.dll", "mkl_vml_def.3.dll", "mkl_vml_mc3.3.dll",
        "MKL_VML_AVX512.3.DLL")
+LIBICONV = ("iconv.dll", "charset.dll")     # the LGPL DLLs of Windows (libxml2 used them; the folder has no other LGPL library)
 SQLITE_AND_ICU = ("libsqlite3.so.0", "libsqlite3.3.55.0.dylib", "libsqlite3.dylib", "libicudata.79.1.dylib", "libicuuc.so.78",
                   "libicui18n.79.dylib", "libicutest.79.1.dylib", "sqlite3.dll", "icudt79.dll", "icuuc79.dll", "icuin79.dll",
                   "icuio79.dll", "icutu79.dll", "ICUDT79.DLL")
@@ -45,6 +46,14 @@ def test_sqlite_and_icu_are_left_out_everywhere(system):
 def test_the_unused_parts_of_mkl_are_left_out_on_windows_only():
     for name in MKL:
         assert left_out.is_left_out(name, "win32"), name
+        assert not left_out.is_left_out(name, "linux"), name
+        assert not left_out.is_left_out(name, "darwin"), name
+
+
+def test_libiconv_is_left_out_on_windows_only():
+    for name in LIBICONV:
+        assert left_out.is_left_out(name, "win32"), name
+        assert left_out.is_left_out("_internal/" + name, "win32"), name
         assert not left_out.is_left_out(name, "linux"), name
         assert not left_out.is_left_out(name, "darwin"), name
 
