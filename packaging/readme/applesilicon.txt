@@ -116,8 +116,8 @@ cannot read its settings in an Olex2 without it); with a folder given, the
 script goes too, unless another Olex2 in the usual places has the part (an Olex2
 that was set up by its folder elsewhere then has the part but nothing to
 import: run --setup-olex2 again). Use the one file takanawa in Olex2: Olex2 sets
-PYTHONHOME and DYLD_LIBRARY_PATH for the programs it starts, which the one file
-takes away. takanawa writes no CIF: make the CIF with shelxl. Only
+PYTHONHOME, LIBTBX_BUILD and DYLD_LIBRARY_PATH for the programs it starts, which
+the one file takes away. takanawa writes no CIF: make the CIF with shelxl. Only
 folders made like the Olex2 1.5 distribution and stand-ins for Olex2's own
 Python were used to try this, not Olex2.
 

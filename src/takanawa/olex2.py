@@ -375,9 +375,9 @@ def _remove_quietly(path):
         pass
 
 
-def write_new_file(path, data, mode=None):
+def write_new_file(path, data, like=None):
     """A new file `path` (never over one that is there) with `data`, flushed and written to the disk (fsync) before it
-    counts, with the mode of the file that it stands in for.  A file that is half written is taken away when it fails."""
+    counts, with the mode of the file that it stands in for (`like`, its os.stat) and, written by root, its owner.  A file that is half written is taken away when it fails."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     handle = os.open(path, flags, 0o666)
     try:
@@ -385,14 +385,16 @@ def write_new_file(path, data, mode=None):
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        if mode is not None:
-            os.chmod(path, mode)
+        if like is not None:
+            if hasattr(os, "chown") and os.geteuid() == 0:          # (sudo: the file stays the user's)
+                os.chown(path, like.st_uid, like.st_gid)
+            os.chmod(path, stat.S_IMODE(like.st_mode))
     except BaseException:
         _remove_quietly(path)
         raise
 
 
-def _restore(real, old, existed, say_where, mode):
+def _restore(real, old, existed, say_where, like):
     """The old file back in place of the new one: written beside it and put there with os.replace (never half).  Raises
     Olex2Error with the place of the copy when it fails."""
     try:
@@ -400,7 +402,7 @@ def _restore(real, old, existed, say_where, mode):
             temporary = real + RESTORE_SUFFIX
             _remove_quietly(temporary)
             try:
-                write_new_file(temporary, old, mode)
+                write_new_file(temporary, old, like)
                 os.replace(temporary, real)
             except BaseException:
                 _remove_quietly(temporary)
@@ -423,12 +425,12 @@ def edit_custom_scripts(olex2, change):
         raise Olex2Error("%s is not a file" % path)
     real = os.path.realpath(path)
     exists = os.path.isfile(real)
-    mode = None
+    like = None
     if exists:
         try:
             with open(real, "rb") as f:
                 old = f.read()
-            mode = stat.S_IMODE(os.stat(real).st_mode)
+            like = os.stat(real)
         except OSError as e:
             raise Olex2Error("cannot read %s (%s)" % (path, e)) from None
         problem = parses(old)
@@ -449,10 +451,10 @@ def edit_custom_scripts(olex2, change):
     replaced = False
     try:
         _remove_quietly(temporary)                      # one that an earlier run left (it is takanawa's own)
-        write_new_file(temporary, new, mode)
+        write_new_file(temporary, new, like)
         if exists:
             copy = free_name(real)
-            write_new_file(copy, old, mode)
+            write_new_file(copy, old, like)
         os.replace(temporary, real)
         replaced = True
         with open(real, "rb") as f:
@@ -471,7 +473,7 @@ def edit_custom_scripts(olex2, change):
                 raise Olex2Error("cannot write %s (%s); the file is as it was" % (path, e)) from None
             raise
         where = " (the old file is kept as %s)" % copy if copy else ""
-        _restore(real, old, exists, where, mode)
+        _restore(real, old, exists, where, like)
         if copy:
             _remove_quietly(copy)
         if isinstance(e, OSError):
@@ -816,6 +818,9 @@ def _again_as_administrator(action, folders, say, elevate):
             continue
         if folder_state(action, folder) and not code:         # (no handle, no code: customScripts.py tells what was done)
             say("  %s: takanawa %s (done with the rights of an administrator)" % (folder, "added" if action == "setup" else "taken out"))
+        elif code is None:
+            say("  %s: Windows did not tell whether it was done.  Run the command once more: it says how the file is." % folder)
+            failed.append(folder)
         else:
             say("  %s: not changed, even with the rights of an administrator (customScripts.py may be read-only, or another "
                 "program may hold it)" % folder)
@@ -909,9 +914,9 @@ def command(action, folder=None, say=print, environment=None, platform=None, ele
     if failed:
         return 1
     if sudo:
-        done = "written" if action == "setup" else "taken away"
-        say("  This ran under sudo, so the script for Olex2 in your own folder is not %s: run `%s %s` once more, without sudo, "
-            "to have it %s." % (done, shlex.quote(ran or program), flag, done))
+        say("  This ran under sudo, which changes customScripts.py only.  The script for Olex2 in your own folder is %s without "
+            "sudo; if you have not done that yet:  %s %s%s" % ("written" if action == "setup" else "taken away",
+            shlex.quote(ran or program), flag, " " + shlex.quote(folder) if folder is not None else ""))
     elif action == "setup":
         _about_the_path(system, environment, exe, ran, say, check_quarantine)
     if action == "setup":

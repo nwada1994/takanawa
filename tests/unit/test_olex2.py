@@ -1028,21 +1028,43 @@ def test_what_runs_under_sudo_writes_customscripts_and_nothing_else_and_says_wha
     text = "\n".join(said)
     assert olex2.find_block(custom_of(folder)) is not None
     assert not root_home.exists()                                     # nothing is written to the home folder of root
-    assert "under sudo" in text and "once more, without sudo" in text and "%s --setup-olex2" % shlex.quote(str(exe)) in text
+    line = "%s --setup-olex2 %s" % (shlex.quote(str(exe)), shlex.quote(str(folder)))
+    assert "under sudo" in text and "without sudo" in text and text.split("done that yet:  ")[1].splitlines()[0] == line
     assert "takanawa is on your PATH" not in text and "not found on your PATH" not in text      # (the PATH of sudo is not the user's)
     # taking out is the same: the part only; the script is the user's to take away
+    monkeypatch.undo()                                                # (the line that was told, run by the user: the script)
     user = environment_of(tmp_path, exe)
-    assert olex2.command("setup", str(folder), say=silent, environment=user, platform=platform) == 0
+    assert olex2.command("setup", shlex.split(line)[2], say=silent, environment=user, platform=platform) == 0
     addon = Path(olex2.addon_directory(system, user)) / olex2.ADDON_NAME
     assert addon.is_file()
     said.clear()
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
     assert olex2.command("remove", str(folder), say=said.append, environment=environment, platform=platform) == 0
     assert olex2.find_block(custom_of(folder)) is None and addon.is_file() and not root_home.exists()
-    assert "once more, without sudo" in "\n".join(said) and "--remove-olex2" in "\n".join(said)
+    assert "without sudo" in "\n".join(said) and "--remove-olex2 %s" % shlex.quote(str(folder)) in "\n".join(said)
     said.clear()
     monkeypatch.undo()                                                # and without sudo it is taken away
     assert olex2.command("remove", str(folder), say=said.append, environment=user, platform=platform) == 0
     assert not addon.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the owner of a file is not that of Windows")
+def test_what_root_writes_keeps_the_owner_of_customscripts(tmp_path, monkeypatch):
+    """With sudo the new file and the copy are root's until they are given to the owner of the old one: a file with the mode 600 of
+    root is one that Olex2 cannot read."""
+    folder = make_olex2(tmp_path, custom=b"x = 1\n")
+    path = folder / olex2.CUSTOM_SCRIPTS
+    path.chmod(0o600)
+    owner = (path.stat().st_uid, path.stat().st_gid)
+    given = []
+    monkeypatch.setattr(os, "chown", lambda name, uid, gid: given.append((Path(name).name, uid, gid)))
+    olex2.set_up_folder(str(folder), silent, olex2.LINUX)
+    assert given == []                                                # (a user's own file: nothing to give)
+    olex2.take_out_folder(str(folder), silent, olex2.LINUX)
+    as_root_for(monkeypatch)
+    olex2.set_up_folder(str(folder), silent, olex2.LINUX)
+    assert len(given) == 2 and all(entry[1:] == owner for entry in given)
+    assert path.stat().st_mode & 0o777 == 0o600
 
 
 def test_only_root_that_came_by_sudo_is_under_sudo(monkeypatch):
@@ -1203,7 +1225,7 @@ def test_a_run_with_the_rights_whose_handle_is_not_given_is_judged_by_the_file_i
     said.clear()
     assert olex2.command("setup", str(folder), say=said.append, environment=environment, platform="win32",
                          elevate=lambda arguments: (None, "no handle")) == 1
-    assert "not changed, even with the rights" in "\n".join(said) and custom_of(folder) == b"x = 1\n"
+    assert "did not tell whether it was done" in "\n".join(said) and custom_of(folder) == b"x = 1\n"
     # an exit code that says failure is not covered by a file that looks right
     def elevate_that_failed(arguments):
         state["admin"] = True
