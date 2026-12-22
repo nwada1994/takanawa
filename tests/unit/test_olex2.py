@@ -207,11 +207,11 @@ def broken_files(eol="\n"):
         "something is added to the begin mark": before + join([lines[0] + b" # my note"] + lines[1:]) + after,
         "something is put before the begin mark": before + join([b"x = 1  " + lines[0]] + lines[1:]) + after,
         "something is added to the end mark": before + join(lines[:-1] + [lines[-1] + b" # more"]) + after,
-        "a line of the user between the marks": before + join(lines[:3] + [b"user_inside = 4"] + lines[3:]) + after,
+        "a line of the user between the marks": before + join(lines[:2] + [b"user_inside = 4"] + lines[2:]) + after,
         "a line of the user right after the begin mark": before + join(lines[:1] + [b"user_inside = 4"] + lines[1:]) + after,
         "a line of the user right before the end mark": before + join(lines[:-1] + [b"user_inside = 4"] + lines[-1:]) + after,
         "a line of the part is changed": before + join([line.replace(b"pass", b"print(1)") for line in lines]) + after,
-        "a line of the part is gone": before + join(lines[:5] + lines[6:]) + after,
+        "a line of the part is gone": before + join(lines[:1] + lines[2:]) + after,
         "only the end mark": before + lines[-1] + e + after,
         "only the begin mark": before + lines[0] + e + after,
     }
@@ -242,7 +242,7 @@ def test_the_line_that_is_told_is_the_one_that_is_wrong(tmp_path):
     assert "line 2" in str(e.value)                              # the begin mark, which has no end
     with pytest.raises(olex2.MarkError) as e:
         olex2.find_block(files["a line of the user between the marks"])
-    assert "line 5" in str(e.value)
+    assert "line 4" in str(e.value)
     with pytest.raises(olex2.MarkError) as e:
         olex2.find_block(files["something is added to the begin mark"])
     assert "line 2" in str(e.value)
@@ -647,6 +647,12 @@ def olex2_which_program(prg, path):
     return None
 
 
+def exe_of(addon_source):
+    """The fallback that a script has written in it (EXE = ...)."""
+    tree = ast.parse(addon_source, feature_version=(3, 8))
+    return [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and n.targets[0].id == "EXE"][0]
+
+
 def load_addon(tmp_path, exe):
     """The script as `--setup-olex2` writes it, imported as Olex2 would import it (from its folder)."""
     folder = tmp_path / "addon"
@@ -675,11 +681,8 @@ def test_the_script_is_ascii_python_3_8_and_has_the_path_of_the_fallback_or_none
     for exe_path in (r"C:\Users\x\Downloads\takanawa.exe", "C:\\Users\\和田\\ダウンロード\\takanawa.exe", "/home/x/y z/takanawa"):
         text = olex2.addon_text(exe_path)
         assert text.isascii()
-        tree = ast.parse(text, feature_version=(3, 8))
-        assigned = [n.value for n in tree.body if isinstance(n, ast.Assign) and n.targets[0].id == "EXE"]
-        assert ast.literal_eval(assigned[0]) == exe_path
-    tree = ast.parse(olex2.addon_text(None), feature_version=(3, 8))
-    assert [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and n.targets[0].id == "EXE"] == [None]
+        assert exe_of(text) == exe_path
+    assert exe_of(olex2.addon_text(None)) is None
 
 
 def test_the_script_does_what_it_has_to_and_nothing_else(tmp_path, monkeypatch, exe):
@@ -918,14 +921,17 @@ def test_the_launcher_is_the_file_the_user_put_somewhere(tmp_path, exe, monkeypa
 
 
 def test_only_a_file_with_the_name_of_takanawa_is_given_to_olex2(tmp_path):
-    assert olex2.fallback_path("/x/takanawa", olex2.LINUX) == "/x/takanawa"
-    assert olex2.fallback_path("/x/takanawa", olex2.MACOS) == "/x/takanawa"
-    assert olex2.fallback_path("C:\\x\\takanawa.exe", olex2.WINDOWS) == "C:\\x\\takanawa.exe"
-    assert olex2.fallback_path("/x/Takanawa.EXE", olex2.WINDOWS) == "/x/Takanawa.EXE"
-    for name in ("shelxl.exe", "xh.exe", "xl", "takanawa.exe", "takanawa-0.4.0", "__main__.py"):
-        if name != "takanawa.exe":
-            assert olex2.fallback_path("/x/" + name, olex2.WINDOWS) is None
-        assert olex2.fallback_path("/x/" + name, olex2.LINUX) is None
+    def at(name):
+        return str(tmp_path / name)
+    assert olex2.fallback_path(at("takanawa"), olex2.LINUX) == at("takanawa")
+    assert olex2.fallback_path(at("takanawa"), olex2.MACOS) == at("takanawa")
+    assert olex2.fallback_path(at("takanawa.exe"), olex2.WINDOWS) == at("takanawa.exe")
+    assert olex2.fallback_path(at("Takanawa.EXE"), olex2.WINDOWS) == at("Takanawa.EXE")
+    assert olex2.fallback_path(at("Takanawa"), olex2.LINUX) is None
+    for name in ("shelxl.exe", "xh.exe", "xl", "takanawa-0.4.0", "__main__.py"):
+        assert olex2.fallback_path(at(name), olex2.WINDOWS) is None
+        assert olex2.fallback_path(at(name), olex2.LINUX) is None
+    assert olex2.fallback_path(at("takanawa.exe"), olex2.LINUX) is None            # (not the name of takanawa there)
     assert olex2.fallback_path(None, olex2.LINUX) is None
 
 
@@ -962,8 +968,7 @@ def test_setup_and_remove_of_a_folder_end_to_end_on_each_system(tmp_path, platfo
     addon_dir = Path(olex2.addon_directory(system, environment))
     addon = addon_dir / olex2.ADDON_NAME
     assert addon.exists() and addon_dir.parts[-2:] == ("takanawa", "olex2")
-    assigned = [line for line in addon.read_text().splitlines() if line.startswith("EXE = ")][0][6:]
-    assert ast.literal_eval(assigned) == str(exe)
+    assert exe_of(addon.read_text()) == str(exe)
     assert olex2.find_block(custom_of(folder)) is not None
     assert str(tmp_path).encode() not in custom_of(folder)                          # no path in customScripts.py
     # again: the same, one part
@@ -1019,7 +1024,7 @@ def test_the_setup_works_without_a_known_file_of_takanawa_and_says_where_to_put_
     assert olex2.command("setup", str(folder), say=said.append, environment=environment_of(tmp_path), platform="linux") == 0
     assert "not found on your PATH" in "\n".join(said)
     addon = Path(olex2.addon_directory(olex2.LINUX, environment_of(tmp_path))) / olex2.ADDON_NAME
-    assert [line for line in addon.read_text().splitlines() if line.startswith("EXE = ")] == ["EXE = None"]
+    assert exe_of(addon.read_text()) is None
 
 
 @pytest.mark.parametrize("platform,system", SYSTEMS)
@@ -1034,7 +1039,7 @@ def test_a_file_of_another_name_is_registered_by_the_names_only_and_is_told(tmp_
     text = "\n".join(said)
     assert code == 0 and "shelxl.exe, not %s" % olex2.exe_name(system) in text and "Restart Olex2" in text
     addon = Path(olex2.addon_directory(system, environment_of(tmp_path))) / olex2.ADDON_NAME
-    assert [line for line in addon.read_text().splitlines() if line.startswith("EXE = ")] == ["EXE = None"]
+    assert exe_of(addon.read_text()) is None
 
 
 def test_nothing_found_and_a_folder_that_is_not_olex2_are_told(tmp_path):
@@ -1112,7 +1117,7 @@ def test_a_signed_application_is_not_changed_on_macos_and_the_reason_is_told(tmp
     for action in ("setup", "remove"):
         said = []
         assert olex2.command(action, str(folder), say=said.append, environment=environment, platform="darwin") == 1
-        assert "signed" in "\n".join(said) and "signature" in "\n".join(said) and "left as it is" in "\n".join(said)
+        assert "signed" in "\n".join(said) and "signature" in "\n".join(said) and "leaves it as it is" in "\n".join(said)
         assert custom_of(folder) == b"x = 1\n" and scripts_of(folder) == ["customScripts.py"]
     # an application without a signature (the zip of olex2.org has none) is changed; the same folder is not "signed" elsewhere
     unsigned = make_olex2(tmp_path / "other", "olex2.app/Contents/MacOS", b"x = 1\n")
@@ -1167,20 +1172,27 @@ def deny_the_writing(monkeypatch, only=None):
 def test_where_it_cannot_write_it_gives_the_line_with_sudo_and_does_not_start_itself_again(tmp_path, monkeypatch, platform):
     folder = make_olex2(tmp_path / "opt folder", "olex2", b"x = 1\n")
     exe = exe_for(tmp_path, olex2.system_of(platform))
-    deny_the_writing(monkeypatch)
-    started = []
-    said = []
-    code = olex2.command("setup", str(folder), say=said.append, environment=environment_of(tmp_path, exe), platform=platform,
-                         elevate=lambda arguments: started.append(arguments) or (0, None))
+    environment = environment_of(tmp_path, exe)
+    with monkeypatch.context() as patch:
+        deny_the_writing(patch)
+        started = []
+        said = []
+        code = olex2.command("setup", str(folder), say=said.append, environment=environment, platform=platform,
+                             elevate=lambda arguments: started.append(arguments) or (0, None))
     text = "\n".join(said)
     assert code == 1 and not started and "Restart Olex2" not in text
     assert "sudo %s --setup-olex2 %s" % (shlex.quote(str(exe)), shlex.quote(str(folder))) in text
     assert "Permission denied" in text
     assert ("App Management" in text) == (platform == "darwin")
     assert custom_of(folder) == b"x = 1\n" and scripts_of(folder) == ["customScripts.py"]
+    # the part is there (put by someone with the rights); taking it out is the same
+    assert olex2.command("setup", str(folder), say=silent, environment=environment, platform=platform) == 0
     said.clear()
-    assert olex2.command("remove", str(folder), say=said.append, environment=environment_of(tmp_path, exe), platform=platform) == 1
+    with monkeypatch.context() as patch:
+        deny_the_writing(patch)
+        assert olex2.command("remove", str(folder), say=said.append, environment=environment, platform=platform) == 1
     assert "sudo %s --remove-olex2" % shlex.quote(str(exe)) in "\n".join(said)
+    assert olex2.find_block(custom_of(folder)) is not None
 
 
 @pytest.mark.skipif(not hasattr(os, "geteuid") or sys.platform == "win32", reason="needs users")
