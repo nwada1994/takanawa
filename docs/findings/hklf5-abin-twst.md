@@ -1594,6 +1594,27 @@ SYMM の行を並べ替えた入力（Pbca、I4₁/a:2、P6₃/m は 3 通り、
 
 P2₁/c、C2/c、R-3:H、P-1、P2₁、C2、R3:H は違う反射が 0（結果は変わらない）。P6₃/m と Pa-3 の asu は 0、representative は Pa-3 だけ 4 反射。違うのは**帯の類（h と −h を固有の操作が結ぶ類）だけ**で、ふつうの類は前の規則と同じ。**f″ が `.fab` の部分とモデルの両方にあるときだけ**。差の大きさは f″ に比例する（ここは S の f″ 3 e。実物の SQUEEZE の B はこれより小さい）。公開済みの版の誤りの直しにあたる（`packaging/changes.md` の 0.4.0 の Corrected）。
 
+**3.1 古典的 Flack x と Parsons x（3 回目のレビューの指摘。直した）**。前の版は、非中心対称の HKLF 4 + ABIN で、f″ が `.fab` の部分にもモデルにもあるとき、古典的 Flack x が shelxl と約 0.03（1.6 su）、Parsons x が 0.01 違い、既知の差として受け付けていた（`test_abin.py` の `known_check`・`known_format`。「shelxl は −h の A + iB を別の所から取る」と書いた）。レビュー役が、残っていた shelxl の出力から原因を 2 つ計算で示し、確かめて直した。詳しい表は `absolute-structure.md` の「0.4.0: ABIN の古典的 Flack x」「0.4.0: Parsons の繰り返し」。
+- **古典的 Flack x**: 反転した構造の因子を、F(−h) + **A + iB の −h の値**（`partial.at(−h)`）にしていた。shelxl は F(−h) + **h の A + iB の複素共役**（Friedel の則）に合う。「別の所から取る」のは、この共役だった。`absolute_structure.ordinary` が `np.conj(partial.at(h))` を使う。保存してあった shelxl の 25 入力（帯の入力 12、`fodiff` 5、極性 8）で、x と su が印字の桁まで合う（前は P2₁2₁2₁ で 0.176(30) 対 0.199(34)、P2₁3 で 0.513(97) 対 0.648(110)、P4₁2₁2 で 0.045(15) 対 0.153(28)、最大 0.135）。P2₁ の雑音ありの入力は shelxl も takanawa も 0.263(20)、P2₁2₁2₁ は 0.230(23)。f″ が `.fab` の部分に無ければ（SQUEEZE の密度）、A + iB の −h の値は h の値の共役なので、前と同じ。
+- **Parsons x**: 当てはめの繰り返しを、「傾き 1 から収束まで」から「**傾き 0 から、ちょうど 10 回**」にした。**ABIN の無い入力でも効く**（公開済みの 0.3.0 にあった差）。収束が遅いデータ（雑音が σ より大きい、帯の合わない行）では、10 回目の傾きと収束した傾きが違う。収束まで繰り返すと shelxl と x が 0.001〜0.02 違い、**ABIN の無い合成の入力 7 でも、10 回目だけが合う**（37 入力の 37 が 10 回で合い、収束した値が合うのは 15）。実データ（COD 19、保存した 6）は 12〜32 回で落ち着き、10 回目との差は x で 0.00024 以下。
+- 試験: `tests/unit/test_abin_flack.py`、`tests/unit/test_absolute_structure.py` の `test_parsons_fit_stops_after_ten_steps…`（どちらも直しを外すと落ちる）、`tests/shelxl/test_abin.py` の B ≠ 0 の試験で、非中心対称の群の絶対構造の行の許しを外したもの（P2₁、C2、P2₁2₁2₁、P4、P4₁2₁2、R3:H。asu・反対・代表・ランダムの書き方と SYMM の順を替えた入力）。前の作業者が許しを外して回したとき（古典的 Flack の直しの前）は 30 本落ちた。
+
+**3.2 反転双晶 + ABIN の成分 2（直した）**。`TWIN`（反転）+ `BASF` で、成分 2 の因子 F(−h) に足す A + iB を、`.fab` の −h の値（`at(−h)`）にしていた。shelxl に合うのは **h の A + iB の共役**（上の古典的 Flack と同じ）。`native_rows.abin_lines`（最小二乗）と `fcf.document`（LIST 4 の混ぜた Fc²。最小二乗とは別に計算している）の 2 か所を直した。HKLF 5 の行（成分の指数で当てる今の規則）は変えていない。`.ins` の `TWIN` は ABIN と一緒には反転双晶しか受け付けない（policy）ので、他の法則の規則は無い。
+- **入力**: `BOTH_SIDES`（モデルの原子 1 と `.fab` の原子 6 が S、f″ 3 e）、d ≥ 1.1 Å、seed 11、データは反転双晶 0.3 の雑音あり（3 % + 2 カウント。成分 2 は、表の数字では部分の**真の F(−h)**（f″ を含む）で作った。shelxl の試験 `test_abin.case` は成分 2 を |F(−h) + conj(A + iB at h)|² で作る。どちらでも P2₁2₁2₁・P4₁2₁2・P2₁3 は合う）、`TWIN`・`BASF 0.2`・`ABIN`、L.S. 10。
+- **L.S. 10**（`compare` の全項目。直す前は takanawa が R1 0.1083、wR2 0.3497、GooF 3.385、BASF 0.426）:
+
+| 群 | 前の規則（takanawa）| shelxl | 今 |
+|---|---|---|---|
+| P2₁2₁2₁ | R1(Fo>4σ) 0.1083、wR2 0.3497、GooF 3.385、BASF 0.4259(27)（51 項目のうち 42 が合わない） | 0.1009、0.3272、3.143、0.56081(2212) | **51 項目全部合う** |
+| P4₁2₁2（調整外） | （比べていない）| 0.1002、0.3353、3.331 | R1・wR2・パラメータ・全原子が合う。GooF 3.332（1 桁。`test_abin_hklf5` と同じ境目の差） |
+| P2₁3（調整外） | （比べていない）| — | **全項目合う** |
+| P4（極性）| 0.0589、0.2205、2.061、BASF 0.412 | 0.0764、0.2598、2.45、BASF 0.4468 | 下 |
+| P2₁（極性）| — | 0.0905、0.293、2.686、BASF 0.5376 | 下 |
+
+- **.fcf（LIST 4）の Fc² を L.S. 0 で**: shelxl の L.S. 0 と takanawa（policy は TWIN の L.S. 0 を断るので、`job.refine_files(strict=False)`）の混ぜた Fc²。**前: P2₁2₁2₁ で 207 行（955 行のうち）が最大 16.7σ、P4 で 53 行が最大 18.9σ 違った**（帯の反射。違いは `fcf.document` が成分 2 を A + iB の −h の値で作っていた分）。**今: 最大 0.004σ と 0.002σ、0 行**。ヘッダの `F_calc maximum` も合う。
+- **極性の群（P2₁、P4）**: 上の「入力」のデータ（`.fab` に Friedel の対の両方の行があり、f″ のある部分は対の片方の共役ではない）では、モデルが当てはまらない（BASF が 0.3 から 0.54〜0.59 に行き、R1 0.07〜0.09）。極性の軸の原点（shelxl は S1 を固定、takanawa は D-127 の行）が両者で違うので、R1 が 0.0764 対 0.0589 のように開く。**データを、モデルが作る形（`.fab` は Friedel の対に 1 行、データは 成分 1 が |F + A + iB|²(h)、成分 2 が |F(−h) + conj(A + iB at h)|²、自分の規則で作った）にすると**（`out/abin5/fix3/twin_cons2.py`、git の外）、P4（seed 11、L.S. 10）は R1 0.0157、wR2 0.0581、GooF 0.533、パラメータ 22、restraint 1 が shelxl と同じで、違うのは極性の軸の座標だけ（S1 z 0.61396 対 0.613977、su 2e-5 対 8.2e-5。ほかの su の差は 1e-5 以下）、P2₁ も R1 0.0201、wR2 0.0786、GooF 0.698 が同じで、S1 y su が 2e-5 対 1.0e-4、N4 y が 0.830932 対 0.830980（0.0005 Å）。**ABIN と極性の軸の既知の差（`POLAR_BOUNDS`）の範囲**で、規則の違いではない。この 2 群は試験にしていない。
+- **試験**: 単体 `tests/unit/test_abin_flack.py`（P2₁2₁2₁ の L.S. 10 が shelxl の R1・wR2・GooF・BASF に合う。.fcf の Fc² が最小二乗の Fc² と同じ。どちらも直しを外すと落ちる）。shelxl は `tests/shelxl/test_sponge_combinations.py` の `test_abin_with_an_inversion_twin_and_f_double_prime_on_both_sides_agrees_with_shelxl`（P2₁2₁2₁、P4₁2₁2、P2₁3。`agree` の全部。LIST 4 の .fcf を含む）。`test_abin.case` の反転双晶のデータは、成分 2 を |F(−h) + conj(A + iB at h)|² で作る（f″ が部分に無ければ前と同じ数）。
+
 ### 4. 比べ合わせの結果（`-t1`、shelxl 2025/1）
 
 `tests/shelxl/test_abin_hklf5.py`（合成は 7 原子のうち 5 つがモデル、2 つが `.fab`。データは全体の構造で、領域の線 `hs.hklf5`。`test_abin.agree` の全部: 統計、パラメータ、BASF と su、.lst の節と行、最も合わない反射の表、.fcf（LIST 6、LIST 4、LIST なし）、差フーリエと Q ピーク）:
@@ -1643,8 +1664,10 @@ P2₁/c、C2/c、R-3:H、P-1、P2₁、C2、R3:H は違う反射が 0（結果�
 3. 極性の群の差（上）。ABIN があるときの原点の決まり方は、shelxl の行の中身を見ていない。
 4. （**直した**）HKLF 4 + 反転双晶で `.fab` に行が足りないときの名指しと数。止まりの name.res の EXTI・BASF の位置を見たときに見つけた。shelxl は、`.fab` に行の無い反射（Friedel の対のどちらかの行があれば足りる。takanawa も同じ）ごとに **−h（成分 2、` (twin component  2)` が付く）を先、h（成分 1）を後に 2 本**名指しし、数も本数（P2₁2₁2₁ で反射 2 つを落とすと 4。帯の反射も 2 本）。反射の順は .fcf の順（l, k, h の昇順）。takanawa は反射だけ名指しして数えていた。`job._classes_without_partial_factors(…, twinned=…)` で直し、`test_the_classes_without_a_line_of_an_inversion_twin_are_named_as_shelxl_does`（3 群 × 4 形）が shelxl と同じ（標準出力・name.lst の行、数、枠。30 反射では 20 本だけ名指し）。止まるかどうかは直す前から同じだった（`exp` の手順は `out/abin5/twinnames2/`、git の外）。
 
+5. （**直した**）非中心対称の HKLF 4 + ABIN で f″ が `.fab` の部分にもモデルにもあるときの古典的 Flack x（約 0.03）と Parsons x（0.01）の差と、そのあとの絶対構造の行の違い。原因は 3.1 のとおり 2 つ（反転した構造の A + iB の取り方、Parsons の繰り返しの回数と出発）で、どちらも shelxl の観察に合わせて直した。Parsons の直しは ABIN の無い入力にも効く（公開済みの 0.3.0 にあった差）。反転双晶 + ABIN の成分 2 も同じ規則（3.2）。**残る差**: 極性の群（P2₁、P4）の反転双晶 + ABIN + f″ で、極性の軸の原点（shelxl は 1 原子を固定、takanawa は D-127 の行）。モデルが当てはまるデータでは軸の座標だけの差（3.2）。
+
 ### 7. 試験と結果
 
 - **新しい試験**（最初の実装 + 2 回の直し）: `tests/shelxl/test_abin_hklf5.py` 133 本のうち、最初の 90 本に、`test_every_index_of_a_class_with_b_not_0_agrees_with_shelxl`（14 群 × 2）、`…order_of_the_symm_lines…with_hklf5`（14 群）、STOP の name.res（EXTI・BASF）1 本を足した。`tests/shelxl/test_abin.py` は HKLF 4 の B ≠ 0 を両側 f″ の入力にして 16 群 × 4 通りの書き方、`…order_of_the_symm_lines…with_abin`（8 群 × 2）、反転双晶の名指し（3 群 × 4 形）、STOP の name.res（4 形）。単体 `tests/unit/test_abin_factors.py`: 規則の素朴な実装との比べ（19 群 × 2）、`lines=` の試験、`symm` の試験 3 本ほか。直した試験: `test_the_combinations_that_were_not_compared_are_refused`（「ABIN と HKLF 5 は止まる」を、受け付けるに）。**前の規則（bf3fd85）では、中心対称の HKLF 5 の新しい試験 21 本のうち 18 本、HKLF 4 の 52 本のうち 26 本が合わなかった**（上の 3 節）。
 - **回した試験**（`SHELXL_MEM=2g`、`-m "slow or not slow"`、shelxl 2025/1）: `test_abin.py` 191 本 + `test_abin_hklf5.py` 133 本は **324 passed、0 failed**。`test_sponge_combinations.py` 117 本 + `test_twst.py` 149 本は **249 passed、17 skipped（CCDC のデータが無い 8 本と、`test_twst.py` が元から飛ばす 9 本）、0 failed**。単体（`tests/unit`）**4428 passed、3 skipped**。`-m slow` の全部は回していない（オーケストレーターが回す）。CCDC のデータがあるときの反転双晶 + ABIN の試験は、shelxl の待ちが長く（1 本 20 分以上）、回していない。
-- **試験の許しを足した所**: 極性の群の座標・su（`POLAR_BOUNDS`、`POLAR_FCF`）、2022814 の L.S. 15（`KNOWN_COD`）、2023283 の表示（TEMP）、非中心対称の HKLF 4 + f″（Flack x と絶対構造の行、P2₁ の弱い反射の Fo′² 0.3σ）、P4₁2₁2 の HKLF 5 の GooF（印字 1 桁）。基準そのものは緩めていない。
+- **試験の許しを足した所**: 極性の群の座標・su（`POLAR_BOUNDS`、`POLAR_FCF`）、2022814 の L.S. 15（`KNOWN_COD`）、2023283 の表示（TEMP）、非中心対称の HKLF 4 + f″ の P2₁ の弱い反射の Fo′² 0.3σ、P4₁2₁2 の HKLF 5 の GooF（印字 1 桁）。基準そのものは緩めていない。**非中心対称の HKLF 4 + f″ の Flack x と絶対構造の行の許し（`known_check`・`known_format`）は、3 回目のレビューの指摘で直したので外した**（3.1）。HKLF 5 の群の `known_absolute` は、takanawa が HKLF 5 の絶対構造の行を書かず名指すための許しで、別のもの。

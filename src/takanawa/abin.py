@@ -137,7 +137,11 @@ class PartialFactors:
       indices of the class: of the equivalents of the index and, in a group with a centre, of their opposites too, `reflections.representative`)
       and takes A + iB there as above; the index of the data (cctbx's asymmetric unit) has that of r moved by the group's operations
       **without a conjugate**: F at it is that of r by the same operations, so |F + A + iB| is the same at every index of the class.
-    `at(indices)` gives A + iB at any miller indices (the class of an index with no line has none: `missing`)."""
+    `at(indices)` gives A + iB at any miller indices (the class of an index with no line has none: `missing`).
+
+    The inverted structure (the classical Flack x, absolute_structure.py; the second component of an inversion twin, native_rows.abin_lines
+    and fcf.py) is F(-h) + the conjugate of A + iB **at h**, not `at(-h)`: the two are the same where B comes from a density with no f'', and
+    differ where the part has f'' (docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 3.1 and 3.2)."""
 
     CACHE = 6               # the index lists whose lookups are kept (the data, the .fcf, the map: a few)
 
