@@ -74,10 +74,11 @@ a = Analysis(
     # (LGPL-3), and rstbx, which links ANN.
     # certifi (MPL-2.0 with cacert.pem) is not used: libtbx.env_config imports it
     # only inside the build-time dispatcher writer, in a try/except ImportError.
+    # sqlite3 is not used (nothing of takanawa, cctbx or libtbx imports it); its libraries come by another way, below.
     excludes=["tkinter", "matplotlib", "IPython", "wx", "PyQt5", "PySide2",
               "mmtbx", "pytest", "readline", "rlcompleter", "annlib_ext",
               "annlib_adaptbx", "cma_es", "cma_es_ext", "iotbx.mtz",
-              "iotbx_mtz_ext", "rstbx", "certifi"],
+              "iotbx_mtz_ext", "rstbx", "certifi", "sqlite3"],
     noarchive=False,
 )
 # numpy's hook collects every shared library of numpy's conda dependencies,
@@ -95,6 +96,22 @@ if sys.platform == "win32":
                          "vccorlib140*.dll", "vcamp140*.dll", "ucrtbase.dll", "api-ms-win-*.dll")
     a.binaries = [e for e in a.binaries
                   if not any(fnmatch.fnmatch(os.path.basename(e[0]).lower(), p) for p in microsoft_runtime)]
+# Libraries that nothing of takanawa uses (packaging/left_out.py): SQLite and ICU, and on Windows the parts of Intel MKL that
+# are not the Intel OpenMP threading layer and the dense BLAS and LAPACK. numpy's hook collects them as dependencies, so
+# excluding the module sqlite3 does not keep them out. What is left out is listed in the build log, and
+# scripts/dev/check_left_out.py checks the folder.  TAKANAWA_KEEP_LEFT_OUT=1 leaves nothing out: the folder to measure against
+# (docs/findings/ci-build.md, section 13).
+sys.path.insert(0, here)
+import left_out
+keep_all = bool(os.environ.get("TAKANAWA_KEEP_LEFT_OUT"))
+def leave_out(entry):
+    return not keep_all and left_out.is_left_out(entry[0], sys.platform)
+left = [e for e in list(a.binaries) + list(a.datas) if leave_out(e)]
+a.binaries = [e for e in a.binaries if not leave_out(e)]
+a.datas = [e for e in a.datas if not leave_out(e)]
+print("LEFT OUT of the folder (packaging/left_out.py): %d files" % len(left))
+for e in sorted(left):
+    print("LEFT OUT %10s  %s" % (os.path.getsize(e[1]) if os.path.isfile(e[1]) else "-", e[0]))
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, [],

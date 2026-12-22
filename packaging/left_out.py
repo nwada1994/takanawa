@@ -1,0 +1,44 @@
+"""The shared libraries that the folder of PyInstaller is made without (packaging/takanawa.spec leaves them out;
+scripts/dev/check_left_out.py, which .github/workflows/build.yml runs, checks that none is left in the folder).
+
+PyInstaller's hook for numpy collects every shared library of numpy's conda dependencies, which brings in the libraries of
+Python's own dependencies that takanawa and cctbx do not use.  The names are matched without regard to case, on the file name
+only, with the wildcards of fnmatch.
+"""
+import fnmatch
+import re
+
+# SQLite and the ICU that it is built with (about 19 MB packed on Windows, 13 to 19 MB on the others).  Python's sqlite3 is
+# not imported by takanawa, cctbx or libtbx, and the folder has no _sqlite3 extension; nothing else in the folder links ICU.
+SQLITE_AND_ICU = (
+    "libsqlite3*",          # Linux, macOS
+    "libicu*",              # Linux, macOS
+    "sqlite3.dll",          # Windows
+    "icu*.dll",             # Windows: icudt (the data, 33.6 MB), icuuc, icuin, icuio, icutu, icutest
+)
+
+# Windows: Intel MKL has the BLAS and LAPACK that numpy, scipy and cctbx call in one library, mkl_rt, which opens its parts by
+# name when it needs them.  takanawa uses the Intel OpenMP threading layer (MKL_THREADING_LAYER=INTEL, which packaging/entry.py
+# sets) and the dense BLAS and LAPACK only, so these are never opened: the MPI parts (ScaLAPACK, BLACS, cluster FFT), the
+# other threading layers (TBB, sequential), TBB and hwloc, which only the TBB layer needs, and the vector math (VML).
+MKL_NOT_USED = (
+    "mkl_scalapack_*",
+    "mkl_blacs_*",
+    "mkl_cdft_core*",
+    "mkl_tbb_thread*",
+    "tbb*",
+    "hwloc*",
+    "mkl_sequential*",
+    "mkl_vml_*",
+)
+
+
+def patterns(system):
+    """The patterns of the files left out of the folder of `system` (sys.platform)."""
+    return SQLITE_AND_ICU + (MKL_NOT_USED if system == "win32" else ())
+
+
+def is_left_out(path, system):
+    """Whether the file at `path` (with / or \\) is left out of the folder of `system`."""
+    name = re.split(r"[\\/]", str(path))[-1].lower()
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns(system))
