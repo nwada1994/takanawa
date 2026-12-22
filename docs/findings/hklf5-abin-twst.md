@@ -1593,3 +1593,5 @@ HKLF 4 は併合した類ごとに 1 度、代表の指数で数えた（T-3）�
 ### 7. 試験と結果
 
 - **新しい試験**: `tests/shelxl/test_abin_hklf5.py` 90 本（既定 4 本、slow 86 本）、`tests/unit/test_abin_factors.py` に 12 本。直した試験: `test_the_combinations_that_were_not_compared_are_refused`（「ABIN と HKLF 5 は止まる」を、受け付けるに）。
+- **回した試験**（`SHELXL_MEM=2g`、`-m "slow or not slow"`、shelxl 2025/1）: `test_abin_hklf5.py` **90 passed**（12 分）。`test_abin.py`・`test_twst.py`・`test_sponge_combinations.py`・`test_hklf5.py`・`test_hklf5_fcf.py`・`test_hklf5_exti.py` の 693 本は **668 passed、25 skipped（CCDC のデータが無い）、0 failed**（1 時間 22 分）。単体（`tests/unit`）**4387 passed、3 skipped**。`-m slow` の全部は回していない（オーケストレーターが回す）。
+- **試験の許しを足した所**: 極性の群の座標・su（`POLAR_BOUNDS`、`POLAR_FCF`）、2022814 の L.S. 15（`KNOWN_COD`）、2023283 の表示（TEMP）。基準そのものは緩めていない。

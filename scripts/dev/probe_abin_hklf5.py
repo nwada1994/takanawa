@@ -8,7 +8,10 @@ with a change, and prints what the two write.  The directories are under out/abi
 `exp_missing`: the lines of name.fab that the classes of the components of the groups need (which lines of the data ask for a class,
 what shelxl writes when a class is not there, the count and the names).
 `exp_duplicates`: a class that name.fab has twice, the wrong line first or last, for the index of a component.
+`exp_missing_lines`, `exp_missing_filtered`: which lines are named, in what order, with the twin component, which groups are not asked for.
 `exp_absent`: a line of name.fab for a class that is systematically absent, with a value that is not 0.
+`exp_rows`: B is not 0 in a group with a centre, lines at r and -r of one class.
+`exp_cod`: a COD structure whose part is in name.fab.
 """
 
 from __future__ import annotations
@@ -201,11 +204,21 @@ def _exp_missing_filtered(form):
     run_groups("absent observation and absent component, no line for the present ones", s, groups, [spare[4], spare[5]])
 
 
+def _fcf_rows(text):
+    import re
+    out = []
+    for l in text.splitlines():
+        m = re.match(r"\s*(-?\d+)\s+(-?\d+)\s+(-?\d+)\s+(-?[\d.]+)\s+(-?[\d.]+)\s+([\d.]+)", l)
+        if m:
+            out.append((tuple(int(m[i]) for i in (1, 2, 3)), float(m[4]), float(m[5]), float(m[6])))
+    return out
+
+
 def exp_absent(form="P2(1)/c"):
     """A line of name.fab for a class that is systematically absent, with a value that is not 0, for the index of an absent observation
-    and of an absent component: does shelxl add it (the Fc^2 of the .fcf and R1 tell)."""
-    from takanawa import job
-    from takanawa.dev import compare
+    and of an absent component: does either program add it (the Fc^2 of the LIST 4 .fcf tell: the rows that differ between the programs and
+    from the run with the value 0)."""
+    from takanawa.dev import listing_check
     s, base, spare = special_groups(form)
     absent = [(h, 0, l) for l in (1, 3, 5) for h in (2, 3)]
     scale_of = lambda b: {1: 0.7, 2: 0.3}[abs(b)]
@@ -215,18 +228,62 @@ def exp_absent(form="P2(1)/c"):
         ins = hs.subset_ins(s, [0, 1, 2, 3, 4], ls=0, hklf="HKLF 5", extra_lines=["ABIN", "BASF 0.3"], fvar="1.0", lists=("LIST 4",))
         indices = sorted({h for g in groups for h, _ in g})
         _, omitted = hs.partial_factors(s, [0, 1, 2, 3, 4], indices)
-        omitted = np.array(omitted, dtype=complex)
+        reference = None
         for value in (0.0, 300.0 + 0.0j, 300.0 + 40.0j):
-            values = omitted.copy()
+            values = np.array(omitted, dtype=complex)
             for i, h in enumerate(indices):
                 if h in absent:
                     values[i] = value
             fab = hs.fab_text(indices, values, "3I4-2F10.4")
-            result = compare.compare(ins, "\n".join(lines) + "\n", OUT / ("absent_%s_%s" % (name.replace(" ", "_"), abs(value))), name="cmp",
-                                     mem="2g", fab_text=fab)
-            print(name, "value of the absent class", value, "| rows that differ:", [(r.item, r.shelxl, r.takanawa) for r in result.failures][:6])
+            o2 = listing_check.run_both(ins, "\n".join(lines) + "\n", OUT / ("absent_%s_%s" % (name.replace(" ", "_"), abs(value))), "cmp", fab_text=fab)
+            a, b = _fcf_rows(o2["shelxl_fcf"]), _fcf_rows(o2["takanawa_fcf"])
+            reference = reference or a
+            print(name, "value of the absent class", value, "| shelxl and takanawa differ in", [(x[0], x[1], y[1]) for x, y in zip(a, b)
+                                                                                              if abs(x[1] - y[1]) > 0.02 * max(x[3], 1)][:3],
+                  "| shelxl and shelxl with 0 differ in", [(x[0], x[1], y[1]) for x, y in zip(a, reference) if abs(x[1] - y[1]) > 0.02 * max(x[3], 1)][:3])
+
+
+def exp_rows():
+    """B is not 0 in a group with a centre: lines at r and -r (batch 1) of the classes with a .fab line at each, in both orders (general
+    classes and h 0 l): which A + iB does shelxl give the line at each of the two indices (the Fc^2 that differ between the programs)."""
+    from takanawa.dev import listing_check
+    s = structure_of("P2(1)/c with B")
+    base = [h for h in s.indices if not hs.is_absent(s, h) and h[0] > 0]
+    for kind, picks in (("general", [h for h in base if h[1] != 0][:20]), ("band", [h for h in base if h[1] == 0][:20])):
+        for order in ("r first", "minus r first"):
+            both = [h for r in picks for h in (r, tuple(-v for v in r))]
+            ins, lines, _ = T.case_groups(s, [[(h, 1)] for h in both], lambda b: 1.0, ls=0, basf=(), lists=("LIST 4",), noise=0.0)
+            rows = [h for r in picks for h in ((r, tuple(-v for v in r)) if order == "r first" else (tuple(-v for v in r), r))]
+            _, omitted = hs.partial_factors(s, list(T.KEEP), rows)
+            o2 = listing_check.run_both(ins, "\n".join(lines) + "\n", OUT / ("rows_%s_%s" % (kind, order.replace(" ", "_"))), "cmp",
+                                        fab_text=hs.fab_text(rows, omitted, "3I4-2F10.4"))
+            a, b = _fcf_rows(o2["shelxl_fcf"]), _fcf_rows(o2["takanawa_fcf"])
+            print(kind, order, "| lines where shelxl and takanawa differ:", [(x[0], x[1], y[1]) for x, y in zip(a, b) if abs(x[1] - y[1]) > 0.05 * x[3] + 0.02][:4])
+
+
+def exp_cod(name="2023283", ls="0", anomalous=""):
+    """A COD structure of tests/data/cod/hklf5 with its part (T.COD_PARTS) in name.fab: the statistics of both programs and what the whole
+    structure gives (takanawa), and the items of `compare` that differ."""
+    from takanawa import job
+    from takanawa.dev import compare
+    ins, hkl, fab, whole = T.cod_input(name, int(ls), anomalous=bool(anomalous))
+    d = OUT / ("cod_%s_%s%s" % (name, ls, "a" if anomalous else ""))
+    d.mkdir(parents=True, exist_ok=True)
+    for tag, text, fab_text in (("abin", ins, fab), ("whole", whole, None)):
+        (d / (tag + ".ins")).write_text(text)
+        (d / (tag + ".hkl")).write_text(hkl)
+        if fab_text:
+            (d / (tag + ".fab")).write_text(fab_text)
+        r = job.refine_files(d / (tag + ".ins"), d / (tag + ".hkl"), d / (tag + ".res"), strict=True)
+        print(tag, "takanawa R1(gt) %.4f R1(all) %.4f wR2 %.4f GooF %.3f" % (r.final.r1_gt, r.final.r1_all, r.final.wr2, r.final.goof))
+    result = compare.compare(ins, hkl, d / "cmp", name="cmp", mem="2g", fab_text=fab)
+    print("compare failures:", [(r.item, r.shelxl, r.takanawa) for r in result.failures][:20])
 
 
 if __name__ == "__main__":
-    for name in sys.argv[1:] or ["exp_missing"]:
-        globals()[name]()
+    # `probe_abin_hklf5.py exp_missing exp_rows` or `probe_abin_hklf5.py exp_cod 2023298 15 anomalous`
+    if sys.argv[1:2] == ["exp_cod"]:
+        exp_cod(*sys.argv[2:])
+    else:
+        for name in sys.argv[1:] or ["exp_missing"]:
+            globals()[name]()
