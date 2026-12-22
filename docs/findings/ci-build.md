@@ -460,7 +460,7 @@ spec §11 と D-139 のとおり。各フォルダに、フォルダに入った
 
 初回の起動は、広げる量（ファイルの大きさ）と、ディスクとウイルス対策の読み方で決まるので、Windows は 5〜7 秒の間でばらつく。Linux は広げる量が 13% 少なく、0.6 秒ほど速い。
 
-### run（`gh workflow run build.yml --ref feat/smaller-files`。使ったのは 8 回中 4 回）
+### run（`gh workflow run build.yml --ref feat/smaller-files`。使ったのは 8 回中 5 回）
 
 | 番号 | run id | 中身 | 結果 |
 |---|---|---|---|
@@ -468,11 +468,12 @@ spec §11 と D-139 のとおり。各フォルダに、フォルダに入った
 | 2 | `51023740825` | 一覧に `tcm`・`libxml2` を足した。確かめの失敗で止めずに全部の steps を回した | 3 つとも成功。Windows の確かめは通り、前後の 13 入力が全部 same、単体試験（MKL の部品を外した env）4703 本が通った |
 | 3 | `51027242913` | 上限と `hide_left_out.py` を直した（ライブラリだけ動かす）。初回の起動の前後の測り | 3 つとも成功。Windows の runner は AMD EPYC 9V74（run 1・2 は 9V45）。単体試験（env から 37 個のライブラリを外した）4703 本が通った。前後の 13 入力が全部 same |
 | 4 | `51032735539`（`31face9`） | 測りの steps を外した最後の形（`feat/acta-olex2` の 6379df3 を取り込んだあと） | 3 つとも成功。Windows AMD EPYC 9V45、Linux x86_64 Intel Xeon 6973P-C、arm64 Arm の CPU part 0xd49。実行ファイルは 178.6・104.5・95.1 MB（上限 186・109・100 の内）。確かめの steps（名前、依存、大きさ、env の版との比べ、Windows の `MKL_THREADING_LAYER` 3 つ、MKL の部品を外した env の単体試験 4703 本）が全部通った |
+| 5 | `51038874763`（`d79f99e`） | 確かめの直し（`check_left_out.py` の読めない・0 個・遅延 import、上限を 66・113・104・192 MB に、`MKL_VERBOSE` の step）。測りはしていない | 3 つとも成功。CPU は Windows AMD EPYC 9V74 80-Core（4 論理 CPU）、Linux x86_64 AMD EPYC 9V45 96-Core（4 CPU）、arm64 Arm の CPU part 0xd49。実行ファイルは 178.6・104.5・95.1 MB（上限 192・113・104 の内）。`check_left_out.py` は 3 つとも ok（読んだ共有ライブラリは 248・300・296 個）。Windows の compare は全部 same（`ci_inputs.txt` の 9 入力と 2023082 の `-t 2`、`ci_inputs_blas.txt` の 4 入力と 2020017 の `-t 2`、`TBB`・`GNU`・`SEQUENTIAL` の 3 つ、one file、Olex2 の環境）。**MKL_VERBOSE の見出しは取れなかった**: step は終了コード 0 で通ったが、2023221 の出力に `MKL_VERBOSE Intel` で始まる行が無かった（原因は未確認。stdout.txt の中身は見ていない）。この run の folder の MKL の DLL は `.3.dll` の形（`mkl_rt.3.dll`、`mkl_core.3.dll` など 9 個。mkl 2026.2.1）。 |
 
 ### 分かったこと・残ること
 
 - **libiconv（`iconv.dll`・`charset.dll`、LGPL-2.1）は、libxml2 を抜いたあと、フォルダの誰も求めない**（`check_left_out.py --who iconv.dll`。`iconv.dll` が `charset.dll` を求めるだけ）。抜くと Windows の版に LGPL の部品が無くなり、`NOTICE.txt` の 1 節、`lgpl_sources.py`、release の `…-lgpl-sources.tar.gz`、`ci_matrix.py` の `lgpl`、`release_notes.py` の LGPL の扱いが要らなくなる（約 1.7 MB）。ライセンスの扱いに触れるので、**この作業ではしていない**（持ち主の判断）。
 - `packaging/licenses/common/sqlite-public-domain.txt` と libsqlite の項は、どの OS のフォルダにも SQLite が無くなったので、消した（`PACKAGE_TEXTS` は空。`common/` の仕組みは残した）。
 - Windows の ICU は、名前に版の数字があるものと無いもの（`icuuc79.dll` と `icuuc.dll`、`icuin`・`icuio`・`icutu`・`icutest` も）が同じ大きさで 2 組入っていた（run 4 の組み立てのログの `LEFT OUT` の行: `icuuc` 2,793,984 バイトずつ。どちらも `Library\bin`。なぜ 2 組かは調べていない）。**例外は `icudt.dll`**: 1024 バイト（1 KB）で、`icudt79.dll`（33,561,088 バイト、33.6 MB）とは違う。
-- **確かめていないこと**: Windows の MKL は、ランナーの AMD EPYC（run 1・2 は 9V45 = Zen 5、run 3 は 9V74 = Zen 4。どちらも AVX-512 の命令を持つ）でしか動かしていない。AMD の run の `MKL_VERBOSE` の見出しには AVX2 や AVX-512 の名前が出ていない。だから、どの CPU 別の部品を使ったかは見えておらず、AMD では `mkl_def` の道を使うと思われる（推測。確かめていない）。**Intel の CPU で `mkl_avx2`・`mkl_avx512`・`mkl_avx10`・`mkl_mc3` の道を、VML を抜いた形で動かしたことは、まだ無い**。公開の前に、Intel の Windows 機で 1 入力動かして確かめる。build.yml の Windows の MKL の step は、`MKL_VERBOSE=1` で 2023221 を 1 回動かし、見出しの行（MKL の版と CPU の種類）をログに出す（取れなくても step は落ちない。終了コードが 0 でなければ落ちる）。Intel のランナーに当たった run の見出しで、どの道を通ったかが分かる。`mkl_vml_*` は 4703 本の単体試験と 13 入力で一度も開かれなかった（開かれれば止まる）が、MKL の LAPACK の中で VML を使う関数が takanawa や scipy の道にあれば、別の入力で止まる恐れは残る。そのときの表れ方は `Intel MKL FATAL ERROR: Cannot load mkl_vml_<cpu>.3.dll` で、黙って別の値になることは無い。Mac は Actions では作っていない（手元の M1 の数）。
+- **確かめていないこと**: Windows の MKL は、ランナーの AMD EPYC（run 1・2 は 9V45 = Zen 5、run 3 は 9V74 = Zen 4。どちらも AVX-512 の命令を持つ）でしか動かしていない。AMD の run の `MKL_VERBOSE` の見出しには AVX2 や AVX-512 の名前が出ていない。だから、どの CPU 別の部品を使ったかは見えておらず、AMD では `mkl_def` の道を使うと思われる（推測。確かめていない）。**Intel の CPU で `mkl_avx2`・`mkl_avx512`・`mkl_avx10`・`mkl_mc3` の道を、VML を抜いた形で動かしたことは、まだ無い**。公開の前に、Intel の Windows 機で 1 入力動かして確かめる。build.yml の Windows の MKL の step は、`MKL_VERBOSE=1` で 2023221 を 1 回動かし、見出しの行（MKL の版と CPU の種類）をログに出す（取れなくても step は落ちない。終了コードが 0 でなければ落ちる）。Intel のランナーに当たった run の見出しで、どの道を通ったかが分かる。run 5（AMD EPYC 9V74）では見出しが取れなかった（上の run の表）。出ない理由は未確認。`mkl_vml_*` は 4703 本の単体試験と 13 入力で一度も開かれなかった（開かれれば止まる）が、MKL の LAPACK の中で VML を使う関数が takanawa や scipy の道にあれば、別の入力で止まる恐れは残る。そのときの表れ方は `Intel MKL FATAL ERROR: Cannot load mkl_vml_<cpu>.3.dll` で、黙って別の値になることは無い。Mac は Actions では作っていない（手元の M1 の数）。
 - 案 B（AVX-512・AVX10・mc3 の部品を抜く。さらに約 52 MB）は、この作業ではしていない。
