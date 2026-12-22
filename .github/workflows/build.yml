@@ -301,7 +301,7 @@ jobs:
           env["MKL_VERBOSE"] = "1"
           code, seconds = cb.run([exe], "2023221", folder, 1, env)
           text = (folder / "stdout.txt").read_text(encoding="latin-1")
-          heading = next((line for line in text.splitlines() if line.startswith("MKL_VERBOSE Intel")), None)
+          heading = next((line for line in text.splitlines() if line.startswith("MKL_VERBOSE ")), None)
           print("MKL_VERBOSE heading (exit code %d, %.2f s): %s" % (code, seconds, heading or "not found in the output"))
           sys.exit(0 if code == 0 else 1)
           PY
