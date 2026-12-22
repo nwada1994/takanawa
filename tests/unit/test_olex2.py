@@ -18,33 +18,13 @@ import types
 from pathlib import Path
 
 import pytest
+from olex2_support import (custom_of, environment_of, exe, exe_for, exe_of, make_olex2,  # noqa: F401
+                           nothing_of_the_computer, scripts_of, silent)
 
 from takanawa import cli, olex2
 
 JAPANESE = "# 日本語のコメント: 結晶構造\nname = '結晶'\n"
 SYSTEMS = [("win32", olex2.WINDOWS), ("darwin", olex2.MACOS), ("linux", olex2.LINUX)]
-
-
-def make_olex2(base, name="Olex2-1.5", custom=None):
-    """An Olex2 folder; `custom` the bytes of customScripts.py (None: the file is not there)."""
-    folder = Path(base) / name
-    (folder / "etc" / "scripts").mkdir(parents=True)
-    (folder / "util" / "pyUtil").mkdir(parents=True)
-    if custom is not None:
-        (folder / olex2.CUSTOM_SCRIPTS).write_bytes(custom)
-    return folder
-
-
-def custom_of(folder):
-    return (Path(folder) / olex2.CUSTOM_SCRIPTS).read_bytes()
-
-
-def scripts_of(folder):
-    return sorted(os.listdir(Path(folder) / "etc" / "scripts"))
-
-
-def silent(text):
-    return None
 
 
 ORIGINALS = {
@@ -57,8 +37,8 @@ ORIGINALS = {
     "empty": b"",
     "only comments": b"# nothing here\n",
     "utf-8 japanese": JAPANESE.encode("utf-8"),
-    "cp932 japanese": JAPANESE.encode("cp932"),
-    "crlf japanese": JAPANESE.replace("\n", "\r\n").encode("cp932"),
+    "cp932 japanese with a coding line": ("# -*- coding: cp932 -*-\n" + JAPANESE).encode("cp932"),
+    "crlf japanese": JAPANESE.replace("\n", "\r\n").encode("utf-8"),
     "bom": b"\xef\xbb\xbfx = 1\n",
     "mixed line ends": b"a = 1\r\nb = 2\nc = 3\r\n",
     "mixed with cr": b"a = 1\rb = 2\rc = 3\r\nd = 4\n",
@@ -66,26 +46,6 @@ ORIGINALS = {
     "tabs and a docstring": b'"""doc"""\n\ndef f():\n\treturn 1\n',
     "blank lines at the end": b"x = 1\n\n\n",
 }
-
-
-@pytest.fixture(autouse=True)
-def nothing_of_the_computer(tmp_path, monkeypatch):
-    """The home folder, the data folders and the fixed places of the programs are under tmp_path, and nothing of takanawa's
-    own environment is inherited."""
-    home = tmp_path / "home"
-    home.mkdir()
-    for name in ("HOME", "USERPROFILE"):
-        monkeypatch.setenv(name, str(home))
-    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
-    for name in ("XDG_DATA_HOME", "OLEX2_DIR", "SUDO_USER", "TAKANAWA_LAUNCHER"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
-    monkeypatch.setattr(olex2, "MAC_FOLDERS", ())
-    monkeypatch.setattr(olex2, "LINUX_FOLDERS", ())
-    monkeypatch.setattr(olex2, "registry_locations", lambda: [])
-    monkeypatch.setattr(olex2, "program_folders", lambda environment: [])
-    yield
-    sys.modules.pop("takanawa_olex2", None)
 
 
 # ---- the part of customScripts.py: in and out, to the byte
@@ -147,8 +107,9 @@ def test_a_copy_of_the_old_file_is_left_and_never_written_over(tmp_path):
 
 
 def test_a_file_that_is_not_python_3_8_is_not_touched_and_the_reason_is_told(tmp_path):
+    # (a file in cp932 without a coding line is one that Olex2 cannot import either)
     for name, text in (("broken", b"def (:\n"), ("newer python", b"match x:\n    case 1:\n        pass\n"),
-                       ("unterminated", b"x = (1,\n")):
+                       ("unterminated", b"x = (1,\n"), ("cp932", JAPANESE.encode("cp932"))):
         folder = make_olex2(tmp_path / name, custom=text)
         with pytest.raises(olex2.Olex2Error) as e:
             olex2.set_up_folder(str(folder), silent, olex2.LINUX)
@@ -310,6 +271,65 @@ def test_no_line_of_the_user_is_lost_whatever_the_line_ends_and_where_the_user_w
         found_lines = [line for line in result.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n") if line]
         assert found_lines == expected, (n, original, result)
         assert olex2.find_block(result) is None
+
+
+# ---- the form of the part that 0.4.0 wrote: every later form of it has to keep this one (the part stays in the files of the users)
+
+PART_OF_0_4_0 = (
+    "# >>> takanawa (takanawa --setup-olex2) >>>",
+    "# Added by `takanawa --setup-olex2`; `takanawa --remove-olex2` takes it out again.",
+    "try:",
+    "    import os as _tk_os, sys as _tk_sys",
+    "    if _tk_sys.platform.startswith(\"win\"):",
+    "        _tk_dir = _tk_os.environ.get(\"LOCALAPPDATA\", \"\")",
+    "    elif _tk_sys.platform == \"darwin\":",
+    "        _tk_dir = _tk_os.path.expanduser(\"~/Library/Application Support\")",
+    "    else:",
+    "        _tk_dir = _tk_os.environ.get(\"XDG_DATA_HOME\", \"\")",
+    "        if not _tk_os.path.isabs(_tk_dir):",
+    "            _tk_dir = _tk_os.path.expanduser(\"~/.local/share\")",
+    "    if _tk_os.path.isabs(_tk_dir):",
+    "        _tk_dir = _tk_os.path.join(_tk_dir, \"takanawa\", \"olex2\")",
+    "        if _tk_os.path.isfile(_tk_os.path.join(_tk_dir, \"takanawa_olex2.py\")):",
+    "            _tk_sys.path.append(_tk_dir)",
+    "            import takanawa_olex2",
+    "except Exception:",
+    "    pass",
+    "# <<< takanawa (takanawa --setup-olex2) <<<",
+)
+
+
+@pytest.mark.parametrize("eol", ["\n", "\r\n"])
+def test_the_part_as_0_4_0_wrote_it_is_found_replaced_and_taken_out_by_every_later_version(tmp_path, eol):
+    assert PART_OF_0_4_0[1:-1] in olex2.BODIES                     # (to change the part: add a form to BODIES, keep this one)
+    e = eol.encode()
+    before, after = b"user_before = 1" + e, b"user_after = 2" + e
+    data = before + e.join(line.encode() for line in PART_OF_0_4_0) + e + after
+    assert olex2.find_block(data) is not None and olex2.find_block(data).number == 2
+    folder = make_olex2(tmp_path, custom=data)
+    olex2.take_out_folder(str(folder), silent, olex2.LINUX)
+    assert custom_of(folder) == before + after
+
+
+def test_a_later_form_of_the_part_takes_the_place_of_the_old_one_which_is_still_taken_out(tmp_path, monkeypatch):
+    old = olex2.BODIES[-1]
+    new = old[:-1] + ("    pass  # a later form",)
+    data = b"a = 1\n" + olex2.block_text("\n").encode() + b"b = 2\n"
+    monkeypatch.setattr(olex2, "BODIES", olex2.BODIES + (new,))
+    monkeypatch.setattr(olex2, "BLOCK_LINES", (olex2.BEGIN, *new, olex2.END))
+    assert olex2.find_block(data) is not None                      # the part of the file is the old form, and is takanawa's
+    folder = make_olex2(tmp_path, custom=data)
+    olex2.set_up_folder(str(folder), silent, olex2.LINUX)
+    changed = custom_of(folder)
+    assert changed == b"a = 1\n" + olex2.block_text("\n").encode() + b"b = 2\n" and b"a later form" in changed
+    assert changed.count(olex2.BEGIN.encode()) == 1
+    olex2.take_out_folder(str(folder), silent, olex2.LINUX)
+    assert custom_of(folder) == b"a = 1\nb = 2\n"
+    # where the old form is not kept the part of an old file is not takanawa's any more: left as it is, with the line told
+    monkeypatch.setattr(olex2, "BODIES", (new,))
+    with pytest.raises(olex2.MarkError) as e:
+        olex2.find_block(data)
+    assert "line" in str(e.value)
 
 
 # ---- the writing: whatever goes wrong, the old file is not lost
@@ -492,10 +512,10 @@ def test_a_file_that_cannot_be_removed_is_told_and_not_a_traceback(tmp_path, mon
 
 @pytest.mark.parametrize("path", [
     r"C:\Users\someone\AppData\Local\takanawa\olex2", r'C:\path with "quotes"\and \\ slashes', "C:\\Users\\和田\\AppData\\Local",
-    "D:\\temp\\\U0001F600\\x", "plain", ""])
-def test_a_path_is_written_as_an_ascii_python_string(path):
-    text = olex2.literal(path)
-    assert text.isascii() and ast.literal_eval(text) == path
+    "D:\\temp\\\U0001F600\\x", "plain"])
+def test_the_path_of_the_fallback_is_written_into_the_script_as_an_ascii_python_string(path):
+    text = olex2.addon_text(path)
+    assert text.isascii() and exe_of(text) == path
 
 
 def run_part(monkeypatch, platform, **environment):
@@ -574,264 +594,21 @@ def test_a_script_that_is_broken_does_not_stop_the_start_of_olex2(tmp_path, monk
         os.path.normpath(str(directory))]
 
 
-# ---- the script, with fakes of what Olex2 gives it
-
-class Method:
-    def __init__(self, name):
-        self.name = name
-
-
-class Program:
-    def __init__(self, name, program_type, execs=None, phil_entry_name=None, author=None, reference=None):
-        self.name, self.program_type, self.execs = name, program_type, execs
-        self.phil_entry_name, self.methods = phil_entry_name, {}
-
-    def addMethod(self, method):
-        self.methods[method.name] = method
-
-
-class Dictionary:
-    def __init__(self):
-        self.programs = {}
-
-    def addProgram(self, program):
-        self.programs[program.name] = program
-
-
-class Word:
-    def __init__(self, value):
-        self.value = value
-
-
-def fakes(monkeypatch):
-    """The modules the script imports, as small as the script needs them; returns the pieces to look at."""
-    shelxl = Program("ShelXL", "refinement", ["shelxl.exe", "shelxl"], "ShelXL")
-    shelxl.addMethod(Method("Least Squares"))
-    shelxl.addMethod(Method("CGLS"))
-    dictionary = Dictionary()
-    dictionary.programs["ShelXL"] = shelxl
-    words = [Word("*XL"), Word("ShelXL"), Word("olex2.refine")]
-    definition = types.SimpleNamespace(words=words)
-    master = types.SimpleNamespace(get_without_substitution=lambda path: [definition] if path == "snum.refinement.program" else [])
-    olx = types.ModuleType("olx")
-    olx.phil_handler = types.SimpleNamespace(master_phil=master)
-    olexex = types.ModuleType("olexex")
-    olexex.which_program = lambda prg: None
-    olexex.available_refinement_programs = ["ShelXL", "olex2.refine"]
-    external = types.ModuleType("ExternalPrgParameters")
-    external.Program = Program
-    external.get_program_dictionaries = lambda: ({"solution": 1}, dictionary)
-    libtbx = types.ModuleType("libtbx")
-    phil = types.ModuleType("libtbx.phil")
-    phil.tokenizer = types.SimpleNamespace(word=lambda value: Word(value))
-    libtbx.phil = phil
-    for name, module in (("olx", olx), ("olexex", olexex), ("ExternalPrgParameters", external), ("libtbx", libtbx),
-                         ("libtbx.phil", phil)):
-        monkeypatch.setitem(sys.modules, name, module)
-    return types.SimpleNamespace(dictionary=dictionary, words=words, olexex=olexex, shelxl=shelxl, olx=olx)
-
-
-def olex2_which_program(prg, path):
-    """What `olexex.which_program` of Olex2 1.5 does with a Program (read in the source of Olex2; `olx.file.Which` returns a full
-    path as it is, and else looks in the PATH): the first of its execs that is a file."""
-    def which(item):
-        if os.path.isabs(item):
-            return item
-        for folder in path.split(os.pathsep):
-            if folder and os.path.isfile(os.path.join(folder, item)):
-                return os.path.join(folder, item)
-        return ""
-    for item in prg.execs:
-        found = which(item)
-        if found and os.path.isfile(found):
-            return found
-    return None
-
-
-def exe_of(addon_source):
-    """The fallback that a script has written in it (EXE = ...)."""
-    tree = ast.parse(addon_source, feature_version=(3, 8))
-    return [ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign) and n.targets[0].id == "EXE"][0]
-
-
-def load_addon(tmp_path, exe):
-    """The script as `--setup-olex2` writes it, imported as Olex2 would import it (from its folder)."""
-    folder = tmp_path / "addon"
-    folder.mkdir(exist_ok=True)
-    olex2.write_addon(str(folder), None if exe is None else str(exe))
-    saved = list(sys.path)
-    sys.path.insert(0, str(folder))
-    sys.modules.pop("takanawa_olex2", None)
-    try:
-        import takanawa_olex2
-        return takanawa_olex2, folder
-    finally:
-        sys.path[:] = saved
-
-
-@pytest.fixture
-def exe(tmp_path):
-    path = tmp_path / "Downloads" / "takanawa"
-    path.parent.mkdir()
-    path.write_bytes(b"MZ")
-    path.chmod(0o755)
-    return path
-
-
-def test_the_script_is_ascii_python_3_8_and_has_the_path_of_the_fallback_or_none():
-    for exe_path in (r"C:\Users\x\Downloads\takanawa.exe", "C:\\Users\\和田\\ダウンロード\\takanawa.exe", "/home/x/y z/takanawa"):
-        text = olex2.addon_text(exe_path)
-        assert text.isascii()
-        assert exe_of(text) == exe_path
-    assert exe_of(olex2.addon_text(None)) is None
-
-
-def test_the_script_does_what_it_has_to_and_nothing_else(tmp_path, monkeypatch, exe):
-    pieces = fakes(monkeypatch)
-    original_which = pieces.olexex.which_program
-    monkeypatch.setenv("PATH", os.pathsep.join(["a-folder", "an-other"]))
-    module, folder = load_addon(tmp_path, exe)
-    # 1. the program in the dictionary of the refinement programs, with the methods of ShelXL (as copies); its names are those
-    #    of shelxl (takanawa.exe, takanawa), and the full path of the file that ran the setup is the last
-    program = pieces.dictionary.programs["takanawa"]
-    assert program.program_type == "refinement" and program.phil_entry_name == "XLMP"
-    assert program.execs == ["takanawa.exe", "takanawa", str(exe)]
-    assert sorted(program.methods) == ["CGLS", "Least Squares"]
-    assert program.methods["CGLS"] is not pieces.shelxl.methods["CGLS"]
-    assert sorted(pieces.shelxl.methods) == ["CGLS", "Least Squares"] and pieces.dictionary.programs["ShelXL"] is pieces.shelxl
-    # 2. the word among the choices of snum.refinement.program (ShelXL's stay)
-    assert [w.value for w in pieces.words] == ["*XL", "ShelXL", "olex2.refine", "takanawa"]
-    # 3. no takanawa in the PATH: Olex2 starts a program by its name alone, so the folder of the file goes to the end of it
-    assert os.environ["PATH"].split(os.pathsep) == ["a-folder", "an-other", str(exe.parent)]
-    # 4. the list of the programs that were found is made again, and no function of Olex2 is replaced
-    assert pieces.olexex.available_refinement_programs is None
-    assert pieces.olexex.which_program is original_which
-    assert "added takanawa" in (folder / olex2.LOG_NAME).read_text(encoding="utf-8")
-
-
-def test_olex2_finds_the_program_by_its_names_in_the_path_or_by_the_full_path_that_it_was_given(tmp_path, monkeypatch, exe):
-    pieces = fakes(monkeypatch)
-    bare = tmp_path / "bare"
-    bare.mkdir()
-    monkeypatch.setenv("PATH", str(bare))
-    load_addon(tmp_path, exe)
-    program = pieces.dictionary.programs["takanawa"]
-    # not in the PATH of the process: the full path (and the folder of it is in the PATH now, so that it is started)
-    assert olex2_which_program(program, str(bare)) == str(exe)
-    assert str(exe.parent) in os.environ["PATH"].split(os.pathsep)
-    # in the PATH, as shelxl is: found by its name (which comes before the full path), and the PATH is left as it is
-    sys.modules.pop("takanawa_olex2")
-    monkeypatch.setenv("PATH", str(exe.parent))
-    pieces.dictionary.programs.pop("takanawa")
-    load_addon(tmp_path, exe)
-    assert os.environ["PATH"] == str(exe.parent)
-    assert olex2_which_program(pieces.dictionary.programs["takanawa"], os.environ["PATH"]) == str(exe)
-
-
-def test_the_script_without_a_fallback_has_only_the_names_and_leaves_the_path_alone(tmp_path, monkeypatch):
-    pieces = fakes(monkeypatch)
-    monkeypatch.setenv("PATH", "a-folder")
-    load_addon(tmp_path, None)
-    assert pieces.dictionary.programs["takanawa"].execs == ["takanawa.exe", "takanawa"]
-    assert os.environ["PATH"] == "a-folder"
-    assert [w.value for w in pieces.words].count("takanawa") == 1
-
-
-def test_the_script_run_again_adds_nothing_twice(tmp_path, monkeypatch, exe):
-    pieces = fakes(monkeypatch)
-    monkeypatch.setenv("PATH", "a-folder")
-    load_addon(tmp_path, exe)
-    sys.modules.pop("takanawa_olex2")
-    load_addon(tmp_path, exe)
-    assert [w.value for w in pieces.words].count("takanawa") == 1
-    assert os.environ["PATH"].count(str(exe.parent)) == 1
-    assert list(pieces.dictionary.programs) == ["ShelXL", "takanawa"]
-
-
-def test_the_choice_is_added_whether_or_not_the_file_is_where_it_was(tmp_path, monkeypatch, exe):
-    # a structure saved with takanawa has takanawa in its settings: it has to be a choice also where the program is not found
-    pieces = fakes(monkeypatch)
-    monkeypatch.setenv("PATH", "a-folder")
-    exe.unlink()
-    module, folder = load_addon(tmp_path, exe)
-    assert [w.value for w in pieces.words][-1] == "takanawa"
-    program = pieces.dictionary.programs["takanawa"]
-    assert program.execs == ["takanawa.exe", "takanawa"]                      # (the names stay: the PATH may have it)
-    assert os.environ["PATH"] == "a-folder"
-    assert "is not at" in (folder / olex2.LOG_NAME).read_text(encoding="utf-8")
-
-
-def test_the_choice_comes_before_the_program_and_one_failing_does_not_stop_the_other(tmp_path, monkeypatch, exe):
-    order = []
-    pieces = fakes(monkeypatch)
-    real_add = pieces.dictionary.addProgram
-    pieces.dictionary.addProgram = lambda program: (order.append("program"), real_add(program))
-    master = pieces.olx.phil_handler.master_phil
-    real_get = master.get_without_substitution
-    master.get_without_substitution = lambda path: (order.append("choice"), real_get(path))[1]
-    load_addon(tmp_path, exe)
-    assert order == ["choice", "program"]
-    # no phil: the traceback is in the log, and the program is added all the same
-    sys.modules.pop("takanawa_olex2")
-    pieces.dictionary.programs.pop("takanawa")
-    master.get_without_substitution = lambda path: (_ for _ in ()).throw(RuntimeError("no phil"))
-    module, folder = load_addon(tmp_path, exe)
-    assert "takanawa" in pieces.dictionary.programs
-    assert "RuntimeError" in (folder / olex2.LOG_NAME).read_text(encoding="utf-8")
-
-
-def test_the_script_does_not_raise_where_olex2_is_not_what_it_knows(tmp_path, monkeypatch, exe):
-    fakes(monkeypatch)
-    sys.modules["ExternalPrgParameters"].get_program_dictionaries = lambda: ({"a": 1},)
-    module, folder = load_addon(tmp_path, exe)
-    log = (folder / olex2.LOG_NAME).read_text(encoding="utf-8")
-    assert "could not add takanawa" in log and "Traceback" in log and "RuntimeError" in log
-
-
-def test_the_log_of_the_script_is_utf_8_and_does_not_grow_for_ever(tmp_path, monkeypatch):
-    fakes(monkeypatch)
-    exe = tmp_path / "ダウンロード" / "takanawa"
-    exe.parent.mkdir()
-    exe.write_bytes(b"x")
-    module, folder = load_addon(tmp_path, exe)
-    module.log("path " + str(exe))
-    assert "ダウンロード" in (folder / olex2.LOG_NAME).read_text(encoding="utf-8")
-    (folder / olex2.LOG_NAME).write_text("x" * 30000)
-    module.log("again")
-    assert (folder / olex2.LOG_NAME).read_text() == "again\n"
-
-
-def test_the_script_fills_in_what_the_constructor_of_program_asks_for(tmp_path, monkeypatch, exe):
-    pieces = fakes(monkeypatch)
-
-    class Strict(Program):
-        def __init__(self, name, program_type, author, reference, execs=None, phil_entry_name=None):
-            Program.__init__(self, name, program_type, execs, phil_entry_name)
-            self.author, self.reference = author, reference
-    sys.modules["ExternalPrgParameters"].Program = Strict
-    load_addon(tmp_path, exe)
-    assert pieces.dictionary.programs["takanawa"].author
-
-
 # ---- finding Olex2
 
-def test_olex2_is_found_in_the_folders_of_the_programs_and_in_the_registry_all_of_them(tmp_path, monkeypatch):
+def test_olex2_is_found_in_the_folders_of_the_programs_all_of_them(tmp_path, monkeypatch):
     first = make_olex2(tmp_path / "Program Files", "Olex2-1.5")
     second = make_olex2(tmp_path / "Program Files", "Olex2-1.5-dev")
     third = make_olex2(tmp_path / "Program Files (x86)", "Olex2-1.3")
-    other = make_olex2(tmp_path / "elsewhere", "My Olex2")
+    make_olex2(tmp_path / "elsewhere", "My Olex2")                           # (not looked in: the user gives the folder)
     (tmp_path / "Program Files" / "Olex2-broken").mkdir()                   # no etc/scripts: not an Olex2
     (tmp_path / "Program Files" / "Other program").mkdir()
-    environment = {"ProgramFiles": str(tmp_path / "Program Files"), "ProgramFiles(x86)": str(tmp_path / "Program Files (x86)")}
     monkeypatch.undo()
-    found = olex2.find_olex2(olex2.WINDOWS, environment, registry=[str(other), str(first), str(tmp_path / "gone")])
-    assert [Path(f) for f in found if "Program Files" in str(f) or "My Olex2" in str(f)] == [first, second, third, other]
-    assert len([f for f in found if Path(f) == first]) == 1                  # named twice, listed once
-
-
-def test_the_registry_is_not_asked_where_there_is_none(monkeypatch):
-    monkeypatch.undo()
-    assert isinstance(olex2.registry_locations(), list)
+    environment = {"ProgramFiles": str(tmp_path / "Program Files"), "ProgramW6432": str(tmp_path / "Program Files"),
+                   "ProgramFiles(x86)": str(tmp_path / "Program Files (x86)")}
+    assert olex2.program_folders(environment)[:2] == [str(tmp_path / "Program Files"), str(tmp_path / "Program Files (x86)")]
+    found = olex2.find_olex2(olex2.WINDOWS, environment)
+    assert [Path(f) for f in found if "Program Files" in str(f)] == [first, second, third]
 
 
 def test_a_folder_is_an_olex2_when_it_has_the_scripts_and_the_python_code_or_a_program_of_olex2(tmp_path):
@@ -905,19 +682,10 @@ def test_the_launcher_is_the_file_the_user_put_somewhere(tmp_path, exe, monkeypa
     assert olex2.launcher_path({"TAKANAWA_LAUNCHER": str(exe)}) == str(exe)
     assert olex2.launcher_path({"TAKANAWA_LAUNCHER": str(tmp_path / "gone.exe")}) is None
     assert olex2.launcher_path({"TAKANAWA_LAUNCHER": "takanawa"}) is None               # not a full path
-    monkeypatch.setattr(sys, "argv", ["python -m takanawa"])
-    assert olex2.launcher_path({}) is None
-    # a folder of the program (no launcher): the program itself
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
-    assert olex2.launcher_path({}) == os.path.abspath(sys.executable)
-    monkeypatch.undo()
-    # a script called takanawa (pip, conda): the one that ran
+    # without the launcher (pip, conda, the folder of the program, the sources: a script called takanawa, the program itself)
+    # there is no file to hand over: Olex2 is told to use the one file
     monkeypatch.setattr(sys, "argv", [str(exe), "--setup-olex2"])
-    assert olex2.launcher_path({}) == str(exe)
-    script = tmp_path / "other" / "tool"
-    script.parent.mkdir()
-    script.write_bytes(b"x")
-    monkeypatch.setattr(sys, "argv", [str(script)])
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
     assert olex2.launcher_path({}) is None
 
 
@@ -937,22 +705,6 @@ def test_only_a_file_with_the_name_of_takanawa_is_given_to_olex2(tmp_path):
 
 
 # ---- the two commands
-
-def environment_of(tmp_path, exe=None, **more):
-    environment = {"HOME": str(tmp_path / "home"), "LOCALAPPDATA": str(tmp_path / "local"), "PATH": ""}
-    if exe is not None:
-        environment["TAKANAWA_LAUNCHER"] = str(exe)
-    environment.update(more)
-    return environment
-
-
-def exe_for(tmp_path, system, name=None):
-    path = tmp_path / "Downloads" / (name or olex2.exe_name(system))
-    path.parent.mkdir(exist_ok=True)
-    path.write_bytes(b"MZ")
-    path.chmod(0o755)
-    return path
-
 
 @pytest.mark.parametrize("platform,system", SYSTEMS)
 def test_setup_and_remove_of_a_folder_end_to_end_on_each_system(tmp_path, platform, system):
@@ -1017,6 +769,43 @@ def test_takanawa_on_the_path_is_told_and_where_it_is_not_the_user_is_asked_to_p
     if sys.platform != "win32":
         olex2.command("setup", str(folder), say=said.append, environment=environment, platform="linux")
         assert "not found on your PATH" in "\n".join(said)
+
+
+@pytest.mark.parametrize("platform,system", SYSTEMS)
+def test_a_space_in_the_path_of_takanawa_is_told_where_olex2_hands_the_path_on_without_quotes(tmp_path, platform, system):
+    # (Olex2 on macOS and Linux gives the program it found, as a full path, to the system without quotes)
+    folder = make_olex2(tmp_path)
+    place = tmp_path / "my programs"
+    place.mkdir()
+    exe = place / olex2.exe_name(system)
+    exe.write_bytes(b"MZ")
+    exe.chmod(0o755)
+    for environment in (environment_of(tmp_path, exe),                                  # (the fallback only)
+                        environment_of(tmp_path, exe, PATH=str(place))):                # (the one that the PATH has)
+        said = []
+        assert olex2.command("setup", str(folder), say=said.append, environment=environment, platform=platform,
+                             check_quarantine=lambda path: False) == 0
+        text = "\n".join(said)
+        assert ("%s has a space in its path" % exe in text) == (system != olex2.WINDOWS)
+    clean = exe_for(tmp_path, system)
+    said = []
+    olex2.command("setup", str(folder), say=said.append, environment=environment_of(tmp_path, clean, PATH=str(clean.parent)),
+                  platform=platform, check_quarantine=lambda path: False)
+    assert "has a space in its path" not in "\n".join(said)
+
+
+@pytest.mark.parametrize("platform,system", SYSTEMS)
+def test_a_takanawa_that_is_not_the_one_file_is_told_that_olex2_needs_the_one_file(tmp_path, platform, system):
+    # pip, conda, the folder of the program and the sources have no launcher to hand a file over; Olex2 starts a program with a
+    # PYTHONHOME and a library path of its own, which a takanawa of Python does not stand
+    folder = make_olex2(tmp_path)
+    said = []
+    assert olex2.command("setup", str(folder), say=said.append, environment=environment_of(tmp_path), platform=platform) == 0
+    assert "not the one file of takanawa" in "\n".join(said) and "PYTHONHOME" in "\n".join(said)
+    said.clear()
+    exe = exe_for(tmp_path, system)
+    olex2.command("setup", str(folder), say=said.append, environment=environment_of(tmp_path, exe), platform=platform)
+    assert "one file" not in "\n".join(said)
 
 
 def test_the_setup_works_without_a_known_file_of_takanawa_and_says_where_to_put_it(tmp_path):
@@ -1115,11 +904,33 @@ def test_a_signed_application_is_not_changed_on_macos_and_the_reason_is_told(tmp
     folder = make_olex2(tmp_path, "olex2.app/Contents/MacOS", b"x = 1\n")
     (tmp_path / "olex2.app" / "Contents" / "_CodeSignature").mkdir()
     environment = environment_of(tmp_path, exe_for(tmp_path, olex2.MACOS))
-    for action in ("setup", "remove"):
-        said = []
-        assert olex2.command(action, str(folder), say=said.append, environment=environment, platform="darwin") == 1
-        assert "signed" in "\n".join(said) and "signature" in "\n".join(said) and "leaves it as it is" in "\n".join(said)
-        assert custom_of(folder) == b"x = 1\n" and scripts_of(folder) == ["customScripts.py"]
+    said = []
+    assert olex2.command("setup", str(folder), say=said.append, environment=environment, platform="darwin") == 1
+    text = "\n".join(said)
+    assert "signed" in text and "signature" in text and "leaves it as it is" in text and "docs/findings/olex2.md" in text
+    assert custom_of(folder) == b"x = 1\n" and scripts_of(folder) == ["customScripts.py"]
+    # the script that the part imports is written all the same (by the user, before anything else): the part is added by hand
+    assert (Path(olex2.addon_directory(olex2.MACOS, environment)) / olex2.ADDON_NAME).is_file()
+    # taking out: where the part is not in the file there is nothing to do (0); where it is, the lines to delete by hand are
+    # told (1) and the file is as it was
+    said.clear()
+    assert olex2.command("remove", str(folder), say=said.append, environment=environment, platform="darwin") == 0
+    assert "was not in it" in "\n".join(said) and custom_of(folder) == b"x = 1\n"
+    by_hand = b"first = 1\n" + olex2.block_text("\n").encode() + b"last = 2\n"
+    (folder / olex2.CUSTOM_SCRIPTS).write_bytes(by_hand)
+    said.clear()
+    assert olex2.command("remove", str(folder), say=said.append, environment=environment, platform="darwin") == 1
+    text = "\n".join(said)
+    first, last = 2, 1 + len(olex2.BLOCK_LINES)
+    assert "lines %d to %d" % (first, last) in text and "Contents/_CodeSignature" in text and "Restart" not in text
+    lines = by_hand.splitlines()
+    assert lines[first - 1].decode() == olex2.BEGIN and lines[last - 1].decode() == olex2.END
+    assert custom_of(folder) == by_hand and scripts_of(folder) == ["customScripts.py"]
+    # a part that is not in order is told by its line, as anywhere
+    (folder / olex2.CUSTOM_SCRIPTS).write_bytes(broken_files()["the end mark is gone"])
+    said.clear()
+    assert olex2.command("remove", str(folder), say=said.append, environment=environment, platform="darwin") == 1
+    assert "line 2" in "\n".join(said)
     # an application without a signature (the zip of olex2.org has none) is changed; the same folder is not "signed" elsewhere
     unsigned = make_olex2(tmp_path / "other", "olex2.app/Contents/MacOS", b"x = 1\n")
     assert olex2.command("setup", str(unsigned), say=silent, environment=environment, platform="darwin") == 0
@@ -1196,47 +1007,81 @@ def test_where_it_cannot_write_it_gives_the_line_with_sudo_and_does_not_start_it
     assert olex2.find_block(custom_of(folder)) is not None
 
 
-@pytest.mark.skipif(not hasattr(os, "geteuid") or sys.platform == "win32", reason="needs users")
-def test_under_sudo_the_script_goes_to_the_home_of_the_user_and_is_given_to_him(tmp_path, monkeypatch):
-    pwd = pytest.importorskip("pwd")
-    alice = tmp_path / "home-of-alice"
-    alice.mkdir()
-    monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(pwd, "getpwnam", lambda name: types.SimpleNamespace(pw_dir=str(alice), pw_uid=1234, pw_gid=5678)
-                        if name == "alice" else (_ for _ in ()).throw(KeyError(name)))
-    owned = []
-    monkeypatch.setattr(os, "chown", lambda path, uid, gid: owned.append((str(path), uid, gid)))
-    folder = make_olex2(tmp_path / "opt", "olex2", b"x = 1\n")
-    exe = exe_for(tmp_path, olex2.LINUX)
-    environment = environment_of(tmp_path, exe, SUDO_USER="alice", HOME="/root-home", XDG_DATA_HOME="/root-home/share")
-    assert olex2.command("setup", str(folder), say=silent, environment=environment, platform="linux") == 0
-    directory = alice / ".local" / "share" / "takanawa" / "olex2"
-    assert (directory / olex2.ADDON_NAME).is_file()
-    assert not Path("/root-home").exists()
-    given = {path for path, uid, gid in owned if (uid, gid) == (1234, 5678)}
-    assert {str(alice / ".local"), str(alice / ".local" / "share"), str(alice / ".local" / "share" / "takanawa"), str(directory),
-            str(directory / olex2.ADDON_NAME)} <= given
-    # a user that is not known: nothing is written, and the command says what to do
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_the_script_is_written_by_the_user_before_the_line_with_sudo_is_told(tmp_path, monkeypatch, platform):
+    folder = make_olex2(tmp_path / "opt folder", "olex2", b"x = 1\n")
+    exe = exe_for(tmp_path, olex2.system_of(platform))
+    environment = environment_of(tmp_path, exe)
+    addon = Path(olex2.addon_directory(olex2.system_of(platform), environment)) / olex2.ADDON_NAME
+    deny_the_writing(monkeypatch, only=folder)
     said = []
-    environment["SUDO_USER"] = "nobody-here"
-    assert olex2.command("setup", str(folder), say=said.append, environment=environment, platform="linux") == 1
-    assert "nobody-here" in "\n".join(said) and "as that user" in "\n".join(said)
-    # without sudo (or as root itself) the home folder of the one who runs it is the one
-    del environment["SUDO_USER"]
-    assert olex2.home_directory(environment) == ("/root-home", None)
+    assert olex2.command("setup", str(folder), say=said.append, environment=environment, platform=platform) == 1
+    assert "sudo" in "\n".join(said) and addon.is_file() and exe_of(addon.read_text()) == str(exe)
+    assert custom_of(folder) == b"x = 1\n"
 
 
-def test_the_files_that_it_makes_have_the_mode_and_the_owner_of_the_old_one_when_it_runs_as_root(tmp_path, monkeypatch):
-    if not hasattr(os, "chown") or sys.platform == "win32":
-        pytest.skip("needs users")
-    folder = make_olex2(tmp_path, custom=b"x = 1\n")
-    owned = []
-    monkeypatch.setattr(os, "geteuid", lambda: 0)
-    monkeypatch.setattr(os, "chown", lambda path, uid, gid: owned.append((os.path.basename(str(path)), uid, gid)))
-    status = (folder / olex2.CUSTOM_SCRIPTS).stat()
-    olex2.set_up_folder(str(folder), silent, olex2.LINUX)
-    names = {name for name, uid, gid in owned if (uid, gid) == (status.st_uid, status.st_gid)}
-    assert {"customScripts.py.takanawa-new", "customScripts.py.takanawa-backup"} <= names
+def as_root_for(monkeypatch, user="alice"):
+    """What sudo makes of the process: the rights of root, SUDO_USER, and the home folder of root."""
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setenv("SUDO_USER", user)
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_what_runs_under_sudo_writes_customscripts_and_nothing_else_and_says_what_to_do(tmp_path, monkeypatch, platform):
+    system = olex2.system_of(platform)
+    folder = make_olex2(tmp_path / "opt", "olex2", b"x = 1\n")
+    exe = exe_for(tmp_path, system)
+    root_home = tmp_path / "root-home"
+    environment = environment_of(tmp_path, exe, HOME=str(root_home), SUDO_USER="alice", XDG_DATA_HOME=str(root_home / "share"))
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    said = []
+    assert olex2.command("setup", str(folder), say=said.append, environment=environment, platform=platform) == 0
+    text = "\n".join(said)
+    assert olex2.find_block(custom_of(folder)) is not None
+    assert not root_home.exists()                                     # nothing is written to the home folder of root
+    assert "under sudo" in text and "once more, without sudo" in text and "%s --setup-olex2" % shlex.quote(str(exe)) in text
+    assert "takanawa is on your PATH" not in text and "not found on your PATH" not in text      # (the PATH of sudo is not the user's)
+    # taking out is the same: the part only; the script is the user's to take away
+    user = environment_of(tmp_path, exe)
+    assert olex2.command("setup", str(folder), say=silent, environment=user, platform=platform) == 0
+    addon = Path(olex2.addon_directory(system, user)) / olex2.ADDON_NAME
+    assert addon.is_file()
+    said.clear()
+    assert olex2.command("remove", str(folder), say=said.append, environment=environment, platform=platform) == 0
+    assert olex2.find_block(custom_of(folder)) is None and addon.is_file() and not root_home.exists()
+    assert "once more, without sudo" in "\n".join(said) and "--remove-olex2" in "\n".join(said)
+    said.clear()
+    monkeypatch.undo()                                                # and without sudo it is taken away
+    assert olex2.command("remove", str(folder), say=said.append, environment=user, platform=platform) == 0
+    assert not addon.exists()
+
+
+def test_only_root_that_came_by_sudo_is_under_sudo(monkeypatch):
+    environment = {"SUDO_USER": "alice"}
+    monkeypatch.setattr(os, "geteuid", lambda: 1000, raising=False)
+    assert olex2.under_sudo(environment) is False                     # (SUDO_USER left over in the environment of a user)
+    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
+    assert olex2.under_sudo(environment) is True
+    assert olex2.under_sudo({}) is False and olex2.under_sudo({"SUDO_USER": "root"}) is False   # (root's own session)
+    assert olex2.under_sudo({"SUDO_USER": ""}) is False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the modes of a file are not those of Windows")
+def test_the_copy_and_the_file_put_back_have_the_mode_of_the_old_one(tmp_path, monkeypatch):
+    original = b"x = 1\n"
+    folder = make_olex2(tmp_path, custom=original)
+    path = folder / olex2.CUSTOM_SCRIPTS
+    path.chmod(0o604)
+    real = olex2.parses
+    calls = []
+
+    def parses(data):
+        calls.append(data)
+        return "SyntaxError: injected" if len(calls) == 3 else real(data)
+    monkeypatch.setattr(olex2, "parses", parses)
+    with pytest.raises(olex2.Olex2Error):
+        olex2.set_up_folder(str(folder), silent, olex2.LINUX)
+    assert path.read_bytes() == original and path.stat().st_mode & 0o777 == 0o604        # (put back, not as umask has it)
 
 
 def test_where_it_cannot_write_on_windows_it_starts_again_as_an_administrator_and_tells_what_that_did(tmp_path, monkeypatch):
@@ -1282,10 +1127,11 @@ def test_the_part_that_has_the_rights_checks_what_it_is_given(tmp_path, monkeypa
     plain = tmp_path / "plain"
     plain.mkdir()
     monkeypatch.chdir(tmp_path)
-    # a folder that is not a full path or not an Olex2 is not touched; the exit code says which folder was not done (bit k)
-    code = olex2.elevated_command("setup", [str(plain), "Olex2-1.5", str(good), str(tmp_path / "gone")], olex2.WINDOWS)
-    assert code == 0b1011 and olex2.find_block(custom_of(good)) is not None
-    assert not (plain / "etc").exists()
+    # a folder that is not a full path or not an Olex2 is not touched (the exit code is 1)
+    for given in (str(plain), "Olex2-1.5", str(tmp_path / "gone")):
+        assert olex2.elevated_command("setup", [given], olex2.WINDOWS) == 1
+    assert not (plain / "etc").exists() and custom_of(good) == b"x = 1\n"
+    assert olex2.elevated_command("setup", [str(good)], olex2.WINDOWS) == 0 and olex2.find_block(custom_of(good)) is not None
     assert olex2.elevated_command("remove", [str(good)], olex2.WINDOWS) == 0 and custom_of(good) == b"x = 1\n"
     # through the command line
     assert cli.main(["--setup-olex2", "--elevated", str(plain)]) == 1
