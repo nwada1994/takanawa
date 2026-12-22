@@ -508,7 +508,7 @@ def run_part(monkeypatch, platform, **environment):
     saved = list(sys.path)
     try:
         exec(olex2.block_text("\n"), {})
-        return [p for p in sys.path if p not in saved]
+        return [os.path.normpath(p) for p in sys.path if p not in saved]          # (Windows: ~/x gives a mixed path)
     finally:
         sys.path[:] = saved
         sys.modules.pop("takanawa_olex2", None)
@@ -535,23 +535,23 @@ def test_the_part_finds_the_script_of_the_user_on_each_system_by_the_rule_of_the
     windows = tmp_path / "localappdata" / "takanawa" / "olex2"
     put_the_script(windows)
     environment = {"LOCALAPPDATA": str(tmp_path / "localappdata"), "HOME": home}
-    assert run_part(monkeypatch, "win32", **environment) == [str(windows)]
+    assert run_part(monkeypatch, "win32", **environment) == [os.path.normpath(str(windows))]
     assert olex2.addon_directory(olex2.WINDOWS, environment) == str(windows)
     # macOS: ~/Library/Application Support/takanawa/olex2
     mac = tmp_path / "home" / "Library" / "Application Support" / "takanawa" / "olex2"
     put_the_script(mac)
-    assert run_part(monkeypatch, "darwin", HOME=home) == [str(mac)]
-    assert olex2.addon_directory(olex2.MACOS, {"HOME": home}) == str(mac)
+    assert run_part(monkeypatch, "darwin", HOME=home) == [os.path.normpath(str(mac))]
+    assert os.path.normpath(olex2.addon_directory(olex2.MACOS, {"HOME": home})) == os.path.normpath(str(mac))
     # Linux: $XDG_DATA_HOME/takanawa/olex2, else ~/.local/share/takanawa/olex2 (a relative XDG_DATA_HOME is not one)
     default = tmp_path / "home" / ".local" / "share" / "takanawa" / "olex2"
     put_the_script(default)
-    assert run_part(monkeypatch, "linux", HOME=home) == [str(default)]
+    assert run_part(monkeypatch, "linux", HOME=home) == [os.path.normpath(str(default))]
     assert olex2.addon_directory(olex2.LINUX, {"HOME": home}) == str(default)
-    assert run_part(monkeypatch, "linux", HOME=home, XDG_DATA_HOME="relative/share") == [str(default)]
+    assert run_part(monkeypatch, "linux", HOME=home, XDG_DATA_HOME="relative/share") == [os.path.normpath(str(default))]
     assert olex2.addon_directory(olex2.LINUX, {"HOME": home, "XDG_DATA_HOME": "relative/share"}) == str(default)
     xdg = tmp_path / "xdg"
     put_the_script(xdg / "takanawa" / "olex2")
-    assert run_part(monkeypatch, "linux", HOME=home, XDG_DATA_HOME=str(xdg)) == [str(xdg / "takanawa" / "olex2")]
+    assert run_part(monkeypatch, "linux", HOME=home, XDG_DATA_HOME=str(xdg)) == [os.path.normpath(str(xdg / "takanawa" / "olex2"))]
     assert olex2.addon_directory(olex2.LINUX, {"HOME": home, "XDG_DATA_HOME": str(xdg)}) == str(xdg / "takanawa" / "olex2")
 
 
@@ -570,7 +570,8 @@ def test_a_script_that_is_broken_does_not_stop_the_start_of_olex2(tmp_path, monk
     directory = tmp_path / "xdg" / "takanawa" / "olex2"
     directory.mkdir(parents=True)
     (directory / olex2.ADDON_NAME).write_text("def (:\n")          # a SyntaxError is an Exception too
-    assert run_part(monkeypatch, "linux", HOME=str(tmp_path / "home"), XDG_DATA_HOME=str(tmp_path / "xdg")) == [str(directory)]
+    assert run_part(monkeypatch, "linux", HOME=str(tmp_path / "home"), XDG_DATA_HOME=str(tmp_path / "xdg")) == [
+        os.path.normpath(str(directory))]
 
 
 # ---- the script, with fakes of what Olex2 gives it
