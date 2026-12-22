@@ -17,7 +17,9 @@
 # runner minute counts ten times: the Apple Silicon folder is built only with applesilicon=true.
 #
 # Per platform: the env from environment.yml, the unit tests, the folder
-# (scripts/build_binary.sh, with README.txt and licenses/THIRD_PARTY_LICENSES.txt in it), the executable against the
+# (scripts/build_binary.sh, with README.txt and licenses/THIRD_PARTY_LICENSES.txt in it; without the libraries of
+# packaging/left_out.py, which scripts/dev/check_left_out.py finds none of, and the one file smaller than the limit of
+# scripts/dev/ci_matrix.py), the executable against the
 # env version on the COD inputs of scripts/dev/ci_inputs.txt (any difference
 # fails the job), the one file as a user starts it and in the environment that Olex2 gives a program (PYTHONHOME and the
 # library path: docs/findings/olex2.md), the oldest glibc (Linux) or macOS (Mac) that the folder needs, the libraries and

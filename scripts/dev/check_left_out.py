@@ -1,14 +1,14 @@
 """Check that the folder of PyInstaller is without the libraries that packaging/left_out.py leaves out (for
 .github/workflows/build.yml, and by hand).
 
-    python scripts/dev/check_left_out.py FOLDER [--exe FILE --max-mb N] [--no-dependencies]
+    python scripts/dev/check_left_out.py FOLDER [--exe FILE --max-mb N] [--no-dependencies] [--who NAME ...]
 
 Checked: no file of FOLDER has a name of packaging/left_out.py for this system (sys.platform: SQLite and ICU everywhere, and the
 parts of Intel MKL that takanawa does not use on Windows); no shared library of FOLDER asks for one of those names (a library
 that links ICU would stop at its first use, which the runs of the build may not reach: objdump on Linux, otool on macOS, pefile
 on Windows, which PyInstaller brings); and, with --exe and --max-mb, the executable (the one file) is smaller than N MB.  It
-shows the size of the folder, the largest files, and how many MKL DLLs the folder has (Windows).  The exit code is 1 when a
-check fails.
+shows the size of the folder, the largest files, and how many MKL DLLs the folder has (Windows).  `--who NAME` (more than once)
+lists the shared libraries of the folder that ask for NAME, whatever is left out.  The exit code is 1 when a check fails.
 """
 
 from __future__ import annotations
@@ -55,6 +55,7 @@ def main(argv=None):
     parser.add_argument("--exe", help="the one file")
     parser.add_argument("--max-mb", type=float, help="the executable must be smaller than this (MB of 1e6 bytes)")
     parser.add_argument("--no-dependencies", action="store_true", help="do not read what the libraries ask for")
+    parser.add_argument("--who", action="append", default=[], metavar="NAME", help="list the libraries that ask for NAME")
     parser.add_argument("--system", default=sys.platform, help="the system of the folder (default: this one)")
     args = parser.parse_args(argv)
     folder, system = Path(args.folder), args.system
@@ -68,7 +69,7 @@ def main(argv=None):
     for p in kept:
         failed.append("%s is in the folder; packaging/left_out.py leaves it out" % p.relative_to(folder))
 
-    if not args.no_dependencies:
+    if not args.no_dependencies or args.who:
         asked = 0
         for p in files:
             if p.is_symlink() or not LIBRARY.search(p.name):
@@ -77,6 +78,11 @@ def main(argv=None):
             if names is None:
                 continue
             asked += 1
+            for wanted in args.who:
+                if any(re.split(r"[\\/]", name)[-1].lower() == wanted.lower() for name in names):
+                    print("%s asks for %s" % (p.relative_to(folder), wanted))
+            if args.no_dependencies:
+                continue
             for name in names:
                 if left_out.is_left_out(name, system):
                     failed.append("%s asks for %s, which is left out" % (p.relative_to(folder), name))

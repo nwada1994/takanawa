@@ -20,7 +20,7 @@ KEPT = ("mkl_rt.2.dll", "mkl_core.2.dll", "mkl_intel_thread.2.dll", "libiomp5md.
         "_multiarray_umath.cp314-win_amd64.pyd", "libgfortran.so.5", "libopenblas.0.dylib", "libz.dylib", "libexpat.1.dylib")
 MKL = ("mkl_scalapack_lp64.2.dll", "mkl_scalapack_ilp64.2.dll", "mkl_blacs_intelmpi_lp64.2.dll", "mkl_blacs_msmpi_lp64.2.dll",
        "mkl_cdft_core.2.dll", "mkl_tbb_thread.2.dll", "tbb12.dll", "tbbmalloc.dll", "tbbbind_2_5.dll", "hwloc.dll",
-       "hwloc-15.dll", "mkl_sequential.2.dll", "mkl_vml_avx2.2.dll", "mkl_vml_def.2.dll", "mkl_vml_mc3.2.dll", "MKL_VML_AVX512.2.DLL")
+       "hwloc-15.dll", "tcm.dll", "libxml2.dll", "mkl_sequential.2.dll", "mkl_vml_avx2.2.dll", "mkl_vml_def.2.dll", "mkl_vml_mc3.2.dll", "MKL_VML_AVX512.2.DLL")
 SQLITE_AND_ICU = ("libsqlite3.so.0", "libsqlite3.3.55.0.dylib", "libsqlite3.dylib", "libicudata.79.1.dylib", "libicuuc.so.78",
                   "libicui18n.79.dylib", "libicutest.79.1.dylib", "sqlite3.dll", "icudt79.dll", "icuuc79.dll", "icuin79.dll",
                   "icuio79.dll", "icutu79.dll", "ICUDT79.DLL")

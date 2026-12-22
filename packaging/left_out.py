@@ -20,14 +20,18 @@ SQLITE_AND_ICU = (
 # Windows: Intel MKL has the BLAS and LAPACK that numpy, scipy and cctbx call in one library, mkl_rt, which opens its parts by
 # name when it needs them.  takanawa uses the Intel OpenMP threading layer (MKL_THREADING_LAYER=INTEL, which packaging/entry.py
 # sets) and the dense BLAS and LAPACK only, so these are never opened: the MPI parts (ScaLAPACK, BLACS, cluster FFT), the
-# other threading layers (TBB, sequential), TBB and hwloc, which only the TBB layer needs, and the vector math (VML).
+# other threading layers (TBB, sequential), TBB with its thread manager (tcm) and hwloc, which only the TBB layer needs, and the
+# vector math (VML).  libxml2 goes with hwloc, which uses it, and it is the library that asks for ICU
+# (scripts/dev/check_left_out.py finds out when a library that stays asks for something that is left out).
 MKL_NOT_USED = (
     "mkl_scalapack_*",
     "mkl_blacs_*",
     "mkl_cdft_core*",
     "mkl_tbb_thread*",
     "tbb*",
+    "tcm*",
     "hwloc*",
+    "libxml2*",
     "mkl_sequential*",
     "mkl_vml_*",
 )
