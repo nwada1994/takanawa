@@ -875,15 +875,16 @@ class Refinement:
         for what, count in (("n", n), ("n_F", n_f)):
             left = count - p - self.n_extra
             if left <= 1:
+                counted = "" if what == "n" else " (n_F = %d, the reflections the su counts)" % n_f
                 if not self.n_extra:
-                    return ("takanawa does not support L.S./CGLS nrf < 0 (R_free) with %d reflections in the refinement and %d "
-                            "parameters: n - p = %d is not more than 1 (SHELXL prints GooF 99.999 there%s)"
-                            % (n, p, left, ", and stops with REFINEMENT UNSTABLE - CANNOT INVERT L.S. MATRIX when no reflection is left"
+                    return ("takanawa does not support L.S./CGLS nrf < 0 (R_free) with %d reflections in the refinement%s and %d "
+                            "parameters: %s - p = %d is not more than 1 (SHELXL prints GooF 99.999 there%s)"
+                            % (n, counted, p, what, left,
+                               ", and stops with REFINEMENT UNSTABLE - CANNOT INVERT L.S. MATRIX when no reflection is left"
                                if not n else ""))
                 return ("takanawa does not support L.S./CGLS nextra = %s with %d reflections%s and %d parameters: %s - p - "
                         "nextra = %s is not more than 1 (shelxl prints GooF 99.999 there)"
-                        % (("%g" % self.n_extra), n, "" if what == "n" else " (n_F = %d, the reflections the su counts)" % n_f,
-                           p, what, ("%g" % left)))
+                        % (("%g" % self.n_extra), n, counted, p, what, ("%g" % left)))
         return None
 
     @property

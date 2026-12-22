@@ -89,7 +89,7 @@ ANIS で変わる原子は、その時の等方性の U から丸い原子の Ui
 0.001 を超えるのは 140 のうち 7、0.002 を超えるのは 3（どれも σA が 0.97 以下の質の悪いデータ）。反射が 100 本より少ない組は、外した反射が 2・5 本（COD 2243923）なら 0.0001 以内で合い、37 本の構造（1569783）は 0.004、77 本の外した反射の ABIN の合成（3 節）は 0.0125 違う。
 - 仮説 4 つ（調整に使った 18 構造と使っていない 38 構造の、100 本以上の組の二乗平均の差）: ① 殻の切り方（反射の数が等しい殻、s³ が等しい殻。殻の数 8〜25 の掃引。15 殻が最小: 0.00026 / 0.00049（反射の数）、0.00027 / 0.00057（s³）。10〜18 殻はどれも同じ程度で、構造ごとに合う殻の数が 2〜25 とばらつく）、② ε で割る（0.00064 / 0.00149、悪くなる）、③ 殻の平均を使った反射だけで取る（0.00040 / 0.00085、悪くなる）、④ 隣の殻との補間（0.00023 / 0.00062、調整した構造では良くなるが、使っていない構造では変わらない）。反射の数が殻ごとに一定（100〜700）、1/d の等間隔の殻、Wilson 型の滑らかな関数での規格化も試したが、良くならなかった。
 - listing_check の許容は、測った最大の 1.5 倍（値 0.004、ratio 0.0075）。
-- **警告は書かない**: 差は小数 3〜4 桁目（中央値 0.0001、最大 0.003）なので、既知の差としてここと `packaging/changes.md` に書く。
+- **警告は書かない**: 差は小数 3〜4 桁目（中央値 0.0001、最大 0.003。外した反射が 100 本より少ない組ではもっと大きいことがある）なので、既知の差としてここと `packaging/changes.md` に書く。
 
 ### 1.9 `L.S.` と `CGLS` が何行もあるとき
 
@@ -97,7 +97,7 @@ ANIS で変わる原子は、その時の等方性の U から丸い原子の Ui
 
 ### 1.10 使う反射が足りないとき
 
-shelxl は止めない。使う反射が 0 本（`L.S. 4 -1` で全部の測定が負の番号）なら `wR2 = 99.9999 before cycle 1 for 0 data and 55 / 55 parameters`、`GooF = S = 99.999; Restrained GooF = 100.000`、` ** REFINEMENT UNSTABLE - CANNOT INVERT L.S. MATRIX **` で止まる。0 本より多く n − p が 1 以下（55 個のパラメータで `-2` の反射が 54、55、56 本）なら、GooF 99.999・Restrained GooF 100.000 のまま回りきる。nrf = 0 でも同じ（n = 54、55、56 でも回る）。takanawa は nrf < 0 のとき、**n − p − nextra が 1 以下なら止める**（nextra と同じ規則。`takanawa does not support L.S./CGLS nrf < 0 (R_free) with 54 reflections in the refinement and 55 parameters: n - p = -1 is not more than 1 (SHELXL prints GooF 99.999 there)`。0 本のときは `REFINEMENT UNSTABLE` も名指す）。nrf = 0 の入力は変えていない（n < p で `ValueError`、n = p + 1 で shelxl と違う GooF になる今の振る舞いのまま）。
+shelxl は止めない。使う反射が 0 本（`L.S. 4 -1` で全部の測定が負の番号）なら `wR2 = 99.9999 before cycle 1 for 0 data and 55 / 55 parameters`、`GooF = S = 99.999; Restrained GooF = 100.000`、` ** REFINEMENT UNSTABLE - CANNOT INVERT L.S. MATRIX **` で止まる。0 本より多く n − p が 1 以下（55 個のパラメータで `-2` の反射が 54、55、56 本）なら、GooF 99.999・Restrained GooF 100.000 のまま回りきる。nrf = 0 でも同じ（n = 54、55、56 でも回る）。takanawa は nrf < 0 のとき、**n − p − nextra か n_F − p − nextra が 1 以下なら止める**（nextra と同じ規則。`takanawa does not support L.S./CGLS nrf < 0 (R_free) with 54 reflections in the refinement and 55 parameters: n - p = -1 is not more than 1 (SHELXL prints GooF 99.999 there)`。0 本のときは `REFINEMENT UNSTABLE` も名指す）。nrf = 0 の入力は変えていない（n < p で `ValueError`、n = p + 1 で shelxl と違う GooF になる今の振る舞いのまま）。
 
 ## 2. takanawa の実装
 
@@ -151,5 +151,5 @@ shelxl は止めない。使う反射が 0 本（`L.S. 4 -1` で全部の測定�
 
 - `nrf` が整数でない（`L.S. 4 -2.5`、`4 1.5`）。
 - `nrf < 0` と HKLF 5（外す反射の選び方を比べていない）。
-- `nrf < 0` で使う反射が足りない: n − p − nextra が 1 以下（1.10 節）。
+- `nrf < 0` で使う反射が足りない: n − p − nextra か n_F − p − nextra が 1 以下（1.10 節）。
 - 正の nrf で ANIS がある入力のうち、`nrf` = サイクル数、ANIS の原子の U が固定（10.04）や自由変数（21.0）、DELU・SIMU・ISOR・RIGU・EADP との組。特殊位置の近く（像との距離 0.4〜0.5 Å）の負の PART の原子に ANIS を掛けて `L.S. 6 2` とする形も、`L.S. 6` のときと同じく止める（等方性のあいだは見えないので、最初に調べる検査は `Atom.is_or_becomes_anisotropic`）。

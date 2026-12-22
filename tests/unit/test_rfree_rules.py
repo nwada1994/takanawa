@@ -14,7 +14,7 @@ import pytest
 from cctbx import crystal, miller
 from cctbx.array_family import flex
 
-from takanawa import fcf, job, reflections, rfree
+from takanawa import fcf, job, refine, reflections, rfree
 from takanawa.shelx import insfile, lexer, policy, write_res
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -257,16 +257,14 @@ def test_sigma_a_of_perfect_agreement_is_one_and_of_opposite_trends_is_nan():
     assert np.isnan(reference) and np.isnan(working)
 
 
-@pytest.mark.parametrize("fo_sq, fc_sq, free", [
-    ([], [], []),                                           # nothing at all
-    ([5.0, 5.0, 5.0, 5.0], [1.0, 2.0, 3.0, 4.0], [True, False, False, False]),         # Fo^2 on the mean everywhere: nothing to correlate
-    ([0.0, 0.0, 0.0, 0.0], [1.0, 2.0, 3.0, 4.0], [True, False, False, False]),         # a shell mean of zero
-    ([1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 3.0, 4.0], [False] * 4),                           # no free reflection
+@pytest.mark.parametrize("fo_sq, fc_sq, free, expected", [
+    ([], [], [], (np.nan, np.nan)),                                                                     # nothing at all
+    ([5.0, 5.0, 5.0, 5.0], [1.0, 2.0, 3.0, 4.0], [True, False, False, False], (np.nan, np.nan)),       # Fo^2 on the mean everywhere
+    ([0.0, 0.0, 0.0, 0.0], [1.0, 2.0, 3.0, 4.0], [True, False, False, False], (np.nan, np.nan)),       # a shell mean of zero
+    ([1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 3.0, 4.0], [False] * 4, (np.nan, 1.0)),                            # no free reflection
 ])
-def test_sigma_a_of_degenerate_sets_does_not_fail(fo_sq, fc_sq, free):
-    reference, working = rfree.sigma_a(fo_sq, fc_sq, np.linspace(2, 1, len(fo_sq)), free)
-    assert np.isnan(reference) or reference == pytest.approx(1.0) or 0.0 <= reference <= 1.0
-    assert np.isnan(working) or 0.0 <= working <= 1.0
+def test_sigma_a_of_degenerate_sets_is_nan_and_not_an_error(fo_sq, fc_sq, free, expected):
+    assert rfree.sigma_a(fo_sq, fc_sq, np.linspace(2, 1, len(fo_sq)), free) == pytest.approx(expected, nan_ok=True)
 
 
 def test_the_sigma_a_line_is_shelxls_form_with_nan_and_the_ratio_of_the_unrounded_values():
@@ -320,9 +318,6 @@ def test_the_sigma_a_line_is_missing_where_no_free_reflection_has_i_above_two_si
         lst, out = listing_of(tmp_path, "weak%s" % weak, with_nrf(ins, -n), "\n".join(changed + ["   0   0   0    0.00    0.00"]) + "\n")
         assert re.search(r"R1\(Free\) = [\d.]+ for %d Fo > 4sig\(Fo\) and [\d.]+ for all 1 data" % (0 if weak else 1), lst), lst[-3000:]
         assert ("Sigma-A" in lst) == ("Sigma-A" in out) == (not weak)
-
-
-# ---- the policy ---------------------------------------------------------------------------------------------------------
 
 
 # ---- runs ----------------------------------------------------------------------------------------------------------------------
@@ -458,6 +453,16 @@ def test_too_few_reflections_in_the_refinement_are_named_where_shelxl_prints_goo
         assert ("REFINEMENT UNSTABLE" in refused.string) == (left == 0)
     else:
         assert not refused and "GooF = S" in out
+
+
+def test_the_refusal_names_the_count_that_is_too_small():
+    """70 reflections (n - p = 15) that are 50 with Friedel opposites counted once (n_F - p = -5): the text has n_F, not n."""
+    def words(n, n_f, free=object()):
+        return refine.Refinement.extra_parameters_refusal(SimpleNamespace(
+            n_extra=0, free=free, fo_sq=SimpleNamespace(size=lambda: n), _n_f_of_su=lambda: n_f, n_parameters=55))
+    assert "with 70 reflections in the refinement (n_F = 50, the reflections the su counts) and 55 parameters: n_F - p = -5 is" in words(70, 50)
+    assert "with 54 reflections in the refinement and 55 parameters: n - p = -1 is" in words(54, 54)
+    assert words(57, 57) is None and words(54, 54, free=None) is None
 
 
 def test_without_r_free_the_few_reflections_are_not_refused_by_this_rule(tmp_path, micro):

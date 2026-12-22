@@ -927,7 +927,7 @@ def resolve(records, apply_shared=True):
     _no_match_warnings(ins, state)
     if ins.nrf > 0:
         # L.S. n nrf with nrf > 0: ANIS acts only after nrf cycles (docs/findings/rfree.md); until then the atoms are
-        # isotropic as written, and refine.Refinement makes them anisotropic with the Uij kept here
+        # isotropic as written, and refine.Refinement makes them anisotropic then (anis_delayed)
         for atom, written in ins.anis_atoms:
             atom.anis_delayed, atom.u = True, written
     if apply_shared:
