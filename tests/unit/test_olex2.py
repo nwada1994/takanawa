@@ -1041,7 +1041,7 @@ def test_what_runs_under_sudo_writes_customscripts_and_nothing_else_and_says_wha
     monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
     assert olex2.command("remove", str(folder), say=said.append, environment=environment, platform=platform) == 0
     assert olex2.find_block(custom_of(folder)) is None and addon.is_file() and not root_home.exists()
-    assert "without sudo" in "\n".join(said) and "--remove-olex2 %s" % shlex.quote(str(folder)) in "\n".join(said)
+    assert "without sudo, now that the part is out" in "\n".join(said) and "--remove-olex2 %s" % shlex.quote(str(folder)) in "\n".join(said)
     said.clear()
     monkeypatch.undo()                                                # and without sudo it is taken away
     assert olex2.command("remove", str(folder), say=said.append, environment=user, platform=platform) == 0
@@ -1057,14 +1057,47 @@ def test_what_root_writes_keeps_the_owner_of_customscripts(tmp_path, monkeypatch
     path.chmod(0o600)
     owner = (path.stat().st_uid, path.stat().st_gid)
     given = []
-    monkeypatch.setattr(os, "chown", lambda name, uid, gid: given.append((Path(name).name, uid, gid)))
+    monkeypatch.setattr(os, "fchown", lambda handle, uid, gid: given.append((uid, gid)))
     olex2.set_up_folder(str(folder), silent, olex2.LINUX)
     assert given == []                                                # (a user's own file: nothing to give)
     olex2.take_out_folder(str(folder), silent, olex2.LINUX)
     as_root_for(monkeypatch)
     olex2.set_up_folder(str(folder), silent, olex2.LINUX)
-    assert len(given) == 2 and all(entry[1:] == owner for entry in given)
+    assert given == [owner, owner]
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the owner of a file is not that of Windows")
+def test_a_customscripts_that_root_makes_can_be_read_whatever_the_umask(tmp_path, monkeypatch):
+    """Olex2 catches only an ImportError at its import: a file of root with the mode 600 would stop its start."""
+    folder = make_olex2(tmp_path)
+    path = folder / olex2.CUSTOM_SCRIPTS
+    owner = (path.parent.stat().st_uid, path.parent.stat().st_gid)
+    as_root_for(monkeypatch)
+    given = []
+    monkeypatch.setattr(os, "fchown", lambda handle, uid, gid: given.append((uid, gid)))
+    before = os.umask(0o077)
+    try:
+        olex2.set_up_folder(str(folder), silent, olex2.LINUX)
+    finally:
+        os.umask(before)
+    assert given == [owner] and path.stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the owner of a file is not that of Windows")
+def test_what_root_cannot_write_is_told_without_the_line_with_sudo(tmp_path, monkeypatch):
+    folder = make_olex2(tmp_path, custom=b"x = 1\n")
+    environment = environment_of(tmp_path, exe_for(tmp_path, olex2.LINUX), SUDO_USER="alice")
+    as_root_for(monkeypatch)
+
+    def refused(handle, uid, gid):
+        raise PermissionError(errno.EPERM, "Operation not permitted")
+    monkeypatch.setattr(os, "fchown", refused)
+    said = []
+    assert olex2.command("setup", str(folder), say=said.append, environment=environment, platform="linux") == 1
+    text = "\n".join(said)
+    assert "not even as root" in text and "sudo " not in text
+    assert custom_of(folder) == b"x = 1\n" and scripts_of(folder) == ["customScripts.py"]
 
 
 def test_only_root_that_came_by_sudo_is_under_sudo(monkeypatch):

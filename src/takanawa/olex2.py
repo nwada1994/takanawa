@@ -375,20 +375,40 @@ def _remove_quietly(path):
         pass
 
 
+def is_root():
+    return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+def kept(path, exists):
+    """(mode, uid, gid) that a new file in place of `path` gets: those of the old file; where there is none, None (a new file as any
+    other), but written by root those of a file that the owner of the folder made (with the umask of root Olex2 may not read it)."""
+    if exists:
+        old = os.stat(path)
+        return stat.S_IMODE(old.st_mode), old.st_uid, old.st_gid
+    if not is_root():
+        return None
+    folder = os.stat(os.path.dirname(path))
+    return 0o644, folder.st_uid, folder.st_gid
+
+
 def write_new_file(path, data, like=None):
     """A new file `path` (never over one that is there) with `data`, flushed and written to the disk (fsync) before it
-    counts, with the mode of the file that it stands in for (`like`, its os.stat) and, written by root, its owner.  A file that is half written is taken away when it fails."""
+    counts, with the mode of `like` (`kept`) and, written by root, its owner: set through the open file, not by its name, which
+    another program could have made a link of.  A file that is half written is taken away when it fails."""
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    handle = os.open(path, flags, 0o666)
+    handle = os.open(path, flags, 0o666 if like is None else 0o600)
+    posix = hasattr(os, "fchown")
     try:
         with os.fdopen(handle, "wb") as f:
             f.write(data)
             f.flush()
+            if like is not None and posix:
+                if is_root():
+                    os.fchown(f.fileno(), *like[1:])                # (sudo: the file stays the user's)
+                os.fchmod(f.fileno(), like[0])
             os.fsync(f.fileno())
-        if like is not None:
-            if hasattr(os, "chown") and os.geteuid() == 0:          # (sudo: the file stays the user's)
-                os.chown(path, like.st_uid, like.st_gid)
-            os.chmod(path, stat.S_IMODE(like.st_mode))
+        if like is not None and not posix:
+            os.chmod(path, like[0])
     except BaseException:
         _remove_quietly(path)
         raise
@@ -430,7 +450,7 @@ def edit_custom_scripts(olex2, change):
         try:
             with open(real, "rb") as f:
                 old = f.read()
-            like = os.stat(real)
+            like = kept(real, True)
         except OSError as e:
             raise Olex2Error("cannot read %s (%s)" % (path, e)) from None
         problem = parses(old)
@@ -441,6 +461,7 @@ def edit_custom_scripts(olex2, change):
         old = b""
         if not os.path.isdir(os.path.dirname(real)):
             raise Olex2Error("%s: there is no such folder" % os.path.dirname(real))
+        like = kept(real, False)
     new = change(old, not exists)
     if new is None or (exists and new == old):
         return ""
@@ -829,9 +850,13 @@ def _again_as_administrator(action, folders, say, elevate):
 
 
 def _ask_for_the_rights(action, folders, say, system, exe):
-    """macOS and Linux: no program starts itself again with more rights here; the line to run with sudo for each folder."""
+    """macOS and Linux: no program starts itself again with more rights here; the line to run with sudo for each folder (for root
+    there are no more rights to ask for)."""
     flag = "--setup-olex2" if action == "setup" else "--remove-olex2"
     for folder, why in folders:
+        if is_root():
+            say("  %s: %s, not even as root; the file is as it was" % (folder, why))
+            continue
         say("  %s: %s.  Run with the rights of its owner:  sudo %s %s %s" % (
             folder, why, shlex.quote(exe or exe_name(system)), flag, shlex.quote(folder)))
     if system == MACOS:
@@ -843,7 +868,7 @@ def _ask_for_the_rights(action, folders, say, system, exe):
 def under_sudo(environment):
     """Whether this runs as root for a user who ran sudo: what sudo runs writes `customScripts.py` and nothing else (the script
     is the user's, and the home folder of root is not his)."""
-    return (hasattr(os, "geteuid") and os.geteuid() == 0 and environment.get("SUDO_USER", "root") not in ("", "root"))
+    return is_root() and environment.get("SUDO_USER", "root") not in ("", "root")
 
 
 def _forget_about_the_script(system, folders, addon_dir, say, find):
@@ -914,9 +939,10 @@ def command(action, folder=None, say=print, environment=None, platform=None, ele
     if failed:
         return 1
     if sudo:
-        say("  This ran under sudo, which changes customScripts.py only.  The script for Olex2 in your own folder is %s without "
-            "sudo; if you have not done that yet:  %s %s%s" % ("written" if action == "setup" else "taken away",
-            shlex.quote(ran or program), flag, " " + shlex.quote(folder) if folder is not None else ""))
+        say("  This ran under sudo, which changes customScripts.py only.  The script for Olex2 in your own folder is %s:  %s %s%s" % (
+            "written without sudo; if you have not done that yet" if action == "setup" else
+            "taken away without sudo, now that the part is out", shlex.quote(ran or program), flag,
+            " " + shlex.quote(folder) if folder is not None else ""))
     elif action == "setup":
         _about_the_path(system, environment, exe, ran, say, check_quarantine)
     if action == "setup":
@@ -938,7 +964,7 @@ def _about_the_path(system, environment, exe, ran, say, check_quarantine):
             "it there.%s" % (program, " As a fallback it is also given %s." % exe if exe else ""))
     if ran is None:
         say("  This is not the one file of takanawa (pip, conda, the folder or the sources).  Olex2 starts a program with a "
-            "PYTHONHOME and a library path of its own, which a takanawa of Python does not stand: use the one file (takanawa%s) "
+            "PYTHONHOME, a LIBTBX_BUILD and a library path of its own, which a takanawa of Python does not stand: use the one file (takanawa%s) "
             "in Olex2." % (".exe" if system == WINDOWS else ""))
     elif exe is None:       # (a file that is called otherwise: fallback_path)
         say("  The file that you ran is called %s, not %s: Olex2 is not given its path (it would start the program of that "
