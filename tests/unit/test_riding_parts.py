@@ -515,3 +515,47 @@ def test_the_order_of_a_rotating_ch3_in_part_n_follows_the_substituent_of_its_pa
         assert got == hgeom.order_rotating_ch3(carbon, bonded, own[0][1], sites, None)
         differs += got != hgeom.order_rotating_ch3(carbon, bonded, every[0][1], sites, None)
     assert differs
+
+
+# ------------------------------------------------------------------ X is a symmetry equivalent of an atom
+
+def image_text(kind, group_lines):
+    """P3 (the group on it) bonded to the symmetry equivalent of C2 (an inversion centre or a two-fold axis along y), which has the
+    substituent C3 in the asymmetric unit: the substituent of the equivalent is the equivalent of C3."""
+    from cctbx import uctbx
+    cell = uctbx.unit_cell((10.0, 11.0, 12.0, 90.0, 95.0, 90.0))
+    flip = (-1.0, -1.0, -1.0) if kind == "inversion" else (-1.0, 1.0, -1.0)
+    c2 = np.array([0.30, 0.25, 0.20])
+    x_image = np.array(flip) * c2
+    away = {"inversion": (-3.0, -2.75, -2.4), "axis": (-1.0, 0.2, -0.8)}[kind]
+    p3 = np.array(cell.orthogonalize(tuple(x_image))) + 1.52 * np.array(away) / np.linalg.norm(away)
+    p3_image = np.array(cell.orthogonalize(tuple(np.array(flip) * np.array(cell.fractionalize(tuple(p3))))))
+    c2_cartesian = np.array(cell.orthogonalize(tuple(c2)))
+    # C3: 1.52 A from C2, at 112 degrees from the equivalent of P3 that C2 is bonded to
+    bond = (p3_image - c2_cartesian) / np.linalg.norm(p3_image - c2_cartesian)
+    side = np.cross(bond, [0.0, 0.0, 1.0])
+    side /= np.linalg.norm(side)
+    third = np.cross(bond, side)
+    angle, turn = np.radians(112.0), np.radians(60.0)
+    c3 = c2_cartesian + 1.52 * (np.cos(angle) * bond + np.sin(angle) * (np.cos(turn) * side + np.sin(turn) * third))
+    symmetry = ["LATT 1"] if kind == "inversion" else ["LATT -1", "SYMM -X, Y, -Z"]
+    lines = ["TITL image", "CELL 0.71073 10 11 12 90 95 90", "ZERR 1 0 0 0 0 0 0", *symmetry, "SFAC C H", "DISP C 0 0 0", "DISP H 0 0 0", "UNIT 8 8",
+             "L.S. 0", "WGHT 0.1", "FVAR 1.0 0.5", "P3 1 %.6f %.6f %.6f 11.0 0.05" % cell.fractionalize(tuple(p3)), *group_lines,
+             "C2 1 %.6f %.6f %.6f 11.0 0.05" % tuple(c2), "C3 1 %.6f %.6f %.6f 11.0 0.05" % cell.fractionalize(tuple(c3)), "HKLF 4", "END", ""]
+    return "\n".join(lines), flip
+
+
+@pytest.mark.parametrize("kind", ["inversion", "axis"])
+def test_a_ch3_on_a_parent_bonded_to_a_symmetry_equivalent_of_x_is_staggered_on_the_equivalent_of_its_substituent(kind):
+    """The substituent of X is taken with the operation of X (smtbx took it without: `ops_k[0]`, docs/findings/riding-hydrogens.md); for a
+    group in PART 0 as for one in PART n.  (SHELXL stops on such a group in the forms tried: `NOT BONDED TO SUITABLE ATOM FOR AFIX`.)"""
+    for part in (0, 1):
+        ins, flip = image_text(kind, group(["H3A", "H3B", "H3C"], part, 3))
+        model = build.build(ins)
+        cell = model.xray_structure.unit_cell()
+        sites = {a.label: np.array(model.xray_structure.scatterers()[a.index].site) for a in model.ins.atoms}
+        cartesian = {name: col(cell.orthogonalize(tuple(site))) for name, site in sites.items()}
+        x_image = col(cell.orthogonalize(tuple(np.array(flip) * sites["C2"])))
+        z_image = col(cell.orthogonalize(tuple(np.array(flip) * sites["C3"])))
+        torsions = sorted(abs(round(hgeom.dihedral(cartesian[h], cartesian["P3"], x_image, z_image))) for h in ("H3A", "H3B", "H3C"))
+        assert torsions == [60, 60, 180], (kind, part, torsions)
