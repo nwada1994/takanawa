@@ -1,6 +1,6 @@
 # CCDC 2530724・2530726 の .res を通す（cif-inputs）
 
-2026-12-21 に調べ（ブランチ `inv/cif-inputs`、`feat/same-parts` の 750bda2 から。確かめのために `src/` を仮に変えた `trial:` のコミットは main に入れない）、2026-12-22 に製品に入れた（`feat/cif-inputs`）。同日、レビューの指摘（比べていない形を黙って通している所）を直した第 2 版で、AFIX の m ごと、PART 0 の群、BIND、SWAT と restraint の目標の自由変数を比べ（§2.1、§2.4）、比べていない形は名指しで止めるようにした。SHELXL 2025/1、`-t1`、`SHELXL_MEM` は大きい入力で 12g、小さい合成で 2g。
+2026-12-21 に調べ（ブランチ `inv/cif-inputs`、`feat/same-parts` の 750bda2 から。確かめのために `src/` を仮に変えた `trial:` のコミットは main に入れない）、2026-12-22 に製品に入れた（`feat/cif-inputs`）。同日、レビューの指摘（比べていない形を黙って通している所）を直した第 2 版で、AFIX の m ごと、PART 0 の群、BIND、SWAT と restraint の目標の自由変数を比べ（§2.1、§2.4）、比べていない形は名指しで止めるようにした。2 回目のレビューの指摘を直した第 3 版で、「数えない相手があるか」で止める形を決め直し（§2.1.2）、n = 4、7、8 の群、2 つの群が別々に数える PART 0 の相手（§2.1.3）、X の置換基の PART（§2.1.4）を比べた。SHELXL 2025/1、`-t1`、`SHELXL_MEM` は大きい入力で 12g、小さい合成で 2g。
 
 入力は 2 つの CIF にあった .res（ACTA だけ外した）と .hkl。どちらも Zn の結晶スポンジ（C2、ゲストの乱れ、多くの restraint）で、パラメータは数千、反射は 10 万前後。CCDC のデータから出した値（原子の数、restraint の数、R 値、座標、距離など）は書かない。規則は、数原子の合成の入力を shelxl と takanawa に回して確かめたもの。合成の入力は `tests/shelxl/test_cif_inputs.py` に作り方ごとある（CCDC のデータは使わない）。
 
@@ -10,15 +10,15 @@ L.S. 0 が最後まで通るまで、止まった検査を 1 つずつ仮に外�
 
 | # | 入力 | 場所 | 文 | 入力の形 | 検査がある理由 | どう直したか |
 |---|---|---|---|---|---|---|
-| 1 | 2530724、2530726 | `shelx/hydrogens.py:164`（`found`）、`:188`（`wrong = len(nb) not in need`）、`:193`（BAD AFIX を出す）。数える元は `HeavyAtoms.neighbours`（`:76`–`:94`）と `shelx/bonds.py` の `prune`（`:77`–`:125`） | `BAD AFIX  23  CONNECTIVITY OR PART NUMBERS: <親> BONDS TO <相手 3 つ>` | AFIX 23（CH2）。親は PART 0。H は PART n と PART m（n≠m、どちらも 0 でない）に 2 つずつ、親の相手は PART 0 の C が 1 つと PART n の C と PART m の C。どれも結合は 1.5 Å 前後。対称像の相手を含む | `hfix.md` §3 と `bonds.py` の docstring（CH2 は結合が 2 つ）。PART の違う相手も数えていた。spec §5 の PART の行は「riding の H の相手を決める」と書くだけで、数え方の規則は無い | PART n（≠ 0）の H の群は、親の結合のうち PART 0 と PART n の原子へのものだけを数える（`HeavyAtoms.neighbours(…, part)`、`prune` は群ごと）。`BAD AFIX` の文の相手は PART で選ばず全部（第 2 版: `BAD CONNECTIVITY…` は数えた相手だけ）。PART 0 の H の群で相手が 2 つ以上の PART にあるときは、PART 0 と一番小さい PART の相手を数える（第 2 版。最初の版は「まだ確かめていない」で止めていた）。AFIX の m ごと、BIND は §2.1 |
+| 1 | 2530724、2530726 | `shelx/hydrogens.py:164`（`found`）、`:188`（`wrong = len(nb) not in need`）、`:193`（BAD AFIX を出す）。数える元は `HeavyAtoms.neighbours`（`:76`–`:94`）と `shelx/bonds.py` の `prune`（`:77`–`:125`） | `BAD AFIX  23  CONNECTIVITY OR PART NUMBERS: <親> BONDS TO <相手 3 つ>` | AFIX 23（CH2）。親は PART 0。H は PART n と PART m（n≠m、どちらも 0 でない）に 2 つずつ、親の相手は PART 0 の C と PART n の C と PART m の C。結合はふつうの C–C。対称像の相手を含む | `hfix.md` §3 と `bonds.py` の docstring（CH2 は結合が 2 つ）。PART の違う相手も数えていた。spec §5 の PART の行は「riding の H の相手を決める」と書くだけで、数え方の規則は無い | PART n（≠ 0）の H の群は、親の結合のうち PART 0 と PART n の原子へのものだけを数える（`HeavyAtoms.neighbours(…, part)`、`prune` は群ごと）。`BAD AFIX` の文の相手は PART で選ばず全部（第 2 版: `BAD CONNECTIVITY…` は数えた相手だけ）。PART 0 の H の群で相手が 2 つ以上の PART にあるときは、PART 0 と一番小さい PART の相手を数える（第 2 版。最初の版は「まだ確かめていない」で止めていた）。AFIX の m ごと、BIND は §2.1 |
 | 2 | 2530726 | `shelx/policy.py:565`（`_check_swat`）から `_check_correction` の `:611`、`:637`、`:645` | `SWAT with SAME is not verified yet`（SAME の行ごと）、`SWAT with AFIX 13 and AFIX/HFIX 33/83/147/163 is not verified yet`、`SWAT with free variables is not verified yet` | SWAT g U。FVAR が複数（PART の占有率）。SAME が多数。AFIX 13 と AFIX 33 が同じ入力にある | D-104、`swat.md`（確かめた形だけ受け付ける、D-13）。EXTI は同じ検査に `plain_path=True` を渡して外した（`sponge-combinations.md` C）が、SWAT は渡していない | `plain_path=not is_hklf5(ins)`（HKLF 4 のデータ）。SAME、占有率の自由変数（PART）、AFIX 13 と 33 の併用は受け付ける。SUMP、EXYZ、表にない AFIX・HFIX、AFIX 13 と 83・147・163 の併用は止めたまま（§2.4） |
-| 3 | 2530726 | `restraints.py:537`、`:552`–`:555`（ISOR の特殊位置） | `Unverified ISOR special position for <原子>` | ISOR の原子 1 つ。等方性、二回軸の上、PART 7、sof 0.25 | D-97、`special-restraints.md`（二回軸・鏡面・対称心の PART 0 と、二回軸の PART 1 だけ確かめた） | 等方性の原子は（行が無いので）どの特殊位置・どの PART でも通す。異方性は、二回軸なら正の PART の番号に依らず通す。鏡面・対称心・四回軸の PART n と負の PART は名前を挙げて止める。SIMU・DELU・RIGU は変えない |
-| 4 | 2530726 | `reflections.py:315`（`d_max, d_min = options.shel`）、`shelx/insfile.py:814` | `** IndexError: index 0 out-of-bounds in add.reduceat [0, 0) **`（マージの前に反射が 0 になる） | `SHEL 0.7 999`（小さい限界が先） | spec §5 の SHEL の行（解像度で外す）。限界を (低分解能, 高分解能) の順と決めていた | 2 つの限界はどちらの順でもよい（`insfile` が大きい方を低分解能の限界として持つ）。SHEL・OMIT・消滅則で反射が 0 になったら、HKLF 4 も 5 も `** NO REFLECTION DATA **` で止まる（§2.3） |
+| 3 | 2530726 | `restraints.py:537`、`:552`–`:555`（ISOR の特殊位置） | `Unverified ISOR special position for <原子>` | ISOR の原子。等方性で二回軸の上、PART n（0 でない）、占有率が 1 より小さい | D-97、`special-restraints.md`（二回軸・鏡面・対称心の PART 0 と、二回軸の PART 1 だけ確かめた） | 等方性の原子は（行が無いので）どの特殊位置・どの PART でも通す。異方性は、二回軸なら正の PART の番号に依らず通す。鏡面・対称心・四回軸の PART n と負の PART は名前を挙げて止める。SIMU・DELU・RIGU は変えない |
+| 4 | 2530726 | `reflections.py:315`（`d_max, d_min = options.shel`）、`shelx/insfile.py:814` | `** IndexError: index 0 out-of-bounds in add.reduceat [0, 0) **`（マージの前に反射が 0 になる） | `SHEL` の 2 つの限界が小さい方（高分解能の限界）から先に書いてある | spec §5 の SHEL の行（解像度で外す）。限界を (低分解能, 高分解能) の順と決めていた | 2 つの限界はどちらの順でもよい（`insfile` が大きい方を低分解能の限界として持つ）。SHEL・OMIT・消滅則で反射が 0 になったら、HKLF 4 も 5 も `** NO REFLECTION DATA **` で止まる（§2.3） |
 
 - #1 は 2 つの入力の両方にある（形は同じ）。2530726 では #3 の次に出る（#3 は model を作る途中の restraint の検査、#1 は H の検査）。#1 を仮に直すと 2530724 は L.S. 0 を最後まで通り、2530726 は #2、#3 を外したあとで #4 に当たる。#4 を直すと最後まで通る。
 - 止まる所はこの 4 つで全部。上の 4 つを外した状態で、2530726 は L.S. 0、3、6、2530724 は L.S. 0、1、3 まで回った。そのあとのサイクルで新しく止まる所は無かった。
 - 2530724 は policy の検査（`takanawa.shelx.policy`）は通る。2530726 の policy が出すのは #2（3 種類）だけだった。
-- 2530726 の `BIND 1 5`、`BIND 1 6`、`FREE`、負の PART（多数の原子）、AFIX 13・23・33・43、SIMU・RIGU・ISOR・DFIX・SAME は、ほかに止めるものが無かった。`BIND m n` が 2 本以上のときの分け方は `feat/same-parts` で直した（`same.md`）。この入力の restraint の数は、L.S. 0 でも途中のサイクルでも shelxl と一致した。
+- 2530726 の `BIND`（PART の番号の組が何本か）、`FREE`、負の PART（多数の原子）、AFIX 13・23・33・43、SIMU・RIGU・ISOR・DFIX・SAME は、ほかに止めるものが無かった。`BIND m n` が 2 本以上のときの分け方は `feat/same-parts` で直した（`same.md`）。この入力の restraint の数は、L.S. 0 でも途中のサイクルでも shelxl と一致した。
 - 仮に直した #1 の途中に、`prune` が別の PART の相手の結合まで外して smtbx が `InvalidConstraint: ... bad connectivity` を出す形があった（別の PART の H だけが親に付く入力。「親の PART の違う相手を外す」直し方をしたとき）。直し方への注意（§5）で、製品の `prune` は別の PART の結合に触らない。
 
 ## 2. shelxl の規則
@@ -33,26 +33,26 @@ L.S. 0 が最後まで通るまで、止まった検査を 1 つずつ仮に外�
 4. H の PART と sof は、入力の H の行のとおり（`21`、`-21`、`10.5` も）。takanawa も同じ。
 5. **`BIND m n`（PART の番号 2 つ）は、H の群が数える相手に、結ばれた PART の相手を足す**。`BIND 1 2` があれば、PART 1 の群は PART 0・1・2 の相手を数える（PART 2 の群も同じ）。PART 0 の群は、一番小さい PART（の相手）に結ばれた PART の相手を足す。(a) 親の相手が PART 1 と PART 2 の 1 つずつ（PART 0 の相手が無い）の CH2 は `BIND 1 2` があれば通り（2 つの群が同じ 2 つの相手を使い、H の位置は同じ）、無ければ BAD AFIX。(b) PART 0 の相手 + PART 1 + PART 2 の CH2 は `BIND 1 2` があれば 3 つで BAD AFIX。CH（AFIX 13）と芳香族の CH（43）も PART 2 の相手を数える。(c) **結びは三番目の PART を通って伝わらない**（`BIND 1 2` と `BIND 2 3` で PART 1 の群は PART 3 の相手を数えない。`BIND 1 3` なら数える）。(d) 親に相手のいない PART への BIND は何も変えない。(e) 符号: `BIND 1 2` は PART −1・−2 の群を結ばず、`BIND -1 -2` は PART −1・−2 を結び、`BIND -1 2` はどれも結ばない（H の相手の数え方。結合表の印字（`bond-table.md`）とは別の規則）。**この版の前、takanawa は PART の BIND を H の相手に使わず、(a) を BAD AFIX で止め、(b) を通した**（どちらも誤り）。
 
-**m ごとの確かめ**（L.S. 0 と 6 または 12。H の位置・統計量・su が基準の内。△: 基準の外が R1(all) か GooF の最後の 1 桁だけ）。AFIX の n は 3（AFIX 13 = m 1。AFIX 133 は m 13、143 は m 14）。
+**m ごとの確かめ**（L.S. 0 と 6 または 12。H の位置・統計量・su が基準の内。△: 基準の外が R1(all) か GooF の最後の 1 桁だけ）。AFIX の n は 3（AFIX 13 = m 1。AFIX 133 は m 13、143 は m 14）。93 の面は、PART 0 の相手（C2）と一番小さい PART の相手（C4A）のうち**近い方の原子**に付く（C2 が 1.38 Å で C4A が 1.45 Å の形、C2 が 1.52 Å で C4A が 1.38 Å の形、PART 0 の群と PART n の群のどれでも一致。shelxl の警告 `Bond(s) to … ignored` は、使わない方の相手の名を挙げる）。
 
 | AFIX | PART n の群（2 つ、(1,2) と (2,1)） | PART 0 の群（相手が PART 1 と 2、(1,2) と (2,1)、番号の小さい方が遠い形を含む） | HFIX | 相手が足りない形の文 |
 |---|---|---|---|---|
 | 13（枝の付け根の CH） | 一致（△ R1(all) 1 桁 1 回） | 一致 | 一致 | `BAD AFIX  13` 同じ |
 | 23（CH2） | 一致 | 一致 | 一致 | `BAD AFIX  23` 同じ |
 | 43（芳香族 CH） | 一致 | 一致 | 一致 | `BAD AFIX  43` 同じ |
-| 93（=CH2） | 一致（△ GooF 1 桁） | 一致（相手の PART 0 の原子が最近接でも、PART の小さい方の原子が使われる） | 一致 | — |
+| 93（=CH2） | 一致（△ GooF 1 桁） | 一致 | 一致 | — |
 | 33（CH3） | 一致 | 一致 | 一致 | `BAD CONNECTIVITY…` 同じ（数えた相手だけ） |
 | 133（CH3、座標つき） | 一致 | 一致 | — | 座標が無いと `NOT BONDED…` |
 | 83（OH、座標つき） | 一致（△ wR2 1 桁） | 一致 | 位置は比べない（D-46） | `BAD CONNECTIVITY…`（座標が無いとき） |
 | 143（OH、座標つき） | 一致 | 一致 | — | — |
 | 163（アセチレンの CH） | 一致 | 一致 | 一致 | `BAD AFIX 163` 同じ |
-| 137、147（ねじれ角を精密化、n = 7） | **一致しない** | **一致しない** | — | — |
+| 137、138、147、148（ねじれ角を精密化、n = 7、8） | 数える相手が親の結合で一番近いときだけ一致（§2.1.2） | 同じ（一番近い相手を数える形だけ） | — | — |
 | 混合: PART 1 が CH3（33）、PART 2 が CH2（23）と、PART の入れ替え | 一致 | — | — | — |
-| 混合: CH3（137）+ CH2（23）と、その入れ替え | 4 つの配置（PART の番号 (1,2)、(2,1)）のうち 2 つが一致しない | — | — | — |
+| 混合: CH3（137）+ CH2（23）と、その入れ替え | CH3 の数える相手が親の結合で一番近いときだけ一致（§2.1.2） | — | — | — |
 
-- **137・147（n = 7）は一致しなかった**。PART 1 と PART 2 の 2 つの群は、shelxl のパラメータが 1 つ少ない（ねじれ角が 1 つ。2 つの群のねじれ角は 1 つの親について 1 つのパラメータとして数えるらしい）。PART 0 の群 1 つだけでも、PART 0 の群と PART 1・PART 2 の相手の組で収束後（L.S. 12、40）の位置と R1 が違う形があった（PART 番号 (1,2) の CH3 で R1 の差 1e-4、(2,1) の far で R1 0.0628 と 0.0606、OH でも O の座標が 6e-6 違う）。CH3 137（PART 1）+ CH2 23（PART 2）は L.S. 25、40 でも位置が 0.02 Å 違う（takanawa の値は収束で安定、shelxl も別の安定した値）。137 を PART 1 と PART 2 に 1 つずつ置いた形（真のねじれ角 −40° と −30°、出発は 8° ずれ）は、takanawa は −39.5° と −30.6° に着き、shelxl は L.S. 12 と 40 で −36.9°・−32.0° と −37.3°・−31.8° に着く（2 つのねじれ角の差が出発の 10° でも真の差でもなく、共通のずれでもない）。同じ配置の PART 0 の 1 つの群（相手が 1 つの PART）、親の相手が 1 つの PART だけの形は一致する。原因は調べていない（2 つの 137 のパラメータの数の差は、ねじれ角が親ごとに 1 つという見方と合うが、確かめていない）。**製品は、n = 7、8 の群が、親が 2 つ以上の PART の原子に結合するとき、名指しで止める**。
+- **137、147（n = 7、8）の第 2 版までの「一致しない」は、原因が分かった**（§2.1.2）。PART 1 と PART 2 の 2 つの群は shelxl のパラメータが 1 つ少なく（1 つの親のねじれ角を共有する）、1 つの群でも、数えない他の PART の相手のほうが近いか同じ距離だと、shelxl のねじれ角の精密化が takanawa の最小に着かない。
 - 座標つきの AFIX 83、137、147 が、親に 2 つの結合（PART の有無に依らない）を持つ形は、**shelxl は止まらず、takanawa は `BAD CONNECTIVITY…`/`NOT BONDED…` で止まる**（今までの検査。座標が 0 の H では shelxl も同じ文で止まる）。PART に関わらない既存の差で、止まるので黙って通らない。残る疑問に書いた。
-- shelxl は、数えない相手がある群で、`** Warning: Bond(s) to C4A^a ignored in idealizing H-atoms attached to C3 **` を出す（AFIX 93 で PART 0 の原子が近いとき）。takanawa は出さない（.lst と端末の警告の行。表示だけ）。
+- shelxl は、AFIX 93 の群が数える相手のうち使わない方について、`** Bond(s) to C4A^a ignored in idealizing H-atoms attached to C3 **`（.lst の警告の行。PART 0 の相手が近くて PART n の相手を使わないとき）か `Bond(s) to C2 ignored …`（PART n の相手が近くて PART 0 の相手を使わないとき）を出す。takanawa は出さない（表示だけ）。
 
 **製品の扱い**（`shelx/hydrogens.py`、`shelx/bonds.py`）:
 
@@ -60,11 +60,53 @@ L.S. 0 が最後まで通るまで、止まった検査を 1 つずつ仮に外�
 - smtbx は、群の H の conformer の番号に従って、conformer 0 の相手と同じ conformer の相手を数える（H の conformer が 0 なら全部）。PART n の群はそのまま合う。**PART 0 の群は、H の conformer を一番小さい PART にして**（`model.riding_conformers`、`bonds.indices_for_riding`）、同じ数え方にする。BIND が相手を足す群は、足した PART が親の相手の PART の全部を含めば conformer 0（全部を数える）、含まなければ smtbx で表せないので止める。
 - `prune` は群ごとに（上の規則の PART で選んだ）結合を数え、**どの群も数えない結合だけ**を表から消す。群が数えない PART の結合には触らない（`remove_bond` は両方の原子から結合を外すので、別の PART の C の群が使う結合を消してしまう）。ほかの PART の相手が 0.3 Å 以上遠い形（1.90 Å）が、PART を渡さない `prune` を落とす（最初の版の試験は結合がどれも 1.52 Å で、PART を渡さなくても通った）。
 - 2 は `BAD AFIX` の文の相手の一覧（`HeavyAtoms.listed`）を、数える相手に、数えない PART の結合を全部足して距離の順に並べたものにした。`BAD CONNECTIVITY OR GEOMETRY FOR AFIX` は数えた相手だけ。
-- **止める形**（`policy.Refused`、`hydrogens._counting`）: 親が 2 つ以上の PART の原子に結合する（BIND が PART を足す場合もある）とき、(i) AFIX が表の（m = 1、2、3、4、8、9、13、14、16、n = 3）以外の群（n = 7、8 の 137、147 や、m = 15、n = 0、1、2、4 など）は、PART n の群なら止め、PART 0 の群は「全部で数えた相手」と「規則 3 で数えた相手」が違うときに止める。同じとき（遠い金属が乱れた Cp の環の C など、数える相手が変わらない形）は今までどおり通す。(ii) 親の相手の PART か群が負の PART で、かつ関係する BIND がある形、(iii) BIND が足した PART が親の相手の PART の全部を含まない形、(iv) 親の相手に PART n と PART −n（同じ番号）が両方ある形（比べていない）。
+- **止める形**（`policy.Refused`、`hydrogens._counting`、`_conflicts`）: 判定は PART の数ではなく、「**群が数えない相手が 1 つでもあるか**」（`neighbours(親, m)` と、群の PART で数える `neighbours(親, m, part)` が違うか）。`_counting` の最初に 1 回計算する。**数えない相手が無ければ**（PART を見ても親の結合が変わらない: 遠い金属が親の PART 1 と 2 にあり、AFIX 43 の相手が変わらない形など）、親の相手の PART、BIND（正負、一部の PART だけを足すもの）、PART n と PART −n の両方があるかに依らず、今までどおり通す（合成の入力で shelxl と一致: §2.1.3）。数えない相手があるとき: (i) AFIX が比べたもの（m = 1、2、3、4、8、9、13、14、16 の n = 3。n = 4 と、m = 13、14 の n = 7、8 は §2.1.2 の条件つき）以外の群は止める（m = 15、n = 0、1、2 など）。(ii) 親の相手の PART か群が負の PART で、かつ関係する BIND がある形、(iii) BIND が足した PART が親の相手の PART の全部を含まない形（BIND が数える相手を変えるとき）、(iv) 親の相手に PART n と PART −n（同じ番号）が両方ある形（比べていない）。(v) 同じ親の 2 つの群が、PART 0 の相手の結合を別々に数える形（§2.1.3）。
 
 ### 2.1.1 PART 0 の群の以前の版との違い
 
 今までの版（第 1 版を含む）は、PART 0 の群が数が合えば全部の PART の相手で H を置いた。変わる形（`packaging/changes.md` の Corrected）: 親が PART 1 と PART 2 の相手 1 つずつ（PART 0 の相手なし）の AFIX 43 の H は、今までは 2 つの間に置き、shelxl は BAD AFIX。PART 0 の相手 + PART 1 + PART 2 の CH（13）、CH2（23）は、今までは 3 つで BAD AFIX か通る形だったが、shelxl は PART 0 と一番小さい PART の 2 つを数える。同じ形で、`AFIX 93`（相手が PART 1 と 2）の H は、今までは近い方の PART の相手に付いたが、shelxl は番号の小さい PART の相手に付ける。
+
+### 2.1.2 「数えない相手があるか」と、n = 4、7、8 の群
+
+第 2 版は「親が 2 つ以上の PART の原子に結合するか」で見ていたので、数えない相手が無い形を止め、親が 1 つの PART にだけ結合する形（PART 2 の CH3（AFIX 137）、PART 1 の CH2（AFIX 23）、親の相手は PART 0 の C2 と PART 1 の C4A）を比べずに通していた。数えない相手があるかで見直し、**数えない相手が 1 つあるだけの形**（親が PART 0 の相手 k0 個（群が要る数）と PART a の相手 1 個に結合し、群は PART b にあって自分の PART の原子が無い）で、n ごとに L.S. 0 と 12（137・147 は 40 も）、PART の番号 (1,2)、(2,1) で比べた。
+
+| AFIX | 結果 |
+|---|---|
+| 13、23、33、43、83、93、133、143、163（n = 3） | 一致（CH の R1(all) の最後の 1 桁が 1 回、データの種を替えると一致） |
+| 14、24、34、44、84、94、134、144、164（n = 4） | 一致（その親でパラメータを精密化する群が 1 つのとき。自分の PART の相手を持つ群、PART 0 の群でも一致） |
+| 2 つの群（PART 1 と 2）がどちらも n = 4（CH2、CH3、OH、=CH2、アセチレンの CH、CH、芳香族 CH） | **パラメータが shelxl は 1 つ少ない**（例: 66 と 67、48 と 49。H の位置は L.S. 0 で同じで、L.S. 6 から R1 などが違う）。X–H の距離を同じ親の群で 1 つ共有するらしい |
+| 147、148（OH）、数える相手が親の結合で一番近い | 一致（L.S. 0、12、40） |
+| 137、138（CH3）、数える相手が一番近い（数えない相手のほうが 0.005 Å 以上遠い） | 一致（数えない相手が 1.525、1.53、1.55、1.7、1.9、2.1、2.4、2.8 Å。CH2（23）と組の形、PART の番号 (1,2)、(2,1)） |
+| 137、138（CH3）、数えない相手のほうが近いか同じ距離（数える相手 1.52 Å に対し 1.40、1.45、1.50、1.51、1.515、1.52 Å） | **一致しない**（収束後の R1 が 1e-4 から 2e-4、wR2 が 1e-4、親の座標が 6e-6 から 7e-6、ねじれ角が shelxl −35.5° に takanawa −39.7°。真の値 −40°、L.S. 12 と 40 で同じ） |
+| 2 つの群（PART 1 と 2）がどちらも 137 か 147 | **パラメータが shelxl は 1 つ少ない**（48 と 49。ねじれ角を同じ親の群で 1 つ共有するらしい） |
+
+分かったこと（仮説 3 つ。どれも shelxl の側の観察で、smtbx の 1 群 1 パラメータでは再現できない）:
+
+1. **同じ親の 2 つの群は、X–H の距離（n = 4、8）とねじれ角（n = 7、8）を 1 つのパラメータとして共有する**（パラメータの数が 1 つ少ない。n = 3 の群は数が同じ）。同じ親に CH2（n = 3）と 137 を 1 つずつ付ける形は数が同じで、一致する。
+2. **ねじれ角の精密化は、数えない他の PART の相手のほうが近いか同じ距離のとき、shelxl が takanawa の最小に着かない**。shelxl の最終構造の L.S. 0 の wR2 は takanawa の最終構造のそれより高く（0.210185 と 0.210096。shelxl の fcf から自分で計算。shelxl 自身が takanawa の構造のほうを良いと言う）、shelxl の精密化が最小の手前で止まる。距離を 1.40 Å から 2.8 Å まで動かすと、数える相手（1.52 Å）より 0.005 Å 以上遠い所から一致する。ねじれ角の微分に、PART に依らず一番近い結合を使っているらしい（観察から推測。PART 0 の群で、数える相手が一番近くない形でも同じ違いがあった）。
+3. 147、148 は、数える相手が一番近い形で一致した（数えない相手のほうが近い PART 0 の群の形では、O の座標が 4e-6 から 6e-6 違った）。
+
+**製品**（`hydrogens._not_compared`）: n = 3 の群は今までどおり。**n = 4 の群は、その親でパラメータを精密化する群（n = 4、7、8）がほかに無いとき通す**。**m = 13、14 の n = 7、8 の群は、同じ条件で、数える相手が親の結合で一番近く（数えない相手より 0.01 Å 以上近く）なければ止める**。2 つ以上あるとき（1 つ目の仮説）と、一番近くないとき（2 つ目の仮説）は、名指しで止める（`SHARED`、`NOT_NEAREST` の文）。それ以外の AFIX は `NOT_COMPARED`。
+
+### 2.1.3 数えない相手が無い形と、2 つの群が別々に数える PART 0 の相手
+
+- **数えない相手が無い形**（AFIX 43 の群（PART 0）、親の相手は 1.40 Å の PART 0 の C 2 つと 1.95 Å の他の PART の原子 2 つ。1.95 Å は 1.40 Å より 0.55 Å 遠く、0.3 Å の枠の外）は、他の PART の原子が (1) PART 1 と 2、(2) PART 1 と 2 に `BIND 1 2`、(3) PART 1 と 3 に `BIND 1 2`（BIND が一部の PART だけを足す）、(4) PART 1 と PART −1、(5) PART −1 と −2 に `BIND -1 -2` のどれでも、L.S. 0 で shelxl と一致した（H の位置を含む）。群を今までどおり通す（第 2 版は (3)、(4)、(5) を止めていた）。
+- **2 つの群が、PART 0 の相手を別々に数える形**: 同じ親の =CH2（AFIX 93）が PART 1 と PART 2 にあり、親の相手が C2（PART 0）1.42 Å、C4A（PART 1）1.50 Å、C4B（PART 2）1.35 Å のとき、PART 1 の群は C2（近い方）、PART 2 の群は C4B を使う。shelxl は通す。smtbx は、どれかの群が数える結合を表に残し（`prune`）、PART 0 の原子の結合は全部の群から見えるので、PART 2 の群は C2 と C4B の 2 つの結合を見て `InvalidConstraint` で落ちた。**製品は名指しで止める**（`hydrogens._conflicts`: 各群について、同じ親の群が数える結合のうち、その群の conformer から見えるもの（PART 0 の原子と自分の PART の原子。conformer 0 は全部）が、その群が数える結合と同じか見る。違えば、数える結合が違う群の行を挙げて止める）。C2 を誰も数えない形（C2 が 1.50 Å）と、両方が数える形（C2 が 1.30 Å）は一致する（L.S. 0 と 6）。
+
+### 2.1.4 X の置換基の PART（CH3 の向きと =CH2 の面）
+
+CH3（AFIX 33、HFIX 33）は X（親が結合する原子）の置換基の 1 つに対してねじれ角をずらして置かれ、=CH2（AFIX 93）は X とその置換基の面に置かれる。smtbx も takanawa も、置換基は PART に関わらず一番近いものを選んでいた（`HeavyAtoms.substituents`、第 2 版まで）。X（PART 0）に C3A（PART a）と C3B（PART b）の 2 つの置換基がある合成（P3（親、PART 0）– X2、置換基の P3–X2 まわりのねじれ角が 170° と 65°、PART (1,2)、(2,1)、距離 1.50 Å と 1.54 Å を入れ替え）で、L.S. 0 の H の位置を比べた。
+
+| 群 | 結果 |
+|---|---|
+| CH3（33）、=CH2（93）が PART 0 | 4 配置とも一致（**一番近い置換基。PART の番号が小さい方ではない**）。HFIX 33、93（H は PART 0）も一致 |
+| CH3、=CH2 が PART 1、2 | 一番近い置換基が他の PART のときは**一致しない**。shelxl は **PART 0 と群の PART（符号は問わない）の置換基**のうち一番近いものを使う |
+| `BIND 1 2`、群が PART 1 | PART 2 の置換基も使う（一番近い方に一致）。`BIND 1 3`（置換基のある PART に結ばない）は何も変えない |
+| 負の PART（置換基が PART −1、−2、群が PART −1） | 群の PART（−1）の置換基だけ（PART −2 は使わない） |
+| X に PART 0 の置換基もあり、PART 0 のほうが近い／遠い | PART 0 の置換基と群の PART の置換基のうち近い方（遠い PART 0 の置換基より、近い他の PART の置換基は使われない） |
+| 群の PART に置換基が無く、他の PART だけにある | CH3 は `** H3A^a NOT BONDED TO SUITABLE ATOM FOR AFIX **`（最初の H の名前。親の名前ではない）、=CH2 は `BAD AFIX  93  CONNECTIVITY OR PART NUMBERS: P3 BONDS TO X2`。PART 0 の群は通る。X に置換基が全く無い CH3 も同じ文（PART 0 でも）。133、143、83、137、147（座標つき）は置換基が無くても止まらない |
+
+**製品**: `bonds.substituent_parts(part, links)`（PART 0 の群は None = 全部、PART n の群は {0, n, −n} と BIND の相手）を `HeavyAtoms.substituents`（`part` を渡す）、`prune` の `others`（=CH2 の相手を選ぶ数え方）、smtbx の制約（`constraints.py` の `staggered_terminal_tetrahedral_xh3_sites`（PART n の群の CH3）と `terminal_planar_xh2_sites_nearest_substituent`（=CH2）に `substituent_parts` と `part_of_atom` を渡して、一番近い許された置換基を選ばせる）が使う。置換基が許されなければ、上の文で止める（`check_riding_groups`）。smtbx の `stagger_on`（置換基を指定する引数）は、この版の cctbx では `for` の後の `raise` が常に実行されるので使えない（`staggered_terminal_tetrahedral_xhn_sites.add_hydrogen_to`）。その代わりに、置換基の候補を渡し直すサブクラスにした。親が PART n の群で、X が PART 0 でない形、置換基の HFIX の初めの向き（HFIX 137 は H が PART 0）、AFIX 83 の座標なしの向き（D-46）は比べていない。
 
 ### 2.2 ISOR と特殊位置（#3）
 
@@ -155,7 +197,17 @@ L.S. 0（`MORE 3` で全行を出した）の restraint の数を命令ごとに
 | E | 同じ m の PART 0 の群、L.S. 0 と 6、HFIX（13、23、33、43、93、163） | 基準の外は 0 |
 | E | 相手が足りない形の文（13、23、43、163、33） | 同じ（BAD CONNECTIVITY は数えた相手だけ） |
 | E | `BIND 1 2` ほか（CH2、CH、43、93 の通る形 4、伝わらない・相手のいない PART 3、止まる形 6） | 通る形は基準の外が 0、止まる形は文が同じ |
-| E | 137・147、BIND が足りないほど PART を足す形、負の PART の BIND | shelxl は止まらない。takanawa は名指しで止める |
+| E | BIND が足りないほど PART を足す形、負の PART の BIND | shelxl は止まらない。takanawa は名指しで止める |
+| F | 群の PART に原子が無い群（親は PART 0 の相手と、数えない PART a の相手 1 つ）: n = 3 の 9 種、n = 4 の 9 種、147、148、137、138（数えない相手が遠い）、PART の番号 (1,2)、(2,1)、L.S. 0 と 12 | 基準の外は 0（CH と =CH2 の R1(all) の最後の 1 桁を除く） |
+| F | PART a に CH2（23）、PART b に 33、34、133、137、138 | 基準の外は 0（137、138 は PART a の相手が遠い形） |
+| F | 137、138、147 で数えない相手が近いか同じ距離、2 つの群が 137 か 147 か n = 4 | shelxl は止まらない。takanawa は名指しで止める |
+| F | AFIX 43（PART 0）で、他の PART の原子が遠い 5 形（PART 1 と 2、BIND 1 2、PART 1 と 3 に BIND 1 2、PART 1 と −1、PART −1 と −2 に BIND −1 −2） | 基準の外は 0（L.S. 0）。通る |
+| F | AFIX 93 の面: PART 0 の相手が近い／遠い形、PART 1・2 の群と PART 0 の群、L.S. 0 と 6 | 基準の外は 0 |
+| F | PART 1 と 2 の =CH2 が PART 0 の相手を別々に数える形（4 配置） | 数えない形と両方数える形は基準の外が 0。別々に数える 2 形は shelxl が通り、takanawa は名指しで止める |
+| G | CH3（33）と =CH2（93）が PART 0、1、2、X の置換基が PART 1 と 2 で距離 1.50 と 1.54 Å（入れ替え）、L.S. 0 | 基準の外は 0（=CH2 の R1(all) 最後の 1 桁を除く） |
+| G | PART 1 の CH3 で BIND 1 2、BIND 1 3、負の PART、PART 0 の置換基が近い／遠い | 基準の外は 0 |
+| G | HFIX 33、93 | 基準の外は 0 |
+| G | 群の PART に置換基が無い CH3、=CH2（PART 1 と 0） | 文と name.fcf の状態が shelxl と同じ（CH3: `H3A^a NOT BONDED TO SUITABLE ATOM FOR AFIX`、=CH2: `BAD AFIX  93`） |
 | C | SWAT と DFIX 31・DANG 41 の目標が自由変数、使われない FVAR、L.S. 10 | 基準の外は 0（g と U と su を含む） |
 
 ## 5. 直す所の一覧（済み）
@@ -165,7 +217,7 @@ L.S. 0（`MORE 3` で全行を出した）の restraint の数を命令ごとに
 | A | SHEL の限界の順、反射が 0 になるときの文言 | `shelx/insfile.py`、`reflections.py`、`hklf5.py` | 小さい方を d_min、大きい方を d_max。0 反射は `NO REFLECTION DATA` | 済み |
 | B | ISOR の特殊位置の検査を広げる | `restraints.py` | 等方性の原子は通す（0 行）。異方性は二回軸なら正の PART の番号に依らない | 済み |
 | C | SWAT を EXTI と同じ `plain_path` に | `shelx/policy.py` | `plain_path=not is_hklf5(ins)`、SUMP・EXYZ・表にない AFIX/HFIX・13 と 83/147/163 の併用は止めたまま | 済み |
-| D | PART を見た riding の H の相手の数え方（第 2 版: PART 0 の群、BIND、AFIX の m ごと、止める形） | `shelx/hydrogens.py`、`shelx/bonds.py`、`shelx/build.py`、`shelx/model.py`、`torsion.py` | §2.1 の 1〜5 | 済み |
+| D | PART を見た riding の H の相手の数え方（第 2 版: PART 0 の群、BIND、AFIX の m ごと、止める形。第 3 版: 数えない相手があるかで止める、n = 4、7、8、2 つの群の PART 0 の相手、X の置換基の PART） | `shelx/hydrogens.py`、`shelx/bonds.py`、`shelx/build.py`、`shelx/constraints.py`、`shelx/model.py`、`torsion.py` | §2.1 の 1〜5、§2.1.2〜2.1.4 | 済み |
 | F | SWAT と restraint の目標の自由変数・使われない FVAR | — （`policy` は変えない。試験を足した） | §2.4 | 済み |
 | E | 結合表の共有結合半径 | — | D-22 で差を受け入れる | 変えない（§2.5） |
 
@@ -175,7 +227,9 @@ D の注意（直し方）: `prune` は群ごとに数え、どの群も数え�
 
 - LIST 6 の Fo² が全反射で同じ比だけ違う原因（D-133 の尺度の細部）。
 - shelxl が H の群を PART 0 に置いたとき、相手に PART の番号が一番小さいものを選ぶ理由（番号 1 の特別扱いではなく、番号の小ささ）。規則は m = 1、2、3、4、8、9、13、14、16（n = 3）で確かめた（§2.1）。
-- **ねじれ角を精密化する群（AFIX 137、147）**: 親が 2 つ以上の PART の原子に結合するとき、shelxl のパラメータの数、収束後の位置、R1 が takanawa と違う形がある（§2.1）。原因は調べていない（名指しで止めた）。
+- **ねじれ角・X–H 距離を精密化する群（n = 4、7、8）**: 同じ親の 2 つの群で shelxl のパラメータが 1 つ少なく、数えない他の PART の相手のほうが近いか同じ距離の CH3（137、138）は収束後の位置が違う（§2.1.2。原因は観察で分かったが、smtbx では再現できないので、名指しで止める）。ねじれ角の精密化が最小の手前で止まる理由（微分に使う相手）は shelxl の内部で、調べない。
+- **HFIX 137、AFIX 137（座標なし）のねじれ角の探索**: X の置換基が別々の PART にあっても、PART 0 の群と PART n の群で H の割り当て（H1、H2、H3 のどれか）は shelxl と同じで、位置の差は数 mÅ から 14 mÅ（ねじれ角の探索の刻みの差。PART に依らない既知の差）。
+- **HFIX 83、AFIX 83（座標なし）の位置**: D-46 で比べない（水素結合の探索）。X の置換基の PART は上と同じ規則で扱う。
 - **座標つきの AFIX 83、137、147 で親の結合が 2 つ**: shelxl は止まらず、takanawa は `BAD CONNECTIVITY OR GEOMETRY FOR AFIX` か `NOT BONDED TO SUITABLE ATOM FOR AFIX` で止まる（PART と無関係な既存の差。shelxl が H のどの相手を使うか比べていない）。
 - 親が 3 つ以上の PART に結合し、BIND が足す PART が親の相手の PART の一部だけの形（例: PART 1・2・3 に結合し `BIND 1 2`）は、shelxl は通すが smtbx の conformer で表せないので止める。負の PART の BIND（`BIND -1 -2`）も同じ。
 - shelxl の `Bond(s) to … ignored in idealizing H-atoms attached to …` の警告（数えない相手がある群）を takanawa が書かない（表示だけ）。

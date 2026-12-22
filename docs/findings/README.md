@@ -18,7 +18,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 - [`afix.md`](afix.md): What each AFIX code does in SHELXL, which codes make constraints, and which ones iotbx reads and ignores.
 - [`anis.md`](anis.md): How ANIS makes atoms anisotropic: the atom names and ranges it accepts, and the known differences from SHELXL.
 - [`bond-table.md`](bond-table.md): The connectivity table built from covalent radii for riding H and bonding rules, with the CONN, BIND and FREE edits. (step 13-2)
-- [`cif-inputs.md`](cif-inputs.md): What stopped the .res files of two deposited structures (SHEL in either order, ISOR at special positions, SWAT with SAME and free variables, riding H of a disordered parent for every AFIX m, in PART n and in PART 0, with BIND m n) and the rules found.
+- [`cif-inputs.md`](cif-inputs.md): What stopped the .res files of two deposited structures (SHEL in either order, ISOR at special positions, SWAT with SAME and free variables, riding H of a disordered parent for every AFIX m, in PART n and in PART 0, with BIND m n, the groups that refine a distance or a torsion angle, and the substituent of X that a CH3 or =CH2 is oriented by) and the rules found.
 - [`hfix.md`](hfix.md): HFIX and riding hydrogens: how SHELXL names and places H atoms, the zero-coordinate cases, and X–H distances. (I-11, I-21)
 - [`hfix-c7-search.md`](hfix-c7-search.md): A case study of a CH3 torsion start that differs from SHELXL, checked against the structure factors SHELXL wrote.
 - [`hfix-dummy-symmetry.md`](hfix-dummy-symmetry.md): Why hydrogens placed before refinement can start in a wrong position on a mirror plane, and the fix.

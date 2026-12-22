@@ -229,7 +229,7 @@ def _not_compared(heavy, g, peers, counted):
     if g.n in (7, 8):
         kept = _keys(counted)
         left = [t[0] for t in heavy.neighbours(g.pivot) if (t[2], str(t[3])) not in kept]
-        if left and min(left) - max(t[0] for t in counted) < NEAREST_BY:
+        if left and counted and min(left) - max(t[0] for t in counted) < NEAREST_BY:
             return NOT_NEAREST
     return None
 

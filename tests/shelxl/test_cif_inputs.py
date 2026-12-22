@@ -621,8 +621,9 @@ def test_bind_that_takanawa_cannot_match_is_refused_where_shelxl_goes_on(name, t
 @pytest.mark.slow
 @pytest.mark.parametrize("m,n,part", [(13, 7, 1), (14, 7, 0), (13, 7, 0)])
 def test_the_groups_that_refine_the_torsion_angle_are_refused_on_a_parent_of_two_parts(m, n, part, tmp_path):
-    """shelxl takes them (with one torsion parameter for the groups of a parent, and a refinement of the angle that differs from
-    takanawa's); takanawa has not matched that."""
+    """C4A (PART 1) and C4B (PART 2) are as near as each other: where the group counts the one and the other is as near, SHELXL's
+    refinement of the angle ends elsewhere than takanawa's (docs/findings/cif-inputs.md, 2.1.2); shelxl takes them, takanawa stops with
+    the name of the group."""
     parent = "O" if m == 14 else "C"
     neigh = [("C4A", 1, 0, 1.43 if m == 14 else 1.52), ("C4B", 2, 1, 1.43 if m == 14 else 1.52)]
     names = ["H3"] if m == 14 else ["H3A", "H3B", "H3C"]
