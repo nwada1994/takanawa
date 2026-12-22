@@ -47,10 +47,15 @@ def rfree_of(ins, m, keyword=None):
     return re.sub(r"(?m)^(L\.S\.|CGLS) (\d+)\b.*$", lambda mo: "%s %s -%d" % (keyword or mo.group(1), mo.group(2), m), ins, count=1)
 
 
-def agree_free(tmp_path, ins, lines, fab=None, known=(), known_check=(), known_fcf=None, variance=True, table=True, **kwargs):
-    """`test_abin.agree` without the check of the format of name.lst (its `Summary of restraints` that only takanawa writes is in the
-    comparisons of every COD structure, with and without R_free), with `Sigma-A` allowed to be missing and the analysis of variance and the next
-    WGHT compared (`listing_diagnostics_check`: the values of the groups)."""
+# the two kinds of the format check that every COD structure fails with or without R_free (takanawa's `Summary of restraints`, which shelxl does
+# not write, and the blank lines round it)
+BASELINE_FORMAT = ("lines only takanawa writes", "blank lines round the lines only takanawa writes")
+
+
+def agree_free(tmp_path, ins, lines, fab=None, known=(), known_check=(), known_format=(), known_fcf=None, variance=True, table=True, **kwargs):
+    """`test_abin.agree` with `Sigma-A` allowed to be missing, the format of name.lst checked but for the `Summary of restraints` that only takanawa writes
+    (in the comparisons of every COD structure, with and without R_free; `known_format`: other kinds that may differ, by the start of the
+    name), and the analysis of variance compared (`listing_diagnostics_check`: the values of the groups)."""
     hkl = "\n".join(lines) + "\n"
     problems = []
     # the statistics, the parameters and, with FMAP, the map (test_abin.agree)
@@ -62,6 +67,10 @@ def agree_free(tmp_path, ins, lines, fab=None, known=(), known_check=(), known_f
     diff = lrc.differences(out["shelxl"][1], out["takanawa"][1])
     if not (lrc.block(out["shelxl"][1]) and diff == []):
         problems.append("sections of the reflections:\n" + "\n".join(diff))
+    format_report = lfc.check(out["shelxl"][0], out["shelxl"][1], out["takanawa"][0], out["takanawa"][1], "x")
+    failed = [p for p in format_report.pairs if p.ok is False and not p.kind.startswith(BASELINE_FORMAT + tuple(known_format))]
+    if failed:
+        problems.append("format:\n" + lfc.format_report(format_report))
     o2 = listing_check.run_both(ins, hkl, tmp_path / "check", "x", fab_text=fab)
     checked = listing_check.check(o2["shelxl"][0], o2["shelxl"][1], o2["takanawa"][0], o2["takanawa"][1], "x",
                                   symmetry=o2["symmetry"], ties=o2["ties"])
@@ -249,10 +258,10 @@ def test_extinction_and_an_inversion_twin_with_r_free(tmp_path):
 
 @slow
 def test_swat_with_r_free(tmp_path):
-    """The blank lines of name.lst that differ in the SWAT tests (docs/findings/swat.md) are not in the lines compared here."""
+    """The one blank line of name.lst that differs in the SWAT tests (docs/findings/swat.md) is the known `blank lines` of the format check."""
     import probe_swat as ps
     ins, hkl, _ = ps.case("t-p-1-14b")
-    synthetic_free(tmp_path, ins, hkl.rstrip("\n").split("\n"), variance=False)
+    synthetic_free(tmp_path, ins, hkl.rstrip("\n").split("\n"), variance=False, known_format=("blank lines (name.lst",))
 
 
 @slow
@@ -272,6 +281,15 @@ def test_a_general_twin_of_three_components_with_r_free(tmp_path):
     import probe_twin_three
     ins, hkl = probe_twin_three.make_input("plain")
     synthetic_free(tmp_path, ins, hkl.rstrip("\n").split("\n"))
+
+
+@slow
+def test_a_general_twin_of_two_components_with_r_free(tmp_path):
+    """takanawa writes no Flack x for a general twin (a warning says so, 0.3.0), so the lines of the absolute structure are not compared."""
+    import probe_twin_general_refine
+    ins, hkl = probe_twin_general_refine.make_input("plain")
+    synthetic_free(tmp_path, ins, hkl.rstrip("\n").split("\n"),
+                   known_check={"Flack x": None, "Parsons x": None, "absolute structure block": None})
 
 
 @slow
