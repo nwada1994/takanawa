@@ -174,7 +174,8 @@ LAWS = {
     'r3_obrev': ('R 3 :H', (-1, 0, 0, 0, -1, 0, 0, 0, 1), 2, 312, (0.6, 0.4)),
 }
 POLAR = {'p21_neg4': 'y', 'p4_two': 'z', 'p3_two': 'z', 'r3_obrev': 'z'}
-FAST = ['pm1_two', 'p21c_two', 'c2c_two', 'p212121_neg4', 'rm3_obrev']
+# (the tests that the plain `pytest` runs: one or two of each kind, the rest are slow)
+FAST = ['p21c_two', 'c2c_two']
 SLOW = [name for name in LAWS if name not in FAST]
 
 
@@ -286,9 +287,11 @@ def test_the_refinement_agrees_with_shelxl(tmp_path, name):
 INSTRUCTION_CASES = ['pm1_three', 'c2c_two', 'p212121_neg4']
 
 
-@pytest.mark.parametrize('name', INSTRUCTION_CASES)
-@pytest.mark.parametrize('instruction', [pytest.param(i, marks=() if i in ('dfix', 'occ') else pytest.mark.slow)
-                                         for i in ti.INSTRUCTIONS if i != 'plain'])
+FAST_INSTRUCTIONS = [('dfix', 'pm1_three')]
+
+
+@pytest.mark.parametrize('instruction, name', [pytest.param(i, n, marks=() if (i, n) in FAST_INSTRUCTIONS else pytest.mark.slow)
+                                               for i in ti.INSTRUCTIONS if i != 'plain' for n in INSTRUCTION_CASES])
 def test_the_instructions_that_the_inversion_twin_takes_agree_with_shelxl(tmp_path, name, instruction):
     symbol, law, n, seed, fractions = LAWS[name]
     ins, hkl, _ = ti.make(symbol, seed, law, n, fractions=list(fractions), cycles=20,
@@ -297,7 +300,7 @@ def test_the_instructions_that_the_inversion_twin_takes_agree_with_shelxl(tmp_pa
     assert not _outside(result), compare.format_comparison(result)
 
 
-@pytest.mark.parametrize('name', ['c2c_two', 'pm1_three'])
+@pytest.mark.parametrize('name', [pytest.param('c2c_two'), pytest.param('pm1_three', marks=pytest.mark.slow)])
 @pytest.mark.parametrize('extra', [pytest.param('', id='plain'), pytest.param('EXTI 0.002', id='exti', marks=pytest.mark.slow),
                                    pytest.param('FMAP 2\nPLAN 8', id='fmap', marks=pytest.mark.slow)])
 def test_l_s_0_agrees_with_shelxl(tmp_path, name, extra):
@@ -315,6 +318,7 @@ def test_l_s_0_agrees_with_shelxl(tmp_path, name, extra):
 
 @pytest.mark.parametrize('name, start', [('p212121_two', '-0.2'), ('p212121_two', '1.5'), ('pm1_three', '0.6 0.6'),
                                          ('p212121_neg4', '0.4 0.4 0.4'), ('pm1_three', '-0.1 0.3')])
+@pytest.mark.slow
 def test_the_starting_values_of_basf_outside_zero_to_one_agree_with_shelxl(tmp_path, name, start):
     """A starting value below 0 or above 1, and a sum above 1, are taken (the refinement goes to the same values): -0.2 to 1.5."""
     symbol, law, n, seed, fractions = LAWS[name]
@@ -325,6 +329,7 @@ def test_the_starting_values_of_basf_outside_zero_to_one_agree_with_shelxl(tmp_p
 
 
 @pytest.mark.parametrize('name', ['p21c_two', 'p212121_neg4', 'pm1_three'])
+@pytest.mark.slow
 def test_fixed_fractions_agree_with_shelxl(tmp_path, name):
     """No BASF: the components share the fractions equally and none of them is a parameter; su counts the reflections of the union of
     the components (docs/findings/twin.md)."""
@@ -335,7 +340,8 @@ def test_fixed_fractions_agree_with_shelxl(tmp_path, name):
     assert not _outside(result), compare.format_comparison(result)
 
 
-@pytest.mark.parametrize('name', ['c2c_two', 'pm1_three', 'p212121_neg4'])
+@pytest.mark.parametrize('name', [pytest.param('c2c_two'), pytest.param('pm1_three', marks=pytest.mark.slow),
+                                  pytest.param('p212121_neg4', marks=pytest.mark.slow)])
 def test_the_difference_map_of_a_general_twin_is_shelxls(tmp_path, name):
     """A model that lacks an atom: the 20 Q peaks, the highest peak, the deepest hole and the R1 after merging are shelxl's, and
     takanawa writes no warning that the map may differ."""
@@ -369,7 +375,7 @@ NONINTEGER = {
 }
 
 
-@pytest.mark.parametrize('name', [pytest.param(n, marks=() if n in ('ties_p21c', 'ties_c2c') else pytest.mark.slow) for n in NONINTEGER])
+@pytest.mark.parametrize('name', [pytest.param(n, marks=() if n == 'ties_p21c' else pytest.mark.slow) for n in NONINTEGER])
 def test_a_matrix_with_numbers_that_are_not_integers_agrees_with_shelxl(tmp_path, name):
     from groups_synth import make as synthetic
     symbol, law, n = NONINTEGER[name]
@@ -379,7 +385,8 @@ def test_a_matrix_with_numbers_that_are_not_integers_agrees_with_shelxl(tmp_path
     assert not _outside(result), compare.format_comparison(result)
 
 
-@pytest.mark.parametrize('symbol, law', [('P 1 21/c 1', (1, 0, 0, 0, -1, 0, -0.6, 0, -1)), ('R 3 :H', (1, 0, 0, 0, 1, 0, 0.333, 0.667, 1))])
+@pytest.mark.parametrize('symbol, law', [pytest.param('P 1 21/c 1', (1, 0, 0, 0, -1, 0, -0.6, 0, -1)),
+                                         pytest.param('R 3 :H', (1, 0, 0, 0, 1, 0, 0.333, 0.667, 1), marks=pytest.mark.slow)])
 def test_the_indices_on_a_plane_of_the_absences_that_are_not_halves_are_named(tmp_path, symbol, law):
     """-0.6 and 0.333 make indices that are neither integers nor halves on the glide plane or in the centred lattice, where what shelxl
     does with them was not found by five hypotheses (docs/findings/twin.md): the run stops and says so."""
@@ -392,7 +399,9 @@ def test_the_indices_on_a_plane_of_the_absences_that_are_not_halves_are_named(tm
         job.refine_files(tmp_path / 'a.ins', strict=True)
 
 
-@pytest.mark.parametrize('twin', ['TWIN 0 1 0 1 0 0 0 0 -1 -2', 'TWIN 2 0 0 0 1 0 0 0 1', 'TWIN 0 1 0 1 0 0 0 0 -1 -3', 'TWIN 1 0 0 0 1 0 0 0 0'])
+@pytest.mark.parametrize('twin', [pytest.param('TWIN 0 1 0 1 0 0 0 0 -1 -2'), pytest.param('TWIN 2 0 0 0 1 0 0 0 1', marks=pytest.mark.slow),
+                                  pytest.param('TWIN 0 1 0 1 0 0 0 0 -1 -3', marks=pytest.mark.slow),
+                                  pytest.param('TWIN 1 0 0 0 1 0 0 0 0', marks=pytest.mark.slow)])
 def test_what_shelxl_stops_for_is_stopped_with_its_words_in_the_run_too(tmp_path, twin):
     ins, hkl, _ = ti.make('P 21 21 21', 331, (0, 1, 0, 1, 0, 0, 0, 0, -1), 2, cycles=3)
     ins = ins.replace('TWIN 0 1 0 1 0 0 0 0 -1', twin)
@@ -438,3 +447,18 @@ def test_cod_twins_agree_with_shelxl(tmp_path, cod, cycles):
         pattern, _ = COD_KNOWN[cod]
         failures = [row for row in failures if not re.match(pattern, row.item)]
     assert not failures, compare.format_comparison(result)
+
+
+# ---- the data: MERG 3, SHEL, OMIT --------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('name, extra', [pytest.param(n, e, id='%s-%s' % (k, n), marks=() if (k, n) == ('merg3', 'c2c_two') else pytest.mark.slow)
+                                         for k, e in (('merg3', ['MERG 3']), ('shel', ['SHEL 12 1.2']), ('omit', ['OMIT -1']),
+                                                      ('omit_hkl', ['OMIT 1 1 1', 'OMIT 2 2 1']))
+                                         for n in ('c2c_two', 'p212121_neg4', 'pm1_three')])
+def test_the_options_of_the_data_agree_with_shelxl(tmp_path, name, extra):
+    """MERG 3 (the Friedel opposites merged, with takanawa's warning), a resolution limit, OMIT s and OMIT h k l: the reflections, R(int), the
+    statistics and the parameters.  A polar axis is not in these groups.  (MERG 0, 1 and 4 stay errors, as without a twin.)"""
+    symbol, law, n, seed, fractions = LAWS[name]
+    ins, hkl, _ = ti.make(symbol, seed + 100, law, n, fractions=list(fractions), cycles=30, extra=extra)
+    result = compare.compare(ins, hkl, tmp_path, mem='2g')
+    assert not _outside(result), compare.format_comparison(result)

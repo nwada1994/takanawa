@@ -35,7 +35,7 @@ CASES = {
     "p4_two": ("P 4", (0, 1, 0, 1, 0, 0, 0, 0, -1), 2, (0.6, 0.4)),
 }
 POLAR = {"p21_two": "y", "p4_two": "z"}
-FAST = ["p212121_neg4", "p21c_two", "c2c_two"]
+FAST = ["p21c_two"]
 
 
 def params(names):
@@ -126,7 +126,8 @@ def test_the_sections_agree_with_shelxl(tmp_path, name, extra, lists):
     assert fcf_check.compare(out["shelxl_fcf"], out["takanawa_fcf"], name).ok
 
 
-@pytest.mark.parametrize("name", ["p21c_two", "p212121_neg4", "pm1_three"])
+@pytest.mark.parametrize("name", [pytest.param("p21c_two"), pytest.param("p212121_neg4", marks=pytest.mark.slow),
+                                  pytest.param("pm1_three", marks=pytest.mark.slow)])
 def test_the_lines_that_name_fab_lacks_are_named_as_shelxl_names_them(tmp_path, name):
     """Three classes (and their Friedel opposites where the group has no centre) left out of name.fab: the lines named, in their order,
     with the number of the component, and the count are shelxl's (every component of every reflection is asked for; the reflections in
