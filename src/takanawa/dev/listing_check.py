@@ -120,11 +120,11 @@ KINDS = (
     ("final structure factor", lambda s: "Final Structure Factor" in s, "layout", "lst"),
     ("final wR2", lambda s: "wR2 =" in s and "for all data" in s, "final", "out"),
     ("final R1", lambda s: "Fo > 4sig(Fo)" in s and not s.lstrip().startswith("R1(Free)"), "final", "out"),
-    # R_free (docs/findings/rfree.md): the line of both outputs, the sums of name.lst, and the Sigma-A line that takanawa names
-    # in a warning instead of writing
+    # R_free (docs/findings/rfree.md): the line of both outputs, the sums of name.lst, and the Sigma-A line (its shells are not
+    # shelxl's: the values are compared within the differences that were measured)
     ("R1(Free)", lambda s: s.lstrip().startswith("R1(Free)"), "free", "out"),
     ("Nfree", lambda s: s.lstrip().startswith("Nfree("), "nfree", "lst"),
-    ("Sigma-A", lambda s: s.lstrip().startswith("Sigma-A ="), "final", "out"),
+    ("Sigma-A", lambda s: s.lstrip().startswith("Sigma-A ="), "sigma_a", "out"),
     ("R1 after merging", lambda s: "unique reflections after merging" in s, "final", "out"),
     ("highest peak", lambda s: "Highest peak" in s, "layout", "out"),
     ("deepest hole", lambda s: "Deepest hole" in s, "layout", "out"),
@@ -423,6 +423,29 @@ def _nfree_values(sa, sb):
     return not notes, "; ".join(notes)
 
 
+SIGMA_A = re.compile(r"Sigma-A =\s*(\S+) for reference set and\s*(\S+) for working set, ratio =\s*(\S+)\s*$")
+# 1.5 times the largest differences measured against shelxl with the shells of rfree.sigma_a (docs/findings/rfree.md, section 1.8):
+# 0.0027 in a value and 0.0049 in the ratio over 38 structures not used to find the shells
+SIGMA_A_TOLERANCE = 0.004
+SIGMA_A_RATIO_TOLERANCE = 0.0075
+
+
+def _sigma_a_values(sa, sb):
+    """The Sigma-A lines: a NaN where shelxl has one, the values within SIGMA_A_TOLERANCE and the ratio within
+    SIGMA_A_RATIO_TOLERANCE (the shells of the two programs are not the same)."""
+    ms, mt = SIGMA_A.search(sa), SIGMA_A.search(sb)
+    if ms is None or mt is None:
+        return False, "not read"
+    notes = []
+    for name, tolerance, a, b in zip(("reference", "working", "ratio"), (SIGMA_A_TOLERANCE,) * 2 + (SIGMA_A_RATIO_TOLERANCE,),
+                                     ms.groups(), mt.groups()):
+        if (a == "NaN") != (b == "NaN"):
+            notes.append("%s: NaN in one line only" % name)
+        elif a != "NaN" and abs(float(a) - float(b)) > tolerance:
+            notes.append("%s differs by more than %g" % (name, tolerance))
+    return not notes, "; ".join(notes)
+
+
 CLASSICAL = re.compile(
     r"^\s*Flack x =\s*([-+]?\d+\.\d{3})\((\d+)\) (?:by classical fit to all intensities|from (\d+) selected quotients \(Parsons' method\))\s*$")
 
@@ -499,6 +522,8 @@ def check(shelxl_stdout, shelxl_lst, takanawa_stdout, takanawa_lst, name="case",
                 values, note = _final_r1_values(sa, sb, ties)
             elif how == "free":
                 values, note = _free_r1_values(sa, sb)
+            elif how == "sigma_a":
+                values, note = _sigma_a_values(sa, sb)
             elif how == "nfree":
                 values, note = _nfree_values(sa, sb)
             elif how == "final":

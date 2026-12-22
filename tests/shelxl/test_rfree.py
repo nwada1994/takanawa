@@ -5,8 +5,8 @@ have a negative batch number, `-1`).  What these tests hold takanawa to: the sta
 the numbers of reflections, the su, the atoms), the counts and the sums of R1(Free) (listing_check: the lines R1(Free) and Nfree), the
 sections of the reflections, the lines of name.lst and the standard output (the classical Flack x and Parsons' method among them), the table of the
 most disagreeable reflections (the free ones with the star), the .fcf (LIST 4 with the status x, LIST 6 without the free reflections), the
-analysis of variance, the next WGHT, and the difference map and the Q peaks (those of the reflections of the refinement).  The Sigma-A line
-of shelxl is not written (takanawa names it in a warning), so the kind `Sigma-A` is the one line that may be missing.
+analysis of variance, the next WGHT, and the difference map and the Q peaks (those of the reflections of the refinement).  The Sigma-A line is
+compared within the differences that were measured (listing_check.SIGMA_A_TOLERANCE): its shells are not shelxl's (docs/findings/rfree.md).
 
 COD structures that no rule was fitted to (the rules were seen on 2243923 and 2244034); the synthetic inputs of the tests of the corrections.
 """
@@ -53,7 +53,7 @@ BASELINE_FORMAT = ("lines only takanawa writes", "blank lines round the lines on
 
 
 def agree_free(tmp_path, ins, lines, fab=None, known=(), known_check=(), known_format=(), known_fcf=None, variance=True, table=True, **kwargs):
-    """`test_abin.agree` with `Sigma-A` allowed to be missing, the format of name.lst checked but for the `Summary of restraints` that only takanawa writes
+    """`test_abin.agree` with the format of name.lst checked but for the `Summary of restraints` that only takanawa writes
     (in the comparisons of every COD structure, with and without R_free; `known_format`: other kinds that may differ, by the start of the
     name), and the analysis of variance compared (`listing_diagnostics_check`: the values of the groups)."""
     hkl = "\n".join(lines) + "\n"
@@ -78,7 +78,6 @@ def agree_free(tmp_path, ins, lines, fab=None, known=(), known_check=(), known_f
     if not (o2["shelxl_fcf"].strip() and ab.fcf_agrees(fcf_report, known_fcf)):
         problems.append("fcf:\n" + fcf_check.format_report(fcf_report))
     bounds = known_check if isinstance(known_check, dict) else dict.fromkeys(known_check)
-    bounds.setdefault("Sigma-A", None)
     bad = [p for p in checked.pairs if not (p.layout_ok and p.values_ok is not False)
            and not (p.kind in bounds and (bounds[p.kind] is None or (p.layout_ok and t.lines_within(p, bounds[p.kind]))))]
     if bad or not set(checked.missing) <= set(bounds):
@@ -123,7 +122,7 @@ def test_every_tenth_reflection_of_a_centric_structure_is_free_as_in_shelxl(tmp_
     """COD 2243923 (R-3): L.S. 4 -10, LIST 6 with the map: the numbers, R1(Free) and the sums, the su, the WGHT, the table with the stars."""
     ins, lines = cod_input("2243923", "L.S. 4 -10")
     out, _ = agree_free(tmp_path, ins, lines)
-    assert len(free_lines_of(out["shelxl"][1])) == 3 and "Sigma-A =" not in out["takanawa"][1]
+    assert len(free_lines_of(out["shelxl"][1])) == 3 and "Sigma-A =" in out["shelxl"][1] and "Sigma-A =" in out["takanawa"][1]
     # the sums of the lines are those of shelxl to the digits they have, before the model's own differences enter
     s, tk = (free_lines_of(out[p][1]) for p in ("shelxl", "takanawa"))
     assert s[0].split()[1] == tk[0].split()[1] and s[1].split()[1] == tk[1].split()[1]

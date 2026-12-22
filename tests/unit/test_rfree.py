@@ -166,10 +166,143 @@ def test_the_worst_row_of_a_free_reflection_has_the_star():
         " *   2   2   3        792.38        555.94       3.42       0.053       2.89")
 
 
-# ---- the policy ---------------------------------------------------------------------------------------------------------
+# ---- Sigma-A ----------------------------------------------------------------------------------------------------------------------
 
-def test_the_sigma_a_line_is_named_not_written():
-    assert "Sigma-A" in rfree.SIGMA_A_WARNING and rfree.SIGMA_A_WARNING.startswith("Warning:")
+def hand_sigma_a(fo_sq, fc_sq, shell, free):
+    """sqrt(S(ab) / sqrt(S(aa) S(bb))) of a = Eo^2 - 1, b = Ec^2 - 1 over each set, the shell means over every reflection, written out
+    the long way (the function takes the shells from the spacings, this one is given them)."""
+    fo_sq, fc_sq, shell, free = (np.asarray(v) for v in (fo_sq, fc_sq, shell, free))
+    a = np.array([fo_sq[i] / fo_sq[shell == shell[i]].mean() - 1 for i in range(len(fo_sq))])
+    b = np.array([fc_sq[i] / fc_sq[shell == shell[i]].mean() - 1 for i in range(len(fc_sq))])
+    out = []
+    for part in (free, ~free):
+        out.append(np.sqrt((a[part] * b[part]).sum() / np.sqrt((a[part] ** 2).sum() * (b[part] ** 2).sum())))
+    return out
+
+
+def test_sigma_a_is_the_root_of_the_correlation_of_the_normalised_intensities_with_the_shell_means_over_all_reflections():
+    """Eight reflections: four shells of two; two of them are free."""
+    d = np.array([2.0, 1.9, 1.8, 1.7, 1.6, 1.5, 1.4, 1.3])
+    fo_sq = np.array([10.0, 14.0, 8.0, 12.0, 3.0, 5.0, 2.0, 6.0])
+    fc_sq = np.array([11.0, 13.0, 9.0, 11.0, 3.5, 4.0, 2.5, 5.0])
+    free = np.array([True, False, False, False, False, True, False, False])
+    shell = rfree.sigma_a_shells(d)
+    assert shell.tolist() == [0, 0, 1, 1, 2, 2, 3, 3]
+    assert rfree.sigma_a(fo_sq, fc_sq, d, free) == pytest.approx(tuple(hand_sigma_a(fo_sq, fc_sq, shell, free)), rel=1e-12)
+    # the means of a shell are those of both of its reflections, the free one too: with the mean of the work reflection alone the
+    # normalised intensities are all zero
+    assert rfree.sigma_a(fo_sq, fc_sq, d, free)[0] != 1.0
+
+
+@pytest.mark.parametrize("n, count", [(0, 0), (1, 1), (3, 1), (8, 4), (30, 15), (31, 15), (1000, 15)])
+def test_the_shells_hold_equal_numbers_of_reflections_in_order_of_resolution(n, count):
+    d = 1.0 + np.arange(n)[::-1] / 10.0                    # the first reflection has the lowest resolution
+    shell = rfree.sigma_a_shells(d)
+    assert (shell.max() + 1 if n else 0) == count
+    if n:
+        sizes = np.bincount(shell)
+        assert sizes.max() - sizes.min() <= 1 and (np.diff(shell) >= 0).all()      # the lowest-resolution (largest d) reflections come first
+        assert shell[0] == 0 and shell[-1] == count - 1
+
+
+def test_the_free_reflections_are_in_the_shell_means_not_only_in_their_own_sums():
+    """A free reflection far from the mean of its shell moves that mean, and so the normalised intensities of the working reflections."""
+    d = np.array([2.0, 1.9, 1.8, 1.7, 1.6, 1.5])
+    fo_sq = np.array([100.0, 10.0, 11.0, 9.0, 10.0, 10.0])
+    fc_sq = np.array([90.0, 11.0, 10.0, 10.0, 9.0, 11.0])
+    free = np.array([True, False, False, False, False, False])
+    shell = rfree.sigma_a_shells(d)
+    assert shell.tolist() == [0, 0, 1, 1, 2, 2]
+    with_free = rfree.sigma_a(fo_sq, fc_sq, d, free)
+    assert with_free[1] == pytest.approx(hand_sigma_a(fo_sq, fc_sq, shell, free)[1])
+    # the same with the shell of the free reflection holding its work neighbour alone: the work value is that of a normalisation
+    # that did not see the free reflection, and it is not the same
+    a = fo_sq / np.array([fo_sq[:2].mean()] * 2 + [fo_sq[2:4].mean()] * 2 + [fo_sq[4:].mean()] * 2) - 1
+    b = fc_sq / np.array([fc_sq[:2].mean()] * 2 + [fc_sq[2:4].mean()] * 2 + [fc_sq[4:].mean()] * 2) - 1
+    assert with_free[1] == pytest.approx(np.sqrt((a[1:] * b[1:]).sum() / np.sqrt((a[1:] ** 2).sum() * (b[1:] ** 2).sum())))
+    a0, b0 = fo_sq[1] / fo_sq[1] - 1, fc_sq[1] / fc_sq[1] - 1
+    assert a0 == b0 == 0.0 and with_free[1] != 0.0                       # without the free reflection that shell would give zeros
+    assert with_free[0] == pytest.approx(1.0)                           # one free reflection: the sign of a b only
+
+
+def test_sigma_a_of_perfect_agreement_is_one_and_of_opposite_trends_is_nan():
+    rng = np.random.default_rng(3)
+    d = np.linspace(2.0, 0.8, 200)
+    fc_sq = rng.exponential(100.0, 200)
+    free = np.zeros(200, dtype=bool)
+    free[::10] = True
+    assert rfree.sigma_a(fc_sq, fc_sq, d, free) == pytest.approx((1.0, 1.0))
+    # Fo^2 high where Fc^2 is low within each shell: the correlation is negative, and SHELXL writes NaN
+    reference, working = rfree.sigma_a(fc_sq.max() - fc_sq + 1.0, fc_sq, d, free)
+    assert np.isnan(reference) and np.isnan(working)
+
+
+@pytest.mark.parametrize("fo_sq, fc_sq, free", [
+    ([], [], []),                                           # nothing at all
+    ([5.0, 5.0, 5.0, 5.0], [1.0, 2.0, 3.0, 4.0], [True, False, False, False]),         # Fo^2 on the mean everywhere: nothing to correlate
+    ([0.0, 0.0, 0.0, 0.0], [1.0, 2.0, 3.0, 4.0], [True, False, False, False]),         # a shell mean of zero
+    ([1.0, 2.0, 3.0, 4.0], [1.0, 2.0, 3.0, 4.0], [False] * 4),                           # no free reflection
+])
+def test_sigma_a_of_degenerate_sets_does_not_fail(fo_sq, fc_sq, free):
+    reference, working = rfree.sigma_a(fo_sq, fc_sq, np.linspace(2, 1, len(fo_sq)), free)
+    assert np.isnan(reference) or reference == pytest.approx(1.0) or 0.0 <= reference <= 1.0
+    assert np.isnan(working) or 0.0 <= working <= 1.0
+
+
+def test_the_sigma_a_line_is_shelxls_form_with_nan_and_the_ratio_of_the_unrounded_values():
+    assert (rfree.sigma_a_line(0.99691, 0.99749) == "Sigma-A = 0.9969 for reference set and 0.9975 for working set, ratio = 0.9994")
+    # 0.99957 / 0.99973 = 0.99984 prints 0.9998, though the two values print 0.9996 and 0.9997 (0.9999 as a ratio of the printed ones)
+    assert rfree.sigma_a_line(0.99957, 0.99973) == "Sigma-A = 0.9996 for reference set and 0.9997 for working set, ratio = 0.9998"
+    assert rfree.sigma_a_line(0.3939, float("nan")) == "Sigma-A = 0.3939 for reference set and    NaN for working set, ratio =    NaN"
+    assert rfree.sigma_a_line(float("nan"), 0.1073) == "Sigma-A =    NaN for reference set and 0.1073 for working set, ratio =    NaN"
+    assert rfree.sigma_a_line(1.0, 0.9997) == "Sigma-A = 1.0000 for reference set and 0.9997 for working set, ratio = 1.0003"
+
+
+def listing_of(tmp_path, tag, ins_text, hkl_text_):
+    """name.lst and the standard output of the run of the command."""
+    import io
+    directory = tmp_path / tag
+    directory.mkdir()
+    (directory / "x.ins").write_text(ins_text)
+    (directory / "x.hkl").write_text(hkl_text_)
+    stream = io.StringIO()
+    job.run(str(directory / "x"), stream=stream)
+    return (directory / "x.lst").read_text(encoding="latin-1"), stream.getvalue()
+
+
+def test_the_listing_has_the_sigma_a_line_after_the_principal_displacements_and_the_warning(tmp_path, micro):
+    ins, hkl = micro
+    lst, out = listing_of(tmp_path, "free", with_nrf(ins, -3), hkl)
+    for text in (lst, out):
+        lines = text.splitlines()
+        at = [i for i, line in enumerate(lines) if line.startswith(" Sigma-A = ")]
+        assert len(at) == 1 and re.fullmatch(r" Sigma-A = [\d.]+ for reference set and [\d.]+ for working set, ratio = [\d.]+", lines[at[0]])
+        assert "atoms may be split and" in lines[at[0] - 2 if text is lst else at[0] - 1]
+        assert any(rfree.SIGMA_A_WARNING in line for line in lines)
+    assert "Analysis of variance" in lst[lst.index(" Sigma-A = "):] and lst.index(" Sigma-A = ") > lst.index("R1(Free)")
+    plain, plain_out = listing_of(tmp_path, "plain", ins, hkl)
+    assert "Sigma-A" not in plain and "Sigma-A" not in plain_out
+
+
+def test_the_sigma_a_line_is_missing_where_no_free_reflection_has_i_above_two_sigma(tmp_path, micro):
+    """SHELXL writes none then (single free reflections of Fo^2 below 2 sigma gave no line, those above it gave one).  `-N` with N the
+    number of the merged reflections leaves out the last of them in the order of the .fcf, which is of the largest l: with every
+    reflection of that l far below 2 sigma the free one is weak, and far above it the free one is strong."""
+    ins, hkl = micro
+    lst, out = listing_of(tmp_path, "none", with_nrf(ins, -1), hkl)
+    assert "Sigma-A" not in lst and "Sigma-A" not in out and "R1(Free)" in lst          # no batch number: no free reflection
+    n = int(re.search(r"(\d+)\s+Unique reflections", lst).group(1))
+    lines = [line for line in hkl.splitlines() if len(line) >= 28 and line[:12].split() != ["0", "0", "0"]]
+    l_max = max(abs(int(line[8:12])) for line in lines)
+    for weak in (False, True):
+        fo, sigma = (1.0, 50.0) if weak else (900.0, 5.0)
+        changed = ["%s%8.2f%8.2f%s" % (line[:12], fo, sigma, line[28:]) if abs(int(line[8:12])) == l_max else line for line in lines]
+        lst, out = listing_of(tmp_path, "weak%s" % weak, with_nrf(ins, -n), "\n".join(changed + ["   0   0   0    0.00    0.00"]) + "\n")
+        assert re.search(r"R1\(Free\) = [\d.]+ for %d Fo > 4sig\(Fo\) and [\d.]+ for all 1 data" % (0 if weak else 1), lst), lst[-3000:]
+        assert ("Sigma-A" in lst) == ("Sigma-A" in out) == (not weak)
+
+
+# ---- the policy ---------------------------------------------------------------------------------------------------------
 
 
 # ---- runs ----------------------------------------------------------------------------------------------------------------------

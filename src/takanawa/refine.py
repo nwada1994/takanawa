@@ -1019,6 +1019,23 @@ class Refinement:
         return rfree.statistics(free.free.data().as_numpy_array(), free.free.sigmas().as_numpy_array(), intensity, scale,
                                 multiplier)
 
+    def sigma_a(self):
+        """SHELXL's Sigma-A of R_free: (reference, working), the values of rfree.sigma_a for the reflections of the refinement
+        and the free ones as the .fcf has them (Fo^2 over the extinction multiplier, Fc^2 before the extinction correction, the
+        free reflections without the A + iB of ABIN), None when no reflection is left out."""
+        from . import fcf, rfree
+        free = self.free
+        if free is None or not free.n_free:
+            return None
+        fo_sq, fc_sq, d, flags = [], [], [], []
+        for observations, is_free in ((self.ls.observations.fo_sq, False), (free.free, True)):
+            _, intensity, multiplier, _, _ = fcf.calculated_intensities(self, observations, abin=not is_free)
+            fo_sq.append(np.asarray(observations.data().as_numpy_array(), dtype=float) / multiplier)
+            fc_sq.append(intensity)
+            d.append(np.asarray(observations.d_spacings().data().as_numpy_array(), dtype=float))
+            flags.append(np.full(observations.size(), is_free))
+        return rfree.sigma_a(*(np.concatenate(part) for part in (fo_sq, fc_sq, d, flags)))
+
     def display_rows(self):
         return tuple(row for name in ("native_rows", "sadi_rows", "chiv_rows", "sump_rows", "flat_rows", "delu_rows", "rigu_rows", "similar_adp_rows")
                      for row in getattr(getattr(self.ls, name, None), "display_rows", ()))

@@ -163,12 +163,69 @@ def r1_free_line(free):
             % (free.r1_gt, free.n_gt, free.r1_all, free.n_all))
 
 
-# SHELXL writes `Sigma-A = x for reference set and y for working set, ratio = z` after the principal displacements when there
-# are free reflections.  Its formula was looked for in amplitudes and in the normalised amplitudes of resolution shells, as
-# correlations (centred or not, weighted or not) and as one minus a normalised residual, against 10 of its listings, and
-# was not found (docs/findings/rfree.md); the line is named and not written (D-106, D-107, D-116)
-SIGMA_A_WARNING = ("Warning: the Sigma-A line for the reference and working sets of R_free is not written "
-                   "(SHELXL's formula for it was not found)")
+# ---------------------------------------------------------------- Sigma-A
+
+# SHELXL writes `Sigma-A = x for reference set and y for working set, ratio = z` after the principal displacements when a free
+# reflection has I > 2 sigma (without one the line is missing).  The value is the square root of the correlation of the
+# normalised intensities Eo^2 - 1 and Ec^2 - 1 over the reference (free) or the working set, with the shell means taken over all
+# the reflections and weight 1; NaN where the correlation is negative (docs/findings/rfree.md, section 1.8).  The resolution
+# shells were not found: fifteen shells of equal numbers of reflections come nearest to SHELXL's values, and the values differ
+# from them by 0.0001 in the median and by 0.001 or more with poor data.
+SIGMA_A_SHELLS = 15
+
+
+def sigma_a_shells(d, shells=SIGMA_A_SHELLS):
+    """The shell (0, 1, ...) of each reflection of spacing `d`: at most `shells` shells (a shell holds two reflections at least),
+    of equal numbers of reflections, in order of 1/d."""
+    d = np.asarray(d, dtype=float)
+    n = len(d)
+    shell = np.zeros(n, dtype=int)
+    if n == 0:
+        return shell
+    order = np.argsort(1.0 / d, kind="stable")
+    for k, members in enumerate(np.array_split(order, max(1, min(shells, n // 2)))):
+        shell[members] = k
+    return shell
+
+
+def sigma_a(fo_sq, fc_sq, d, is_free):
+    """(reference, working): the two values of Sigma-A for the reflections with Fo^2 `fo_sq` and Fc^2 `fc_sq` (on any scale each,
+    with the extinction as the .fcf has it), spacings `d`, and `is_free` true for the free ones.  The value of a set is
+    sqrt(S(ab) / sqrt(S(aa) S(bb))) with a = Eo^2 - 1 and b = Ec^2 - 1, E^2 the intensity over the mean of its shell (all the
+    reflections of the shell, free or not); NaN (as SHELXL writes it) where the root is of a negative number or the sums vanish
+    (a set of no reflection, or of one at the mean of its shell)."""
+    fo_sq = np.asarray(fo_sq, dtype=float)
+    fc_sq = np.asarray(fc_sq, dtype=float)
+    is_free = np.asarray(is_free, dtype=bool)
+    shell = sigma_a_shells(d)
+    normalised = []
+    for intensity in (fo_sq, fc_sq):
+        e = np.zeros(len(intensity))
+        for k in range(int(shell.max(initial=-1)) + 1):
+            members = shell == k
+            mean = intensity[members].mean()
+            if mean > 0:
+                e[members] = intensity[members] / mean - 1.0
+        normalised.append(e)
+    values = []
+    for part in (is_free, ~is_free):
+        a, b = normalised[0][part], normalised[1][part]
+        denominator = math.sqrt(float((a * a).sum()) * float((b * b).sum()))
+        correlation = float((a * b).sum()) / denominator if denominator > 0 else math.nan
+        values.append(math.sqrt(correlation) if correlation >= 0 else math.nan)
+    return values[0], values[1]
+
+
+def sigma_a_line(reference, working):
+    """`Sigma-A = ...` of the standard output and name.lst (a blank in front of it is the caller's)."""
+    ratio = reference / working if working > 0 and not math.isnan(reference) else math.nan
+    printed = lambda value: "   NaN" if math.isnan(value) else "%6.4f" % value
+    return "Sigma-A = %s for reference set and %s for working set, ratio = %s" % (printed(reference), printed(working), printed(ratio))
+
+
+# the shells are not SHELXL's (docs/findings/rfree.md, section 1.8)
+SIGMA_A_WARNING = ("Warning: Sigma-A of R_free: SHELXL's resolution shells were not found (%d shells of equal numbers of reflections "
+                   "are used), so the values can differ from SHELXL's by 0.001 or more" % SIGMA_A_SHELLS)
 
 # SHELXL calculates the free reflections without the A + iB of the .fab (R1(Free) of a run with ABIN is that of a model that lacks
 # what the .fab adds), and so does takanawa
