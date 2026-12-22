@@ -21,7 +21,7 @@ def test_the_test_structure_passes():
 
 @pytest.mark.parametrize("line", [
     "SPEC .2",
-    "BLOC 1", "NEUT", "ACTA", "LIST 3",
+    "BLOC 1", "NEUT", "LIST 3",
     "OMIT O1", "MERG 4", "OMIT 2 50", "WGHT 0.1 0 0.5", "+extra.ins",
 ])
 def test_refused(line):
@@ -100,8 +100,10 @@ def test_size_is_silent():
     assert v.errors == [] and v.warnings == []
 
 
-def test_acta_points_to_shelxl():
-    assert "shelxl" in verdict(with_line("ACTA")).errors[0]
+def test_acta_is_a_warning_that_points_to_shelxl_for_the_cif():
+    # (RES has no L.S., which ACTA does not go with: the cycles are put in; tests/unit/test_acta_reading.py has the rest)
+    v = verdict(with_line("L.S. 3\nACTA"))
+    assert v.errors == [] and len(v.warnings) == 1 and "no CIF" in v.warnings[0] and "shelxl" in v.warnings[0], v
 
 
 @pytest.mark.parametrize("old, new", [

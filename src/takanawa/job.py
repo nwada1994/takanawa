@@ -234,7 +234,7 @@ def _input_listing(text):
 
 # shelxl compares the cell contents from UNIT with the atoms of the .ins, one SFAC
 # entry at a time; a difference above CONTENTS_TOLERANCE in any entry gives this
-# line in name.lst only (docs/findings/unit.md)
+# line in name.lst only, and on the terminal too with an ACTA (docs/findings/unit.md, acta.md)
 CONTENTS_TOLERANCE = 0.1
 CONTENTS_WARNING = "Cell contents from UNIT instruction and atom list do not agree"
 
@@ -1178,12 +1178,16 @@ def _print_data(out, report, early_warnings=(), ins=None, floating_origin=False)
     out.flush_early()
     for message in early_warnings:
         out.stdout_only(listing.stars(message))
+    # with an ACTA SHELXL says that data without an equivalent cannot make a complete CIF
+    merged = ins is not None and ins.acta is not None and listing_values.appears_merged(report)
+    if merged:
+        out.stdout_only(listing.stars(listing_values.MERGED_WARNING))
     if not report.hklf5:
         # HKLF 5 data are not merged, and SHELXL writes neither of these two lines for them (step T-1a)
         out.stdout_only(listing.data(report.n_merged, 0, report.r_int, report.r_sigma))
         out.stdout_only(listing.absences(report.n_absence_violations, report.n_inconsistent))
     _reflection_warnings(out, report, ins, more, floating_origin)
-    _model_section(out, "Reflections read", lambda: _print_reflections_read(out, report, more, floating_origin))
+    _model_section(out, "Reflections read", lambda: _print_reflections_read(out, report, more, floating_origin, merged))
     out.gap(1)
     if report.hklf5:
         out.lst_only(listing.data_suppressed(0, report.r_sigma))
@@ -1227,14 +1231,20 @@ def _reflection_warnings(out, report, ins, more, floating_origin=False):
                   "reflections possible for all the data are not in the data and lie within a relative "
                   "%g below its d(min), where SHELXL's limit is not verified; its numbers possible may "
                   "differ" % (*statistics.band_possible, reflections.DATA_LIMIT_SLACK))
-    if statistics.n_at_cif_limit:
+    if statistics.n_at_cif_limit and statistics.d_full == reflections.CIF_FULL_D:
         out.stars("Warning: reflection statistics: %d unique reflection(s) have d within a relative %g of "
                   "0.833A (5/6 A); SHELXL counts only some of the reflections at that limit, so the numbers "
                   "for d > 0.833A may differ" % (statistics.n_at_cif_limit, reflections.CIF_LIMIT_WARNING))
+    elif statistics.n_at_cif_limit:
+        # the limit of an ACTA with a 2 theta (not compared at that limit)
+        out.stars("Warning: reflection statistics: %d unique reflection(s) have d within a relative %g of "
+                  "%.3fA, the limit of ACTA; SHELXL may count only some of the reflections at that limit, so the "
+                  "numbers for d > %.3fA may differ" % (statistics.n_at_cif_limit, reflections.CIF_LIMIT_WARNING,
+                                                        statistics.d_full, statistics.d_full))
 
 
-def _print_reflections_read(out, report, more, floating_origin=False):
-    for gap, line in listing_values.reflection_lines(report, more, floating_origin):
+def _print_reflections_read(out, report, more, floating_origin=False, merged_warning=False):
+    for gap, line in listing_values.reflection_lines(report, more, floating_origin, merged_warning):
         out.gap(gap)
         out.lst_only(line)
 
@@ -1258,6 +1268,9 @@ def _print_model(out, model, contents_warning):
     if contents_warning is not None:
         out.gap(2)
         out.lst_only(listing.stars(contents_warning))
+        if ins.acta is not None:
+            # with an ACTA shelxl writes this line on the terminal too (docs/findings/acta.md; without one name.lst alone)
+            out.stdout_only(listing.stars(contents_warning))
     if contents_warning is not None or level >= 2:
         _model_section(out, "Unit-cell contents",
                        lambda: _unit_cell_section(out, model, more, contents_warning))
@@ -1845,7 +1858,7 @@ def _bond_tables(out, result, tables):
     ins = refinement.model.ins
     bonds = [r for r in ins.records if r.keyword == 'BOND' and id(r) not in
              {id(item) for item in ins.after_hklf}]
-    if not bonds:
+    if not bonds and ins.acta is None:
         return
 
     def atom_names(record):
@@ -1854,6 +1867,9 @@ def _bond_tables(out, result, tables):
     named_ids = {id(r) for r in named}
     writing = [r for r in bonds if id(r) not in named_ids or any(
         word.upper() == '$H' for word in r.words)]
+    if ins.acta is not None:
+        # ACTA gives a BOND without names, whatever BOND lines the input has: the table of every bond (docs/findings/acta.md)
+        writing.append(None)
     if named:
         explained = []
         if not writing:
@@ -1874,7 +1890,7 @@ def _bond_tables(out, result, tables):
     graph.sites = refinement.model.xray_structure.sites_frac()
     operators = (tables.bond_operators if tables is not None else
                  bond_listing.Operators(ins))
-    include_h = any(word.upper() == '$H' for record in writing for word in record.words)
+    include_h = any(word.upper() == '$H' for record in writing if record is not None for word in record.words)
     lines, notes = bond_listing.bond_lines(
         graph, operators, refinement, _su_written(result), include_h,
         tables.bond_hydrogens if tables is not None else None,
@@ -2152,13 +2168,13 @@ def _principal_displacements(out, refinement, more0=False):
 
 
 def list_code(ins):
-    """The LIST the .fcf is written for: the last one before HKLF, LIST 6 when there is none,
-    as shelxl writes it.  shelxl reads no LIST between HKLF and END (findings O02), so one there
-    is not used."""
+    """The LIST the .fcf is written for: the last one before HKLF, LIST 6 when there is none (LIST 4 when there is an
+    ACTA before HKLF: docs/findings/acta.md), as shelxl writes it.  shelxl reads no LIST between HKLF and END
+    (findings O02), so one there is not used."""
     after_hklf = {id(r) for r in ins.after_hklf}
     lists = [r for r in ins.records
              if r.keyword == "LIST" and r.words and id(r) not in after_hklf]
-    return int(float(lists[-1].words[0])) if lists else 6
+    return int(float(lists[-1].words[0])) if lists else 4 if ins.acta is not None else 6
 
 
 def note_message(note):

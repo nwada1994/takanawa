@@ -29,6 +29,11 @@ int main(int argc, char **argv)
 {
     int i, c;
     for (i = 1; i < argc; i++) printf("[%s]", argv[i]);
+    if (argc > 1 && !strcmp(argv[1], "launcher")) printf("{%s}", getenv("TAKANAWA_LAUNCHER") ? getenv("TAKANAWA_LAUNCHER") : "none");
+    if (argc > 1 && !strcmp(argv[1], "environment")) {
+        const char *names[] = {"PYTHONHOME", "PYTHONPATH", "LIBTBX_BUILD", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "TAKANAWA_KEPT"};
+        for (i = 0; i < 6; i++) printf("{%s=%s}", names[i], getenv(names[i]) ? getenv(names[i]) : "none");
+    }
     if (argc > 1 && !strcmp(argv[1], "cat")) while ((c = getchar()) != EOF) putchar(c);
     printf("\n");
     return argc > 2 && !strcmp(argv[1], "exit") ? atoi(argv[2]) : 0;
@@ -116,6 +121,41 @@ def test_the_first_start_unpacks_and_the_next_ones_run_in_place(made, tmp_path):
     second = start(exe, cache, "one")
     assert second.stdout.decode().split() == ["[one]"] and second.stderr == b""
     assert before == {p: p.stat().st_mtime_ns for p in (cache / name).rglob("*") if p.is_file() and p.name != ".used"}
+
+
+def test_the_program_is_told_where_the_one_file_is_and_not_where_it_unpacked(made, tmp_path):
+    """`takanawa.exe --setup-olex2` registers this path in Olex2: the file the user put somewhere, whatever folder of the cache
+    holds the program of the day (TAKANAWA_LAUNCHER)."""
+    _, exe, name = made
+    cache = tmp_path / "cache"
+    for place in (exe, tmp_path / "a copy elsewhere" / PROGRAM):
+        place.parent.mkdir(parents=True, exist_ok=True)
+        if place != exe:
+            shutil.copy2(exe, place)
+        told = output(start(place, cache, "launcher")).split("{")[1].split("}")[0]
+        assert Path(told).resolve() == place.resolve() and Path(told).name == PROGRAM
+        assert name not in told
+    # and the program of the cache, started by hand, is told nothing (the variable is the launcher's)
+    result = subprocess.run([str(cache / name / PROGRAM), "launcher"], capture_output=True, timeout=60,
+                            env={k: v for k, v in os.environ.items() if k != "TAKANAWA_LAUNCHER"})
+    assert b"{none}" in result.stdout
+
+
+def test_the_environment_that_olex2_gives_is_not_the_programs(made, tmp_path):
+    """Olex2 starts a program with PYTHONHOME, LIBTBX_BUILD and LD_LIBRARY_PATH (macOS: DYLD_LIBRARY_PATH) set to folders of its
+    own; libtbx would stop at the libtbx_env of Olex2's Python, and a library of the name of one that the unpacked folder has
+    would be taken in its place.  The program inside does not get them (Windows: the library paths stay); the rest of the environment it gets as it is."""
+    _, exe, _ = made
+    gone = ["PYTHONHOME", "PYTHONPATH", "LIBTBX_BUILD"] + ([] if WINDOWS else ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"])
+    kept = ["TAKANAWA_KEPT"] + (["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"] if WINDOWS else [])
+    given = {name: str(tmp_path / "olex2" / name) for name in gone + kept}
+    given["TAKANAWA_KEPT"] = "kept"
+    environment = {"TAKANAWA_UNPACK_DIR": str(tmp_path / "cache"), **given}
+    told = output(start(exe, tmp_path / "cache", "environment", env=environment))
+    assert all("{%s=none}" % name in told for name in gone)
+    assert all("{%s=%s}" % (name, given[name]) in told for name in kept)
+    # started again, now that it is unpacked: the same
+    assert output(start(exe, tmp_path / "cache", "environment", env=environment)) == told
 
 
 def test_the_exit_code_and_the_standard_input_are_those_of_the_program(made, tmp_path):

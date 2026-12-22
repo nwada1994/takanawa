@@ -19,7 +19,8 @@
 # Per platform: the env from environment.yml, the unit tests, the folder
 # (scripts/build_binary.sh, with README.txt and licenses/THIRD_PARTY_LICENSES.txt in it), the executable against the
 # env version on the COD inputs of scripts/dev/ci_inputs.txt (any difference
-# fails the job), the oldest glibc (Linux) or macOS (Mac) that the folder needs, the libraries and
+# fails the job), the one file as a user starts it and in the environment that Olex2 gives a program (PYTHONHOME, LIBTBX_BUILD
+# and the library path: docs/findings/olex2.md), the oldest glibc (Linux) or macOS (Mac) that the folder needs, the libraries and
 # their licenses, and then, without draft_release,
 #   takanawa_<platform>-<YYYYMMDD>              the executable (one file), in a .tar.gz (.zip on Windows), which
 #                                               keeps its permission to run: the file to hand out
@@ -263,6 +264,17 @@ jobs:
           # its output is that of the env version too (here from the default cache folder)
           "$EXE" > /dev/null
           python scripts/dev/compare_binary.py "$EXE" tests/data/cod/extra/2023082.cif --work out/compare-one
+      - name: The one file in the environment that Olex2 gives a program
+        env:
+          TAKANAWA_REQUIRE_NATIVE: "1"
+        run: |
+          # Olex2 starts a program with PYTHONHOME and LIBTBX_BUILD (Linux: and LD_LIBRARY_PATH, Mac: and DYLD_LIBRARY_PATH) set to folders of its
+          # own, with libraries of the names of takanawa's in them; the one file must run as it does without
+          # (packaging/onefile/launcher.c takes the variables away; docs/findings/olex2.md)
+          EXE="bin/one_file/$PLATFORM/takanawa"
+          if [ "$RUNNER_OS" = Windows ]; then EXE="$EXE.exe"; fi
+          python scripts/dev/compare_binary.py "$EXE" tests/data/cod/extra/2023082.cif --work out/compare-olex2 \
+            --olex2-environment "bin/$FOLDER"
       - name: The .res of the executable says which version made it
         run: |
           count=0

@@ -247,6 +247,16 @@ def _floats(record, words):
 
 
 @dataclass
+class Acta:
+    """The ACTA instruction in force (the last one before HKLF; docs/findings/acta.md).  `two_theta_full` is its number, the
+    2 theta of the CIF's full data in degrees (None: SHELXL's default); `nohkl` is the word that keeps the reflections out of
+    the CIF (no effect on takanawa, which writes no CIF)."""
+    record: lexer.Record
+    two_theta_full: float | None = None
+    nohkl: bool = False
+
+
+@dataclass
 class InsFile:
     records: list[lexer.Record]
     title: str = ""
@@ -275,6 +285,8 @@ class InsFile:
     twst: float | None = None
     shel: tuple[float, float] | None = None
     ls_cycles: int | None = None
+    # the ACTA before HKLF: SHELXL reads every ACTA line (its numbers are checked) and the last one counts
+    acta: Acta | None = None
     ls_extra: tuple[float, ...] = ()    # the numbers of L.S./CGLS after the cycles: nrf, nextra (docs/findings/lsx-nextra.md)
     anis_atoms: list = field(default_factory=list)      # (atom, its U as written) of the atoms ANIS made anisotropic
     # DAMP damp limse, as the input writes them (the diagonal is multiplied by 1 + damp/1000;
@@ -348,6 +360,25 @@ _NUMBER_COUNTS = {
     "DAMP": (0, 2), "MERG": (0, 1), "WGHT": (0, 6), "PART": (0, 2),
     "L.S.": (0, 3), "CGLS": (0, 3), "OMIT": (1, 3), "TWST": (1, 1),
 }
+
+
+def _read_acta(record):
+    """The ACTA of a record: `ACTA`, `ACTA 2theta`, `ACTA NOHKL`, `ACTA 2theta NOHKL` and `ACTA NOHKL 2theta`.  As SHELXL
+    gives it, a second NOHKL or another word is `ATOM NAMES NOT ALLOWED`, a second number (a su in brackets is one too)
+    `WRONG NUMBER OF NUMERICAL PARAMETERS`, and a number below 1 `PARAMETER OUT OF RANGE`."""
+    words = list(record.words)
+    nohkl = False
+    for k, word in enumerate(words):
+        if word.upper() == "NOHKL":
+            nohkl = True
+            del words[k]
+            break
+    values = _floats(record, words)
+    if len(values) > 1:
+        raise ShelxError(record, "WRONG NUMBER OF NUMERICAL PARAMETERS")
+    if values and values[0] < 1:
+        raise ShelxError(record, "PARAMETER OUT OF RANGE")
+    return Acta(record, values[0] if values else None, nohkl)
 
 
 def _numbers_of(record, words):
@@ -823,6 +854,11 @@ def resolve(records, apply_shared=True):
         elif kw == "SHEL":
             v = numbers
             ins.shel = (v[0] if v else 999.0, v[1] if len(v) > 1 else 0.0)
+        elif kw == "ACTA":
+            # read like TWST: UNIT must be there (`UNIT MISSING`), a number is the 2 theta of the full data of the CIF
+            # (at least 1), the word NOHKL once; only the last ACTA counts
+            check_unit(record)
+            ins.acta = _read_acta(record)
         elif kw in ("L.S.", "CGLS"):
             check_unit(record)
             # the last line decides all its numbers: one that leaves a number out has SHELXL's default for it (0), as the nrf of
