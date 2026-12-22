@@ -344,6 +344,11 @@ def _check_hklf5(ins, verdict, after_hklf):
             break
 
 
+# the starting values of BASF (each, and their sum) of a general twin that were compared with shelxl (a sum above 1 and a value
+# below 0 included; the inversion twin takes 0 to 1 only)
+GENERAL_BASF_RANGE = (-0.2, 1.5)
+
+
 def _check_twin(ins, verdict, after_hklf):
     twins = [r for r in ins.by_keyword("TWIN") if id(r) not in after_hklf]
     fractions = [r for r in ins.by_keyword("BASF") if id(r) not in after_hklf]
@@ -364,14 +369,24 @@ def _check_twin(ins, verdict, after_hklf):
     if ((fractions and (len(fraction_words) != count - 1 or not all(insfile.is_number(w) for w in fraction_words)))
             or (not general and len(fractions) > 1)):
         verdict.errors.append("WRONG NUMBER OF BASF COEFFICIENTS FOR TWIN")
+    elif general:
+        # (the starting values of the general twins that were compared with shelxl, the sum above 1 and a value below 0 among
+        # them: docs/findings/twin.md, 0.4.0)
+        low, high = GENERAL_BASF_RANGE
+        for r in fractions:
+            for word in r.words:
+                if not low <= _number(word) <= high:
+                    verdict.errors.append("BASF %s outside %g to %g: a starting value outside the range is not verified yet "
+                                          "(%s)" % ((word, low, high, _at(r))))
+        total = sum(_number(w) for w in fraction_words)
+        if fractions and not low <= total <= high:
+            verdict.errors.append("BASF values summing outside %g to %g are not verified yet" % (low, high))
     else:
         for r in fractions:
             for word in r.words:
                 if not 0 <= _number(word) <= 1:
                     verdict.errors.append("BASF %s outside 0 to 1: a starting value outside the range "
                                           "is not verified yet (step 28b) (%s)" % (word, _at(r)))
-        if general and sum(_number(w) for w in fraction_words) > 1:
-            verdict.errors.append("TWIN with BASF fractions summing above 1 is not verified yet")
     if ins.latt > 0 and not general:
         verdict.errors.append("TWIN with centrosymmetric symmetry is not verified yet")
     # (the inversion twin needs L.S. 1 or more and MERG 2; a general twin takes L.S. 0, with an osf that shelxl does not

@@ -532,7 +532,7 @@ def _parameters(result, lst, ins_s, ins_t, tk):
     structure = tk.refinement.stored_structure()
     scatterers = structure.scatterers()
     twin_components = getattr(tk.refinement, "basf_fractions", ())
-    if twin_components and twin_components[0].grad and not (ls0 and getattr(tk.refinement, "hklf5", None) is not None):
+    if twin_components and twin_components[0].grad and not ls0:
         s_basf = [w for record in ins_s.by_keyword("BASF") for w in record.words]
         t_basf = [w for record in ins_t.by_keyword("BASF") for w in record.words]
         cycles = tk.refinement.cycles

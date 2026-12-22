@@ -109,6 +109,10 @@ def test_invalid_input_is_rejected(matrix, n, fractions):
 
 def test_list4_mixes_all_component_intensities():
     ins, hkl = case(79, .3)
+    # (a law that keeps the metric of the lattice, so that cctbx's structure factor at the index of a component is shelxl's:
+    # the form factors of a component are those of the measured index, tests/unit/test_twin_rules.py)
+    ins = ins.replace('6.308 8.146 6.466 90.0 90.0 90.0', '6.308 6.308 6.466 90.0 90.0 60.0').replace('LATT -1', 'LATT 1')
+    ins = '\n'.join(line for line in ins.split('\n') if not line.startswith('SYMM '))
     plain = base.refinement(ins.replace('TWIN\nBASF 0.2\n', ''), hkl)
     matrix = np.array([[0, -1, 0], [1, -1, 0], [0, 0, 1]])
     components = integer_components(matrix, 3, [.2, .3])

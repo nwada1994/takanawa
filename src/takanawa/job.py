@@ -626,6 +626,17 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
             component = xray.twin_component(
                 sgtbx.rot_mx((-1, 0, 0, 0, -1, 0, 0, 0, -1)), value, bool(basf_records))
             twin_components = (component,)
+    if strict and twin_law_rows is not None:
+        import numpy as np
+        from . import twin as twin_module
+        from .reflections import representatives
+        base = representatives(np.array(list(fo_sq.indices()), dtype=np.int64).reshape(-1, 3), fo_sq.space_group(),
+                               not fo_sq.anomalous_flag())
+        count = twin_module.uncertain_lines(fo_sq.space_group(), base, twin_law_rows)
+        if count:
+            raise policy.Refused(["TWIN with a matrix whose numbers are not integers makes %d component indices on a plane or "
+                                  "axis of the systematic absences that are neither integers nor halves: what SHELXL does "
+                                  "with them was not found (docs/findings/twin.md)" % count])
     refinement = Refinement(model, fo_sq, damping=damping, limse=limse,
                             extinction=extinction, twin_components=twin_components, twin_law_rows=twin_law_rows, swat=swat,
                             hklf5=hklf5_set,

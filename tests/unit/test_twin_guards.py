@@ -57,7 +57,7 @@ def test_a_twin_without_a_low_u_still_runs_a_cycle():
     refinement.cycle()
 
 
-@pytest.mark.parametrize('twin', ['TWIN 1 0 0 0 1 0 0 0 1', 'TWIN 0 1 0 1 0 0 0 0 -1 2',
+@pytest.mark.parametrize('twin', ['TWIN 1 0 0 0 1 0 0 0 1', 'TWIN 0 1 0 1 0 0 0 0 -1 1',
                                   'TWIN -1 0 0 0 -1 0 0 0 -1 3', 'TWIN 1 0 0'])
 def test_job_without_the_policy_does_not_take_another_matrix_for_the_inversion(tmp_path, twin):
     ins, hkl = case(79, .3)
@@ -70,6 +70,19 @@ def test_job_without_the_policy_does_not_take_another_matrix_for_the_inversion(t
     with pytest.raises(policy.Refused):
         job.refine_files(tmp_path / 'a.ins', tmp_path / 'a.hkl', tmp_path / 'a.res', strict=True,
                          n_cycles=1)
+
+
+def test_a_general_twin_is_taken_by_the_command_and_not_by_a_job_that_skips_the_policy(tmp_path):
+    """The matrix of a general twin is read where the policy has passed it (strict) or where the development tool asks for it
+    (experimental_twin); a job with neither refuses it as it refuses any matrix that is not the inversion's."""
+    ins, hkl = case(79, .3)
+    ins = ins.replace('\nTWIN\n', '\nTWIN 0 1 0 1 0 0 0 0 -1 2\n')
+    (tmp_path / 'a.ins').write_text(ins)
+    (tmp_path / 'a.hkl').write_text(hkl)
+    with pytest.raises(ValueError, match='TWIN: only the inversion twin'):
+        job.refine_files(tmp_path / 'a.ins', tmp_path / 'a.hkl', tmp_path / 'a.res', strict=False, n_cycles=1)
+    result = job.refine_files(tmp_path / 'a.ins', tmp_path / 'a.hkl', tmp_path / 'a.res', strict=True, n_cycles=1)
+    assert len(result.refinement.twin_components) == 1
 
 
 def test_inversion_twin_words():

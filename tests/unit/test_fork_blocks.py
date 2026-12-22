@@ -1155,10 +1155,13 @@ PATHS = {
     "dw": ("2243923", lambda model: {}, negative_u_atom),
     "exti": ("2243923", lambda model: {"extinction": extinction_of(model)}, None),
     "swat": ("2243923", lambda model: {"swat": swat_module.Swat(0.3, 3.0)}, None),
-    # the inversion twin of the command (2022948 has no centre), and a twin of three components (a 3-fold axis of 2243923)
+    # the inversion twin of the command (2022948 has no centre), and a twin of three components (the 3-fold axis of 2243923
+    # that keeps its lattice: the form factors of a component are those of the measured index in the kernel, so a law that
+    # does not keep the metric differs from smtbx's route, and one that makes an index that the centring extinguishes does
+    # too, as shelxl has it: tests/unit/test_twin_rules.py)
     "twin1": ("2022948", lambda model: {"twin_components": integer_components([-1, 0, 0, 0, -1, 0, 0, 0, -1], 2, [0.3])},
               None),
-    "twin2": ("2243923", lambda model: {"twin_components": integer_components([0, -1, 0, 1, -1, 0, 0, 0, 1], 3,
+    "twin2": ("2243923", lambda model: {"twin_components": integer_components([0, 1, 0, -1, -1, 0, 0, 0, 1], 3,
                                                                             [0.2, 0.3])}, None),
     "dw+exti": ("2243923", lambda model: {"extinction": extinction_of(model)}, negative_u_atom),
     "exti+twin1": ("2022948", lambda model: {"extinction": extinction_of(model),

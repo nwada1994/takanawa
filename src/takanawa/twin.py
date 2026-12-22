@@ -38,6 +38,24 @@ def absent_real(group, indices):
     return out
 
 
+def uncertain_lines(group, hkl, law_rows):
+    """The number of lines (a measurement and one of its components, the matrices being `law_rows`) whose component index shelxl
+    makes in a way that is not verified: the matrix has numbers that are not integers, the index it makes is not an integer nor a
+    tie (every number of it an integer or a half), and the systematic absences tested on the index before it is rounded and on the
+    rounded one differ.  shelxl takes the component of such a line as absent in a way that depends on more than the index
+    (docs/findings/twin.md, 0.4.0); ties (a number x.5 of the index) are verified: the index before it is rounded decides."""
+    count = 0
+    for law in law_rows:
+        law = np.asarray(law)
+        if np.array_equal(law, np.rint(law)):
+            continue
+        rounded, exact = component_indices(hkl, law)
+        halves = np.abs(exact * 2 - np.rint(exact * 2)) < EPS
+        differ = absent_real(group, exact) != absent_real(group, rounded)
+        count += int(np.count_nonzero(differ & ~np.all(halves, axis=1)))
+    return count
+
+
 def point_group(group):
     """The matrices P (h -> P h) of the point-group operations of a space group (the inversion included where the group has
     one); two indices that one of them takes to each other have the same intensity."""

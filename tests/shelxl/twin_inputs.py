@@ -20,6 +20,7 @@ from cctbx.array_family import flex
 import fourier_synth
 import groups_synth
 from takanawa import fourier_data
+from takanawa import twin as twin_module
 from takanawa.shelx import build
 
 # f' and f'' written in the .ins, so that both programs use the same values (the numbers are made up)
@@ -29,7 +30,9 @@ LATT_CODE = fourier_synth.LATT
 
 def component_laws(matrix, n):
     """The integer matrices L_j with which the index of component j is L_j h (the first is the identity)."""
-    matrix = np.asarray(matrix, dtype=np.int64).reshape(3, 3)
+    matrix = np.asarray(matrix).reshape(3, 3)
+    if np.array_equal(matrix, np.rint(matrix)):
+        matrix = matrix.astype(np.int64)
     ordinary = n if n > 0 else abs(n) // 2
     powers = [np.eye(3, dtype=np.int64)]
     for _ in range(1, ordinary):
@@ -102,7 +105,7 @@ def ins_for(cell, group, atoms, matrix, n, start, cycles, extra=()):
     text = text.replace("FMAP 2\nPLAN 20\n", "")
     for element, (f1, f2, mu) in DISP.items():
         text = text.replace("DISP $%s 0 0 0" % element, "DISP $%s %.4f %.4f %.1f" % (element, f1, f2, mu))
-    twin = "TWIN " + " ".join(str(int(v)) for v in matrix) + (" %d" % n if n != 2 else "")
+    twin = "TWIN " + " ".join("%g" % v for v in matrix) + (" %d" % n if n != 2 else "")
     lines = list(extra) + [twin]
     if start:
         lines.append("BASF " + " ".join("%.4f" % v for v in start))
@@ -119,10 +122,13 @@ def hkl_for(ins, matrix, n, fractions, seed, d_min=1.0, scale=3000.0, noise=True
     mixed = np.zeros(len(h))
     group = xs.space_group()
     for fraction, law in zip(fractions, laws):
-        indices = [tuple(int(v) for v in law @ row) for row in h]
+        # (the index of a component is the nearest integer to the product, and an index that the symmetry extinguishes, tested
+        # before it is rounded, has F = 0: shelxl's rules for a matrix with numbers that are not integers; the direct sum
+        # has the centring factor of an index that the lattice extinguishes, not 0)
+        rounded, exact = twin_module.component_indices(h, law)
+        indices = [tuple(int(v) for v in row) for row in rounded]
         factors, _ = fourier_data.structure_factors(indices, xs.crystal_symmetry(), xs)
-        # (the direct sum has the centring factor of an index that the lattice extinguishes, not 0)
-        present = np.array([not group.is_sys_absent(i) for i in indices])
+        present = ~twin_module.absent_real(group, exact)
         mixed += fraction * np.abs(np.asarray(factors)) ** 2 * present
     mixed *= scale / mixed.max()
     rng = random.Random(seed)
@@ -135,7 +141,7 @@ def hkl_for(ins, matrix, n, fractions, seed, d_min=1.0, scale=3000.0, noise=True
 
 
 def make(symbol, seed, matrix, n=2, fractions=None, start=None, cycles=40, d_min=1.0, extra=(), cell=None, fixed=False,
-         noise=True, aniso=False):
+         noise=True, aniso=False, modify=None, omit_atom=None):
     """(ins, hkl, info) of a twin of the structure of `seed` in `symbol`.  `fractions`: the fractions of the components
     (default: the first 0.5, the others share the rest unequally); `start`: the starting BASF (default: the true values
     changed a little; None with `fixed` for no BASF).  `info` has the cell and the fractions."""
@@ -153,7 +159,15 @@ def make(symbol, seed, matrix, n=2, fractions=None, start=None, cycles=40, d_min
     ins = ins_for(cell, group, atoms, matrix, n, None if fixed else start, cycles, extra)
     if aniso:
         ins = anisotropic(ins, seed)
+    if modify is not None:
+        ins = modify(ins)       # (what the model has and the data are made from: the occupancies, for instance)
     hkl = hkl_for(ins, matrix, n, fractions, seed, d_min=d_min, noise=noise)
+    if omit_atom is not None:
+        # the model lacks an atom that the data have (the difference map has a strong peak where it was)
+        lines = ins.split("\n")
+        names = [l.split()[0] for l in lines if len(l.split()) >= 7 and l.split()[0][0].isalpha() and l.split()[1].isdigit() and "." in l.split()[2]]
+        target = names[omit_atom]
+        ins = "\n".join(l for l in lines if not (l.split() and l.split()[0] == target))
     return ins, hkl, {"cell": cell, "fractions": list(fractions), "symbol": symbol}
 
 
