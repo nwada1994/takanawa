@@ -126,3 +126,91 @@ def test_no_substituent_has_no_reference_and_no_stop():
                                                   (13, True, PLACED), (14, False, PLACED)])
 def test_the_rule_of_a_group(m, no_coordinates, rule):
     assert orientation.rule_for(m, no_coordinates) == rule
+
+
+# ------------------------------------------------------------------ what takanawa does with it (check_riding_groups and the sites of the hydrogen atoms)
+
+CELL = 12.0
+
+
+def model_text(group_lines, substituents, parent="C"):
+    """P (`C3`, or `O3`) at the middle of a cubic cell, X (`X2`) 1.5 A from it along the first axis (the frame of `substituent` and `cis`), and the
+    substituents of X as (element, candidate) pairs, named N1, O2, ... by their order."""
+    lines = ["TITL orient", "CELL 0.71073 %g %g %g 90 90 90" % ((CELL,) * 3), "ZERR 1 0 0 0 0 0 0", "LATT -1", "SFAC C H N O", "DISP C 0 0 0",
+             "DISP H 0 0 0", "DISP N 0 0 0", "DISP O 0 0 0", "UNIT 8 8 8 8", "L.S. 0", "WGHT 0.1", "FVAR 1.0 0.5"]
+    middle = np.array([CELL / 2] * 3)
+
+    def atom(name, sfac, position):
+        f = (middle + np.asarray(position)) / CELL
+        return "%-4s %d %.6f %.6f %.6f 11.0 0.05" % (name, sfac, *f)
+    lines.append(atom(parent + "3", 4 if parent == "O" else 1, (0.0, 0.0, 0.0)))
+    lines += group_lines
+    lines.append(atom("X2", 1, X))
+    for k, (element, c) in enumerate(substituents):
+        lines.append(atom("%s%d" % (element, k + 1), {"C": 1, "N": 3, "O": 4}[element], c[1]))
+    return "\n".join(lines + ["HKLF 4", "END", ""])
+
+
+def ch3(coordinates=False):
+    if coordinates:
+        return ["AFIX 33"] + ["H3%s 2 %.3f 0.560 0.550 11.0 -1.5" % (c, 0.45 + 0.01 * k) for k, c in enumerate("ABC")] + ["AFIX 0"]
+    return ["AFIX 33"] + ["H3%s 2 0 0 0 11.0 -1.5" % c for c in "ABC"] + ["AFIX 0"]
+
+
+def torsions_about(model, reference):
+    """The torsion angles H-C3-X2-`reference` of the hydrogen atoms (where the constraints put them), rounded (degrees)."""
+    import smtbx.refinement.constraints as smtbx_constraints
+    from takanawa.shelx import hgeom
+    from scitbx.matrix import col
+    structure = model.xray_structure.deep_copy_scatterers()
+    reparametrisation = smtbx_constraints.reparametrisation(structure, model.constraints, model.connectivity_table(), temperature=model.temperature)
+    reparametrisation.linearise()
+    reparametrisation.store()
+    cell = structure.unit_cell()
+    sites = {a.label: col(cell.orthogonalize(tuple(structure.scatterers()[a.index].site))) for a in model.ins.atoms}
+    return sorted(round(abs(hgeom.dihedral(sites[h], sites["C3"], sites["X2"], sites[reference]))) for h in ("H3A", "H3B", "H3C"))
+
+
+@pytest.mark.parametrize("substituents,message", [
+    ([("N", substituent(1.30, 0.9999, "N"))], r"BAD CONNECTIVITY OR GEOMETRY FOR AFIX: C3 BONDS TO X2 N1"),
+    ([("C", substituent(1.30, 0.9999, "C")), ("N", cis(1.50, "N", 40.0))], r"BAD CONNECTIVITY OR GEOMETRY FOR AFIX: C3 BONDS TO X2 C1 N2"),
+    # the second is the carbon, and it is in line: it is named first
+    ([("N", cis(1.30, "N")), ("C", substituent(1.50, 0.9975, "C", 40.0))], r"BAD CONNECTIVITY OR GEOMETRY FOR AFIX: C3 BONDS TO X2 C2 N1"),
+    ([("N", substituent(1.30, 0.9975, "N")), ("O", cis(1.50, "O", 40.0))], r"BAD CONNECTIVITY OR GEOMETRY FOR AFIX: C3 BONDS TO X2 N1 O2")])
+def test_a_ch3_of_no_coordinates_stops_where_the_substituent_that_decides_is_in_line_as_shelxl_does(substituents, message):
+    with pytest.raises(insfile.ShelxMessages, match=message) as caught:
+        build.build(model_text(ch3(), substituents))
+    assert caught.value.reading
+
+
+@pytest.mark.parametrize("cosine,reference", [(0.9975, "N1"), (0.9999, "C2")])
+def test_a_ch3_of_no_coordinates_is_staggered_on_the_nearest_unless_it_lies_beyond_0_999_and_a_carbon_is_the_second(cosine, reference):
+    model = build.build(model_text(ch3(), [("N", substituent(1.30, cosine, "N")), ("C", cis(1.50, "C", 40.0))]))
+    assert torsions_about(model, reference) in ([60, 60, 180], [60, 60, 180.0])
+
+
+def test_a_ch3_with_coordinates_is_staggered_on_the_first_substituent_that_is_not_in_line_and_stops_where_none_is():
+    model = build.build(model_text(ch3(True), [("C", substituent(1.30, 0.9999, "C")), ("N", cis(1.50, "N", 40.0))]))
+    assert torsions_about(model, "N2") == [60, 60, 180]
+    # in line only up to 0.9975: the nearest is the reference and nothing stops, where the CH3 of no coordinates stops (above)
+    model = build.build(model_text(ch3(True), [("C", substituent(1.30, 0.9975, "C")), ("N", cis(1.50, "N", 40.0))]))
+    assert torsions_about(model, "C1") == [60, 60, 180]
+    with pytest.raises(insfile.ShelxMessages, match=r"BAD AFIX  33  CONNECTIVITY OR PART NUMBERS: C3 BONDS TO X2$") as caught:
+        build.build(model_text(ch3(True), [("N", substituent(1.30, 0.9999, "N"))]))
+    assert not caught.value.reading
+
+
+def test_a_ch2_is_in_the_plane_of_the_first_substituent_that_is_not_in_line_and_stops_where_none_is():
+    group = ["AFIX 93", "H3A 2 0 0 0 11.0 -1.2", "H3B 2 0 0 0 11.0 -1.2", "AFIX 0"]
+    build.build(model_text(group, [("N", substituent(1.30, 0.9999, "N")), ("C", cis(1.50, "C", 40.0))]))
+    with pytest.raises(insfile.ShelxMessages, match=r"BAD AFIX  93  CONNECTIVITY OR PART NUMBERS: C3 BONDS TO X2$"):
+        build.build(model_text(group, [("N", substituent(1.30, 0.9999, "N")), ("C", substituent(1.50, 0.9995, "C", 40.0))]))
+
+
+def test_an_oh_of_no_coordinates_stops_as_a_ch3_does_and_one_with_coordinates_does_not():
+    oh = ["AFIX 83", "H3A 2 0 0 0 11.0 -1.5", "AFIX 0"]
+    with pytest.raises(insfile.ShelxMessages, match=r"BAD CONNECTIVITY OR GEOMETRY FOR AFIX: O3 BONDS TO X2 N1"):
+        build.build(model_text(oh, [("N", substituent(1.30, 0.9999, "N"))], parent="O"))
+    with pytest.raises(insfile.ShelxMessages, match=r"H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"):
+        build.build(model_text(oh, [], parent="O"))
+    build.build(model_text(["AFIX 83", "H3A 2 0.45 0.56 0.55 11.0 -1.5", "AFIX 0"], [("N", substituent(1.30, 0.9999, "N"))], parent="O"))

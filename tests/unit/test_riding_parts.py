@@ -426,11 +426,9 @@ def test_a_group_of_part_0_with_atoms_of_part_1_and_part_minus_1_too_far_to_coun
     """The bonds that the group needs are in PART 0, the two atoms 1.95 A away are in PART 1 and PART -1: `prune` takes them out of the
     table whatever the PART (the atom of PART -1 was in the conformer of the group and smtbx raised an InvalidConstraint)."""
     near = [("C2", 0, 0), ("C1", 0, 1), ("C0", 0, 2)][:far]
-    tail = TETRAHEDRON[3]
     chain = [(name, part, k, 1.52) for name, part, k in near] + [
         ("C4A", 1, TETRAHEDRON[far % 4], 1.95), ("C4B", -1, (TETRAHEDRON[far % 4] + 0.5 * TETRAHEDRON[(far + 1) % 4]), 1.95)]
     chain = [(name, part, np.asarray(k) / np.linalg.norm(k) if not isinstance(k, int) else k, d) for name, part, k, d in chain]
-    del tail
     model = build.build(text([group(["H3A", "H3B"] if m == 2 else ["H3"], 0, m)], chain))
     assert len(model.afix_groups[0].atoms) == (2 if m == 2 else 1)
     table = raw_table(model)
@@ -569,20 +567,90 @@ def image_text(kind, group_lines):
     return "\n".join(lines), flip
 
 
+def with_coordinates(m, n, names, part=0):
+    """The group of AFIX mn whose hydrogen atoms have coordinates (where they are does not matter to what is stopped)."""
+    return ["PART %d" % part, "AFIX %d%d" % (m, n)] + ["%-4s 2 %.3f %.3f %.3f 11.0 -1.5" % (name, 0.5 + 0.01 * k, 0.5, 0.5) for k, name in enumerate(names)] + ["AFIX 0"]
+
+
 @pytest.mark.parametrize("kind", ["inversion", "axis"])
-def test_a_ch3_on_a_parent_bonded_to_a_symmetry_equivalent_of_x_is_staggered_on_the_equivalent_of_its_substituent(kind):
-    """The substituent of X is taken with the operation of X (smtbx took it without: `ops_k[0]`, docs/findings/riding-hydrogens.md); for a
-    group in PART 0 as for one in PART n.  (SHELXL stops on such a group in the forms tried: `NOT BONDED TO SUITABLE ATOM FOR AFIX`.)"""
-    for part in (0, 1):
-        ins, flip = image_text(kind, group(["H3A", "H3B", "H3C"], part, 3))
-        model = build.build(ins)
-        cell = model.xray_structure.unit_cell()
-        sites = {a.label: np.array(model.xray_structure.scatterers()[a.index].site) for a in model.ins.atoms}
-        cartesian = {name: col(cell.orthogonalize(tuple(site))) for name, site in sites.items()}
-        x_image = col(cell.orthogonalize(tuple(np.array(flip) * sites["C2"])))
-        z_image = col(cell.orthogonalize(tuple(np.array(flip) * sites["C3"])))
-        torsions = sorted(abs(round(hgeom.dihedral(cartesian[h], cartesian["P3"], x_image, z_image))) for h in ("H3A", "H3B", "H3C"))
-        assert torsions == [60, 60, 180], (kind, part, torsions)
+@pytest.mark.parametrize("lines,stop", [
+    # a CH3 and an OH of no coordinates (what HFIX makes): the first hydrogen atom is named
+    (group(["H3A", "H3B", "H3C"], 0, 3), "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    (group(["H3A", "H3B", "H3C"], 0, 3)[:1] + ["AFIX 34"] + group(["H3A", "H3B", "H3C"], 0, 3)[2:], "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    (group(["H3A"], 0, 8), "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    # a CH3 with coordinates and a =CH2 (with or without): the bonds of the parent are named, the equivalent with the number of the table of bonds
+    (with_coordinates(3, 3, ["H3A", "H3B", "H3C"]), r"BAD AFIX  33  CONNECTIVITY OR PART NUMBERS: P3 BONDS TO C2_\$1"),
+    (group(["H3A", "H3B"], 0, 9), r"BAD AFIX  93  CONNECTIVITY OR PART NUMBERS: P3 BONDS TO C2_\$1"),
+    (with_coordinates(9, 3, ["H3A", "H3B"]), r"BAD AFIX  93  CONNECTIVITY OR PART NUMBERS: P3 BONDS TO C2_\$1")])
+def test_a_group_on_a_parent_bonded_to_a_symmetry_equivalent_of_x_stops_as_shelxl_does(kind, lines, stop):
+    """SHELXL 2025/1 stops on a CH3, a =CH2 and an OH of no coordinates where the parent is bonded to an atom that is only the equivalent of
+    the atom X (an inversion centre or a two-fold axis; docs/findings/cif-inputs.md, 2.1.4).  (takanawa put the CH3 on the equivalent of the
+    substituent of the equivalent before.)"""
+    ins, _ = image_text(kind, lines)
+    with pytest.raises(insfile.ShelxMessages, match=stop):
+        build.build(ins)
+
+
+@pytest.mark.parametrize("kind", ["inversion", "axis"])
+@pytest.mark.parametrize("m,n,names,oxygen", [(13, 3, ["H3A", "H3B", "H3C"], False), (13, 7, ["H3A", "H3B", "H3C"], False), (14, 3, ["H3A"], True),
+                                              (14, 7, ["H3A"], True), (8, 3, ["H3A"], True)])
+def test_a_group_with_coordinates_that_keeps_its_torsion_angle_is_taken_where_the_parent_is_bonded_to_an_equivalent_of_x(kind, m, n, names, oxygen):
+    """SHELXL goes on with these (AFIX 133, 137, 143, 147 and 83 with coordinates) and agrees with takanawa to the 5 digits of the file."""
+    ins, _ = image_text(kind, with_coordinates(m, n, names))
+    if oxygen:
+        ins = ins.replace("SFAC C H", "SFAC C H O").replace("DISP H 0 0 0", "DISP H 0 0 0\nDISP O 0 0 0").replace("P3 1 ", "P3 3 ").replace("UNIT 8 8", "UNIT 8 8 8")
+    build.build(ins)
+
+
+@pytest.mark.parametrize("kind", ["inversion", "axis"])
+@pytest.mark.parametrize("hfix", ["HFIX 137 P3", "HFIX 147 P3"])
+def test_hfix_137_and_147_on_a_parent_bonded_to_an_equivalent_of_x_are_refused_where_shelxl_fails(kind, hfix):
+    ins, _ = image_text(kind, [])
+    ins = ins.replace("L.S. 0", hfix + "\nL.S. 0")
+    with pytest.raises(policy.Refused, match="SHELXL fails"):
+        build.build(ins)
+
+
+MIRROR = """TITL mirror
+CELL 0.71073 10 11 12 90 95 90
+ZERR 1 0 0 0 0 0 0
+LATT -1
+SYMM X, -Y, Z
+SFAC C H O
+DISP C 0 0 0
+DISP H 0 0 0
+DISP O 0 0 0
+UNIT 8 8 8
+L.S. 0
+WGHT 0.1
+FVAR 1.0 0.5
+O2 3 0.300000 0.000000 0.300000 10.5 0.05
+P3 1 %.6f %.6f %.6f 11.0 0.05
+%s
+HKLF 4
+END
+"""
+
+
+def me2o(group_lines):
+    """P3 bonded to O2 on a mirror plane: its equivalent P3' is the one substituent of O2 (Me2O)."""
+    from cctbx import uctbx
+    cell = uctbx.unit_cell((10.0, 11.0, 12.0, 90.0, 95.0, 90.0))
+    o = np.array(cell.orthogonalize((0.3, 0.0, 0.3)))
+    direction = np.array([0.4, 0.8, 0.3])
+    p = o + 1.42 * direction / np.linalg.norm(direction)
+    return MIRROR % (*cell.fractionalize(tuple(p)), "\n".join(group_lines)), cell
+
+
+def test_x_on_a_special_position_has_the_equivalent_of_the_parent_for_its_substituent_and_is_not_stopped():
+    """Me2O on a mirror plane: the CH3 is staggered on the equivalent of the parent (SHELXL agrees, tests/shelxl/test_cif_inputs.py)."""
+    ins, cell = me2o(group(["H3A", "H3B", "H3C"], 0, 3))
+    model = build.build(ins)
+    sites = {a.label: np.array(model.xray_structure.scatterers()[a.index].site) for a in model.ins.atoms}
+    cartesian = {name: col(cell.orthogonalize(tuple(site))) for name, site in sites.items()}
+    image = col(cell.orthogonalize((sites["P3"][0], -sites["P3"][1], sites["P3"][2])))
+    torsions = sorted(abs(round(hgeom.dihedral(cartesian[h], cartesian["P3"], cartesian["O2"], image))) for h in ("H3A", "H3B", "H3C"))
+    assert torsions == [60, 60, 180]
 
 
 def conformation_columns(model):

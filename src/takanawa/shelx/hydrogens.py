@@ -21,14 +21,16 @@ from cctbx.array_family import flex
 from scitbx.matrix import col
 
 from .. import listing
-from . import bonds, hfix, hgeom, orientation
+from . import bonds, connectivity, hfix, hgeom, orientation
 from .insfile import OpenStars, ShelxMessages, display_name
 from .pairs import operations
 from .policy import Refused
+from .restraints import AtomRef
 
 # smtbx treats an X-H distance of at most this as a dummy and takes the standard one
 DUMMY_DISTANCE = 0.4
 DUMMY_ASIDE = 0.05
+EQUIVALENT = 0.01     # A: an atom and its image farther apart than this are two sites (SHELXL names the image `C2_$1`)
 TERMINATING = "TERMINATING BECAUSE OF BAD HFIX OR AFIX INSTRUCTIONS"
 
 
@@ -142,6 +144,11 @@ class HeavyAtoms:
         others = [t for t in self.neighbours(old_index) if self.parts[t[2]] not in allowed]
         return sorted(counted + others, key=lambda t: t[0])
 
+    def is_equivalent(self, bond):
+        """Whether a bond of `neighbours` or `substituents` (the atom is the fourth item's operation of the atom in the asymmetric unit)
+        is to a symmetry equivalent that lies elsewhere than the atom (X on a special position is its own equivalent: no)."""
+        return (bond[1] - self.position(bond[2])).length() > EQUIVALENT
+
     def near(self, old_index, cutoff, elements):
         """Positions (Cartesian) of the atoms of `elements` within `cutoff` of the atom,
         symmetry equivalents included, as (index, op, position); the atom itself (unit
@@ -163,7 +170,7 @@ class HeavyAtoms:
         return out
 
     def substituents(self, old_index, op, parent, part=None):
-        """(distance, position, index) of the atoms bonded to the neighbour op * x_old_index
+        """(distance, position, index, operation) of the atoms bonded to the neighbour op * x_old_index
         of `parent`, other than parent itself, nearest first.  With the PART `part` (not 0) of a group of hydrogen atoms on the parent, only
         the atoms of the PARTs that its orientation is taken from (`bonds.substituent_parts`: docs/findings/cif-inputs.md, 2.1.4).  The
         one that orients the group is not always the first: `orientation`."""
@@ -180,7 +187,7 @@ class HeavyAtoms:
                 if j == parent_k and total.is_unit_mx():
                     continue
                 p = self.position(self.old[j], total)
-                out.append(((p - centre).length(), p, self.old[j]))
+                out.append(((p - centre).length(), p, self.old[j], total))
         return [out[i] for i in orientation.nearest_first([t[0] for t in out])]
 
     def orientation(self, old_index, op, parent, rule, part=None):
@@ -203,12 +210,31 @@ class Oriented:
     listed: list
 
 
-def _names(model, neighbours):
+def _operator_numbers(model):
+    """SHELXL's numbers `$n` for the operations that generate equivalent atoms, as the table of the bonds numbers them (bond_listing)."""
+    from .. import bond_listing
+    graph = connectivity.build(model.ins, model.xray_structure)
+    operators = bond_listing.Operators(model.ins)
+    bond_listing.assign_operators(graph, operators)
+    return operators
+
+
+def _names(model, neighbours, heavy=None):
     """The bonded atoms as SHELXL names them in its messages: the atoms of a negative PART have the letter too (PART -1 is ^a: the
-    texts of BAD AFIX and BAD CONNECTIVITY; docs/findings/cif-inputs.md, 2.1)."""
+    texts of BAD AFIX and BAD CONNECTIVITY; docs/findings/cif-inputs.md, 2.1) and an equivalent atom has its number (`C2_$1`, the number of
+    the table of the bonds; `heavy` is given where an item can be one: those of `HeavyAtoms.neighbours` and `substituents`)."""
     atoms = model.ins.atoms
-    return " ".join(listing.display_name(a.name.upper(), a.element, a.residue_number, abs(a.part))
-                    for a in (atoms[t[2]] for t in neighbours)) or "NO ATOMS"
+    operators = None
+    out = []
+    for t in neighbours:
+        a = atoms[t[2]]
+        number = None
+        if heavy is not None and len(t) > 3 and heavy.is_equivalent(t):
+            operators = operators or _operator_numbers(model)
+            operators.name(AtomRef(t[2], t[3].as_xyz()))
+            number = operators.operations[t[3].as_xyz()]
+        out.append(listing.display_name(a.name.upper(), a.element, a.residue_number, abs(a.part), number))
+    return " ".join(out) or "NO ATOMS"
 
 
 # The AFIX mn whose groups were compared with SHELXL where the parent is bonded to atoms that the group does not count because of their
@@ -340,7 +366,7 @@ def check_riding_groups(model, heavy=None):
     if no_place:
         raise ShelxMessages(
             [OpenStars("BAD AFIX%4d  CONNECTIVITY OR PART NUMBERS: %s BONDS TO %s" % (
-                g.mn, display_name(atoms[k.pivot]), _names(model, heavy.listed(k.pivot, g.m, heavy.group_part(g.atoms)))))
+                g.mn, display_name(atoms[k.pivot]), _names(model, heavy.listed(k.pivot, g.m, heavy.group_part(g.atoms)), heavy)))
              for g, k in no_place] + [TERMINATING])
     # a group in PART n counts the bonds of its parent to the atoms of PART 0 and PART n (HeavyAtoms.neighbours); the atoms
     # that a message names are all the bonds of the parent, whichever their PART (docs/findings/cif-inputs.md, 2.1)
@@ -366,7 +392,7 @@ def check_riding_groups(model, heavy=None):
                 raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % name],
                                     reading=True)
             # (only the bonds it counts are named, where the text of BAD AFIX names all of them)
-            raise ShelxMessages(["BAD CONNECTIVITY OR GEOMETRY FOR AFIX: %s BONDS TO %s" % (name, _names(model, nb))], reading=True)
+            raise ShelxMessages(["BAD CONNECTIVITY OR GEOMETRY FOR AFIX: %s BONDS TO %s" % (name, _names(model, nb, heavy))], reading=True)
         if g.m in (13, 14) and len(nb) != 1:
             raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % name],
                                 reading=True)
@@ -376,11 +402,11 @@ def check_riding_groups(model, heavy=None):
             # coordinates keeps them) stop where the substituent that orients them lies in line with the parent and X, with the atoms
             # of X named after X (`orientation.py`).  A CH3 with coordinates is checked below, as a =CH2 is
             oriented = heavy.orientation(nb[0][2], nb[0][3], g.pivot, orientation.PLACED, heavy.group_part(g.atoms))
-            if not oriented.substituents:
-                if g.m == 3:
-                    raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % display_name(atoms[g.atoms[0]])], reading=True)
-            elif oriented.stop:
-                raise ShelxMessages(["BAD CONNECTIVITY OR GEOMETRY FOR AFIX: %s BONDS TO %s" % (name, _names(model, nb + oriented.listed))],
+            if not oriented.substituents or heavy.is_equivalent(nb[0]):
+                # (X that is a symmetry equivalent of an atom has no substituent that SHELXL takes: docs/findings/cif-inputs.md, 2.1.4)
+                raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % display_name(atoms[g.atoms[0]])], reading=True)
+            if oriented.stop:
+                raise ShelxMessages(["BAD CONNECTIVITY OR GEOMETRY FOR AFIX: %s BONDS TO %s" % (name, _names(model, nb + oriented.listed, heavy))],
                                     reading=True)
     lines = []
     for g in groups:
@@ -396,17 +422,24 @@ def check_riding_groups(model, heavy=None):
         if g.m in (3, 9) and not wrong and nb and not (g.m == 3 and hfix.has_no_coordinates([atoms[i] for i in g.atoms])):
             # the plane of =CH2 (and the staggering of a CH3 with coordinates) is that of the atom X bonded to it and a substituent of X that
             # is not in line with the parent and X
-            wrong = not heavy.orientation(nb[0][2], nb[0][3], g.pivot, orientation.PLANE, heavy.group_part(g.atoms)).substituents
+            wrong = (not heavy.orientation(nb[0][2], nb[0][3], g.pivot, orientation.PLANE, heavy.group_part(g.atoms)).substituents
+                     or heavy.is_equivalent(nb[0]))
         if wrong:
             lines.append(OpenStars("BAD AFIX%4d  CONNECTIVITY OR PART NUMBERS: %s BONDS TO %s"
-                                   % (g.mn, name, _names(model, heavy.listed(g.pivot, g.m, heavy.group_part(g.atoms))))))
+                                   % (g.mn, name, _names(model, heavy.listed(g.pivot, g.m, heavy.group_part(g.atoms)), heavy))))
     if lines:
         raise ShelxMessages(lines + [TERMINATING])
+    # SHELXL itself fails (a crash, no listing) on HFIX 137 and 147 where the parent is bonded to a symmetry equivalent of X
+    crash = [g for g in groups if id(g) not in skip and g.m in ROTATING_M and g.n in (7, 8) and found[id(g)] and heavy.is_equivalent(found[id(g)][0])
+             and any(atoms[i].generated for i in g.atoms)]
+    if crash:
+        raise Refused(["takanawa has not verified the riding hydrogen atoms of %s (HFIX %d, line %d): the parent is bonded to a symmetry "
+                       "equivalent of X and SHELXL fails on it" % (display_name(atoms[g.pivot]), g.mn, g.line) for g in crash])
     if unverified:
         raise Refused(["takanawa has not verified the riding hydrogen atoms of %s (AFIX %d, line %d%s) on a parent that is bonded to "
                        "atoms of different PARTs (%s): %s" % (display_name(atoms[g.pivot]), g.mn, g.line,
                                                               ", PART %d" % heavy.group_part(g.atoms) if heavy.group_part(g.atoms) else "",
-                                                              " ".join(_names(model, heavy.listed(g.pivot, g.m)).split()), reason)
+                                                              " ".join(_names(model, heavy.listed(g.pivot, g.m), heavy).split()), reason)
                        for g, reason in unverified])
     return heavy
 
