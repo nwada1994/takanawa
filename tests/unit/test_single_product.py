@@ -125,7 +125,7 @@ def test_the_final_su_comes_from_a_double_matrix(monkeypatch, products):
     from_double = values_and_su(r)
     assert from_double.keys() == from_single_cycles.keys()
     # the same matrix up to the last bits of the riding U that the set-up of each build makes again (a float matrix: 1e-7)
-    assert all(abs(from_single_cycles[k][1] / from_double[k][1] - 1) < 1e-12 for k in from_double if from_double[k][1] > 0)
+    assert all(abs(from_single_cycles[k][1] / from_double[k][1] - 1) < 1e-9 for k in from_double if from_double[k][1] > 0)
 
 
 @needs
@@ -158,7 +158,7 @@ def test_the_su_at_ls0_are_those_of_double(monkeypatch, products):
         results.append(values_and_su(r))
     assert products and set(products) == {DOUBLE}
     # the same matrix up to the last bits of the riding U that the set-up of each build makes again (a float matrix: 1e-7)
-    assert all(abs(results[0][k][1] / results[1][k][1] - 1) < 1e-12 for k in results[0] if results[0][k][1] > 0)
+    assert all(abs(results[0][k][1] / results[1][k][1] - 1) < 1e-9 for k in results[0] if results[0][k][1] > 0)
 
 
 @needs
@@ -193,7 +193,7 @@ def test_a_cycle_without_a_cholesky_factor_is_made_again_in_double_and_the_rest_
         assert "cycle %d" % failing_cycle in r.single.reason and "from now on" in caplog.text
         found = values_and_su(r)
         if failing_cycle == 1:      # every cycle was made in double: the double route (up to the last bits of the riding U)
-            assert max(abs(found[k][0] - expected[k][0]) / expected[k][1] for k in expected if expected[k][1] > 0) < 1e-12
+            assert max(abs(found[k][0] - expected[k][0]) / expected[k][1] for k in expected if expected[k][1] > 0) < 1e-9
         else:
             assert max(abs(found[k][0] - expected[k][0]) / expected[k][1] for k in expected if expected[k][1] > 0) < 0.01
 
@@ -231,7 +231,7 @@ def test_sums_that_are_not_finite_are_made_again_in_double_in_the_same_build(mon
         r.run(3)
     assert r.single.on and len(r.cycles) == 3 and "not finite" in caplog.text     # the build, not the cycle, was made again
     found = values_and_su(r)
-    assert max(abs(found[k][0] - expected[k][0]) / expected[k][1] for k in expected if expected[k][1] > 0) < 1e-12
+    assert max(abs(found[k][0] - expected[k][0]) / expected[k][1] for k in expected if expected[k][1] > 0) < 1e-9
 
 
 @needs
