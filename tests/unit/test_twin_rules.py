@@ -132,6 +132,7 @@ def _model(symbol, cell, extra=''):
     return build.build(text.replace('FVAR 1.0', extra + 'FVAR 1.0')).xray_structure
 
 
+@pytest.mark.skipif(native_rows.LIB is None, reason="the C++ kernel is not built")
 def test_the_factors_of_a_component_have_the_form_factors_of_the_measured_index(monkeypatch):
     """F of the line is the sum over the atoms with the form factor and the isotropic Debye-Waller factor of the measured index and
     the phases of its own: with a lattice that the law does not keep the two differ, and with one it keeps they do not."""

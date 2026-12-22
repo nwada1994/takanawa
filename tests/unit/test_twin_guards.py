@@ -5,6 +5,8 @@ from pathlib import Path
 import sys
 
 import pytest
+
+from takanawa import native_rows
 from cctbx import sgtbx, xray
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/dev'))
@@ -72,6 +74,7 @@ def test_job_without_the_policy_does_not_take_another_matrix_for_the_inversion(t
                          n_cycles=1)
 
 
+@pytest.mark.skipif(native_rows.LIB is None, reason="the C++ kernel is not built (a law that does not keep the metric needs it)")
 def test_a_general_twin_is_taken_by_the_command_and_not_by_a_job_that_skips_the_policy(tmp_path):
     """The matrix of a general twin is read where the policy has passed it (strict) or where the development tool asks for it
     (experimental_twin); a job with neither refuses it as it refuses any matrix that is not the inversion's."""
@@ -94,6 +97,7 @@ def test_inversion_twin_words():
         assert not policy.is_inversion_twin(words)
 
 
+@pytest.mark.skipif(native_rows.LIB is None, reason="the C++ kernel is not built (a law that does not keep the metric needs it)")
 def test_experimental_matrix_defaults_to_two_components(tmp_path):
     ins, hkl = case(79, .3)
     ins = ins.replace('TWIN\n', 'TWIN 0 1 0 1 0 0 0 0 -1\n')
