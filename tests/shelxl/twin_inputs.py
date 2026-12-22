@@ -191,3 +191,130 @@ def component_overlap(ins, hkl, matrix, n):
         if any(group.is_sys_absent(tuple(int(v) for v in law @ h)) for law in laws[1:]):
             absent += 1
     return different / len(rows), absent / len(rows), len(rows)
+
+
+# ---- instructions added to an input -------------------------------------------------------------------------------------------
+
+def atom_names(ins):
+    """The names of the atoms of an input of `make`, in their order."""
+    skip = ("TITL", "CELL", "ZERR", "LATT", "SYMM", "SFAC", "DISP", "UNIT", "FVAR", "TWIN", "BASF")
+    return [w[0] for w in (line.split() for line in ins.split("\n"))
+            if len(w) >= 7 and w[0][0].isalpha() and w[0] not in skip and w[1].isdigit() and "." in w[2]]
+
+
+def distance(ins, a, b):
+    """The distance between two atoms of the input (no symmetry), from its cell and coordinates."""
+    cell = [float(x) for x in [l for l in ins.split("\n") if l.startswith("CELL")][0].split()[2:8]]
+    sites = {w[0]: [float(x) for x in w[2:5]] for w in (l.split() for l in ins.split("\n"))
+             if len(w) >= 7 and w[0] in (a, b) and w[1].isdigit()}
+    return uctbx.unit_cell(cell).distance(sites[a], sites[b])
+
+
+def with_lines(ins, lines):
+    """`ins` with the instruction lines put before FVAR."""
+    return ins.replace("FVAR 1.0", "\n".join(lines) + "\nFVAR 1.0", 1)
+
+
+INSTRUCTIONS = ("plain", "dfix", "dang", "sadi", "flat", "delu", "simu", "rigu", "isor", "eadp", "sump", "damp", "occ", "part", "exti", "twst")
+
+
+def with_instruction(ins, name, n, seed=1):
+    """`ins` with the instruction `name` of INSTRUCTIONS added (the restraints with targets that the structure has, the
+    anisotropic ones with anisotropic atoms, `occ` and `part` with a free variable of the occupancies: the data are to be made
+    from the result, `make(modify=...)`)."""
+    import re
+    a1, a2, a3, a4, a5, a6, a7 = atom_names(ins)[:7]
+    count = abs(n)
+    if name == "plain":
+        return ins
+    if name == "dfix":
+        return with_lines(ins, ["DFIX %.3f 0.02 %s %s" % (distance(ins, a1, a2), a1, a2),
+                                "DFIX %.3f 0.02 %s %s" % (distance(ins, a3, a4), a3, a4)])
+    if name == "dang":
+        return with_lines(ins, ["DANG %.3f 0.04 %s %s" % (distance(ins, a1, a3), a1, a3)])
+    if name == "flat":
+        return with_lines(ins, ["FLAT 0.1 %s %s %s %s" % (a1, a2, a3, a4)])
+    if name == "sadi":
+        # (two distances that are as unlike as the atoms are random, so only a weak restraint: the su of the pair is what it says)
+        return with_lines(ins, ["SADI 0.5 %s %s %s %s" % (a1, a2, a3, a4)])
+    if name in ("delu", "simu", "rigu", "isor", "eadp"):
+        ins = anisotropic(ins, seed)
+        line = {"delu": "DELU %s %s %s" % (a1, a2, a3), "simu": "SIMU 0.04 %s %s %s %s" % (a1, a2, a3, a4),
+                "rigu": "RIGU %s %s %s" % (a1, a2, a3), "isor": "ISOR 0.1 %s %s %s" % (a1, a2, a3),
+                "eadp": "EADP %s %s" % (a3, a5)}[name]
+        return with_lines(ins, [line])
+    if name == "sump":
+        total = sum(float(x) for x in re.search(r"BASF (.*)", ins).group(1).split()) + 0.01
+        return with_lines(ins, ["SUMP %.3f 0.1 %s" % (total, " ".join("1 %d" % k for k in range(2, count + 1)))])
+    if name == "damp":
+        return with_lines(ins, ["DAMP 5 10"])
+    if name == "exti":
+        return with_lines(ins, ["EXTI 0.003"])
+    if name == "twst":
+        return with_lines(ins, ["TWST 1"])
+    if name in ("occ", "part"):
+        ins = ins.replace("FVAR 1.0", "FVAR 1.0 0.6", 1)
+        sof = lambda text, atom, value: re.sub(r"^(%s \d+ \S+ \S+ \S+ )11\.00000" % atom, r"\g<1>%s" % value, text, flags=re.M)
+        ins = sof(sof(ins, a5, "21.00000"), a6, "-21.00000")
+        if name == "part":
+            ins = re.sub(r"^(%s \d+ )" % a5, r"PART 1\n\g<1>", ins, flags=re.M)
+            ins = re.sub(r"^(%s \d+ )" % a6, r"PART 2\n\g<1>", ins, flags=re.M)
+            ins = re.sub(r"^(%s \d+ )" % a7, r"PART 0\n\g<1>", ins, flags=re.M)
+        return ins
+    raise ValueError(name)
+
+
+# ---- ABIN with a twin (docs/findings/twin.md, "ABIN and general twins") -------------------------------------------------------------
+
+K = 0.99                # the scale of the data and the osf of the model (tests/shelxl/test_abin.py)
+
+
+def abin_case(symbol, seed, matrix, n, fractions, keep=(0, 1, 2, 3, 4), anomalous=False, cycles=0, d_min=1.0, extra=(), noise=True,
+              classes="components", lists=("LIST 4",), layout="3I4-2F10.4", both_sides=False, start=None, fixed=False):
+    """(ins, hkl text, fab text, info) of a twin whose model has the atoms `keep` and whose other atoms are in name.fab.
+
+    The data are K^2 sum_j x_j |F_keep(L_j h) + F_omit(L_j h)|^2 over the components j (the lines of the complete structure; an index
+    that the symmetry extinguishes has no intensity), with noise; name.fab has A + iB of the omitted atoms at one index of each class
+    (the cctbx asymmetric unit's): `classes` "components" for the classes of every component of every reflection, "data" for the
+    classes of the reflections themselves.  `anomalous`: S has f'' (hklf5_synth); `both_sides`: the atoms of both the model and
+    the .fab are S, so that the conjugate of A + iB matters where B is not 0 (tests/shelxl/test_abin.py, BOTH_SIDES)."""
+    import random
+    import hklf5_synth as hs
+    from cctbx import miller
+    cell0, group, atoms = groups_synth.make(symbol, seed, special=False)
+    cell = cell_for(cell0, group, matrix, n)
+    if cell is None:
+        raise ValueError("the law and the group generate no finite group")
+    elements = {0: "S", 5: "S"} if both_sides else None
+    synth = (hs.structure(symbol, seed=seed, d_min=d_min, cell=cell, anomalous=3.0 if anomalous else False, elements=elements)
+             if both_sides else hs.structure(symbol, seed=seed, d_min=d_min, cell=cell, anomalous=anomalous))
+    laws = component_laws(matrix, n)
+    sg = synth.xs.space_group()
+    indices = np.array(synth.indices, dtype=np.int64).reshape(-1, 3)
+    made = [twin_module.component_indices(indices, law) for law in laws]
+    components = [rounded for rounded, _ in made]
+    present = [~twin_module.absent_real(sg, exact) for _, exact in made]
+    cs = synth.xs.crystal_symmetry()
+    flat = np.concatenate(components)
+    friedel_apart = not sg.is_centric()
+    asu = miller.set(cs, flex.miller_index([tuple(int(v) for v in h) for h in flat]), anomalous_flag=friedel_apart).map_to_asu()
+    wanted = {tuple(int(v) for v in h) for h in asu.indices()} if classes == "components" else {tuple(int(v) for v in h) for h in
+              miller.set(cs, flex.miller_index([tuple(int(v) for v in h) for h in indices]), anomalous_flag=friedel_apart).map_to_asu().indices()}
+    fab_indices = sorted(wanted, key=lambda h: (h[2], h[1], h[0]))
+    _, f_omit_fab = hs.partial_factors(synth, list(keep), fab_indices)
+    mixed = np.zeros(len(indices))
+    for fraction, rounded, ok in zip(fractions, components, present):
+        f_keep, f_omit = hs.partial_factors(synth, list(keep), [tuple(int(v) for v in h) for h in rounded])
+        mixed += fraction * np.abs(f_keep + f_omit) ** 2 * ok
+    mixed *= K * K
+    rng = random.Random(seed)
+    lines = []
+    for h, value in zip(indices, mixed):
+        sigma = 0.03 * abs(float(value)) + 2.0
+        lines.append(hs.hklf_line(tuple(int(v) for v in h), float(value) + (rng.gauss(0, sigma) if noise else 0.0), sigma))
+    lines.append("   0   0   0    0.00    0.00")
+    twin = "TWIN " + " ".join("%g" % v for v in matrix) + (" %d" % n if n != 2 else "")
+    basf = [] if fixed else ["BASF " + " ".join("%.4f" % v for v in (start or [round(f * 0.7 + 0.04, 4) for f in fractions[1:]]))]
+    ins = hs.subset_ins(synth, list(keep), ls=cycles, extra_lines=list(extra) + [twin] + basf, fvar="%g" % K, lists=lists)
+    hkl = "\n".join(lines) + "\n"
+    return ins, hkl, hs.fab_text(fab_indices, f_omit_fab, layout), {"synth": synth, "components": components, "present": present}

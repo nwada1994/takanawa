@@ -183,3 +183,18 @@ is kept as it is since issue #16 (spec D-138); step T-3 had rewritten it to `L.S
 
 The journals are all Acta Cryst. E (2023248 is 10.1107/S2056989024008685, 2023273 is 10.1107/S2056989024008922, 2023116 is 10.1107/S2056989024003785, 2023029 is 10.1107/S2056989024001051,
 2023343 is 10.1107/S2056989024012337).  The .res has ACTA, and 2023248, 2023273, 2023029 have `L.S. n 0 m` (m = 26, 111, 13).
+
+## Twin laws that are not the inversion: `twin/` (0.4.0, issue #9, `docs/findings/twin.md`)
+
+CC0 data from the COD.  Each CIF contains `_shelx_res_file` and `_shelx_hkl_file`.  Taken from `https://www.crystallography.net/cod/<id>.cif`
+on 2026-12-22 (2108362, 2022987, 2020921 and 2312546; the other COD twins that were compared are not kept in git because of their
+size: 2020639 5 MB, 2108645 11.6 MB; 2108365 and 2108367 stop in takanawa at an instruction that has nothing to do with the twin).
+They were found by the text search of the COD for twinned structures of the IUCr journals (2017-2024) with a `TWIN` that is not the
+inversion; none was used to find the rules of the general twins (they were compared after the rules were fixed).
+
+| COD | space group | TWIN | what it has |
+|---|---|---|---|
+| 2108362 | P 1 21/c 1 | `-1 0 0 0 1 0 0 0 1` | H atoms, BASF; Acta B 2019, 10.1107/S2052520618017341 |
+| 2022987 | P 1 21/c 1 | `1 0 0 0 -1 0 0 0 -1` | H atoms, BASF, Cl; Acta E 2024, 10.1107/S2056989023010812 |
+| 2020921 | P 1 21/c 1 | `1 0 1 0 -1 0 0 0 -1` | 50 restraints, a disordered chain with a free variable of occupancy; Acta C 2017, 10.1107/S2053229617013481 |
+| 2312546 | P -1 | `-1 0 0 -1 1 0 0 0 -1 2` | H atoms, BASF, 76000 lines; Acta C 2024, 10.1107/S2053229624006211 |
