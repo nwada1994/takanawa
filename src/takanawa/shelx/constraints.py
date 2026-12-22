@@ -9,6 +9,7 @@ import smtbx.refinement.constraints.geometrical.all as smtbx_geometrical
 import smtbx.refinement.constraints.geometrical.hydrogens as smtbx_hydrogens
 from smtbx.refinement.constraints.rigid import rigid_pivoted_rotatable_group, rigid_rotatable_expandable_group
 
+from . import orientation
 from .pairs import operations
 
 
@@ -129,6 +130,7 @@ class _nearest_substituent_of_x:
     SHELXL takes it from for a group in PART n (`substituent_parts`, set by build with `part_of_atom`; None: of every PART;
     docs/findings/cif-inputs.md, 2.1.4)."""
 
+    afix_m = None                   # the AFIX m of the group: 3 (CH3) or 9 (=CH2)
     substituent_parts = None        # the PARTs (signed numbers) the substituent is taken from; None: every
     part_of_atom = None             # the PART of each atom (signed, as read)
 
@@ -151,7 +153,9 @@ class _nearest_substituent_of_x:
         if len(found) != 1:
             raise smtbx_constraints.InvalidConstraint(smtbx_constraints.bad_connectivity_msg % (self.__class__.__name__, label))
         (j, op_j), = found
-        best = None
+        parent = uc.orthogonalize(scatterers[self.pivot].site)
+        x_cartesian = uc.orthogonalize(x_site)
+        candidates = []
         for k, ops in table[j].items():
             if scatterers[k].scattering_type in ("H", "D"):
                 continue
@@ -161,13 +165,14 @@ class _nearest_substituent_of_x:
                 op = op_j.multiply(op_k)
                 if k == self.pivot and op.is_unit_mx():
                     continue
-                d = uc.distance(op * scatterers[k].site, x_site)
-                if best is None or d < best[0]:
-                    best = (d, k, op)
-        if best is None:
+                site = op * scatterers[k].site
+                candidates.append((k, op, (uc.distance(site, x_site), uc.orthogonalize(site), scatterers[k].scattering_type.upper() == "C")))
+        chosen = orientation.orient(self.afix_m, parent, x_cartesian, [c[2] for c in candidates])
+        if not chosen.order or chosen.stop:
             raise smtbx_constraints.InvalidConstraint(
                 smtbx_constraints.bad_connectivity_msg % (self.__class__.__name__, label))
-        return best[1], best[2]
+        k, op, _ = candidates[chosen.order[0]]
+        return k, op
 
 
 class terminal_planar_xh2_sites_nearest_substituent(
@@ -181,6 +186,7 @@ class terminal_planar_xh2_sites_nearest_substituent(
     """
 
     need_pivot_neighbour_substituents = False
+    afix_m = 9
 
     def add_hydrogen_to(self, reparametrisation, bond_length,
                         pivot_site, pivot_neighbour_sites,
@@ -211,6 +217,8 @@ class staggered_terminal_tetrahedral_xh3_sites(
     group in PART n, and the nearest of every PART for a group in PART 0 (docs/findings/cif-inputs.md, 2.1.4); this class takes it with
     the operation of X for both (a group of an X with no substituent is stopped before: `hydrogens.check_riding_groups`).  (The class has
     the name of smtbx's: it is the name that smtbx looks the parameter up by.)"""
+
+    afix_m = 3
 
     def add_hydrogen_to(self, reparametrisation, bond_length, pivot_site, pivot_neighbour_sites, pivot_site_param,
                         pivot_neighbour_site_params, pivot_neighbour_substituent_site_params, hydrogens, **kwds):

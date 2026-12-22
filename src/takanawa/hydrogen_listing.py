@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import math
 
+from cctbx import sgtbx
+
 from . import listing
-from .shelx import bonds
+from .shelx import bonds, orientation
 
 HEADING = " Idealized hydrogen atom generation before cycle %3d"
 COLUMNS = " Name     x       y       z    AFIX  d(X-H)  shift  Bonded to  Conformation determined by"
@@ -84,17 +86,30 @@ def conformation(graph, ins, group, hydrogen):
         return [], "no neighbour"
     substituents_of = bonds.substituent_parts(part, pairs)
 
-    def substituents(index):
-        return [i for i, _ in _of_the_group(ins, group, [t for t in _heavy_neighbours(graph, ins, index) if t[0] != pivot], substituents_of)
-                if i != pivot]
+    def substituent(first_index, first_ref):
+        """The atom that orients the group among the substituents of X (`orientation.orient`: the reference, the nearest unless the nearest
+        is in line with the parent and X), or None."""
+        uc = graph.structure.unit_cell()
+        op_x = sgtbx.rt_mx(first_ref.operation)
+        x = op_x * graph.sites[first_index]
+        found = []
+        for i, ref in _heavy_neighbours(graph, ins, first_index):
+            op = op_x.multiply(sgtbx.rt_mx(ref.operation))
+            if i == pivot and op.is_unit_mx():
+                continue
+            site = op * graph.sites[i]
+            found.append((i, ref, (uc.distance(site, x), uc.orthogonalize(site), ins.atoms[i].element.upper() == "C")))
+        found = _of_the_group(ins, group, found, substituents_of)
+        chosen = orientation.orient(m, uc.orthogonalize(graph.sites[pivot]), uc.orthogonalize(x), [t[2] for t in found])
+        return found[chosen.order[0]][0] if chosen.order else None
     first = near[0][0]
     if m in NEIGHBOUR_AND_HYDROGEN:
         # a group in PART 0 on a parent that bonds to the atoms of PARTs only has its hydrogen atom named with the PART of the bond it counts
         h = ins.atoms[group.atoms[0]]
         return [_name(ins.atoms[first]), listing.display_name(h.name, h.element, h.residue_number, h.part or ins.atoms[first].part)], None
     if m in NEIGHBOUR_AND_SUBSTITUENT:
-        found = substituents(first)
-        return [_name(ins.atoms[first])] + ([_name(ins.atoms[found[0]])] if found else []), None
+        found = substituent(first, near[0][1])
+        return [_name(ins.atoms[first])] + ([_name(ins.atoms[found])] if found is not None else []), None
     return [], "m = %d" % m
 
 

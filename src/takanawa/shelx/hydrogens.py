@@ -21,7 +21,7 @@ from cctbx.array_family import flex
 from scitbx.matrix import col
 
 from .. import listing
-from . import bonds, hfix, hgeom
+from . import bonds, hfix, hgeom, orientation
 from .insfile import OpenStars, ShelxMessages, display_name
 from .pairs import operations
 from .policy import Refused
@@ -164,8 +164,9 @@ class HeavyAtoms:
 
     def substituents(self, old_index, op, parent, part=None):
         """(distance, position, index) of the atoms bonded to the neighbour op * x_old_index
-        of `parent`, other than parent itself.  With the PART `part` (not 0) of a group of hydrogen atoms on the parent, only the atoms of
-        the PARTs that its orientation is taken from (`bonds.substituent_parts`: docs/findings/cif-inputs.md, 2.1.4)."""
+        of `parent`, other than parent itself, nearest first.  With the PART `part` (not 0) of a group of hydrogen atoms on the parent, only
+        the atoms of the PARTs that its orientation is taken from (`bonds.substituent_parts`: docs/findings/cif-inputs.md, 2.1.4).  The
+        one that orients the group is not always the first: `orientation`."""
         k = self.new[old_index]
         parent_k = self.new[parent]
         centre = self.position(old_index, op)
@@ -180,8 +181,26 @@ class HeavyAtoms:
                     continue
                 p = self.position(self.old[j], total)
                 out.append(((p - centre).length(), p, self.old[j]))
-        out.sort(key=lambda t: t[0])
-        return out
+        return [out[i] for i in orientation.nearest_first([t[0] for t in out])]
+
+    def orientation(self, old_index, op, parent, m, part=None):
+        """The `Oriented` group on `parent` (AFIX m) bonded to op * x_old_index: its substituents with the reference first, and whether
+        SHELXL stops on it (`orientation.orient`)."""
+        found = self.substituents(old_index, op, parent, part)
+        scatterers = self.structure.scatterers()
+        chosen = orientation.orient(
+            m, tuple(self.position(parent)), tuple(self.position(old_index, op)),
+            [(t[0], tuple(t[1]), scatterers[self.new[t[2]]].scattering_type.upper() == "C") for t in found])
+        return Oriented([found[i] for i in chosen.order], chosen.stop, [found[i] for i in chosen.listed or ()])
+
+
+@dataclass
+class Oriented:
+    """What orients a group of hydrogen atoms: the substituents of X with the reference first (`substituents`), whether SHELXL stops on the
+    group (`stop`), and the substituents in the order of SHELXL's message (`listed`)."""
+    substituents: list
+    stop: bool
+    listed: list
 
 
 def _names(model, neighbours):
@@ -351,11 +370,18 @@ def check_riding_groups(model, heavy=None):
         if g.m in (13, 14) and len(nb) != 1:
             raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % name],
                                 reading=True)
-        if (g.m == 3 and g.n in (3, 4) and g.atoms and nb
-                and not heavy.substituents(nb[0][2], nb[0][3], g.pivot, heavy.group_part(g.atoms))):
+        if g.m in (3, 8) and g.n in (3, 4) and g.atoms and nb and (g.m == 3 or hfix.has_no_coordinates([atoms[i] for i in g.atoms])):
             # a staggered CH3 needs a substituent of X, of PART 0 or of its own PART (a group in PART 1 whose X has the substituent in
-            # PART 2 only has none); SHELXL names the first hydrogen atom
-            raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % display_name(atoms[g.atoms[0]])], reading=True)
+            # PART 2 only has none); SHELXL names the first hydrogen atom.  A CH3 and an OH that takanawa places (a group with
+            # coordinates keeps them) stop where the substituent that orients them lies in line with the parent and X, with the atoms
+            # of X named after X (`orientation.py`)
+            oriented = heavy.orientation(nb[0][2], nb[0][3], g.pivot, g.m, heavy.group_part(g.atoms))
+            if not oriented.substituents:
+                if g.m == 3:
+                    raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % display_name(atoms[g.atoms[0]])], reading=True)
+            elif oriented.stop:
+                raise ShelxMessages(["BAD CONNECTIVITY OR GEOMETRY FOR AFIX: %s BONDS TO %s" % (name, _names(model, nb + oriented.listed))],
+                                    reading=True)
     lines = []
     for g in groups:
         nb = found[id(g)]
@@ -368,8 +394,8 @@ def check_riding_groups(model, heavy=None):
         need = {1: (3,), 2: (2,), 4: (2,), 8: (1,), 9: (1,), 15: (4, 5), 16: (1,)}.get(g.m)
         wrong = (len(nb) not in need) if need else False
         if g.m == 9 and not wrong:
-            # the plane of =CH2 is that of the atom X bonded to it and a substituent of X
-            wrong = not heavy.substituents(nb[0][2], nb[0][3], g.pivot, heavy.group_part(g.atoms))
+            # the plane of =CH2 is that of the atom X bonded to it and a substituent of X that is not in line with the parent and X
+            wrong = not heavy.orientation(nb[0][2], nb[0][3], g.pivot, g.m, heavy.group_part(g.atoms)).substituents
         if wrong:
             lines.append(OpenStars("BAD AFIX%4d  CONNECTIVITY OR PART NUMBERS: %s BONDS TO %s"
                                    % (g.mn, name, _names(model, heavy.listed(g.pivot, g.m, heavy.group_part(g.atoms))))))
@@ -410,7 +436,7 @@ def hydroxyl_torsion_site(model, heavy, constraint, length):
     # the torsion angles are measured from the nearest carbon atom bonded to X, if there is one (the nearest atom otherwise): synthetic
     # environments, and the OH groups of 2244034.  For a group in PART n that atom is one of PART 0 and PART n; the number of the
     # substituents (two: the candidates are in the plane of X) counts those of every PART (docs/findings/cif-inputs.md, 2.1.4)
-    substituents = heavy.substituents(bonded[0][2], bonded[0][3], parent, heavy.group_part(constraint.constrained_site_indices))
+    substituents = heavy.orientation(bonded[0][2], bonded[0][3], parent, 8, heavy.group_part(constraint.constrained_site_indices)).substituents
     if not substituents:
         return None
     scatterers = model.xray_structure.scatterers()
@@ -576,7 +602,7 @@ def _canonical_order(model, heavy, c, m, n, positions, given_h0):
     if not nb:
         return None
     bonded = nb[0]
-    subs = heavy.substituents(bonded[2], bonded[3], parent, heavy.group_part(c.constrained_site_indices))
+    subs = heavy.orientation(bonded[2], bonded[3], parent, m, heavy.group_part(c.constrained_site_indices)).substituents
     reference = subs[0][1] if subs else None
     if m == 9:
         return hgeom.order_terminal_ch2(carbon, bonded[1], reference, positions)
