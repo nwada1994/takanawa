@@ -46,6 +46,8 @@ issue #9。持ち主の決定（2026-12-13）: 始めていないものは調べ
 | C. OpenBLAS に替える | → 約 60 | 大。EPYC 9V45（Zen 5）で落ちた原因が未解明（`ci-build.md` 4 節。`OPENBLAS_CORETYPE=Haswell` でも落ちた） |
 | D. ICU と sqlite3 を抜く（**4 つの OS とも**）。`icudt79.dll` 33.6 MB などは sqlite3 が引き込む。takanawa は sqlite3 を使わない | 約 19 MB（Mac・Linux も 13〜19 MB 小さくなる） | 小さい。`takanawa.spec` の `excludes` に `sqlite3` を足し、ICU の DLL が残らないか見る |
 
+**D と A は済んだ（2026-12-22。ブランチ `feat/smaller-files`。場所は `ci-build.md` の 13 節）**: Windows の実行ファイルは 254 → 179 MB（広げたあと 743 → 536 MB）、Linux x86_64 は 121 → 105 MB、arm64 は 112 → 95 MB、Mac は 75 → 59 MB。出力は前の実行ファイルとバイト単位で同じ（13 入力）で、時間も変わらない。B（AVX-512・AVX10 の部品）と C（OpenBLAS）はしていない。Windows で減った 76 MB は表の見込み（A 約 55 MB、D 約 19 MB）どおり。広げたあとでは MKL の部品が 152 MB、ICU が 50 MB（`icuuc.dll` と `icuuc79.dll` のように同じ大きさのものが 2 組入っていた）。
+
 おすすめは **D と A を先に**（254 → 約 180 MB。計算の部品は替えないので、危なさは小さい）。C を試すなら、まだ試していない仮説は、(1) スレッドを 1 本にする（0.2.0 からは takanawa のカーネルが BLAS を 1 スレッドずつ呼ぶので、落ちた `A.T @ A` の形はもう主な道ではない）、(2) OpenMP 版の libopenblas、(3) 新しい版。ランナーの CPU は選べないので、Zen 5 を引くまで何度か回す。
 
 ## 4. ABIN と一般の双晶（ABIN の分は小さいが、その前の壁が大きい）

@@ -205,7 +205,7 @@ CI の 3 つのランナーの env 版が出した結果（`results-<platform>`�
 ### Windows x86_64（340 個、36 パッケージ）
 
 - **Intel oneMKL**（`mkl` 2026.2.1、26 個の DLL: `mkl_core`・`mkl_def`・`mkl_avx2`・`mkl_avx512`・`mkl_avx10`・`mkl_vml_*`・`mkl_rt`・`mkl_blacs_*`・`mkl_scalapack_*` など）。ライセンスは **Intel Simplified Software License（2022 年 10 月版）**。バイナリのまま再配布してよいが、条件が 3 つある: (1) 配布物と文書に Intel の著作権表示とこの使用条件を付ける、(2) Intel の名前を宣伝に使わない、(3) 逆アセンブル・改変をしない。**BSD などの permissive ではないが、copyleft でもなく、出どころも分かっている**。(1) のために、フォルダに conda パッケージの `info/licenses/mkl/info/licenses/license.txt` を入れる必要がある（今は README.txt に条件を書いただけ。takanawa_private#18 の THIRD_PARTY_LICENSES で入れる）。
-- **libiconv**（`charset.dll`・`iconv.dll`）: **LGPL-2.1-only**。libxml2 が使う。別の DLL なので入れ替えられる（takanawa_private#18 の libquadmath と同じ扱い）。
+- **libiconv**（`charset.dll`・`iconv.dll`）: **LGPL-2.1-only**。libxml2 が使う。別の DLL なので入れ替えられる（takanawa_private#18 の libquadmath と同じ扱い）。**（2026-12-22 に抜いた。13 節）**
 - **Microsoft の実行時**: `vc14_runtime` の 11 個（`vcruntime140.dll`・`vcruntime140_1.dll`・`msvcp140*.dll`・`concrt140.dll`・`vccorlib140.dll`・`vcamp140.dll` など）、`vcomp14` の `vcomp140.dll`、`ucrt` の 46 個（`ucrtbase.dll` と `api-ms-win-*.dll`）。conda-forge のパッケージのライセンスは `LicenseRef-MicrosoftVisualCpp2015-2022Runtime`・`LicenseRef-MicrosoftWindowsSDK10`。**パッケージに付いている文は「MICROSOFT SOFTWARE LICENSE TERMS — MICROSOFT VISUAL C++ 2015 - 2022 RUNTIME」で、「share, publish, rent or lease the software; or provide the software as a stand-alone offering or combined with any of your applications for others to use」を禁じている**（これは再配布用インストーラ vc_redist の使用許諾）。アプリと一緒に置く形（app-local）で配ってよいとされるのは、Visual Studio の使用許諾の「Distributable Code」（REDIST.TXT に載る vcruntime140・msvcp140・vcomp140・concrt140 など）と Windows SDK の再配布用のファイル（UCRT）の側の根拠によるもので、conda のパッケージの文だけでは言えない。Python 本体の配布物も同じ DLL を同じ形で入れている。**使ってよいかは持ち主の判断**（DLL を外して、利用者に Visual C++ 再配布可能パッケージを入れてもらう手もある。ucrt は Windows 10 以降の OS に入っている）。
 - そのほか permissive: tbb（Apache-2.0）、tcm（Apache-2.0 WITH LLVM-exception）、libhwloc（BSD-3-Clause）、llvm-openmp の `libomp.dll`・`libiomp5md.dll`（Apache-2.0 WITH LLVM-exception）、libwinpthread（MIT）、pywin32（PSF-2.0）、tk（TCL）、sqlite（blessing）、zlib・bzip2・xz・zstd・openssl・icu（Apache-2.0・BSD・MIT・0BSD）。
 - GPL のもの・出どころの分からないものは無い（`takanawa.exe` のほかは全部 conda のパッケージに引けた）。
@@ -236,9 +236,9 @@ libquadmath（LGPL-2.1。`libgcc` のパッケージ）が入る。
 ### 決まったこと
 
 - **Windows の BLAS は Intel MKL のまま**（4 節。OpenBLAS は AMD EPYC 9V45 で numpy の行列積が落ちる）。
-- **Intel MKL、libiconv、Microsoft の実行時の DLL は、今はフォルダに入れたままにする。** 入れてよいかの最終の判断は公開のとき（takanawa_private#18）。
+- **Intel MKL、libiconv、Microsoft の実行時の DLL は、今はフォルダに入れたままにする。** 入れてよいかの最終の判断は公開のとき（takanawa_private#18）。（この決まりは 2026-12-08 のもの。libiconv は 2026-12-22 に持ち主が抜いてよいと言い、抜いた。13 節）
 - **今から人に渡すので、使用条件の文を実行ファイルのフォルダの `licenses/` に入れる**。文は `packaging/licenses/` に、conda のパッケージから取って git に置いた（ビルドのたびに env から探さない）。どのパッケージ・どの版から取ったか、sha256 は `packaging/licenses/README.md`（英語）に書いた。`scripts/build_binary.sh` が OS ごとのフォルダを `licenses/` に写す。
-  - Windows: Intel MKL 2026.2.1 の `license.txt`（Intel Simplified Software License）と `tpp.txt`（その license が指す第三者の注記）。libiconv 1.18 の `COPYING.LIB`（LGPL-2.1。`charset.dll`・`iconv.dll`）。
+  - Windows: Intel MKL 2026.2.1 の `license.txt`（Intel Simplified Software License）と `tpp.txt`（その license が指す第三者の注記）。libiconv 1.18 の `COPYING.LIB`（LGPL-2.1。`charset.dll`・`iconv.dll`。2026-12-22 に Windows のフォルダから libiconv を抜いたあとも、このファイルは `packaging/licenses/windows_x86_64/` に残してある。どのフォルダの NOTICE も使っていない）。
   - Mac と Linux x86_64: libquadmath の LGPL-2.1 の文（`COPYING.LIB`。libiconv の文を使う）と、GCC Runtime Library Exception 3.1 の文（`RUNTIME.LIBRARY.EXCEPTION`。libgcc 16.2.0 の `share/licenses/gcc-libs/`）。Linux arm64 は、LGPL の部品が無いので GCC の文だけ。
   - 各フォルダの `NOTICE.txt`（英語）: LGPL の部品の名前・版・ファイル名、別の共有ライブラリなので入れ替えられること、ソースの在りか（GNU・GCC のページと、conda-forge の feedstock の URL）。GCC の実行時ライブラリの注記（GPL-3.0-only with the GCC Runtime Library Exception の文の所在）。
 - **出どころの訂正**: この直しの依頼では「libgfortran の `info/licenses` に GCC の文がある」としていたが、16.2.0 のパッケージでは文は `info/licenses/` に無く、`share/licenses/` にある（libgcc・libgfortran5 の pkg の部分）。LGPL-2.1 の文は libiconv の `info/licenses/COPYING.LIB` にある。libquadmath の LGPL-2.1 は、パッケージの中に表示が無く、GCC のソースの表明による（libgcc パッケージの license 欄は GPL-3.0-only WITH GCC-exception-3.1）。
@@ -395,3 +395,108 @@ spec §11 と D-139 のとおり。各フォルダに、フォルダに入った
 - Windows の実行は CI の中だけ。ランナーの System32 にある Visual C++ の実行時で動いた。Visual C++ の実行時が無い PC での起動は確かめていない（持ち主が人の Windows の機械で試す。README の 1 節は、入れてから試すよう書いた）。
 - THIRD_PARTY の cctbx-base の文には、フォルダに入っていない部品（ANN の `annlib`、CMA-ES の `cma_es`）の文も入る。cctbx-base のパッケージが持つ文をそのまま入れたもの（過剰だが無害。前からの点）。
 - installed の文は、パッケージの中の license の名前（LICENSE・COPYING・NOTICE・OFL と dist-info の licenses 下）で拾う。名前が違う文は入らない。11 節で「setuptools の vendored の文は配布のときに確かめる」としていた点は、この直しで入った（`_vendor/*.dist-info/`）。
+
+## 13. フォルダを小さくする: SQLite と ICU（4 つの OS）、使わない MKL の部品（Windows）（issue #9、ブランチ `feat/smaller-files`、2026-12-22）
+
+`plan-0.4.0.md` 3 節の案 D と A。計算の部品（MKL と CPU 別の部品、OpenBLAS）は替えていない（B・C はしていない）。shelxl は使っていない。入力は COD の CIF だけ。
+
+### 要約
+
+- **実行ファイル（1 個の形）と広げたあとのフォルダは、4 つの OS とも小さくなった。出力は前と同じ（バイト単位。時刻とメモリの行を除く）で、時間も変わらない。**
+
+  | | 実行ファイル 前 → 後（MB） | 広げたあと 前 → 後（MB） | 抜いたもの |
+  |---|---|---|---|
+  | Windows x86_64 | 254.3 → **178.6**（−75.7） | 742.7 → 535.6（−207） | 37 ファイル。ICU 12（49.9 MB）、sqlite3 1（3.3 MB）、MKL の `mkl_vml_*` 6（77.7）・`mkl_tbb_thread` 1（30.9）・`mkl_sequential` 1（25.0）・`mkl_scalapack_*` 2（15.9）・`mkl_blacs_*` 6 と `mkl_cdft_core` 1（2.2）、tbb・tcm・hwloc 6（0.9）、libxml2 1（1.2） |
+  | Linux x86_64 | 121.3 → **104.5**（−16.8） | 343.4 → 299.8（−43.6） | 21 ファイル（リンクも）。ICU と SQLite |
+  | Linux arm64 | 112.1 → **95.1**（−17.0） | 328.0 → 283.4（−44.6） | 同じ |
+  | Mac（Apple Silicon、手元の M1） | 74.8 → **58.7**（−16.1） | 213.3 → 171.7（−41.6） | 同じ（21 ファイル） |
+  | Mac（Actions の macos-15 ランナー、Apple M1 (Virtual)。run 7・8） | — → **60.1** | — → 178.0 | 同じ（`LEFT OUT` は手元と同じ 21 ファイル。env の版が手元と違い、実行ファイルは手元より 1.4 MB、広げたあとは 6.3 MB 大きい） |
+
+  「前」は同じコミットを `TAKANAWA_KEEP_LEFT_OUT=1`（何も抜かない）で作ったもの。実行ファイルは `ls -l`（1e6 バイト）、広げたあとは `scripts/dev/check_left_out.py` が数えるファイルの大きさの和（リンクを除く）。
+- 抜く一覧は `packaging/left_out.py`（名前の型。大文字小文字は区別しない）。`takanawa.spec` が numpy の hook の集めた `a.binaries`・`a.datas` から外し、組み立てのログに `LEFT OUT <バイト数> <名前>` で 1 行ずつ出す。`sqlite3` を `excludes` に足しただけでは**足りない**: SQLite と ICU は `sqlite3` を import するから入るのではなく、numpy の PyInstaller の hook が「numpy の conda の依存の全部の共有ライブラリ」（python → libsqlite → icu）として集めるため（`readline` と同じ。spec に既にある外し方）。takanawa・cctbx・libtbx は `sqlite3` を import しない（`grep` と、PyInstaller の解析に `excluded module named sqlite3 - imported by …` の行が 1 つも出ないこと）。
+
+### 抜いたものを使っていないことの確かめ
+
+1. **名前**: `scripts/dev/check_left_out.py`（`build.yml`、組み立ての直後）が、フォルダに一覧の名前が 1 つも無いことを見る。
+2. **依存**: フォルダの共有ライブラリ全部（Linux は `objdump -p` の NEEDED、Mac は `otool -L`、Windows は `pefile`）が、抜いた名前を求めていないこと。この確かめは、読めない共有ライブラリを名前を出して失敗にし（ツールが終了コードで失敗、または `otool -L` が 1 つも挙げない Mach-O。pefile が読めない PE も）、読めた共有ライブラリが 0 個なら失敗にし、Windows では遅延 import（`DIRECTORY_ENTRY_DELAY_IMPORT`）の表も読む（`tests/unit/test_left_out.py`。直しを外すと 5 本が落ちることを確かめた）。名前で開く形（dlopen、LoadLibrary）はこの確かめでは見えない。**これが run 1 で 2 つ見つけた**: Windows の `libxml2.dll` が `icuuc79.dll` を、`tcm.dll` が `hwloc-15.dll` を求める。どちらも tbb（と hwloc）の連れで、tbb・hwloc を抜くと要らなくなるので、`tcm*` と `libxml2*` も一覧に足した（`libxml2` を残すと ICU が残る）。足したあと、抜いた名前を求めるファイルは無い。`--who NAME` で、その名前を求めるファイルを数えられる。
+3. **大きさの上限**: `ci_matrix.py` の `max_mb`（Mac 66、Linux x86_64 113、arm64 104、Windows 192）。実行ファイルがこれ以上なら止める（抜いたものが戻る、または新しい大きなものが入ったときに気付く）。実際の大きさ（run 4）は 58.7・104.5・95.1・178.6 MB で、余りは 7.3・8.5・8.9・13.4 MB（+7〜12%）。上限は最初 +4〜5% だったが、ゆるめた。ゆるめても戻りは捕まる: ICU が戻ると一個の形は 16〜19 MB 増える（見積もり）。その増えた分は余り（7〜13 MB）より大きいので、上限を超える。
+4. **前の実行ファイルとバイト単位で同じ**（run 2、`compare_binary.py --reference <前のフォルダの実行ファイル>`）: `ci_inputs.txt` の 9 入力が 3 つの runner（Windows・Linux x86_64・arm64）で、後が前と**全部 same**（標準出力・.res・.lst・.fcf。時刻とメモリの行を除く。env の版との比べも通った）。Windows にはさらに `ci_inputs_blas.txt` の 4 入力（COD 2020017: 824 パラメータ、13146 反射、Cc + Ir で、COD の中で一番大きい。`1569852`・`2243994`・`2023082` を `L.S.` の代わりに `CGLS 6` にしたもの）と、2020017 の `-t 2`。MKL を一番使うのは大きな正規方程式（`dsyrk`、Cholesky、`dpotri`、scipy の LAPACK）なので、ここに大きな入力を置いた。対称（P-1、C2/c、P2₁/c、P2₁/n）・非対称（P2₁、Pna2₁）・TWIN・HKLF 5（2 領域、3 領域）・ABIN・EXTI・差フーリエ（どの入力も最後に Q ピークを出す）を含む。
+5. **Windows の MKL の部品を env から外した単体試験**（`hide_left_out.py`）: env から抜く名前のライブラリ（37 個。ICU、`mkl_vml_*` など）を別の場所に動かして、`pytest` を回した。**4703 本が通った**（動かす前と同じ数。run 2 と run 3 の両方。run 2 は名前が合えば conda-meta の JSON や hwloc の文書も 554 個動かしたが、通った）。numpy・scipy・cctbx の呼ぶ BLAS・LAPACK を広く通すので、`mkl_vml_*` を MKL が必要とする道（VML の関数）があれば、ここで `Intel MKL FATAL ERROR` で止まる。止まらなかった。
+6. **MKL_THREADING_LAYER**（下）: ユーザーの値が `TBB`・`GNU`・`SEQUENTIAL` でも動く（run 2 の Windows。`compare_binary.py --exe-env`。3 つとも env の版と same）。`MKL_VERBOSE=1` で、環境が `TBB`・`SEQUENTIAL`・`GNU` でも `lp64 intel_thread`（Intel OpenMP の層）が使われているのを見た。
+
+### MKL_THREADING_LAYER を決める所
+
+`packaging/entry.py`（PyInstaller の入口。フォルダの `takanawa.exe` も、1 個の形も、ここを通る）が、Windows だけ、numpy を import する前に `os.environ["MKL_THREADING_LAYER"] = "INTEL"` を決める。**ユーザーが決めていた値は上書きする**: 抜いたあとのフォルダには Intel OpenMP の層（`mkl_intel_thread`、`libiomp5md.dll`）しか無く、`TBB`・`GNU`・`SEQUENTIAL` が求める DLL は無いので、そのまま通すと最初の行列積が `Intel MKL FATAL ERROR: Cannot load mkl_tbb_thread…` で止まる（`INTEL` を決めたのと同じ値なら変わらない）。スレッド数は、ここでは決めない。`-t` が決めるのは `OMP_NUM_THREADS` と `OPENBLAS_NUM_THREADS` だけ（`src/takanawa/cli.py`）で、`MKL_NUM_THREADS` は `-t` が決めない。`MKL_NUM_THREADS` はユーザーの値がそのまま効き、無いときは MKL が `OMP_NUM_THREADS`（`-t` の値）を読む。起動役（`launcher.c`）では決めない: フォルダの `takanawa.exe` を直接動かす場合（CI の比べ）でも同じにするため。Mac・Linux は MKL ではない（OpenBLAS）ので何もしない。試験は `tests/unit/test_left_out.py`（`entry.py` を `win32` のつもりで動かして、ユーザーの値が 6 通りでも `INTEL` になること、ほかの OS では触らないこと）。
+
+### 時間（前後。`scripts/dev/time_folders.py`: 前と後の実行ファイルを 1 回ずつ交互に動かし、1 回目は数えず、5 回の中央値。環境は compare_binary.py と同じ）
+
+どの入力も出力は前と同じ（`same`）。小: COD 2023221（59 パラメータ、1600 反射）、中: 2023082（571 パラメータ、7772 反射）、大: 2020017（824 パラメータ、13146 反射。2 回の中央値）。秒、前 → 後。
+
+| 環境 | -t | 小 | 中 | 大 |
+|---|---|---|---|---|
+| Windows（run 2）AMD EPYC 9V45 96-Core、4 論理 CPU | 1 | 0.77 → 0.78 | 2.34 → 2.36 | |
+| | 2 | 0.78 → 0.79 | 2.02 → 2.01 | 11.34 → 11.43 |
+| Linux x86_64（run 2）AMD EPYC 9V45、4 CPU | 1 | 0.58 → 0.58 | 1.63 → 1.61 | |
+| | 2 | 0.57 → 0.56 | 1.35 → 1.32 | 6.44 → 6.45 |
+| Linux x86_64（run 1）Intel Xeon Platinum 8573C、4 CPU | 1 | 0.88 → 0.88 | 2.53 → 2.54 | |
+| | 2 | 0.89 → 0.89 | 2.08 → 2.09 | 10.12 → 10.08 |
+| Linux arm64（run 2）4 CPU（この run では機種を記録していない） | 1 | 0.80 → 0.80 | 3.41 → 3.44 | |
+| | 2 | 0.80 → 0.80 | 2.45 → 2.45 | 14.83 → 14.75 |
+| Windows（run 3）AMD EPYC 9V74 80-Core、4 論理 CPU | 1 | 0.93 → 0.95 | 2.87 → 2.87 | |
+| | 2 | 0.94 → 0.94 | 2.35 → 2.35 | 13.52 → 13.34 |
+| Linux arm64（run 3）Arm の CPU part 0xd84、4 CPU | 1 | 0.57 → 0.57 | 3.00 → 3.01 | |
+| | 2 | 0.56 → 0.56 | 2.01 → 2.02 | 13.48 → 13.47 |
+| Mac（Apple M1、手元。1 個の形） | 1 | 0.94 → 0.95 | 2.57 → 2.60 | |
+| | 2 | 0.90 → 0.90 | 2.08 → 2.08 | |
+
+差は 0.2 秒以内で、向きはそろわない（雑音。run ごとにランナーの CPU が違い、同じ構成でも run 2 と run 3 で 20% ほど違う）。**速さは変わらない**。MKL が選ぶ CPU 別の部品（`mkl_avx512`・`mkl_avx10`・`mkl_avx2`・`mkl_mc3`・`mkl_def`）は 1 つも抜いていない。
+
+### 初回の起動と 2 回目からの起動（前後。`check_one_file.py`: 空のキャッシュで 1 回目、続けて 5 回、フォルダの実行ファイルの 5 回。run 3 で、前の実行ファイルにも同じことをした）
+
+| 環境（run 3） | 初回の起動 前 → 後（秒） | 2 回目からの起動 前 → 後（秒） |
+|---|---|---|
+| Windows AMD EPYC 9V74 | 7.16 → 6.68（同じ run の後の step でもう 1 回 5.18） | 0.22 → 0.21（フォルダの実行ファイルは 0.20 → 0.21） |
+| Linux x86_64 AMD EPYC 9V45 | 3.04 → 2.47 | 0.11 → 0.11 |
+| Linux arm64 Arm の CPU part 0xd84 | 2.88 → 2.25 | 0.11 → 0.12 |
+
+初回の起動は、広げる量（ファイルの大きさ）と、ディスクとウイルス対策の読み方で決まるので、Windows は 5〜7 秒の間でばらつく。Linux は広げる量が 13% 少なく、0.6 秒ほど速い。
+
+### run（`gh workflow run build.yml --ref feat/smaller-files`。使ったのは 8 回中 5 回）
+
+| 番号 | run id | 中身 | 結果 |
+|---|---|---|---|
+| 1 | `51019883662` | D と A（抜く一覧に `tcm`・`libxml2` なし）、前後の測り、確かめの steps | Linux 2 つは成功（前後 same）。**Windows は `check_left_out.py` が 2 つ見つけて止まった**（libxml2 → ICU、tcm → hwloc）。上の 2 |
+| 2 | `51023740825` | 一覧に `tcm`・`libxml2` を足した。確かめの失敗で止めずに全部の steps を回した | 3 つとも成功。Windows の確かめは通り、前後の 13 入力が全部 same、単体試験（MKL の部品を外した env）4703 本が通った |
+| 3 | `51027242913` | 上限と `hide_left_out.py` を直した（ライブラリだけ動かす）。初回の起動の前後の測り | 3 つとも成功。Windows の runner は AMD EPYC 9V74（run 1・2 は 9V45）。単体試験（env から 37 個のライブラリを外した）4703 本が通った。前後の 13 入力が全部 same |
+| 4 | `51032735539`（`31face9`） | 測りの steps を外した最後の形（`feat/acta-olex2` の 6379df3 を取り込んだあと） | 3 つとも成功。Windows AMD EPYC 9V45、Linux x86_64 Intel Xeon 6973P-C、arm64 Arm の CPU part 0xd49。実行ファイルは 178.6・104.5・95.1 MB（上限 186・109・100 の内）。確かめの steps（名前、依存、大きさ、env の版との比べ、Windows の `MKL_THREADING_LAYER` 3 つ、MKL の部品を外した env の単体試験 4703 本）が全部通った |
+| 5 | `51038874763`（`d79f99e`） | 確かめの直し（`check_left_out.py` の読めない・0 個・遅延 import、上限を 66・113・104・192 MB に、`MKL_VERBOSE` の step）。測りはしていない | 3 つとも成功。CPU は Windows AMD EPYC 9V74 80-Core（4 論理 CPU）、Linux x86_64 AMD EPYC 9V45 96-Core（4 CPU）、arm64 Arm の CPU part 0xd49。実行ファイルは 178.6・104.5・95.1 MB（上限 192・113・104 の内）。`check_left_out.py` は 3 つとも ok（読んだ共有ライブラリは 248・300・296 個）。Windows の compare は全部 same（`ci_inputs.txt` の 9 入力と 2023082 の `-t 2`、`ci_inputs_blas.txt` の 4 入力と 2020017 の `-t 2`、`TBB`・`GNU`・`SEQUENTIAL` の 3 つ、one file、Olex2 の環境）。**MKL_VERBOSE の見出しは取れなかった**: step は終了コード 0 で通ったが、2023221 の出力に `MKL_VERBOSE Intel` で始まる行が無かった（見出しは `MKL_VERBOSE oneMKL 2026 Update 2 …` で始まるため。探す語を `MKL_VERBOSE ` に直した。直したあとの run はまだ無い）。この run の folder の MKL の DLL は `.3.dll` の形（`mkl_rt.3.dll`、`mkl_core.3.dll` など 9 個。mkl 2026.2.1）。 |
+| 6 | `51074018331`（`71789dd`） | libiconv（`iconv.dll`・`charset.dll`）を抜いた。Windows は `lgpl: none`、上限 188 MB。draft は作らない（`gh workflow run build.yml --ref feat/smaller-files`） | 3 つとも成功（draft の 2 つは skip）。CPU は Windows AMD EPYC 7763 64-Core（4 論理 CPU）、Linux x86_64 AMD EPYC 9V45 96-Core（4 CPU）、arm64 Arm の CPU part 0xd49。実行ファイルは 177.3・104.5・95.1 MB（上限 188・113・104 の内）。`check_left_out.py` は 3 つとも ok。Windows の LEFT OUT は 39 個（iconv の 2 つを含む）。compare は Windows 20 行、Linux 12 行ずつ全部 `same`。MKL の見出しは `MKL_VERBOSE oneMKL 2026 Update 3 Product build 20261215 for Intel(R) 64 architecture Intel(R) Architecture processors, Win 3.17GHz lp64 intel_thread`（終了コード 0）。単体試験は Windows 4711 本（env から 39 個を外した後も 4711 本）、Linux x86_64 4815、arm64 4814 本が通った。 |
+
+### libiconv を抜いた（run 6、`71789dd`、2026-12-22）
+
+- 持ち主の了承（2026-12-22「libiconvは抜いていい」）に従い、Windows のフォルダから `iconv.dll`・`charset.dll` を抜いた（`packaging/left_out.py` の Windows の型）。理由: libxml2 が抜けたあと、フォルダの誰も iconv を求めない（`check_left_out.py --who iconv.dll` は 0 件）。
+- 抜いたもの: LEFT OUT は 37 → 39 個。`iconv.dll` 1,086,464 バイト、`charset.dll` 12,800 バイト（計 約 1.1 MB。見積もりの 1.7 MB より小さい）。`hide_left_out.py` も 39 個を env から動かし、単体試験 4711 本が通った。
+- **Windows の版に LGPL の部品は無くなった。** ほかに copyleft を探した: `licenses-windows_x86_64`（run 51038874763）の 27 パッケージの license は、cctbx-base を除けば、Apache-2.0・BSD 系・BSL-1.0・MIT・PSF・Python-2.0・TCL・Zlib・0BSD・Intel の license、それに libiconv（LGPL-2.1。今は抜いた）だけ。cctbx-base の license 欄は LGPL-2.0・2.1・3.0 を含む（7 節のとおり、フォルダに無い部品の文。`lgpl_sources.py` の `LGPL_NOT_IN_FOLDER`）。PyInstaller の bootloader（GPL-2.0-or-later with the bootloader exception）は従来どおり THIRD_PARTY_LICENSES.txt と README に書いてある。
+- 変えたこと: `scripts/dev/ci_matrix.py`（Windows の `lgpl` を `none`、上限を 192 → 188 MB）、`scripts/dev/release_notes.py`（Windows に LGPL ソースが無い。本文の License の段落）、`packaging/licenses/windows_x86_64/NOTICE.txt`（1 節の libiconv を外し、2・3 を 1・2 に）、`packaging/licenses/README.md`（NOTICE の item 3 → 2）、`packaging/readme/windows_x86_64.txt`（libiconv の段落）、`README.md`（Windows の LGPL の文）、`packaging/changes.md`（0.4.0 の Smaller に libiconv を足した）、`.github/workflows/build.yml` の頭のコメント、試験（`test_left_out.py`、`test_release_scripts.py`）。`lgpl_sources.py` は変えていない: `--expect none` と LGPL の無い folder は、単体試験（`test_a_folder_without_lgpl_parts_writes_nothing`）と build.yml の `test ! -e` で確かめた。
+- 残したもの: `packaging/licenses/windows_x86_64/COPYING.LIB`（libiconv の LGPL の文）は、Windows のどの NOTICE も使わないが、消していない（作業の指示で COPYING.LIB は変えないとしたため）。消すかは持ち主の判断。
+- **大きさ（前の run と比べるときの注意）**: 実行ファイル（1 個）は 178.6 → **177.3 MB**（上限 188、余り 10.7 MB）。広げたあとのフォルダは 535.6 → **546.3 MB** に**増えた**。`micromamba list` の差は mkl の 1 行だけ（2026.2.1 → **2026.3.0**）で、MKL の見出しも Update 2 → Update 3 になった。libiconv の分（約 1.1 MB）より MKL の分が大きい。1 個の大きさが小さくなった理由は調べていない。0.4.0 の `packaging/changes.md` の Windows の数字（254 → 179 MB、743 → 536 MB）は MKL 2026.2.1 のときの測り。リリースの前に測り直す。
+- 上限 188 MB は、実行ファイル 177.3 MB から 10.7 MB 上（7〜13 MB の範囲）。ICU が戻れば 16 MB 以上増えるので、上限を超える。
+
+### Mac の job（run 7、run 8。`gh workflow run build.yml --ref <branch> -f applesilicon=true`、2026-12-22）
+
+Mac の job を Actions で回したのは、これが初めて（macos-15、arm64、Apple M1 (Virtual)、3 コア）。
+
+| 番号 | run id | 中身 | 結果 |
+|---|---|---|---|
+| 7 | `51080676593`（main の `100bcbf`） | main の形 | Windows と Linux は全部通った。**Mac は「The one file in the environment that Olex2 gives a program」で落ちた**: 2023082 が 5419 行違い（`.res`・`.lst`・`.fcf` は同じで、標準出力の違い。最初の 6 行は `dyld[…]: symbol '…' missing from root that overrides /usr/lib/libc++.1.dylib. Use of that symbol in …Security.framework… is being set to 0xBAD4007.`）。原因と直しは `olex2.md` 3.6 |
+| 8 | `51088178452`（`f6ea962`、`fix/mac-olex2-environment`） | OS にもある名前の共有ライブラリは、確かめの道具が中身の無い物でなく写しを置く | 全部成功（Mac は 5 分 9 秒。ランナーを待ったのが 10 分ほど）。Mac の step は全部通った: 単体試験 4820 本、組み立て、抜いたものが無いこと（共有ライブラリ 292 個を読んだ）、macOS 11.0 が下限、env 版との比べ（`ci_inputs.txt` の 9 入力と 2023082 の `-t 2`、全部 same）、1 個の形（初回 1.41 秒、次から 0.15〜0.17 秒）、**Olex2 の環境（2023082 が same、dyld の行は 0）**、`.res` の版（10 個）、詰める step（`takanawa_applesilicon-20261222.tar.gz` 59.7 MB）、詰めたものが 1 個で動くこと、添付（artifact） |
+
+Mac の実行ファイル（1 個）は run 7・8 とも **60.1 MB**（上限 66.0）。手元の M1 の 58.7 MB より 1.4 MB 大きい。
+
+### 分かったこと・残ること
+
+- **libiconv（`iconv.dll`・`charset.dll`、LGPL-2.1）は、libxml2 を抜いたあと、フォルダの誰も求めない**（`check_left_out.py --who iconv.dll`。`iconv.dll` が `charset.dll` を求めるだけ）。抜くと Windows の版に LGPL の部品が無くなり、`NOTICE.txt` の 1 節、`lgpl_sources.py`、release の `…-lgpl-sources.tar.gz`、`ci_matrix.py` の `lgpl`、`release_notes.py` の LGPL の扱いが要らなくなる（約 1.7 MB）。ライセンスの扱いに触れるので持ち主に聞いたところ、2026-12-22 に「libiconv は抜いていい」と了承を得て、抜いた（run 6。下の「libiconv を抜いた」の節）。
+- `packaging/licenses/common/sqlite-public-domain.txt` と libsqlite の項は、どの OS のフォルダにも SQLite が無くなったので、消した（`PACKAGE_TEXTS` は空。`common/` の仕組みは残した）。
+- Windows の ICU は、名前に版の数字があるものと無いもの（`icuuc79.dll` と `icuuc.dll`、`icuin`・`icuio`・`icutu`・`icutest` も）が同じ大きさで 2 組入っていた（run 4 の組み立てのログの `LEFT OUT` の行: `icuuc` 2,793,984 バイトずつ。どちらも `Library\bin`。なぜ 2 組かは調べていない）。**例外は `icudt.dll`**: 1024 バイト（1 KB）で、`icudt79.dll`（33,561,088 バイト、33.6 MB）とは違う。
+- **確かめていないこと**: Windows の MKL は、ランナーの AMD EPYC（run 1・2 は 9V45 = Zen 5、run 3 は 9V74 = Zen 4。どちらも AVX-512 の命令を持つ）でしか動かしていない。AMD の run の `MKL_VERBOSE` の見出しには AVX2 や AVX-512 の名前が出ていない。だから、どの CPU 別の部品を使ったかは見えておらず、AMD では `mkl_def` の道を使うと思われる（推測。確かめていない）。**Intel の CPU で `mkl_avx2`・`mkl_avx512`・`mkl_avx10`・`mkl_mc3` の道を、VML を抜いた形で動かしたことは、まだ無い**。公開の前に、Intel の Windows 機で 1 入力動かして確かめる。build.yml の Windows の MKL の step は、`MKL_VERBOSE=1` で 2023221 を 1 回動かし、見出しの行（MKL の版と CPU の種類）をログに出す（取れなくても step は落ちない。終了コードが 0 でなければ落ちる）。Intel のランナーに当たった run の見出しで、どの道を通ったかが分かる。run 5 では探す語の誤りで取れなかった（上の run の表）。`mkl_vml_*` は 4703 本の単体試験と 13 入力で一度も開かれなかった（開かれれば止まる）が、MKL の LAPACK の中で VML を使う関数が takanawa や scipy の道にあれば、別の入力で止まる恐れは残る。そのときの表れ方は `Intel MKL FATAL ERROR: Cannot load mkl_vml_<cpu>.3.dll` で、黙って別の値になることは無い。Mac は run 8 で初めて Actions で作った（上の「Mac の job」。この節の前後の測りと時間は手元の M1 の数）。
+- 案 B（AVX-512・AVX10・mc3 の部品を抜く。さらに約 52 MB）は、この作業ではしていない。

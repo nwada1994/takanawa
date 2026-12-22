@@ -6,8 +6,8 @@ It reads SHELXL `.ins/.res` and `.hkl` files as they are, builds the model with 
 cctbx/smtbx (the engine behind olex2.refine), and writes `.res`, `.lst` and `.fcf` the way SHELXL does. ShelXle can call
 it the way it calls shelxl. It runs on macOS, Linux and Windows.
 
-**It does not replace shelxl for the final refinement:** that and the CIF stay with shelxl, so an `.ins` with ACTA is
-refused.
+**It does not replace shelxl for the final refinement:** that and the CIF stay with shelxl. takanawa writes no CIF: an
+`.ins` with ACTA is read as shelxl reads it, a warning says that no CIF is written, and the refinement goes on.
 
 ## When to use it, and when not
 
@@ -23,7 +23,7 @@ Use it for
 
 Use something else for
 
-- the final refinement and the CIF for publication (ACTA): shelxl
+- the final refinement and the CIF for publication: shelxl (ACTA gives a warning that no CIF is written)
 - structure solution, powder or neutron data, and macromolecules
 - inputs with an instruction that takanawa does not support yet, among others R_free with HKLF 5 data,
   AFIX m > 16 (a FRAG fit), SPEC, MOVE, BUMP, twins of forms not compared with shelxl, and ABIN with HKLF 5 data or a
@@ -89,7 +89,7 @@ curl -L https://github.com/nwada1994/takanawa/releases/download/v0.3.0/takanawa-
 On Windows SmartScreen asks once ("More info", then "Run"). The Windows zip does not contain Microsoft's Visual C++ run-time:
 install the latest Microsoft Visual C++ Redistributable (x64) before the first run, even if an older one
 is installed. The release also has `SHA256SUMS.txt` and, for the systems whose program contains an LGPL
-library (libquadmath on macOS and Linux x86_64, libiconv on Windows), its complete source as
+library (libquadmath on macOS and Linux x86_64), its complete source as
 `takanawa-<version>-<platform>-lgpl-sources.tar.gz`.
 
 The oldest macOS and glibc are the versions that the program files declare (macOS 11.0
@@ -107,12 +107,32 @@ takanawa name -t4        # shelxl's flags -a -b -c -g -m -t are accepted
 
 In ShelXle, give the path of takanawa in place of shelxl.
 
+In Olex2 (Windows, macOS, Linux), put takanawa on your PATH as you would shelxl, and run `takanawa --setup-olex2`
+(`takanawa.exe` on Windows) once, with Olex2 closed. It adds takanawa to the refinement programs of the Olex2 that it
+finds, by adding a part, between two marks, to `etc/scripts/customScripts.py` (which Olex2 does not update) and writing a
+small script in your own data folder; a copy of the old `customScripts.py` stays beside it. Restart Olex2.
+`takanawa --remove-olex2` takes it out again (a structure saved with takanawa as its refinement program cannot read its
+settings in an Olex2 without it). `takanawa --setup-olex2 /path/to/Olex2` (on macOS, the `olex2.app`) names an Olex2 that
+is not found. Where the file cannot be written: Windows asks for the rights of an administrator; macOS and Linux print the
+`sudo` line to run; a signed macOS application is left as it is. Olex2 starts a program by its file name from its own PATH,
+so an Olex2 that was not started from a shell (macOS, from the Finder) is also given the path of the file that ran the
+command. Use the one file of takanawa in Olex2 (not pip or conda): Olex2 starts a program with a `PYTHONHOME`,
+`LIBTBX_BUILD` and library path of its own, which the one file takes away. On macOS and Linux Olex2 does not start a takanawa whose path has a space
+in it. `--remove-olex2 <folder>` also takes the script away, unless another Olex2 in the usual places has the part.
+takanawa still writes no CIF. The commands were tried only with folders made like the three distributions of
+Olex2 1.5 and stand-ins for its Python, not in Olex2 itself (`docs/findings/olex2.md` has the steps for trying them).
+
 In a script, do not rely on the exit code: as with shelxl it is 0 even when the run stops with an error. Errors and
 warnings are lines of the form `** ... **` on the standard output, and those that begin with `** Warning:` do not stop
-the run. An error, and the final R values of a run that went through:
+the run. A warning (an ACTA in the `.ins`: takanawa writes no CIF), an error (as shelxl, ACTA does not go with CGLS or
+`L.S. 0`), and the final R values of a run that went through:
 
 ```
- ** ACTA: takanawa does not write CIFs; run shelxl for the CIF (line 10) **
+ ** Warning: ACTA is read but takanawa writes no CIF: make the CIF with shelxl (line 10) **
+```
+
+```
+ ** L.S. 0 incompatible with ACTA **
 ```
 
 ```

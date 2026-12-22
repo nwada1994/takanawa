@@ -16,6 +16,15 @@
  * of versions that were not started for 30 days are removed: only folders with a name of the form above and the file .used
  * in them, and no link is followed.
  *
+ * The program inside is told where this file is, in the environment variable TAKANAWA_LAUNCHER (the full path of the
+ * file the user put somewhere, not of the folder it unpacked: `takanawa.exe --setup-olex2` registers that path in Olex2,
+ * which then stays right when a new version is unpacked into another folder; docs/findings/olex2.md).
+ *
+ * The environment of the program that started this one is not the program's: Olex2 starts a program with PYTHONHOME, LIBTBX_BUILD
+ * and, on Linux LD_LIBRARY_PATH and on macOS DYLD_LIBRARY_PATH, set to folders of its own (docs/findings/olex2.md, 3.6): libtbx
+ * would read the files of Olex2's cctbx, and a library of the same name in one of them would be taken in place of the one in the
+ * unpacked folder.  PYTHONHOME, PYTHONPATH, LIBTBX_BUILD, LD_LIBRARY_PATH and DYLD_LIBRARY_PATH are taken away before the program inside is started.
+ *
  * packaging/onefile/pack.py makes the packed file (its layout is described there) and compiles this with it.
  *
  * Only system calls and the C library are used: no zlib (the inflate below is takanawa's own).  On Linux the program
@@ -42,6 +51,9 @@ typedef wchar_t pchar;
 #include <sys/types.h>
 #ifdef __linux__
 #include <sys/syscall.h>
+#endif
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
 #endif
 #include <time.h>
 #include <unistd.h>
@@ -526,6 +538,24 @@ static BOOL WINAPI leave_it_to_the_child(DWORD event)
     return TRUE;                /* Ctrl-C goes to both; the child ends, and this program with it */
 }
 
+/* TAKANAWA_LAUNCHER: the full path of this file, which the child inherits; where it cannot be found the variable of the
+ * parent is taken away (it is that of another launcher, not this one) */
+static void tell_where_this_file_is(void)
+{
+    static wchar_t self[LONGEST];
+    DWORD n = GetModuleFileNameW(NULL, self, LONGEST);
+    SetEnvironmentVariableW(L"TAKANAWA_LAUNCHER", n > 0 && n < LONGEST ? self : NULL);
+}
+
+/* what a program that started this one (Olex2) has put into the environment for its own Python and cctbx: libtbx reads
+ * LIBTBX_BUILD before it looks for the files that takanawa brings, and stops at those of another Python */
+static void leave_the_environment_of_others(void)
+{
+    SetEnvironmentVariableW(L"PYTHONHOME", NULL);
+    SetEnvironmentVariableW(L"PYTHONPATH", NULL);
+    SetEnvironmentVariableW(L"LIBTBX_BUILD", NULL);
+}
+
 static int run(const pchar *program, char **arguments)
 {
     static STARTUPINFOW start;
@@ -539,6 +569,8 @@ static int run(const pchar *program, char **arguments)
     if (job) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
     GetStartupInfoW(&start);
     start.lpReserved = NULL;
+    tell_where_this_file_is();
+    leave_the_environment_of_others();
     SetConsoleCtrlHandler(leave_it_to_the_child, TRUE);
     if (!CreateProcessW(program, GetCommandLineW(), NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &start, &child)) return -1;
     if (job) AssignProcessToJobObject(job, child.hProcess);
@@ -677,9 +709,46 @@ static const pchar *find_base(pchar *base)
 #endif
 }
 
+/* TAKANAWA_LAUNCHER: the full path of this file (links resolved), which the program inherits; where it cannot be found
+ * the variable of the parent is taken away (it is that of another launcher, not this one) */
+static void tell_where_this_file_is(void)
+{
+    static char self[LONGEST];
+#ifdef __APPLE__
+    uint32_t size = sizeof self;
+    char *real;
+    if (_NSGetExecutablePath(self, &size) == 0 && (real = realpath(self, NULL)) != NULL) {
+        setenv("TAKANAWA_LAUNCHER", real, 1);
+        free(real);
+        return;
+    }
+#else
+    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (n > 0) {
+        self[n] = 0;
+        setenv("TAKANAWA_LAUNCHER", self, 1);
+        return;
+    }
+#endif
+    unsetenv("TAKANAWA_LAUNCHER");
+}
+
+/* what a program that started this one (Olex2) has put into the environment for its own Python, cctbx and libraries: libtbx
+ * reads LIBTBX_BUILD before it looks for the files that takanawa brings, and stops at those of another Python */
+static void leave_the_environment_of_others(void)
+{
+    unsetenv("PYTHONHOME");
+    unsetenv("PYTHONPATH");
+    unsetenv("LIBTBX_BUILD");
+    unsetenv("LD_LIBRARY_PATH");
+    unsetenv("DYLD_LIBRARY_PATH");
+}
+
 static int run(const pchar *program, char **arguments)
 {
     arguments[0] = (char *)program;
+    tell_where_this_file_is();
+    leave_the_environment_of_others();
     execv(program, arguments);
     return -1;
 }
