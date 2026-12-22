@@ -11,9 +11,9 @@ the stage at which it places the group:
   with `BAD AFIX` when every substituent lies in line.
 - PLACED (a CH3 or an OH of no coordinates, that is what HFIX makes, and the order of the atoms of a rotating group): the reference is the
   nearest, whatever its element, unless it lies in line (the cosine above LINE_BEYOND): then the first carbon of the two nearest, if there is
-  one.  SHELXL stops with `BAD CONNECTIVITY OR GEOMETRY FOR AFIX` where the first carbon of the two nearest (the nearest where none of the
-  two is a carbon) lies in line with P and X (the cosine above LINE_STAGGERED, which is less than LINE_BEYOND: the nearest that is not a
-  carbon and lies in line between the two is the reference and does not stop when the second is a carbon that does not lie in line).
+  one.  SHELXL stops with `BAD CONNECTIVITY OR GEOMETRY FOR AFIX` where the first carbon of the two nearest (the nearest where neither is a
+  carbon) lies in line with P and X (the cosine above LINE_STAGGERED).  A nearest that is no carbon and has the cosine between LINE_STAGGERED
+  and LINE_BEYOND is the reference and does not stop when the second is a carbon that does not lie in line.
 """
 
 from __future__ import annotations

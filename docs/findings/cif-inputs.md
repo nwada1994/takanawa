@@ -1,6 +1,6 @@
 # CCDC 2530724・2530726 の .res を通す（cif-inputs）
 
-2026-12-21 に調べ（ブランチ `inv/cif-inputs`、`feat/same-parts` の 750bda2 から。確かめのために `src/` を仮に変えた `trial:` のコミットは main に入れない）、2026-12-22 に製品に入れた（`feat/cif-inputs`）。同日、レビューの指摘（比べていない形を黙って通している所）を直した第 2 版で、AFIX の m ごと、PART 0 の群、BIND、SWAT と restraint の目標の自由変数を比べ（§2.1、§2.4）、比べていない形は名指しで止めるようにした。2 回目のレビューの指摘を直した第 3 版で、「数えない相手があるか」で止める形を決め直し（§2.1.2）、n = 4、7、8 の群、2 つの群が別々に数える PART 0 の相手（§2.1.3）、X の置換基の PART（§2.1.4）を比べた。SHELXL 2025/1、`-t1`、`SHELXL_MEM` は大きい入力で 12g、小さい合成で 2g。
+2026-12-21 に調べ（ブランチ `inv/cif-inputs`、`feat/same-parts` の 750bda2 から。確かめのために `src/` を仮に変えた `trial:` のコミットは main に入れない）、2026-12-22 に製品に入れた（`feat/cif-inputs`）。同日、レビューの指摘（比べていない形を黙って通している所）を直した第 2 版で、AFIX の m ごと、PART 0 の群、BIND、SWAT と restraint の目標の自由変数を比べ（§2.1、§2.4）、比べていない形は名指しで止めるようにした。2 回目のレビューの指摘を直した第 3 版で、「数えない相手があるか」で止める形を決め直し（§2.1.2）、n = 4、7、8 の群、2 つの群が別々に数える PART 0 の相手（§2.1.3）、X の置換基の PART（§2.1.4）を比べた。4 回目のレビューの指摘を直した第 5 版で、X の置換基の選び方（P と X の一直線に近い置換基、特殊位置の X、X が対称の写し。§2.1.4）と、PART n の群が PART −n の相手を数えないこと（§2.1）を比べた。SHELXL 2025/1、`-t1`、`SHELXL_MEM` は大きい入力で 12g、小さい合成で 2g。
 
 入力は 2 つの CIF にあった .res（ACTA だけ外した）と .hkl。どちらも Zn の結晶スポンジ（C2、ゲストの乱れ、多くの restraint）で、パラメータは数千、反射は 10 万前後。CCDC のデータから出した値（原子の数、restraint の数、R 値、座標、距離など）は書かない。規則は、数原子の合成の入力を shelxl と takanawa に回して確かめたもの。合成の入力は `tests/shelxl/test_cif_inputs.py` に作り方ごとある（CCDC のデータは使わない）。
 
@@ -139,7 +139,7 @@ CH3（AFIX 33、HFIX 33）は X（親 P が結合する原子）の置換基 Z �
 - 基準 Z は**余弦が 0.999 以下の一番近いもの（元素を問わない）**。全部が 0.999 を超えれば止まる: 座標のある CH3 は `** BAD AFIX  33  CONNECTIVITY OR PART NUMBERS: P3 BONDS TO X2 **`、=CH2 は `BAD AFIX  93 …`（どちらも `** TERMINATING BECAUSE OF BAD HFIX OR AFIX INSTRUCTIONS **` が続く。組み立ての段階: name.fcf は空）。
 - 同じ 12 通りの表（C、N の 2 × 2 と G、R1、R2）で、CH3（座標つき）と =CH2 のどちらも、a が R2 以外なら a、a が R2 なら b（元素は問わない。b も R2 なら止まる）。R1（0.995〜0.999）は止まらない。
 
-**ねじれ角を精密化する群（AFIX 133、143、137、147、138、148）は、一直線の置換基に止まらない**（座標つきで 22 形と座標 0 の 137 で 4 形、H の位置が一致。座標 0 の 133・137 は差フーリエで決まる位置の既知の差 0.002 Å が出るだけで、基準の違いは見えない）。takanawa は同じ関数で基準を選び（H の名前の順に使う）、止めない。
+**ねじれ角を精密化する群（AFIX 133、143、137、147、138、148）は、一直線の置換基に止まらない**（座標つきで 30 形（AFIX 133 と 137 の 10 形ずつ（出発のねじれ角 6 通りを含む）、147 の 10 形）と座標 0 の 137 で 4 形、H の位置が一致。座標 0 の 133・137 は差フーリエで決まる位置の既知の差 0.002 Å が出るだけで、基準の違いは見えない）。takanawa は同じ関数で基準を選び（H の名前の順に使う）、止めない。
 
 **X が親から見て対称の写し（対称心、2 回軸、格子の並進。「写し」は操作ではなく位置で決める: X が特殊位置なら恒等でない操作でも写しではない）**: shelxl は次の形を止める。**座標の無い CH3（HFIX 33、AFIX 33、34）と座標の無い OH**: `** H3A NOT BONDED TO SUITABLE ATOM FOR AFIX **`（最初の H の名前。HFIX 83 は `H3`）、読む段階。**座標のある CH3 と =CH2（座標の有無に依らず）**: `** BAD AFIX  33（93）  CONNECTIVITY OR PART NUMBERS: P3 BONDS TO C2_$1 **`（親の相手の写しに結合表の `$n` が付く）。takanawa も同じ文で止める（`_$n` の番号は `bond_listing.assign_operators` が結合表の印字と同じにする）。**座標のある AFIX 133、143、137、147、83 は shelxl が通し、H の位置が takanawa と一致する**（対称心と 2 回軸、置換基が 1 つと 2 つ、AFIX ごと 4 形ずつ）ので通す。**HFIX 137 と 147 は shelxl が落ちる**（終了コード 139、.lst なし）ので `policy.Refused` で名指しして止める。座標が 0 の AFIX 137・147 は shelxl が通すが、takanawa の座標 0 の AFIX 147 は前から `BAD AFIX 147`（HFIX の形だけを受け付ける）。
 
@@ -147,7 +147,7 @@ CH3（AFIX 33、HFIX 33）は X（親 P が結合する原子）の置換基 Z �
 
 **製品**（`shelx/orientation.py` の `orient`（規則 A と B の 1 つの関数）、`rule_for`）: smtbx の制約（`constraints.py`。`afix_m`、`no_coordinates` を `build` が渡す）、`HeavyAtoms.orientation`（`check_riding_groups` の止まり、`hydroxyl_torsion_site`、`_canonical_order`、`torsion.place`）、`hydrogen_listing.conformation` が全部これを使う。止める文の `_names` は写しに `_$n` を付ける。X の置換基が 1 つで X が写しでなければ、smtbx の元のクラスと H の座標も Jacobian も同じ（`tests/unit/test_riding_parts.py`）。
 
-**比べた数**（shelxl の出力から規則を読んだ形と、規則を実装したあとに takanawa と shelxl を比べた形。いずれも .ins は合成で CCDC のデータは使わない）: 規則 A は読んだ形が約 520（元素 5 × 5 × 3 の余弦 75、C と N の 36、限りの二分 3 組の距離 × 6、乱数の置換基 2〜4 個 約 240 形（X が C、S、N、Pt）、新しい形 31）、規則を実装したあとに shelxl と比べた 150 形余りで、止まる文・H の名前・ねじれ角の外れは 0（外れたのは 83 の H の位置 6 形で、D-46）。規則 B は読んだ形が約 110（=CH2 約 50、座標つき CH3 約 60）、比べた形約 130 で外れは 0（H の x が 1e-5 違う 3 形は 5 桁の丸め）。
+**比べた数**（いずれも .ins は合成で CCDC のデータは使わない。L.S. 0）: shelxl の出力から規則を読んだ形が約 550（規則 A: 元素 5 × 5 × 3 つの余弦 75、C と N の 36、限りの二分 3 組の距離 18、はじめの仮説を調べた新しい形 31、乱数の置換基 2〜4 個 240（X が C、S、N、Pt、基準が決まる 2 つを動かす形を含む）。規則 B: =CH2 と座標つき CH3 の 36 + 36、乱数 60）。規則を実装したあとに takanawa と shelxl を比べた形が約 350（止まる文・名指しの原子・name.fcf の段階・H の位置の外れは 0）。外れたのは OH（座標なし）の H の位置 6 形（D-46 で比べない）と、座標つき CH3 の H の x が 5 桁目で 1 違う 3 形（5 桁の丸め）。
 
 ### 2.2 ISOR と特殊位置（#3）
 
@@ -272,7 +272,7 @@ D の注意（直し方）: `prune` は群ごとに数え、どの群も数え�
 - **ねじれ角・X–H 距離を精密化する群（n = 4、7、8）**: 数えない他の PART の相手のほうが近いか同じ距離の CH3（137、138）は収束後の位置が違う（§2.1.2。smtbx では再現できないので、名指しで止める）。ねじれ角の精密化が最小の手前で止まる理由（微分に使う相手）は shelxl の内部で、調べない。同じ親の 2 つの群で shelxl の p（`… and 31 / 30 parameters` の 2 つめ）が 1 つ少ないのは、数えない相手が無い形（ふつうの乱れたメチル）では結果に出ない（共有ではない）。p を shelxl に合わせるか、既知の差にするか（takanawa は 31）。
 - **HFIX 137、AFIX 137（座標なし）のねじれ角の探索**: X の置換基が別々の PART にあっても、PART 0 の群と PART n の群で H の割り当て（H1、H2、H3 のどれか）は shelxl と同じで、位置の差は数 mÅ から 14 mÅ（ねじれ角の探索の刻みの差。PART に依らない既知の差）。
 - **HFIX 83、AFIX 83（座標なし）の位置**: D-46 で比べない（水素結合の探索）。X の置換基が 2 つのとき、近い置換基がトランスだと、PART の無い形でも shelxl と違う（平面の X で R1 が 0.2684 と 0.2659、wR2 が 0.2108 と 0.1386。PART に依らない）。
-- **座標つきの AFIX 83、137、147 で親の結合が 2 つ**: shelxl は止まらず、takanawa は `BAD CONNECTIVITY OR GEOMETRY FOR AFIX` か `NOT BONDED TO SUITABLE ATOM FOR AFIX` で止まる（PART と無関係な既存の差。shelxl が H のどの相手を使うか比べていない）。
+- **座標つきの AFIX 33、83、133、137、147 で親の結合が 2 つ**（第 5 版で 33 と 133 も同じと分かった。AFIX 33 は座標があれば通るが、座標つきの CH3 が 2 つの結合を持つ形を shelxl は止めない）: shelxl は止まらず、takanawa は `BAD CONNECTIVITY OR GEOMETRY FOR AFIX` か `NOT BONDED TO SUITABLE ATOM FOR AFIX` で止まる（PART と無関係な既存の差。shelxl が H のどの相手を使うか比べていない）。
 - 親が 3 つ以上の PART に結合し、BIND が足す PART が親の相手の PART の一部だけの形（例: PART 1・2・3 に結合し `BIND 1 2`）は、shelxl は通すが smtbx の conformer で表せないので止める。負の PART の BIND（`BIND -1 -2`）も同じ。
 - shelxl の `Bond(s) to … ignored in idealizing H-atoms attached to …` の警告（数えない相手がある群）を takanawa が書かない（表示だけ）。
 - 2530724 の CH3 の H の名前の並びと収束した後の su の差（I-9・I-22）。収束まで回していない。
