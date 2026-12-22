@@ -55,6 +55,9 @@ def libraries():
     global _libraries
     if _libraries is None:
         _libraries = []
+        if sys.platform == "darwin" and os.environ.get("TAKANAWA_FP32_BLAS") == "accelerate":
+            # a measure for the single precision study (docs/findings/fp32.md), not a feature: D-128 keeps Accelerate out
+            _libraries.append(ctypes.CDLL("/System/Library/Frameworks/Accelerate.framework/Accelerate"))
         for path in dict.fromkeys(_loaded()):
             if any(name in os.path.basename(path).lower() for name in NAMES):
                 with contextlib.suppress(OSError):
@@ -87,6 +90,15 @@ def ssyrk():
     if found is not None:
         number, pointer, real = ctypes.c_int, ctypes.c_void_p, ctypes.c_float
         found.argtypes = [number] * 5 + [real, pointer, number, real, pointer, number]
+    return found
+
+
+def ssyr2k():
+    """cblas_ssyr2k with its argument types, or None."""
+    found = function("cblas_ssyr2k")
+    if found is not None:
+        number, pointer, real = ctypes.c_int, ctypes.c_void_p, ctypes.c_float
+        found.argtypes = [number] * 5 + [real, pointer, number, pointer, number, real, pointer, number]
     return found
 
 

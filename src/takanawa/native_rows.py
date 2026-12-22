@@ -71,6 +71,8 @@ def _load():
     lib.tk_rows.argtypes = [P, I, P, P, P, P, P, P, P, P, P]
     lib.tk_rows_single.argtypes = [P, I, P, P, P, P, P, P, P, P, P, I]
     lib.tk_rows_single.restype = ctypes.c_int
+    lib.tk_weigh_tf32.argtypes = [I, I, P, P, P, P, P, P, P, P, I]
+    lib.tk_weigh_tf32.restype = None
     lib.tk_weigh_float.argtypes = [I, I, P, P, P, P, P, P]
     lib.tk_weigh_float.restype = None
     lib.tk_weigh.argtypes = [I, I, P, P, P, P, P, P]
@@ -337,11 +339,13 @@ def threads_that_fit(threads, p, block, single=False):
     return threads
 
 
-def normal_sums(p, fo, make_rows, workers, block, single=False, rows_float=False):
+def normal_sums(p, fo, make_rows, workers, block, single=False, rows_float=False, tf32=0):
     """(normal, yo_grad, yc_grad): sum w g g^T, sum w fo g and sum w c g over the measurements, where
     `make_rows(start, end, design)` writes the rows g of start:end into `design` and returns (w, c).  `single`: the
     product of each block is made in single precision (the rows are rounded to float32 for `ssyrk`), the sums stay double
-    (TAKANAWA_FP32 `P`); `rows_float`: `make_rows` makes them float32 (`J` with `P`)."""
+    (TAKANAWA_FP32 `P`); `rows_float`: `make_rows` makes them float32 (`J` with `P`); `tf32` 1 or 3: the rows are rounded to TF32
+    (T1), or split in a TF32 part and the TF32 part of what is left, with the product HtH + HtL + LtH (T3), for the study
+    of the tensor cores' rounding (the sums inside the product are float32 here; a tensor core adds in its own way)."""
     n = len(fo)
     normal, yo, yc = np.zeros((p, p)), np.zeros(p), np.zeros(p)
     blocks = (n + block - 1) // block
@@ -371,6 +375,21 @@ def normal_sums(p, fo, make_rows, workers, block, single=False, rows_float=False
                 if "product32" not in state:
                     state["product32"] = np.empty((p, p), dtype=np.float32)
                 syrk32(design, state["product32"])
+                LIB.tk_widen_upper(p, state["product32"].ctypes.data, part[0].ctypes.data)
+            elif tf32:
+                if "design32" not in state:
+                    state["design32"] = np.empty((block, p), dtype=np.float32)
+                    state["product32"] = np.empty((p, p), dtype=np.float32)
+                if tf32 == 3 and "low32" not in state:
+                    state["low32"] = np.empty((block, p), dtype=np.float32)
+                high = state["design32"][:end - start]
+                low = state["low32"][:end - start] if tf32 == 3 else high
+                LIB.tk_weigh_tf32(end - start, p, _address(w), _address(fo[start:end]), _address(c), design.ctypes.data,
+                                  part[1].ctypes.data, part[2].ctypes.data, high.ctypes.data, low.ctypes.data,
+                                  int(tf32 == 3))
+                syrk32(high, state["product32"])
+                if tf32 == 3:
+                    syr2k32(high, low, state["product32"])
                 LIB.tk_widen_upper(p, state["product32"].ctypes.data, part[0].ctypes.data)
             elif single:
                 if "design32" not in state:
@@ -408,6 +427,16 @@ def syrk32(design, out):
         return
     n, p = design.shape
     function(101, 121, 112, p, n, 1.0, design.ctypes.data, p, 0.0, out.ctypes.data, p)
+
+
+def syr2k32(a, b, out):
+    """out += a^T b + b^T a (the upper triangle), all float32."""
+    function = blas.ssyr2k()
+    n, p = a.shape
+    if function is None:
+        out += np.triu(a.T @ b + b.T @ a)
+        return
+    function(101, 121, 112, p, n, 1.0, a.ctypes.data, p, b.ctypes.data, p, 1.0, out.ctypes.data, p)
 
 
 class Lines:
@@ -601,7 +630,7 @@ def build(ls, objective_only):
         single_rows = (SINGLE_PHASE64 if "Jp" in names else 0) | (SINGLE_SUM32 if "Ja" in names else 0)
     rounded = "Js" in names and not final
     separate_fc = "Jd" in names and not final and (single_rows is not None or rounded)
-    product_single = fp32.on("P", final)
+    product_single = fp32.on("P", final) and not (fp32.on("T1", final) or fp32.on("T3", final))
     lines, fo, sigma = ls.native["lines"], ls.native["fo"], ls.native["sigma"]
     workers = fork_blocks.SETTINGS.workers
     n = lines.n
@@ -667,8 +696,9 @@ def build(ls, objective_only):
             weights[start:end] = weigh(start, end, calculated[start:end], m[start:end])
             return weights[start:end], calculated[start:end]
         with blas.threads(1):
+            tf32 = 1 if fp32.on("T1", final) else (3 if fp32.on("T3", final) else 0)
             ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), product_single,
-                                         product_single and single_rows is not None)
+                                         product_single and single_rows is not None, tf32)
     if lines.hklf5 is not None and not np.all(np.isfinite(calculated)):
         ls.refuse_not_finite(calculated)
     ls.reset()
@@ -697,6 +727,10 @@ def reduced_equations(ls):
     normal, yo, yc = ls.native_sums
     ls.native_sums = None
     p = len(yo)
+    if fp32.settings()[1]:
+        import hashlib
+        fp32.log("sums", normal=hashlib.sha1(np.triu(normal).tobytes()).hexdigest()[:16],
+                 right_hand_side=hashlib.sha1(yo.tobytes() + yc.tobytes()).hexdigest()[:16])
     w, c, o = ls.weights.as_numpy_array(), ls.fc_sq.data().as_numpy_array(), ls.native["fo"]
     yc2, yoyc = float(np.sum(w * c * c)), float(np.sum(w * o * c))
     k, norm = ls.scale_factor(), ls.sum_w_yo_sq()

@@ -591,6 +591,40 @@ TK_API void tk_weigh_float(int64_t n, int64_t p, const double *w, const double *
     }
 }
 
+// TF32 (10 bits of mantissa), round to nearest even, of a float: the rows that a tensor core multiplies.
+static inline float tf32(float x) {
+    uint32_t u;
+    memcpy(&u, &x, 4);
+    if ((u & 0x7f800000u) == 0x7f800000u) return x;         // inf, NaN
+    u += 0x0fffu + ((u >> 13) & 1u);
+    u &= ~0x1fffu;
+    memcpy(&x, &u, 4);
+    return x;
+}
+
+// Like tk_weigh32, with the row as float first (what the rows of a float product are) and then as TF32: `high` gets
+// the TF32 rounding H; with `split` `low` gets the TF32 rounding of what is left, L (so that H + L is the float row up to
+// 2^-21), for HtH + HtL + LtH (TF32x3).
+TK_API void tk_weigh_tf32(int64_t n, int64_t p, const double *w, const double *fo, const double *fc,
+                          const double *design, double *yo, double *yc, float *high, float *low, int64_t split) {
+    for (int64_t i = 0; i < n; i++) {
+        const double *RESTRICT row = design + i * p;
+        float *RESTRICT h = high + i * p;
+        float *RESTRICT l = low + i * p;
+        double *RESTRICT a = yo, *RESTRICT b = yc;
+        const double wo = w[i] * fo[i], wc = w[i] * fc[i], root = sqrt(w[i]);
+        for (int64_t j = 0; j < p; j++) {
+            const double v = row[j];
+            a[j] += v * wo;
+            b[j] += v * wc;
+            const float x = static_cast<float>(v * root);
+            const float hi = tf32(x);
+            h[j] = hi;
+            if (split) l[j] = tf32(x - hi);
+        }
+    }
+}
+
 // part (double) = the upper triangle of part32 (float), both row-major n x n.
 TK_API void tk_widen_upper(int64_t n, const float *part32, double *part) {
     for (int64_t i = 0; i < n; i++) {

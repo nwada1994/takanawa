@@ -266,7 +266,7 @@ class MixedFactor:
         scaled = np.empty((n, n))
         native_rows.LIB.tk_scale_unpack64(n, self.packed.as_numpy_array().ctypes.data, self.dinv.ctypes.data,
                                           scaled.ctypes.data, 1)
-        x = np.triu(dense.astype(float))
+        x = np.triu(dense).astype(float)
         x = x + np.triu(x, 1).T
         history = []
         for _ in range(INVERSE_REFINEMENTS):

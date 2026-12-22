@@ -54,6 +54,10 @@ BASES = {"ccdc2333601": lambda: _deposit(DATA / "2333601.cif"), "ccdc2506278": l
 
 
 def base(name):
+    if name.startswith("synth-"):
+        import fp32_synth
+        ins, hkl = fp32_synth.build(name[6:])
+        return ins, hkl
     if name in BASES:
         return BASES[name]()
     return _cod(name.replace("cod", ""))
@@ -95,10 +99,7 @@ def build_case(case):
             hkl = truncated(ins, hkl, float(change[5:]))
         else:
             raise ValueError(change)
-    ins = shelxl.edited(ins, drop=drop, add=add)
-    if cgls:
-        ins = "\n".join("CGLS 10" if l.startswith("L.S.") else l for l in ins.split("\n"))
-    return ins, hkl
+    return shelxl.edited(ins, drop=drop, add=add), hkl
 
 
 def strong_reflections(hkl_text, count=6, factor=40.0):
@@ -161,25 +162,47 @@ def free_occupancies(ins_text, count=6):
 
 # --------------------------------------------------------------------------------------------------- preparing inputs
 
-SHELXL_MEM = "2g"
+SHELXL_MEM = os.environ.get("FP32_SHELXL_MEM", "2g")
+SHELXL_FLAGS = tuple(os.environ.get("FP32_SHELXL_FLAGS", "").split())      # e.g. -b2 for 5000 parameters
 
 
 def case_dir(case):
-    return OUT / case.replace("+", "_")
+    return OUT / case.replace("+", "_").replace("/", "_")
 
 
-def prepare(case, ls_list):
+def prepare(case, ls_list, converge=0):
+    """The inputs of a case and shelxl's runs.  `converge` n: the input is shelxl's own structure after n cycles from the
+    one built (both programs then start from the minimum, where the comparison is of the minimum and not of the way to it);
+    a case named `.../raw` keeps the start as built (for the number of cycles to converge)."""
     from takanawa.dev import compare, shelxl
     from takanawa.shelx import insfile
+    if SHELXL_FLAGS:
+        original = shelxl.run
+        shelxl.run = lambda directory, name, flags=(), mem=None, timeout=None: original(
+            directory, name, flags=tuple(flags) + SHELXL_FLAGS, mem=mem, timeout=timeout)
     d = case_dir(case)
     d.mkdir(parents=True, exist_ok=True)
     name = "m"
+    raw = case.endswith("/raw")
+    built = case[:-4] if raw else case
     if not (d / "input.ins").exists():
-        ins, hkl = build_case(case)
+        ins, hkl = build_case(built)
         parsed = insfile.read(ins)
         if any(el.upper() not in {k.upper() for k in parsed.disp} for el in parsed.sfac):
             disp = compare.learn_disp(ins, hkl, d / "disp", name, mem=SHELXL_MEM)
             ins = shelxl.with_disp(ins, disp)
+        if converge and not raw:
+            pre = d / "pre"
+            pre.mkdir(exist_ok=True)
+            (pre / (name + ".ins")).write_text(shelxl.edited(ins, drop={"ACTA"}, ls_cycles=converge), encoding="latin-1")
+            (pre / (name + ".hkl")).write_text(hkl, encoding="latin-1")
+            for suffix in (".res", ".lst"):
+                (pre / (name + suffix)).unlink(missing_ok=True)
+            shelxl.run(pre, name, flags=("-t1",), mem=SHELXL_MEM)
+            res = (pre / (name + ".res")).read_text(encoding="latin-1")
+            if not res.strip():
+                raise SystemExit("shelxl did not converge a start for " + case)
+            ins = shelxl.edited(res, drop={"ACTA"})
         (d / "input.ins").write_text(ins, encoding="latin-1")
         (d / "input.hkl").write_text(hkl, encoding="latin-1")
     ins = (d / "input.ins").read_text(encoding="latin-1")
@@ -189,7 +212,7 @@ def prepare(case, ls_list):
         if (s / (name + ".lst")).exists() and (s / (name + ".res")).stat().st_size:
             continue
         s.mkdir(parents=True, exist_ok=True)
-        text = shelxl.edited(ins, drop={"ACTA"}, ls_cycles=n)
+        text = with_cycles(case, ins, n)
         for suffix in (".res", ".lst", ".fcf", ".cif"):
             (s / (name + suffix)).unlink(missing_ok=True)
         (s / (name + ".ins")).write_text(text, encoding="latin-1")
@@ -197,6 +220,15 @@ def prepare(case, ls_list):
         started = time.time()
         shelxl.run(s, name, flags=("-t1",), mem=SHELXL_MEM)
         print("shelxl %s L.S. %d: %.1f s" % (case, n, time.time() - started), flush=True)
+
+
+def with_cycles(case, ins_text, n):
+    """The .ins with `n` cycles: `L.S. n`, or `CGLS n` for a case with the change cgls."""
+    from takanawa.dev import shelxl
+    text = shelxl.edited(ins_text, drop={"ACTA"}, ls_cycles=n)
+    if "+cgls" in case:
+        text = "\n".join("CGLS %d" % n if l.startswith("L.S.") else l for l in text.split("\n"))
+    return text
 
 
 def variant_dir(case, n, variant):
@@ -216,7 +248,7 @@ def worker(case, n, variant, threads):
     d = variant_dir(case, n, variant)
     d.mkdir(parents=True, exist_ok=True)
     cd = case_dir(case)
-    ins = shelxl.edited((cd / "input.ins").read_text(encoding="latin-1"), drop={"ACTA"}, ls_cycles=n)
+    ins = with_cycles(case, (cd / "input.ins").read_text(encoding="latin-1"), n)
     for suffix in (".res", ".lst", ".fcf"):
         (d / (name + suffix)).unlink(missing_ok=True)
     (d / (name + ".ins")).write_text(ins, encoding="latin-1")
@@ -427,6 +459,75 @@ def table(case, ls_list, variants):
                 "%.2f" % sm[1] if sm else "-", "%.2f" % sm[2] if sm else "-"))
 
 
+def new_failures(double, res):
+    """The items that fail against shelxl in `res` and did not in the double run."""
+    if double.get("rows") is None or res.get("rows") is None:
+        return []
+    before = {r[0] for r in double["rows"] if r[4] is False}
+    return [r[0] for r in res["rows"] if r[4] is False and r[0] not in before]
+
+
+def matrix(variants, ls_list, cases=None, what="value"):
+    """One line per case: for every variant the largest difference from the double run over the runs found, in su
+    (`value`: coordinates, U, occupancies, FVAR; `su`: the su relatively), and `F` for items outside the criteria of §2
+    that the double run has inside."""
+    names = cases or sorted(p.name for p in OUT.iterdir() if (p / "input.ins").exists())
+    print("| case | " + " | ".join(v or "double" for v in variants) + " |")
+    print("|---|" + "---:|" * len(variants))
+    for name in names:
+        cells = []
+        for v in variants:
+            worst, failed, found = 0.0, [], 0
+            for n in ls_list:
+                double_file = OUT / name / ("ls%d" % n) / "v_double" / "result.json"
+                f = variant_dir_of(name, n, v) / "result.json"
+                if not (double_file.exists() and f.exists()):
+                    continue
+                found += 1
+                double, res = json.loads(double_file.read_text()), json.loads(f.read_text())
+                c = versus_double(double, res)
+                worst = max(worst, c["value_su"][0] if what == "value" else c["su_rel"][0])
+                failed += new_failures(double, res)
+            cells.append("-" if not found else "%.2g%s" % (worst, " F(%s)" % ",".join(sorted(set(failed))[:2]) if failed else ""))
+        print("| %s | %s |" % (name, " | ".join(cells)))
+
+
+def condition_table(prefixes, variants, ls_list):
+    """The cases whose name starts with one of `prefixes`, by the condition number of the final normal matrix (scaled to a
+    unit diagonal): the largest max-correlation, and for every variant the su that differs most from the double run
+    (relative) and the values (in su), with F where it fails more of spec §2 against shelxl than the double run."""
+    rows = []
+    for p in sorted(OUT.iterdir()):
+        if not (p / "input.ins").exists() or not any(p.name.startswith(x) for x in prefixes):
+            continue
+        for n in ls_list:
+            double_file = variant_dir_of(p.name, n, "") / "result.json"
+            if not double_file.exists():
+                continue
+            double = json.loads(double_file.read_text())
+            cells = []
+            for v in variants:
+                f = variant_dir_of(p.name, n, v) / "result.json"
+                if not f.exists():
+                    cells.append("-")
+                    continue
+                res = json.loads(f.read_text())
+                c = versus_double(double, res)
+                failed = new_failures(double, res)
+                cells.append("%.1e / %.1e%s" % (c["su_rel"][0], c["value_su"][0], " F" if failed else ""))
+            sm = shelxl_summary(double)
+            rows.append((double.get("condition") or 0.0, p.name, n, double.get("max_correlation"),
+                         "%d" % len(sm[0]) if sm else "-", cells))
+    print("| case | L.S. | cond | max corr | fails of double vs shelxl | " + " | ".join(variants) + " |")
+    print("|---|---:|---:|---:|---:|" + "---:|" * len(variants))
+    for cond, name, n, corr, fails, cells in sorted(rows):
+        print("| %s | %d | %.2g | %s | %s | %s |" % (name, n, cond, "%.6f" % corr if corr else "-", fails, " | ".join(cells)))
+
+
+def variant_dir_of(dirname, n, variant):
+    return OUT / dirname / ("ls%d" % n) / ("v_" + (variant.replace(",", "-") or "double"))
+
+
 # ------------------------------------------------------------------------------------------------------------- timing
 
 def timed_run(case, n, variant, threads=8, repeat=1):
@@ -435,8 +536,8 @@ def timed_run(case, n, variant, threads=8, repeat=1):
     d.mkdir(parents=True, exist_ok=True)
     name = "m"
     from takanawa.dev import shelxl
-    (d / (name + ".ins")).write_text(shelxl.edited((case_dir(case) / "input.ins").read_text(encoding="latin-1"),
-                                                   drop={"ACTA"}, ls_cycles=n), encoding="latin-1")
+    (d / (name + ".ins")).write_text(with_cycles(case, (case_dir(case) / "input.ins").read_text(encoding="latin-1"), n),
+                                     encoding="latin-1")
     shutil.copy(case_dir(case) / "input.hkl", d / (name + ".hkl"))
     env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), TAKANAWA_FP32=variant)
     walls, memory = [], []
@@ -453,18 +554,53 @@ def timed_run(case, n, variant, threads=8, repeat=1):
             "peak_gib": max(memory) if memory else None}
 
 
+def thread_check(case, n, variant, threads_list):
+    """The sums of the normal equations of every cycle (hashes in the log) and the .res and .fcf for -t of each of
+    `threads_list`: whether they are the same bits."""
+    import hashlib
+    d0 = case_dir(case) / ("ls%d" % n) / ("t_" + (variant.replace(",", "-") or "double"))
+    found = {}
+    for t in threads_list:
+        d = d0 / ("t%d" % t)
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "m.ins").write_text(with_cycles(case, (case_dir(case) / "input.ins").read_text(encoding="latin-1"), n), encoding="latin-1")
+        shutil.copy(case_dir(case) / "input.hkl", d / "m.hkl")
+        log = d / "log.jsonl"
+        log.unlink(missing_ok=True)
+        env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), TAKANAWA_FP32=(variant + ",log=" + str(log)).lstrip(","))
+        subprocess.run([sys.executable, "-m", "takanawa", "m", "-t%d" % t], cwd=d, env=env, capture_output=True, text=True)
+        sums = [json.loads(l) for l in log.read_text().splitlines() if '"sums"' in l] if log.exists() else []
+        res = "".join(l for l in (d / "m.res").read_text(encoding="latin-1").splitlines(True) if "created by" not in l)
+        fcf = "".join(l for l in (d / "m.fcf").read_text(encoding="latin-1").splitlines(True) if "created by" not in l)
+        found[t] = ([(x["normal"], x["right_hand_side"]) for x in sums], hashlib.sha1(res.encode()).hexdigest()[:10],
+                    hashlib.sha1(fcf.encode()).hexdigest()[:10])
+    first = found[threads_list[0]]
+    return {"sums_same": all(found[t][0] == first[0] for t in threads_list), "n_sums": len(first[0]),
+            "first_same": all(found[t][0][:1] == first[0][:1] for t in threads_list),
+            "res_same": all(found[t][1] == first[1] for t in threads_list),
+            "fcf_same": all(found[t][2] == first[2] for t in threads_list)}
+
+
+def case_variant_line(args, v):
+    r = thread_check(args.case, args.ls[0], v, [1, 3, 8])
+    return "%s L.S. %d %-14s first sums %s, all sums %s (%d builds) res %s fcf %s" % (
+        args.case, args.ls[0], v or "double", r["first_same"], r["sums_same"], r["n_sums"], r["res_same"], r["fcf_same"])
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("prepare", "run", "worker", "table", "time"))
+    parser.add_argument("command", choices=("prepare", "run", "worker", "table", "time", "matrix", "tcheck", "cond"))
     parser.add_argument("case")
     parser.add_argument("variants", nargs="*")
     parser.add_argument("--ls", type=int, nargs="+", default=[1])
     parser.add_argument("--variant", default="")
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--converge", type=int, default=0)
+    parser.add_argument("--what", default="value")
     args = parser.parse_args(argv)
     if args.command == "prepare":
-        prepare(args.case, args.ls)
+        prepare(args.case, args.ls, args.converge)
     elif args.command == "worker":
         worker(args.case, args.ls[0], args.variant, args.threads)
     elif args.command == "run":
@@ -474,6 +610,13 @@ def main(argv=None):
                 print("%s L.S. %d %-12s %.1f s (in %s)" % (args.case, n, v or "double", result["wall"], "%.1f" % seconds), flush=True)
     elif args.command == "table":
         table(args.case, args.ls, args.variants or [""])
+    elif args.command == "cond":
+        condition_table(args.case.split(","), args.variants, args.ls)
+    elif args.command == "tcheck":
+        for v in args.variants or [""]:
+            print(case_variant_line(args, v), flush=True)
+    elif args.command == "matrix":
+        matrix(args.variants or [""], args.ls, None if args.case == "all" else [args.case], args.what)
     elif args.command == "time":
         for n in args.ls:
             for v in args.variants or [""]:

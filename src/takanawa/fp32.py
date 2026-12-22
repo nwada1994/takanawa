@@ -4,6 +4,8 @@ The default is double precision everywhere, bit for bit as before.  The environm
 line argument, no instruction) is a comma-separated list of parts:
 
   P       the product of each block of rows (sum w g g^T, `ssyrk`); the sum over the blocks stays double
+  T1      the product of the rows rounded to TF32 (10 bits of mantissa) in float32 `ssyrk` (a study of the tensor cores)
+  T3      TF32x3: H = the TF32 rounding of a row, L = that of what is left; HtH + HtL + LtH in float32 (LtL is dropped)
   C       the Cholesky factor and the solution of the step in single precision, on the matrix scaled to a unit diagonal
   Cr      the same, and the solution is improved in double (iterative refinement); a failure goes back to double
   I       the inverse (su and correlations) from the single precision factor (`spotri`)
@@ -29,7 +31,7 @@ import os
 import threading
 import time
 
-NAMES = ("P", "C", "Cr", "I", "Ir", "J", "Jp", "Ja", "Js", "Jd", "final64", "time")
+NAMES = ("P", "T1", "T3", "C", "Cr", "I", "Ir", "J", "Jp", "Ja", "Js", "Jd", "final64", "time")
 
 
 def settings():
