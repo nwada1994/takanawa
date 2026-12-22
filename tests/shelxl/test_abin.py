@@ -31,8 +31,31 @@ KEEP = (0, 1, 2, 3, 4)
 K = 0.99
 
 
-def synth(symbol="P 1 21/c 1", seed=7, d_min=0.9, cell=t.CELL, anomalous=False):
-    return hs.structure(symbol, seed=seed, d_min=d_min, cell=None if cell is None else cell, anomalous=anomalous)
+def synth(symbol="P 1 21/c 1", seed=7, d_min=0.9, cell=t.CELL, anomalous=False, elements=None):
+    return hs.structure(symbol, seed=seed, d_min=d_min, cell=None if cell is None else cell, anomalous=anomalous, elements=elements)
+
+
+# f'' on both sides: the model has an S atom (atom 1) and name.fab another (atom 6), f'' of S 3 e (DISP $S 0.3 3 0), so that F of the model
+# is not real in a group with a centre.  With a real F, |F + A + iB| and |F + A - iB| are the same and the conjugate that a program takes for
+# B is not seen; here the Fc^2 of the two differ by tens of sigma (30 to 86 sigma at the most, in the groups below).
+BOTH_SIDES = dict(anomalous=3.0, elements={0: "S", 5: "S"})
+
+
+def reordered_symm(ins, seed=1):
+    """`ins` with its SYMM lines in another order and half of them written as the product with the inversion (the same group): shelxl
+    carries A + iB of a line to another index of its class by the last operation, in the order of the file, that reaches it, and takes the
+    conjugate where that is the product of a written operation with the inversion (docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`)."""
+    import random
+    from cctbx import sgtbx
+    rng = random.Random(seed)
+    lines = ins.splitlines()
+    at = [i for i, line in enumerate(lines) if line.split()[:1] == ["SYMM"]]
+    ops = [sgtbx.rt_mx("".join(lines[i].split(None, 1)[1].split())) for i in at]
+    rng.shuffle(ops)
+    inversion = sgtbx.rt_mx(sgtbx.rot_mx((-1, 0, 0, 0, -1, 0, 0, 0, -1)), sgtbx.tr_vec((0, 0, 0)))
+    for i, op in zip(at, ops):
+        lines[i] = "SYMM " + (inversion.multiply(op) if rng.random() < 0.5 else op).as_xyz().upper().replace(" ", "")
+    return "\n".join(lines) + "\n"
 
 
 def case(s, ls=0, extra=("ABIN",), keep=KEEP, noise=1.0, seed=1, lists=("LIST 6",), fmap=False, layout="3I4-2F10.4", edit=None, twin=0.0):
@@ -44,17 +67,21 @@ def case(s, ls=0, extra=("ABIN",), keep=KEEP, noise=1.0, seed=1, lists=("LIST 6"
     rng = random.Random(seed)
     indices = [tuple(int(v) for v in h) for h in s.indices]
     f_keep, f_omit = hs.partial_factors(s, list(keep), indices)
-    values = K * K * np.abs(f_keep + f_omit) ** 2
+    values = np.abs(f_keep + f_omit) ** 2
     if twin:
         f_keep_m, f_omit_m = hs.partial_factors(s, list(keep), [tuple(-v for v in h) for h in indices])
-        values = K * K * ((1 - twin) * np.abs(f_keep + f_omit) ** 2 + twin * np.abs(f_keep_m + f_omit_m) ** 2)
+        values = (1 - twin) * np.abs(f_keep + f_omit) ** 2 + twin * np.abs(f_keep_m + f_omit_m) ** 2
+    # (the scale of the model is K; a structure with very many atoms has intensities that the 8.2 columns of the file cannot hold, so that
+    # its scale is smaller)
+    k = float("%g" % min(K, (50000.0 / float(np.max(values))) ** 0.5))
+    values = k * k * values
     lines = []
     for h, x in zip(indices, values):
         sigma = 0.03 * abs(float(x)) + 2.0
         lines.append(hs.hklf_line(h, float(x) + (rng.gauss(0, sigma) if noise else 0.0), sigma))
     lines.append("   0   0   0    0.00    0.00")
     extra = list(extra) + (["FMAP 2", "PLAN 20"] if fmap else [])
-    ins = hs.subset_ins(s, list(keep), ls=ls, extra_lines=extra, fvar="%g" % K, lists=lists)
+    ins = hs.subset_ins(s, list(keep), ls=ls, extra_lines=extra, fvar="%g" % k, lists=lists)
     fab_indices = indices if edit is None else edit(indices)
     if edit is not None:
         _, f_omit = hs.partial_factors(s, list(keep), fab_indices)
@@ -384,30 +411,49 @@ def test_the_commands_that_go_with_abin_agree_with_shelxl(tmp_path, ls, name):
 @pytest.mark.slow
 @pytest.mark.parametrize("ls", [0, 8])
 def test_b_different_from_zero_agrees_with_shelxl(tmp_path, ls):
-    """The omitted atoms have f'' (the S atoms of the structure of seed 11), so that A + iB of the lines has an imaginary part that the
-    inversion of the group and the Friedel law give different values for: the classes whose proper operations carry h to -h (h 0 l of
-    P2(1)/c) have the conjugate of the line, the others the line at the representative index (the case of COD 2023116, 2023343)."""
-    s = synth(seed=11, anomalous=True)
+    """The omitted atoms have f'' and so has an atom of the model (BOTH_SIDES), so that A + iB of the lines has an imaginary part that the
+    inversion of the group and the Friedel law give different values for, and F of the model is not real: the classes whose proper
+    operations carry h to -h (h 0 l of P2(1)/c) have the conjugate of the line, the others the line at the representative index (the
+    case of COD 2023116, 2023343)."""
+    s = synth(seed=11, **BOTH_SIDES)
     ins, lines, fab = case(s, ls=ls, lists=("LIST 6",))
     agree(tmp_path, ins, lines, fab, check=True, table=False)
 
 
+B_GROUPS = [("P 1 21/c 1", t.CELL), ("C 1 2/c 1", None), ("R -3 :H", None), ("P -1", None), ("P b c a", None), ("I 41/a :2", None),
+            ("F d d d :2", None), ("P 42/n :2", None), ("P 63/m", None), ("P a -3", None)]
+
+
 @pytest.mark.slow
-@pytest.mark.parametrize("symbol,cell", [("P 1 21/c 1", t.CELL), ("C 1 2/c 1", None), ("R -3 :H", None), ("P -1", None), ("P b c a", None),
-                                         ("I 41/a :2", None), ("F d d d :2", None), ("P 42/n :2", None)])
+@pytest.mark.parametrize("symbol,cell", B_GROUPS)
 @pytest.mark.parametrize("mode", ["asu", "opposite", "representative", "random"])
 def test_b_different_from_zero_at_any_index_of_the_class_agrees_with_shelxl(tmp_path, symbol, cell, mode):
-    """The lines of the omitted S atom (seed 11, f'' = 0.8) have B different from 0, and are the true A + iB at the index written: the
-    index of the data (cctbx's asymmetric unit), its opposite, the largest (l, k, h) of the class, or a random equivalent (the
-    opposite ones too).  Where the written index is not the representative, A + iB there is not the one the data's structure has (the
-    lines of a class with B different from 0 are not the same for h and -h), so the Fc^2 are what shelxl's rule makes of them and
-    wR2 is not 0; takanawa has to find the same Fc^2 as shelxl for every class (L.S. 0: the statistics, the .fcf of LIST 6 for every
-    reflection, name.lst).  The groups: those with a centric zone of the proper operations of two members (P2(1)/c, C2/c: h0l) or four
-    (Pbca, I4(1)/a, Fddd, P4(2)/n) and those with none (P-1, R-3)."""
-    s = synth(symbol, seed=11, d_min=1.1, cell=cell, anomalous=True)
+    """The lines of the omitted S atom (seed 11, f'' = 3, and an S atom in the model: BOTH_SIDES) have B different from 0, and are the
+    true A + iB at the index written: the index of the data (cctbx's asymmetric unit), its opposite, the largest (l, k, h) of the class,
+    or a random equivalent (the opposite ones too).  Where the written index is not the representative, A + iB there is not the one
+    the data's structure has (the lines of a class with B different from 0 are not the same for h and -h), so the Fc^2 are what
+    shelxl's rule makes of them and wR2 is not 0; takanawa has to find the same Fc^2 as shelxl for every class (L.S. 0: the statistics,
+    the .fcf of LIST 6 for every reflection, name.lst).  The groups: those with a centric zone of the proper operations of two members
+    (P2(1)/c, C2/c: h0l), four (Pbca, I4(1)/a, Fddd, P4(2)/n, hk0), six (P6(3)/m) or more (Pa-3), and those with none (P-1, R-3).  The inputs
+    before the second S atom was put in the model (seed 11, f'' 0.8) could not tell the conjugate from the value in six of the groups
+    (R-3:H, P-1, Pbca, I4(1)/a:2, Fddd:2, P4(2)/n:2: a real F)."""
+    s = synth(symbol, seed=11, d_min=1.1, cell=cell, **BOTH_SIDES)
     ins, lines, fab = case(s, ls=0, lists=("LIST 6",), edit=equivalents(s, mode))
     # (the header of the .fcf lists the operators of I- and F-centred groups in another form: a known difference, not ABIN's)
     agree(tmp_path, ins, lines, fab, table=False, known_fcf={"header": {"symmetry": None}} if symbol.startswith(("I", "F")) else None)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("symbol,cell", [("P b c a", None), ("I 41/a :2", None), ("P 63/m", None), ("P a -3", None), ("C 1 2/c 1", None)])
+@pytest.mark.parametrize("seed", [1, 2])
+def test_the_order_of_the_symm_lines_decides_which_operation_carries_the_line_with_abin(tmp_path, symbol, cell, seed):
+    """The SYMM lines of the .ins in another order, half of them as the product with the inversion (`reordered_symm`): the lines at a
+    random index of each class (B different from 0, both sides with f'') are carried to the index of the data by the last operation of
+    the file that reaches it, as shelxl does."""
+    s = synth(symbol, seed=11, d_min=1.1, cell=cell, **BOTH_SIDES)
+    ins, lines, fab = case(s, ls=0, lists=("LIST 6",), edit=equivalents(s, "random", seed=seed))
+    agree(tmp_path, reordered_symm(ins, seed), lines, fab, table=False,
+          known_fcf={"header": {"symmetry": None}} if symbol.startswith(("I", "F")) else None)
 
 
 @pytest.mark.slow

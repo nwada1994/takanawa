@@ -119,12 +119,15 @@ def case_groups(s, groups, scale_of, ls=0, basf=(0.3,), extra=("ABIN",), keep=KE
         label = next(h for h, _ in reversed(g) if not hs.is_absent(s, h))
         return mixed * hs.exti_multiplier(exti, mixed, uc.d(tuple(label)))
     top = max(intensity(g, fsq) for g in groups)
-    lines = hs.raw_lines(s, groups, scale_of, noise=noise, seed=seed, scale=K * K * top, transform=intensity)
+    # (the scale of the model is K; a structure with very many atoms has intensities that the 8.2 columns of the file cannot hold, so
+    # that its scale is smaller)
+    k = float("%g" % min(K, (90000.0 / top) ** 0.5))
+    lines = hs.raw_lines(s, groups, scale_of, noise=noise, seed=seed, scale=k * k * top, transform=intensity)
     seen = sorted(set(indices_of(lines)))
     _, omitted = hs.partial_factors(s, list(keep), seen)
     extra = list(extra) + (["EXTI %g" % (exti * 0.6 if ls else exti)] if exti else []) + (["FMAP 2", "PLAN 20"] if fmap else []) \
         + (["BASF " + " ".join("%g" % x for x in basf)] if basf else [])
-    ins = hs.subset_ins(s, list(keep), ls=ls, hklf="HKLF 5", extra_lines=extra, fvar="%g" % K, lists=lists)
+    ins = hs.subset_ins(s, list(keep), ls=ls, hklf="HKLF 5", extra_lines=extra, fvar="%g" % k, lists=lists)
     fab = hs.fab_text(seen, omitted, "3I4-2F10.4") if fab_edit is None else fab_edit(seen, omitted)
     return ins, lines, fab
 
@@ -617,3 +620,57 @@ def test_lines_at_both_indices_of_a_class_with_b_not_0_agree_with_shelxl(tmp_pat
     rows = [h for r in picks for h in ((r, tuple(-v for v in r)) if order == "the line at r first" else (tuple(-v for v in r), r))]
     _, omitted = hs.partial_factors(s, list(KEEP), rows)
     a.agree(tmp_path, ins, lines, hs.fab_text(rows, omitted, "3I4-2F10.4"), table=False, known_check=dict.fromkeys(t.listing_check.ABSOLUTE))
+
+
+# ---- B is not 0 and a class has more than two indices (zones of four, six or more) ---------------------------------------------------
+#
+# shelxl carries the line of a class to the index of each line of the data by the last operation, in the order of the SYMM lines of the .ins,
+# that takes the index of the .fab to it (a product of an operation with the inversion has the conjugate); a class of four indices or
+# more (hk0 of Pbca, P4(2)/n, I4(1)/a, Fddd, hk0 and the like of P6(3)/m and Pa-3) has proper operations and operations with the inversion
+# between all its indices, which the 2-index zones of P2(1)/c and C2/c do not show.  Only an input whose model and name.fab both have f''
+# can tell it (a real F has |F + A + iB| = |F + A - iB|): BOTH_SIDES of test_abin.py.
+
+BAND_GROUPS = [("C 1 2/c 1", None), ("P b c a", None), ("P 42/n :2", None), ("I 41/a :2", None), ("P 63/m", None), ("F d d d :2", None),
+               ("P a -3", None)]
+
+
+def one_line_per_class(s, anchor, seed):
+    """`fab_edit` of `case_groups` with one line for each class of the indices of the lines, at an index of the class that `anchor` tells:
+    "first" the smallest, "random" one of them (the value of the line is the true A + iB there)."""
+    import random
+    rng = random.Random(seed)
+
+    def edit(indices, factors):
+        by_class = {}
+        for h, f in zip(indices, factors):
+            by_class.setdefault(klass(s, h), []).append((h, f))
+        chosen = [members[0] if anchor == "first" else rng.choice(members) for members in by_class.values()]
+        return hs.fab_text([h for h, _ in chosen], [f for _, f in chosen], "3I4-2F10.4")
+    return edit
+
+
+def every_index_of_each_class(s):
+    """The groups of one line each for every index of every class of the data's unique reflections (no systematically absent one)."""
+    return [[(h, 1)] for u in s.indices if not hs.is_absent(s, u) for h in equivalents_of(s, u)]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("symbol,cell", BAND_GROUPS)
+@pytest.mark.parametrize("anchor", ["first", "random"])
+def test_every_index_of_a_class_with_b_not_0_agrees_with_shelxl(tmp_path, symbol, cell, anchor):
+    """A line of the data at every index of each class (the observations are the true intensities), name.fab one line per class at the
+    smallest index of the class or at a random one, with the true A + iB there: the Fc^2 of every line of the .fcf are shelxl's."""
+    s = hs.structure(symbol, seed=11, d_min=1.4, cell=cell, **a.BOTH_SIDES)
+    ins, lines, fab = case_groups(s, every_index_of_each_class(s), lambda b: 1.0, ls=0, basf=(), lists=("LIST 4",), noise=0.0,
+                                  fab_edit=one_line_per_class(s, anchor, seed=3))
+    a.agree(tmp_path, ins, lines, fab, table=False, known_fcf={"header": {"symmetry": None}} if symbol.startswith(("I", "F")) else None)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("symbol,cell", BAND_GROUPS)
+def test_the_order_of_the_symm_lines_decides_which_operation_carries_the_line_with_hklf5(tmp_path, symbol, cell):
+    """The same with the SYMM lines of the .ins in another order, half of them as the product with the inversion (`reordered_symm`)."""
+    s = hs.structure(symbol, seed=11, d_min=1.4, cell=cell, **a.BOTH_SIDES)
+    ins, lines, fab = case_groups(s, every_index_of_each_class(s), lambda b: 1.0, ls=0, basf=(), lists=("LIST 4",), noise=0.0,
+                                  fab_edit=one_line_per_class(s, "random", seed=4))
+    a.agree(tmp_path, a.reordered_symm(ins, 2), lines, fab, table=False, known_fcf={"header": {"symmetry": None}} if symbol.startswith(("I", "F")) else None)

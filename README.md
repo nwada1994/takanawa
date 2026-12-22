@@ -26,7 +26,7 @@ Use something else for
 - the final refinement and the CIF for publication (ACTA): shelxl
 - structure solution, powder or neutron data, and macromolecules
 - inputs with an instruction that takanawa does not support yet, among others R_free (the second number of L.S.),
-  AFIX m > 16 (a FRAG fit), SPEC, MOVE, BUMP, twins of forms not compared with shelxl, and ABIN with HKLF 5 data or a
+  AFIX m > 16 (a FRAG fit), SPEC, MOVE, BUMP, twins of forms not compared with shelxl, and ABIN with a
   twin other than an inversion twin
 
 An unsupported instruction that would change the result stops the run with an error line instead of giving a different

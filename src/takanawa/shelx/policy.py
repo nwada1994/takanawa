@@ -269,8 +269,8 @@ HKLF5_ACCEPTED = frozenset({
     *HKLF5_RESTRAINTS})
 #   - the starting values of BASF with L.S. cycles (each value in the range, and their sum too)
 HKLF5_BASF_RANGE = (-0.2, 1.1)
-# (the rest was not compared with HKLF 5; EXTI is accepted from step T-1c, with `_check_extinction`'s rules for it, and ABIN, which is
-# not in the list, with `_check_abin`'s)
+# (the rest was not compared with HKLF 5; EXTI is accepted from step T-1c, with `_check_extinction`'s rules for it, and ABIN, which is in
+# the list, with `_check_abin`'s: an ABIN with HKLF 5 is read as with HKLF 4 and a TWIN stops at the reading, as without ABIN)
 HKLF5_NOT_YET = ("SWAT", "SUMP", "EADP", "SAME")
 
 

@@ -705,6 +705,42 @@ def test_the_lines_of_hklf5_data_take_a_plus_ib_of_their_own_index(tmp_path):
     assert job.refine_files(tmp_path / "p.ins", tmp_path / "p.hkl", tmp_path / "p.res", strict=True).final.wr2 > 0.05
 
 
+def test_the_lines_at_both_indices_of_a_class_with_b_not_0_take_the_conjugate_where_shelxl_does(tmp_path):
+    """The model and name.fab both have f'' (P2(1)/c, an S atom in each): Fc^2 of a line of HKLF 5 data at r and at -r of a class is
+    |F + A + iB|^2 with A + iB that the line of name.fab at r is carried to the index of the line by the last operation of the
+    .ins that takes it there (the 2(1) axis after the identity and the inversion: the line at -r of a general class has the
+    conjugate, the line at r of an h0l class has it, the line at -r has not), as the values of shelxl show (tests/shelxl/test_abin_hklf5.py,
+    `test_every_index_of_a_class_with_b_not_0_agrees_with_shelxl`).  Without the indices of the lines (`lines=True` of `abin_lines`)
+    every line would have the A + iB of the merged data, and this fails."""
+    s = hs.structure("P 1 21/c 1", seed=11, d_min=1.5, cell=CELL, anomalous=3.0, elements={0: "S", 5: "S"})
+    base = [h for h in s.indices if not hs.is_absent(s, h) and h[0] > 0]
+    picks = [h for h in base if h[1] != 0][:10] + [h for h in base if h[1] == 0][:10]
+    both = [h for r in picks for h in (r, tuple(-v for v in r))]
+    lines = hs.raw_lines(s, [[(h, 1)] for h in both], lambda b: 1.0, noise=0.0, scale=3000.0)
+    keep = (0, 1, 2, 3, 4)
+    _, omitted = hs.partial_factors(s, list(keep), picks)
+    (tmp_path / "t.ins").write_text(hs.subset_ins(s, list(keep), ls=0, hklf="HKLF 5", extra_lines=["ABIN"], fvar="0.99", lists=("LIST 4",)))
+    (tmp_path / "t.hkl").write_text("\n".join(lines) + "\n")
+    (tmp_path / "t.fab").write_text(fab_of(picks, omitted))
+    r = job.refine_files(tmp_path / "t.ins", tmp_path / "t.hkl", tmp_path / "t.res", strict=True).refinement
+    own = [tuple(int(v) for v in h) for h in r.ls.observations.fo_sq.indices()]
+    assert own == both
+    f_kept, f_omitted = hs.partial_factors(s, list(keep), both)
+    screw = [sgtbx.rt_mx("-x,y+1/2,-z+1/2")]
+    anchor = {h: g for g in picks for h in (g, tuple(-v for v in g))}
+    expected = []
+    conjugated = 0
+    for h, fk, fo in zip(both, f_kept, f_omitted):
+        _, product = last_operation(screw, anchor[h], h)
+        conjugated += product
+        expected.append(abs(fk + (np.conj(fo) if product else fo)) ** 2)
+    assert conjugated and conjugated < len(both)
+    assert np.max(np.abs(np.asarray(r.ls.fc_sq.data()) - np.array(expected))) < 1e-5 * np.max(expected)
+    # (merged data, HKLF 4, have one A + iB for the two indices of a class; the lines of HKLF 5 have their own)
+    merged = np.abs(f_kept + r.abin.at(np.array(both))) ** 2
+    assert np.max(np.abs(merged - np.array(expected))) > 1e-3 * np.max(expected)
+
+
 def test_abin_with_hklf5_data_refines_the_parameters_back(tmp_path):
     hklf5_synthetic(tmp_path, ls=12, d_min=1.0)
     ins = (tmp_path / "t.ins").read_text()

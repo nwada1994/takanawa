@@ -106,7 +106,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 ## Twins, EXTI, SWAT, HKLF 5, ABIN
 
 - [`exti.md`](exti.md): The EXTI extinction parameter: its weights, the accepted forms, and the checks on .lst and .fcf. (step 27a, D-100)
-- [`hklf5-abin-twst.md`](hklf5-abin-twst.md): Survey of HKLF 5, ABIN and TWST: takanawa's current code, smtbx parts, and SHELXL's behaviour. (D-129, step T-0)
+- [`hklf5-abin-twst.md`](hklf5-abin-twst.md): Survey of HKLF 5, ABIN and TWST: takanawa's current code, smtbx parts, and SHELXL's behaviour; the steps after it, among them ABIN with HKLF 5 and which operation of the .ins carries a line of name.fab to another index of its class. (D-129, step T-0, issue #9)
 - [`inversion-twin.md`](inversion-twin.md): Inversion twins (TWIN and BASF): the accepted forms, the comparison method, and the open differences. (step 28a)
 - [`sponge-combinations.md`](sponge-combinations.md): TWIN and BASF, ABIN without a centre of symmetry, and EXTI with the restraints, riding groups and free occupancies of crystal-sponge inputs. (sponge combinations A, B and C)
 - [`stage4-survey.md`](stage4-survey.md): The survey at the start of stage 4 (EXTI, SWAT, TWIN and BASF): observations and proposed steps, not decisions. (step 26-0)
@@ -141,7 +141,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 - [`blas3-product.md`](blas3-product.md): The BLAS-3 product path for the normal matrix: its implementation and its comparison with main. (step 11, D-54)
 - [`ci-build.md`](ci-build.md): Building the Linux and Windows executables in GitHub Actions: the workflow, the inputs, and comparison with the Mac build. (D-139)
 - [`ci-release.md`](ci-release.md): The 0.1.0 release by GitHub Actions: the Apple Silicon job, the draft release with the four archives, the LGPL source archives and checksums, what the three runs showed, the fixes after the review (drafts only, artifact mode builds three folders), and the review points left open. (D-139, D-140)
-- [`plan-0.4.0.md`](plan-0.4.0.md): What is left of 0.4.0, investigated and not implemented: ABIN with HKLF 5 (small: the rule is known and the code is there), R_free (which reflections, which lines), a smaller Windows file (what can be left out), ABIN with general twins (the general twins come first). (issue #9)
+- [`plan-0.4.0.md`](plan-0.4.0.md): What is left of 0.4.0, investigated and not implemented: ABIN with HKLF 5 (done, 2026-12-22: the results are in `hklf5-abin-twst.md`), R_free (which reflections, which lines), a smaller Windows file (what can be left out), ABIN with general twins (the general twins come first). (issue #9)
 - [`one-file.md`](one-file.md): The executable as one file: a launcher that unpacks the PyInstaller folder once into the user's cache; why not PyInstaller's own one-file form, the start times, the tests. (D-144)
 - [`fork-normal.md`](fork-normal.md): Splitting the normal-matrix blocks across forked processes: the rules, output checks and memory use. (D-128, step P-4a)
 - [`native-kernel.md`](native-kernel.md): The prototype of one pass over the reflections in takanawa's own C++ kernel, in threads: at or below shelxl's waiting time on eight structures, sums that do not depend on `-t`, and the time that was not calculation (Boost.Python iteration, `system_profiler` at import). (D-142)
