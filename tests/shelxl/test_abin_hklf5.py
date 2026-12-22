@@ -8,8 +8,6 @@ at L.S. 0 and 15, the sections and lines of name.lst and of the standard output,
 the whole structure, the model has some of the atoms and name.fab the others (scripts/dev/hklf5_synth.py).
 """
 
-from pathlib import Path
-
 import numpy as np
 import pytest
 
@@ -43,10 +41,18 @@ FORMS = {
 # whole structure moves along the axis, the same for every atom (test_hklf5.POLAR_BOUNDS: 6e-5 at most); with ABIN the structure is no
 # longer free to move (A + iB of name.fab is where it is), so the atoms differ by a different amount each, up to 0.3 su: the same structure as
 # HKLF 4 data with ABIN does it by as much and with the other sign (`test_the_polar_axis_with_abin_differs_as_much_for_hklf4_data`; both
-# programs converge: 40 and 100 cycles give the same).  The limits are the differences seen (y of P2(1) 1.5e-4 (0.0009 A), z of P4 7e-5
-# (0.0006 A), the other coordinates 3e-5 (0.0003 A)) with a margin of a third.
+# programs converge: 40 and 100 cycles give the same).  What was seen (L.S. 15, HKLF 5 data; the HKLF 4 data of the control in brackets):
+#   P2(1), along y: S4 y 1.3e-4 (2.4e-4), the other atoms' y 1.3e-4 (2.4e-4) = 0.0008 A (0.0015 A); su of S4 y 1.6e-4 (1.4e-4) (shelxl's
+#   is 2e-5, takanawa's 1.8e-4); su of the other y up to 2.7e-5 (3.0e-5); x of the other atoms 3.1e-5 (3.7e-5), z 6e-6 (1.3e-5), the su of
+#   x and z 5e-6 (4e-6);
+#   P4, along z: S2 z 7.2e-5 (5.0e-5) = 0.0007 A (0.0005 A), the other atoms' z 6.0e-5 (4.3e-5); su of S2 z 1.9e-4 (9.7e-5) (shelxl 5e-5);
+#   su of the other z up to 4.3e-5 (2.2e-5); x and y 7e-6 or less.
+# The limits are 1.5 times those, to the nearest round number (the coordinates x and z of P2(1) 4e-5 and y 2e-4 are the values seen).  The
+# sponge inputs of sponge-combinations.md (P2(1) with three S atoms in the model, seed 5) have 5e-6 along the axis with HKLF 4 data too (L.S.
+# 6 and 15), and the P2(1) here with noise-free data 3e-7: the size of this difference goes with the noise of the data and the heavy atoms
+# that hold the origin.
 POLAR = {"P2(1) with f''": "y", "P4 with f''": "z"}
-POLAR_BOUNDS = {"y": {r"^S\d y su$": 2.5e-4, r"^\w+ y su$": 6e-5, r"^\w+ y$": 2e-4, r"^\w+ [xz]$": 4e-5, r"^\w+ [xz] su$": 4e-5},
+POLAR_BOUNDS = {"y": {r"^S\d y su$": 2.5e-4, r"^\w+ y su$": 4.5e-5, r"^\w+ y$": 2e-4, r"^\w+ [xz]$": 4e-5, r"^\w+ [xz] su$": 1e-5},
                 "z": {r"^S\d z su$": 2.5e-4, r"^\w+ z su$": 6e-5, r"^\w+ z$": 1e-4}}
 POLAR_FCF = {"fc2": 0.12}
 
