@@ -9,7 +9,8 @@ import fnmatch
 import re
 
 # SQLite and the ICU that it is built with (about 19 MB packed on Windows, 13 to 19 MB on the others).  Python's sqlite3 is
-# not imported by takanawa, cctbx or libtbx, and the folder has no _sqlite3 extension; nothing else in the folder links ICU.
+# not imported by takanawa, cctbx or libtbx, and the folder has no _sqlite3 extension; nothing else in the folder links ICU
+# (on Windows libxml2 does, and it is left out too, below).
 SQLITE_AND_ICU = (
     "libsqlite3*",          # Linux, macOS
     "libicu*",              # Linux, macOS

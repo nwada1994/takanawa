@@ -467,7 +467,7 @@ spec §11 と D-139 のとおり。各フォルダに、フォルダに入った
 | 1 | `51019883662` | D と A（抜く一覧に `tcm`・`libxml2` なし）、前後の測り、確かめの steps | Linux 2 つは成功（前後 same）。**Windows は `check_left_out.py` が 2 つ見つけて止まった**（libxml2 → ICU、tcm → hwloc）。上の 2 |
 | 2 | `51023740825` | 一覧に `tcm`・`libxml2` を足した。確かめの失敗で止めずに全部の steps を回した | 3 つとも成功。Windows の確かめは通り、前後の 13 入力が全部 same、単体試験（MKL の部品を外した env）4703 本が通った |
 | 3 | `51027242913` | 上限と `hide_left_out.py` を直した（ライブラリだけ動かす）。初回の起動の前後の測り | 3 つとも成功。Windows の runner は AMD EPYC 9V74（run 1・2 は 9V45）。単体試験（env から 37 個のライブラリを外した）4703 本が通った。前後の 13 入力が全部 same |
-| 4 | @@R4ID@@ | 測りの steps を外した最後の形 | @@R4@@ |
+| 4 | `51032735539`（`31face9`） | 測りの steps を外した最後の形（`feat/acta-olex2` の 6379df3 を取り込んだあと） | 3 つとも成功。Windows AMD EPYC 9V45、Linux x86_64 Intel Xeon 6973P-C、arm64 Arm の CPU part 0xd49。実行ファイルは 178.6・104.5・95.1 MB（上限 186・109・100 の内）。確かめの steps（名前、依存、大きさ、env の版との比べ、Windows の `MKL_THREADING_LAYER` 3 つ、MKL の部品を外した env の単体試験 4703 本）が全部通った |
 
 ### 分かったこと・残ること
 
