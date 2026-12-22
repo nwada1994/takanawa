@@ -16,7 +16,7 @@ Use it for
 - refinement on F² while a model is being built, from ShelXle or from the command line (HKLF 4 data, and HKLF 5 in the
   forms that were checked)
 - disordered structures: PART, free variables, and the restraints DFIX, DANG, SADI, SAME, FLAT, CHIV, DELU, SIMU, RIGU, ISOR and SUMP
-- riding hydrogen atoms (AFIX, HFIX), EADP and EXYZ, inversion twins (TWIN, BASF), EXTI, SWAT, and solvent masks (ABIN)
+- riding hydrogen atoms (AFIX, HFIX), EADP and EXYZ, twins (TWIN, BASF: any law that shelxl takes), EXTI, SWAT, and solvent masks (ABIN)
 - a first look at the absolute structure: the Flack parameter by the classical fit and by Parsons' method
 - large structures such as crystalline sponges, where the time of a run matters (see the times below)
 - scripts and pipelines that need a refinement program whose source can be read and changed
@@ -26,8 +26,8 @@ Use something else for
 - the final refinement and the CIF for publication: shelxl (ACTA gives a warning that no CIF is written)
 - structure solution, powder or neutron data, and macromolecules
 - inputs with an instruction that takanawa does not support yet, among others R_free with HKLF 5 data,
-  AFIX m > 16 (a FRAG fit), SPEC, MOVE, BUMP, twins of forms not compared with shelxl, and ABIN with HKLF 5 data or a
-  twin other than an inversion twin
+  AFIX m > 16 (a FRAG fit), SPEC, MOVE, BUMP, and twins of forms not compared with shelxl (components that symmetry
+  makes equal, and matrices with numbers that are not integers in some places)
 
 An unsupported instruction that would change the result stops the run with an error line instead of giving a different
 result. Some of the instructions above are accepted only in the forms that were compared with shelxl; `docs/spec.md`

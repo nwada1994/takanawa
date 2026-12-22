@@ -386,12 +386,12 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                                   % pair])
     abin_wanted = policy.abin_used(parsed)
     if abin_wanted:
-        if hklf5_mode or any(id(record) not in ignored and not policy.is_inversion_twin(record.words)
-                             for record in ins.by_keyword("TWIN")):
-            # (the policy refuses these in the takanawa command; a development tool that skips it must not give them
-            # one A + iB for the index of the measurement.  The lines of an inversion twin have the A + iB of their own
-            # index: native_rows.abin_lines)
-            raise ValueError("ABIN with HKLF 5 data or a TWIN other than the inversion twin is not supported")
+        if not hklf5_mode and any(id(record) not in ignored and not policy.is_inversion_twin(record.words)
+                                  for record in ins.by_keyword("TWIN")):
+            # (the policy refuses this in the takanawa command; a development tool that skips it must not give a
+            # TWIN of another law one A + iB for the index of the measurement.  The lines of an inversion twin and of
+            # HKLF 5 data have the A + iB of their own index: native_rows.abin_lines)
+            raise ValueError("ABIN with a TWIN other than the inversion twin is not supported")
         if strict and model.xray_structure.space_group().is_centric() and ins.latt is not None and ins.latt < 0:
             # (a centre written as SYMM with LATT -n: whether shelxl takes A + iB as for LATT n was not compared)
             raise policy.Refused(["takanawa does not support ABIN with a centre of symmetry that SYMM gives (LATT < 0) yet"])
@@ -647,9 +647,9 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     if refusal is not None:
         raise policy.Refused([refusal])
     if partial is not None:
-        missing = partial.missing(fo_all.indices())
-        if missing:
-            _stop_for_missing_factors(refinement, fo_all, missing, n_cycles, res_path)
+        entries = _classes_without_partial_factors(partial, fo_all, hklf5_set, model, twinned=bool(twin_components))
+        if entries:
+            _stop_for_missing_factors(refinement, entries, n_cycles, res_path)
     initial = refinement.evaluate()
     cycles = refinement.run(n_cycles, callback=log,
                             should_stop=_name_fin_requests_stop(stop_file))
@@ -709,23 +709,52 @@ def _partial_factors(fab_path, model):
         raise FabOpenStop("CANNOT OPEN FILE %s" % fab_path.name)
     try:
         indices, values = abin.read(fab_path.read_text(encoding="latin-1"))
-        return abin.PartialFactors(indices, values, model.xray_structure.crystal_symmetry())
+        return abin.PartialFactors(indices, values, model.xray_structure.crystal_symmetry(), symm=model.ins.symm)
     except abin.FabError as e:
         raise Stop(str(e)) from None
 
 
-def _stop_for_missing_factors(refinement, fo_sq, missing, n_cycles, res_path):
-    """The classes of the data `missing` (their places in fo_sq) have no A + iB: write name.res as the input (the .res of
-    the model that the first calculation would have started with, SHELXL's, no END) and stop with the first 20 named, in
-    the order of name.fcf (the index of the class as shelxl writes it, by l, k, h)."""
+def _classes_without_partial_factors(partial, fo_sq, hklf5_set, model, twinned=False):
+    """[(index, component number)] of what name.fab has no A + iB for, in the order SHELXL names them.  HKLF 4 data: the classes of
+    the data, each once, by the largest (l, k, h) of the class (the order of name.fcf); with an inversion twin (`twinned`) each of them is
+    two entries, the second component's at -h first (` (twin component  2)`) and the reflection's own after it, and the count is of
+    entries (docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 6).  HKLF 5 data: a line of a group that is kept (the
+    components too: each takes A + iB of its own index) whose class has no line, by the line, at the index it is written at, in the
+    order of the file (a class that many lines are in is named for each of them), with the batch number of the line (the number of its
+    domain: the name has ' (twin component n)' at 2 or more); a systematically absent line asks for no class, and the lines of the
+    groups that SHEL, OMIT or a systematic absence dropped are not asked for (docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`)."""
+    if hklf5_set is None:
+        indices = [tuple(int(v) for v in h) for h in fo_sq.indices()]
+        sg = model.xray_structure.space_group()
+        classes = {reflections.representative(indices[i], sg, friedel=not fo_sq.anomalous_flag()) for i in partial.missing(indices)}
+        found = sorted(classes, key=lambda h: (h[2], h[1], h[0]))
+        if twinned:
+            return [entry for h in found for entry in ((tuple(-v for v in h), 2), (h, 1))]
+        return [(h, 1) for h in found]
+    import numpy as np
+    indices = np.vstack([np.array([tuple(h) for h in fo_sq.indices()], dtype=np.int64).reshape(-1, 3),
+                         hklf5_set.component_hkl.reshape(-1, 3)])
+    rows = np.concatenate([hklf5_set.measurement_lines, hklf5_set.component_lines])
+    batch = np.concatenate([hklf5_set.scale_index, hklf5_set.component_scale_index])
+    lines = sorted((int(rows[i]), tuple(int(v) for v in indices[i]), int(batch[i])) for i in partial.missing(indices))
+    return [(h, k) for _, h, k in lines]
+
+
+def _stop_for_missing_factors(refinement, entries, n_cycles, res_path):
+    """`entries` ([(index, component number)], `_classes_without_partial_factors`) have no A + iB: write name.res as the input
+    (the .res of the model that the first calculation would have started with, SHELXL's, no END) and stop with the first 20 named."""
     from .shelx import write_res
     model = refinement.model
-    sg = model.xray_structure.space_group()
-    classes = sorted((reflections.representative(tuple(int(v) for v in fo_sq.indices()[i]), sg, friedel=not fo_sq.anomalous_flag())
-                      for i in missing), key=lambda h: (h[2], h[1], h[0]))
+    # (EXTI and BASF: the .res has the starting values where a finished .res has them, after WGHT, as shelxl writes them: EXTI first, BASF
+    # next; HKLF 5 data and an inversion twin; docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 2)
+    after = {id(r) for r in model.ins.after_hklf}
+    has_basf = any(id(r) not in after for r in model.ins.by_keyword("BASF"))
+    basf = ([f.value for f in refinement.twin_fractions] if refinement.twin_fractions and has_basf
+            else [c.value for c in refinement.twin_components] if refinement.twin_components and has_basf else None)
+    extinction = refinement.extinction.value if refinement.extinction is not None else None
     res_path.write_text(write_res.write(model.ins, model.xray_structure, list(model.free_variables) or [1.0], [],
-                                        res_name=res_path.name), encoding="latin-1")
-    raise AbinStop(len(classes), [listing.partial_factors_missing(h) for h in classes[:listing.PARTIAL_FACTORS_LISTED]],
+                                        res_name=res_path.name, basf=basf, extinction=extinction), encoding="latin-1")
+    raise AbinStop(len(entries), [listing.partial_factors_missing(h, k) for h, k in entries[:listing.PARTIAL_FACTORS_LISTED]],
                    refinement, n_cycles)
 
 

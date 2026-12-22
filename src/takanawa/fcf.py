@@ -312,11 +312,18 @@ def calculated_intensities(refinement, fo, abin=True):
         if rows is None:
             rows = [np.array(component.twin_law.num(), dtype=np.int64).reshape(3, 3).T for component in components]
         reps_array = np.array(reps, dtype=np.int64).reshape(-1, 3)
+        partial = getattr(xs, "_takanawa_abin", None) if abin else None
         for law in rows:
             rounded, exact = twin.component_indices(reps_array, law)
-            mates.append(fourier_data.component_factors(
-                [tuple(int(v) for v in h) for h in rounded], reps, cs, xs, held=refinement._held, abin=abin,
-                absent=twin.absent_real(cs.space_group(), exact)))
+            absent = twin.absent_real(cs.space_group(), exact)
+            factors = fourier_data.component_factors(
+                [tuple(int(v) for v in h) for h in rounded], reps, cs, xs, held=refinement._held, abin=partial is not None
+                and getattr(refinement, "twin_law_rows", None) is not None, absent=absent)
+            if partial is not None and getattr(refinement, "twin_law_rows", None) is None:
+                # ABIN with the inversion twin: the second component takes the conjugate of A + iB at h (rule: F(-h) of a twin
+                # component = F(-h) + conj(A + iB at h), as the classical Flack x has it, native_rows.abin_lines)
+                factors = np.asarray(factors) + np.where(absent, 0.0, np.conj(partial.at(reps_array)))
+            mates.append(factors)
     a = np.ones(len(reps))
     swat = getattr(refinement, "swat", None)
     if swat is not None:

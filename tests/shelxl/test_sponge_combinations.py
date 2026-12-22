@@ -250,8 +250,9 @@ def test_ccdc_2506278_with_twin_and_basf_runs_and_agrees(tmp_path):
 # at h gives A + iB at h and its conjugate at the Friedel opposite -h (the line at -h counts for -h and gives the conjugate to h:
 # the later line of the two wins); the phase of a rotation or a screw carries A + iB to the other indices of the class.  The
 # .fcf (LIST 6) and the difference map have F0 + A + iB (the B too, where a group with a centre has F0 + A), and the classical Flack
-# fit has |F(-h) + A + iB of -h|^2.  The omitted atoms of the synthetic structures have no anomalous scattering, as a density
-# from SQUEEZE has none.
+# fit has |F(-h) + the conjugate of A + iB at h|^2 (that is A + iB of -h where the part has no f''; with f'' in the part it is not, and the
+# inversion twin has the same: test_abin_with_an_inversion_twin_and_f_double_prime_on_both_sides_agrees_with_shelxl).  The omitted atoms of
+# the synthetic structures have no anomalous scattering, as a density from SQUEEZE has none.
 
 # (symbol, seed): the seeds are those whose omitted atoms (the last two) are no sulphur atom, which would have an f''
 ACENTRIC_GROUPS = [("P 21 21 21", 20), ("P 1 21 1", 5), ("C 1 2 1", 5), ("P 1", 20), ("P n a 21", 20), ("P 41 21 2", 20),
@@ -375,7 +376,7 @@ def test_ccdc_2333601_abin_with_the_hydrogen_atoms_in_name_fab_agrees_with_shelx
 # ---- B. ABIN with an inversion twin ---------------------------------------------------------------------------------------------
 #
 # The sponge input with SQUEEZE: the structure is an inversion twin, name.fab has A + iB for every index, and the second component
-# of a measurement (the index -h) has F(-h) + A + iB of -h (scripts/dev/probe_sponge_abin.py, `exp_twin`;
+# of a measurement (the index -h) has F(-h) + the conjugate of A + iB at h (= A + iB of -h where the part has no f''; scripts/dev/probe_sponge_abin.py, `exp_twin`;
 # docs/findings/sponge-combinations.md, B).  The synthetic data are k^2 ((1 - x)|F + A + iB|^2 (h) + x |F + A + iB|^2 (-h)), x = 0.3.
 # The map of a twin is not compared (takanawa warns, as spec 8.6 has it).
 
@@ -398,6 +399,19 @@ def test_abin_with_twin_alone_agrees_with_shelxl(tmp_path, symbol, seed):
     s = ta.synth(symbol, seed, anomalous=True, cell=None)
     ins, lines, fab = ta.case(s, ls=8, extra=["ABIN", "TWIN"], lists=("LIST 6",), twin=0.5)
     ta.agree(tmp_path, ins, lines, fab, known=POLAR if symbol in POLAR_GROUPS else (), table=False)
+
+
+@pytest.mark.parametrize("symbol", ["P 21 21 21", "P 41 21 2", "P 21 3"])
+def test_abin_with_an_inversion_twin_and_f_double_prime_on_both_sides_agrees_with_shelxl(tmp_path, symbol):
+    """The model has an S atom with f'' of 3 e and so has the part in name.fab (`BOTH_SIDES`), so that A + iB at -h is not the conjugate of A + iB
+    at h: the second component of the twin, F(-h), takes the conjugate of A + iB at h (not the line's value at -h: the rule of the first version,
+    whose R1 was 0.1083 for shelxl's 0.1009 and BASF 0.43 for 0.56 in P2(1)2(1)2(1)); the LIST 4 .fcf has the same.  L.S. 10 from BASF 0.2, the
+    data an inversion twin of 0.3 (two groups with no polar axis, a cubic one that the rule was not set with, and P4(1)2(1)2: GooF 3.331 and 3.332,
+    one unit of the last printed digit).  The polar groups (P2(1), P4) have the same rule, with the origin along the polar axis that is known
+    to differ (docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 3.2)."""
+    s = ta.synth(symbol, 11, d_min=1.1, cell=None, **ta.BOTH_SIDES)
+    ins, lines, fab = ta.case(s, ls=10, extra=["ABIN", "TWIN", "BASF 0.2"], lists=("LIST 4",), twin=0.3)
+    ta.agree(tmp_path, ins, lines, fab, table=False, known={r"^(Restrained )?GooF$": 1.1e-3} if symbol == "P 41 21 2" else ())
 
 
 @pytest.mark.parametrize("extra", [["EXTI 0.03"], ["WGHT 0.05 1.2"], ["DAMP 2 5"]], ids=["exti", "wght", "damp"])

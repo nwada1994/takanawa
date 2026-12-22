@@ -35,13 +35,12 @@ def _refuse_unsupported_corrections(ls):
     wrong numbers.
     """
     if getattr(ls, "abin_f", None) is not None:
-        # A + iB of ABIN (docs/findings/hklf5-abin-twst.md, T-3): compared with shelxl alone, with the plain rows and
-        # with EXTI; with twin components, HKLF 5, SWAT and the Debye-Waller correction it was not
-        if len(ls.observations.twin_fractions):
-            raise NotImplementedError("ABIN with twin components is not verified")
-        if len(ls.observations.merohedral_components):
-            # the lines of a twin take A + iB of their own index in the C++ kernel (native_rows.abin_lines), where the rows
-            # here have one for each measurement (sponge-combinations.md, B)
+        # A + iB of ABIN (docs/findings/hklf5-abin-twst.md, T-3): compared with shelxl with the plain rows and
+        # with EXTI, and on the C++ kernel with twin components and with HKLF 5; with SWAT and the Debye-Waller correction it was not
+        if len(ls.observations.twin_fractions) or len(ls.observations.merohedral_components):
+            # the lines of a twin and of an HKLF 5 group take A + iB of their own index in the C++ kernel
+            # (native_rows.abin_lines), where the rows here have one for each measurement (sponge-combinations.md, B;
+            # docs/findings/hklf5-abin-twst.md, the ABIN of HKLF 5 data)
             from . import native_rows
             if getattr(ls, "abin", None) is None or not native_rows.usable(ls):
                 raise NotImplementedError("ABIN with twin components is not verified")
