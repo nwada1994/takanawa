@@ -100,15 +100,24 @@ does not delete it) and by writing a small script in
 ~/Library/Application Support/takanawa/olex2. The olex2.app of olex2.org is
 not signed, so changing the file does not break a signature; a signed
 application is left as it is. If the file cannot be written, the command
-prints the sudo line to run (macOS may also ask you to allow your terminal to
-change applications: System Settings, Privacy & Security, App Management).
+prints the sudo line to run (it writes customScripts.py and nothing else; the
+script is written for you by the command that printed the line; macOS may also
+ask you to allow your terminal to change applications: System Settings,
+Privacy & Security, App Management). To take takanawa out of a signed
+application, the command says which lines of customScripts.py to delete.
 Give the application if it is not found: takanawa --setup-olex2
 /path/to/olex2.app. Restart Olex2. Olex2 starts takanawa by its file name from
 its own PATH; an Olex2 that was started from the Finder does not have the PATH
-of your shell, so it is also given the path of the file that you ran.
-takanawa --remove-olex2 takes the part and the script out again (a structure
-saved with takanawa as its refinement program cannot read its settings in an
-Olex2 without it). takanawa writes no CIF: make the CIF with shelxl. Only
+of your shell, so it is also given the path of the file that you ran; Olex2
+hands the path that it found to the system without quotes, so takanawa must be
+in a folder whose path has no space. takanawa --remove-olex2 takes the part and
+the script out again (a structure saved with takanawa as its refinement program
+cannot read its settings in an Olex2 without it); with a folder given, the
+script goes too, unless another Olex2 in the usual places has the part (an Olex2
+that was set up by its folder elsewhere then has the part but nothing to
+import: run --setup-olex2 again). Use the one file takanawa in Olex2: Olex2 sets
+PYTHONHOME and DYLD_LIBRARY_PATH for the programs it starts, which the one file
+takes away. takanawa writes no CIF: make the CIF with shelxl. Only
 folders made like the Olex2 1.5 distribution and stand-ins for Olex2's own
 Python were used to try this, not Olex2.
 

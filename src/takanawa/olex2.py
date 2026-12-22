@@ -32,10 +32,10 @@ import glob
 import os
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
-import time
 
 ADDON_NAME = "takanawa_olex2.py"
 LOG_NAME = "takanawa_olex2.log"
@@ -212,8 +212,8 @@ def addon_text(exe):
 
 
 def block_text(eol, flags=""):
-    """The part of customScripts.py as text with `eol` as its line ends; `flags` is what was done to the file to put it in
-    ((eol added), (file created)), so that taking it out gives the file back to the byte."""
+    """The part as text with `eol` line ends; `flags` ((eol added), (file created)) say what was done to the file to put it in,
+    so that taking it out gives the file back to the byte."""
     lines = list(BLOCK_LINES)
     lines[0] = BEGIN + flags
     return eol.join(lines) + eol
@@ -277,9 +277,8 @@ Block = collections.namedtuple("Block", "start end flags number last ends_with_e
 
 def find_block(data):
     """The part of takanawa in `data` (a Block), or None where there is no trace of one.  Raises MarkError (nothing is to be
-    changed) when there is a trace that is not exactly one part: a mark that is not alone on its line or not exactly as it was
-    written, a mark without the other, two parts, the marks in the other order, other lines between the marks than the ones
-    that were written (in any form of BODIES)."""
+    changed) where the trace is not exactly one part: a mark that is not alone on its line or not as it was written, a mark
+    without the other, two parts, the marks in the other order, or lines between them that are not one form of BODIES."""
     lines = split_lines(data)
     begins, ends = [], []
     for number, (start, text_end, end) in enumerate(lines, 1):
@@ -320,8 +319,8 @@ def has_block(data):
 
 
 def with_block(data, system, created=False):
-    """`data` (the bytes of customScripts.py) with the part: put at the end, or, where there is one, put in its place.  The
-    bytes before it and after it are not touched.  Raises MarkError where the marks are not in order."""
+    """`data` (customScripts.py) with the part, put at the end or in the place of the one that is there; the bytes before and
+    after it are not touched.  Raises MarkError where the marks are not in order."""
     found = find_block(data)
     eol = line_end(data, "\r\n" if system == WINDOWS else "\n")      # (a file without any line end: that of the system)
     if found is not None:
@@ -339,9 +338,8 @@ def with_block(data, system, created=False):
 
 
 def without_block(data):
-    """`data` without the part, the file as it was before (bytes), and whether nothing is left of a file the command made.
-    The line end that was added to a file whose last line had none is taken out only if nothing follows the part (what a
-    user wrote after it stays, and no two lines are joined)."""
+    """`data` without the part (the file as it was), and whether nothing is left of a file that the command made.  The line end
+    that was added to a last line without one is taken out only if nothing follows the part (no two lines are joined)."""
     found = find_block(data)
     if found is None:
         return data, False
@@ -414,13 +412,12 @@ def _restore(real, old, existed, say_where, mode):
 
 
 def edit_custom_scripts(olex2, change):
-    """Read customScripts.py of the Olex2 folder (the file that a link points to, where it is a link), let
-    `change(bytes, created)` make the new bytes (None: no change), check them as Python 3.8, write a new file beside it, leave a
-    copy of the old file, put the new file in its place with os.replace, read it back and check it again.  Nothing of the old
-    file is touched before the os.replace; if anything fails before it the new file and the copy are taken away, and if the
-    check after it fails the old file is put back the same way (and, if that fails too, the place of the copy is told).
-    Returns the way to the copy ('' when there was nothing to write; the file's own way followed by ' (made)' when the file did
-    not exist)."""
+    """Read customScripts.py of the Olex2 folder (the file that a link points to), let `change(bytes, created)` make the new bytes
+    (None: no change), check them as Python 3.8, write a new file beside it and a copy of the old one, put the new file in its
+    place with os.replace, read it back and check it again.  The old file is not touched before the os.replace: a failure before
+    it takes the new file and the copy away; a failed check after it puts the old file back the same way (if that fails too,
+    the place of the copy is told).  Returns the way to the copy ('' for no change; the file's own way and ' (made)' where the
+    file did not exist)."""
     path = os.path.join(olex2, CUSTOM_SCRIPTS)
     if os.path.lexists(path) and not os.path.isfile(path):
         raise Olex2Error("%s is not a file" % path)
@@ -485,25 +482,14 @@ def edit_custom_scripts(olex2, change):
 
 # ---- finding Olex2
 
-def program_folders(environment):
-    """The folders of the programs of Windows (`C:\\Program Files` and the others), without the double ones."""
-    found = [environment.get(name) for name in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)")]
-    found += [r"C:\Program Files", r"C:\Program Files (x86)"]
-    out = {}
-    for folder in found:
-        if folder:
-            out.setdefault(os.path.normcase(folder), folder)
-    return list(out.values())
-
-
 # the files of an Olex2 that are in no folder of anything else: the programs of the three systems (Windows: olex2.exe with
 # olex2.dll; macOS: olex2, olex2_exe; Linux: olex2, olex2c)
 OLEX2_PROGRAMS = ("olex2.exe", "olex2.dll", "olex2c.dll", "olex2", "olex2c", "olex2_exe", "olex2c_exe")
 
 
 def is_olex2(folder):
-    """Whether `folder` is an Olex2: it has the folder of the scripts that Olex2 imports from, and the folder of its Python
-    code (util/pyUtil) or one of its programs (as the distributions of 1.5 for Windows, macOS and Linux have them)."""
+    """Whether `folder` is an Olex2: the folder of its scripts, and its Python code (util/pyUtil) or a program of it (as the
+    distributions of 1.5 for Windows, macOS and Linux have them)."""
     if not os.path.isdir(os.path.join(folder, "etc", "scripts")):
         return False
     return os.path.isdir(os.path.join(folder, "util", "pyUtil")) or any(
@@ -523,9 +509,9 @@ def olex2_places(system, environment):
     """The folders in which an Olex2 may be (not yet checked)."""
     candidates = []
     if system == WINDOWS:
-        for base in program_folders(environment):
-            candidates += sorted(glob.glob(os.path.join(glob.escape(base), "Olex2-*")))
-            candidates.append(os.path.join(base, "Olex2"))
+        for name in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+            if environment.get(name):
+                candidates += sorted(glob.glob(os.path.join(glob.escape(environment[name]), "Olex2*")))
     else:
         home = home_of(environment)
         if system == MACOS:
@@ -539,18 +525,11 @@ def olex2_places(system, environment):
             for base in (home, os.path.join(home, "Downloads"), os.path.join(home, "Applications"), os.path.join(home, "opt"),
                          os.path.join(home, ".local", "share"), *LINUX_FOLDERS):
                 candidates += sorted(glob.glob(os.path.join(glob.escape(base), "[Oo]lex2*")))
-        if environment.get("OLEX2_DIR"):
-            candidates.append(environment["OLEX2_DIR"])
-        # a link to the program on the PATH leads to the folder it is in
-        for folder in (environment.get("PATH") or "").split(os.pathsep):
-            for name in ("olex2", "olex2c"):
-                if folder and os.path.isfile(os.path.join(folder, name)):
-                    candidates.append(os.path.dirname(os.path.realpath(os.path.join(folder, name))))
     return candidates
 
 
 def find_olex2(system, environment=None):
-    """The Olex2 installed on this computer, all of them: the places that `olex2_places` gives, with a folder of the scripts."""
+    """The Olex2 of this computer: the places of `olex2_places` that are one."""
     environment = os.environ if environment is None else environment
     out, seen = [], set()
     for folder in olex2_places(system, environment):
@@ -562,9 +541,8 @@ def find_olex2(system, environment=None):
 
 
 def given_folder(text, system):
-    """The folder that the user gave, as a full path (a trailing quote, which PowerShell leaves after a completed folder
-    name `"C:\\x\\"`, is taken off; a relative path is made from the folder of now); for macOS an application (`olex2.app`)
-    stands for its Contents/MacOS."""
+    """The folder that the user gave as a full path (a trailing quote, which PowerShell leaves after a completed `"C:\\x\\"`, is
+    taken off); on macOS an application (`olex2.app`) stands for its Contents/MacOS."""
     folder = os.path.abspath(text.strip().strip('"').strip())
     inside = os.path.join(folder, "Contents", "MacOS")
     if system == MACOS and not is_olex2(folder) and is_olex2(inside):
@@ -575,9 +553,8 @@ def given_folder(text, system):
 # ---- the files of the command
 
 def addon_directory(system, environment=None):
-    """The folder of the user where the script for Olex2 is written: `takanawa/olex2` in the folder of the data of the user
-    (Windows %LOCALAPPDATA%, macOS ~/Library/Application Support, Linux $XDG_DATA_HOME or ~/.local/share); the part of
-    customScripts.py (BODIES) finds it by the same rule."""
+    """Where the script for Olex2 is written: `takanawa/olex2` in the data folder of the user (Windows %LOCALAPPDATA%, macOS
+    ~/Library/Application Support, Linux $XDG_DATA_HOME or ~/.local/share), as the part of customScripts.py (BODIES) finds it."""
     environment = os.environ if environment is None else environment
     if system == WINDOWS:
         base = environment.get("LOCALAPPDATA")
@@ -593,10 +570,9 @@ def addon_directory(system, environment=None):
 
 
 def launcher_path(environment=None):
-    """The file of takanawa that the user put somewhere, which Olex2 is given as a fallback: the launcher of the one file hands
-    its own path over in TAKANAWA_LAUNCHER (packaging/onefile/launcher.c), so that the program that was unpacked into a folder
-    of a version does not stand in for it.  None without it (pip, conda, the folder of the program, the sources): Olex2 starts
-    programs with a PYTHONHOME and a library path of its own, which only the one file is expected to stand."""
+    """The file of takanawa that the user put somewhere (the fallback that Olex2 is given): the launcher of the one file hands its
+    own path over in TAKANAWA_LAUNCHER (packaging/onefile/launcher.c), not the folder that it unpacked into.  None without it (pip,
+    conda, the folder of the program, the sources): only the one file is expected to stand the environment that Olex2 gives."""
     given = (os.environ if environment is None else environment).get("TAKANAWA_LAUNCHER")
     return given if given and os.path.isabs(given) and os.path.isfile(given) else None
 
@@ -646,21 +622,14 @@ def write_addon(directory, exe):
 
 
 def remove_addon(directory):
-    """The script, its log and its compiled copy out of `directory`, and the folder if nothing else is in it; the names that
-    were taken away."""
+    """The script, its log and its compiled copy out of `directory`, and the folder if it is empty then; what was taken away."""
     gone = []
     for name in (ADDON_NAME, LOG_NAME):
         path = os.path.join(directory, name)
         if os.path.isfile(path):
             os.remove(path)
             gone.append(path)
-    cache = os.path.join(directory, "__pycache__")
-    if os.path.isdir(cache):
-        for name in os.listdir(cache):
-            if name.startswith("takanawa_olex2."):
-                os.remove(os.path.join(cache, name))
-        if not os.listdir(cache):
-            os.rmdir(cache)
+    shutil.rmtree(os.path.join(directory, "__pycache__"), ignore_errors=True)             # (Python's copy of the script)
     if os.path.isdir(directory) and not os.listdir(directory):
         os.rmdir(directory)
     return gone
@@ -669,9 +638,8 @@ def remove_addon(directory):
 # ---- the two commands, for one folder
 
 def signed_app(olex2, system):
-    """The application (`x.app`) that holds the customScripts.py of `olex2` when it carries a signature
-    (Contents/_CodeSignature), else None (and always None off macOS): a change of a file inside a signed application breaks the
-    signature, and macOS then calls the application damaged."""
+    """The application (`x.app`) that holds the customScripts.py of `olex2` when it is signed (Contents/_CodeSignature), else
+    None (always off macOS): a change inside a signed application breaks the signature, and macOS calls it damaged."""
     if system != MACOS:
         return None
     folder = os.path.dirname(os.path.realpath(os.path.join(olex2, CUSTOM_SCRIPTS)))
@@ -702,7 +670,7 @@ def set_up_folder(olex2, say, system=None):
 
 def take_out_folder(olex2, say, system=None):
     """The part out of customScripts.py of one Olex2; raises Olex2Error or NeedsAdministrator.  A signed application is not
-    changed: where it has no part this is told (nothing to do); where it has one, the lines to take out by hand are told."""
+    changed: without the part there is nothing to do; with it the lines to take out by hand are told (Olex2Error)."""
     system = system or system_of()
     path = os.path.join(olex2, CUSTOM_SCRIPTS)
     if not os.path.isfile(path):
@@ -769,9 +737,8 @@ def is_administrator():
 
 
 def run_as_administrator(arguments):
-    """Start this program again with `arguments` and the rights of an administrator (the question of Windows, UAC) and wait for
-    it: (exit code, None), or (None, why) when it was not started (the question was answered no) or when its handle is not
-    given (then the file tells what it did)."""
+    """Start this program again with `arguments` as an administrator (the question of Windows, UAC) and wait for it: (exit code,
+    None), or (None, why) where it was not started (answered no) or its handle is not given (the file tells what it did)."""
     import ctypes
     from ctypes import wintypes
 
@@ -811,16 +778,12 @@ def run_as_administrator(arguments):
 def folder_state(action, folder):
     """Whether customScripts.py of `folder` is as `action` leaves it: with takanawa's part (setup: and it is Python 3.8) or
     without any trace of it (remove)."""
-    path = os.path.join(folder, CUSTOM_SCRIPTS)
     try:
-        with open(path, "rb") as f:
+        with open(os.path.join(folder, CUSTOM_SCRIPTS), "rb") as f:
             data = f.read()
+        return not has_block(data) if action == "remove" else find_block(data) is not None and parses(data) is None
     except OSError:
         return action == "remove"
-    if action == "remove":
-        return not has_block(data)
-    try:
-        return find_block(data) is not None and parses(data) is None
     except MarkError:
         return False
 
@@ -835,7 +798,7 @@ def elevated_command(action, folders, system=None):
     return 0
 
 
-def _again_as_administrator(action, folders, say, elevate, patience):
+def _again_as_administrator(action, folders, say, elevate):
     """The folders that could not be written, done by this program started again as an administrator (UAC, one question for
     each); what each of them says, and the folders that were not done.  `folders` is [(folder, why)]."""
     flag = "--setup-olex2" if action == "setup" else "--remove-olex2"
@@ -851,11 +814,7 @@ def _again_as_administrator(action, folders, say, elevate, patience):
             say("  not done (%s): nothing of %s was changed" % ("the question was answered no" if why == "cancelled" else why, folder))
             failed.append(folder)
             continue
-        waited = 0.0                # (a run whose handle was not given: customScripts.py tells what it did, when it is done)
-        while code is None and waited < patience and not folder_state(action, folder):
-            time.sleep(0.5)
-            waited += 0.5
-        if folder_state(action, folder) and not code:
+        if folder_state(action, folder) and not code:         # (no handle, no code: customScripts.py tells what was done)
             say("  %s: takanawa %s (done with the rights of an administrator)" % (folder, "added" if action == "setup" else "taken out"))
         else:
             say("  %s: not changed, even with the rights of an administrator (customScripts.py may be read-only, or another "
@@ -902,12 +861,10 @@ def _forget_about_the_script(system, folders, addon_dir, say, find):
         say("  cannot remove the script for Olex2 in %s (%s)" % (addon_dir, e))
 
 
-def command(action, folder=None, say=print, environment=None, platform=None, elevate=None, find=None, patience=30.0,
-            check_quarantine=None):
-    """`--setup-olex2` (action 'setup') and `--remove-olex2` ('remove'): the exit code.  `platform`, `elevate`, `find`,
-    `patience` and `check_quarantine` are for the tests: the system (sys.platform), the way to run the command as an
-    administrator ((arguments) -> (code, why)), the way to find the Olex2 (() -> folders), the seconds to wait for a run whose
-    handle is not known, and the test of the quarantine mark of macOS ((path) -> bool)."""
+def command(action, folder=None, say=print, environment=None, platform=None, elevate=None, find=None, check_quarantine=None):
+    """`--setup-olex2` (action 'setup') and `--remove-olex2` ('remove'): the exit code.  For the tests: `platform` (sys.platform),
+    `elevate` ((arguments) -> (code, why): the run as an administrator), `find` (() -> folders), `check_quarantine` ((path) ->
+    bool)."""
     environment = os.environ if environment is None else environment
     system = system_of(platform)
     flag = "--setup-olex2" if action == "setup" else "--remove-olex2"
@@ -932,28 +889,22 @@ def command(action, folder=None, say=print, environment=None, platform=None, ele
             return 1
     try:
         addon_dir = None if sudo else addon_directory(system, environment)
-    except Olex2Error as e:
-        addon_dir = None
         if action == "setup":
-            say(str(e))
-            return 1
-    if action == "setup":
-        say("%s %s: Olex2 will look for %s on its PATH%s" % (program, flag, program,
-                                                             " and, if it is not there, at %s" % exe if exe else ""))
-        try:
+            say("%s %s: Olex2 will look for %s on its PATH%s" % (program, flag, program,
+                                                                 " and, if it is not there, at %s" % exe if exe else ""))
             # first, with the rights of the user: the line with sudo that may follow is for customScripts.py only
             if addon_dir and write_addon(addon_dir, exe):
                 say("  script for Olex2: %s" % os.path.join(addon_dir, ADDON_NAME))
-        except Olex2Error as e:
-            say(str(e))
-            return 1
+    except Olex2Error as e:
+        say(str(e))
+        return 1
     needing, failed = run_folders(action, folders, say, system)
     if needing:
         if system == WINDOWS:
-            failed += _again_as_administrator(action, needing, say, elevate, patience)
+            failed += _again_as_administrator(action, needing, say, elevate)
         else:
             failed += _ask_for_the_rights(action, needing, say, system, ran)
-    if action == "remove" and addon_dir is not None:
+    if action == "remove" and addon_dir:
         _forget_about_the_script(system, folders, addon_dir, say, discover)
     if failed:
         return 1

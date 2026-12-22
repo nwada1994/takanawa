@@ -144,16 +144,18 @@ def test_the_program_is_told_where_the_one_file_is_and_not_where_it_unpacked(mad
 def test_the_environment_that_olex2_gives_is_not_the_programs(made, tmp_path):
     """Olex2 starts a program with PYTHONHOME and LD_LIBRARY_PATH (macOS: DYLD_LIBRARY_PATH) set to folders of its own, and a
     library of the name of one that the unpacked folder has, in one of them, would be taken in its place.  The program inside
-    does not get them; the rest of the environment it gets as it is."""
+    does not get them (Windows: PYTHONHOME and PYTHONPATH); the rest of the environment it gets as it is."""
     _, exe, _ = made
-    gone = ["PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"]
-    given = {name: str(tmp_path / "olex2" / name) for name in gone}
+    gone = ["PYTHONHOME", "PYTHONPATH"] + ([] if WINDOWS else ["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"])
+    kept = ["TAKANAWA_KEPT"] + (["LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"] if WINDOWS else [])
+    given = {name: str(tmp_path / "olex2" / name) for name in ("PYTHONHOME", "PYTHONPATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH")}
     given["TAKANAWA_KEPT"] = "kept"
-    result = start(exe, tmp_path / "cache", "environment", env={"TAKANAWA_UNPACK_DIR": str(tmp_path / "cache"), **given})
-    told = output(result)
-    assert all("{%s=none}" % name in told for name in gone) and "{TAKANAWA_KEPT=kept}" in told
+    environment = {"TAKANAWA_UNPACK_DIR": str(tmp_path / "cache"), **given}
+    told = output(start(exe, tmp_path / "cache", "environment", env=environment))
+    assert all("{%s=none}" % name in told for name in gone)
+    assert all("{%s=%s}" % (name, given[name]) in told for name in kept)
     # started again, now that it is unpacked: the same
-    assert output(start(exe, tmp_path / "cache", "environment", env={"TAKANAWA_UNPACK_DIR": str(tmp_path / "cache"), **given})) == told
+    assert output(start(exe, tmp_path / "cache", "environment", env=environment)) == told
 
 
 def test_the_exit_code_and_the_standard_input_are_those_of_the_program(made, tmp_path):

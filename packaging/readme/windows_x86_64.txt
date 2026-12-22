@@ -130,11 +130,16 @@ PATH has no takanawa.exe, the path of the file that you ran is added to the
 PATH of Olex2 while it runs, and if you move that file, run the command again.
 takanawa.exe --remove-olex2 takes the part and the script out again (a
 structure saved with takanawa as its refinement program cannot read its
-settings in an Olex2 without it). takanawa writes no CIF: make the CIF with
-shelxl. The script is read from your own folder: if you run Olex2 as an
-administrator, a program of yours that rewrites the script runs with those
-rights, so do not run Olex2 as an administrator. Only a copy of Olex2's files
-and stand-ins for Olex2's own Python were used to try this, not Olex2.
+settings in an Olex2 without it); with a folder given, the script goes too,
+unless another Olex2 in the usual places has the part, so an Olex2 that was set
+up by its folder elsewhere then has the part but nothing to import (run
+--setup-olex2 again). Use the one file takanawa.exe in Olex2: Olex2 sets
+PYTHONHOME for the programs it starts, which the one file takes away. takanawa
+writes no CIF: make the CIF with shelxl. The script is read from your own
+folder: if you run Olex2 as an administrator, a program of yours that rewrites
+the script runs with those rights, so do not run Olex2 as an administrator.
+Only folders made like the Olex2 1.5 distribution and stand-ins for Olex2's own
+Python were used to try this, not Olex2.
 
 - The line ends of the output (name.res, name.lst, name.fcf and the screen)
   are Windows line ends (CRLF). The line ends of the Windows version of shelxl

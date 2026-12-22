@@ -65,12 +65,13 @@ def nothing_of_the_computer(tmp_path, monkeypatch):
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(home))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
-    for name in ("XDG_DATA_HOME", "OLEX2_DIR", "SUDO_USER", "TAKANAWA_LAUNCHER"):
+    for name in ("XDG_DATA_HOME", "SUDO_USER", "TAKANAWA_LAUNCHER"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
     monkeypatch.setattr(olex2, "MAC_FOLDERS", ())
     monkeypatch.setattr(olex2, "LINUX_FOLDERS", ())
-    monkeypatch.setattr(olex2, "program_folders", lambda environment: [])
+    for name in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
+        monkeypatch.delenv(name, raising=False)
     yield
     sys.modules.pop("takanawa_olex2", None)
 

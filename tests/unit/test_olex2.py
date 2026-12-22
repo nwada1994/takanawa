@@ -606,7 +606,6 @@ def test_olex2_is_found_in_the_folders_of_the_programs_all_of_them(tmp_path, mon
     monkeypatch.undo()
     environment = {"ProgramFiles": str(tmp_path / "Program Files"), "ProgramW6432": str(tmp_path / "Program Files"),
                    "ProgramFiles(x86)": str(tmp_path / "Program Files (x86)")}
-    assert olex2.program_folders(environment)[:2] == [str(tmp_path / "Program Files"), str(tmp_path / "Program Files (x86)")]
     found = olex2.find_olex2(olex2.WINDOWS, environment)
     assert [Path(f) for f in found if "Program Files" in str(f)] == [first, second, third]
 
@@ -644,26 +643,16 @@ def test_olex2_on_macos_is_the_folder_inside_the_application_and_is_found_in_the
     assert olex2.given_folder(str(app.parents[1]), olex2.LINUX) == str(app.parents[1])
 
 
-def test_olex2_on_linux_is_the_folder_where_it_was_unpacked_or_named_by_the_environment(tmp_path, monkeypatch):
+def test_olex2_on_linux_is_the_folder_where_it_was_unpacked(tmp_path, monkeypatch):
     home = tmp_path / "home"
     in_home = make_olex2(home, "olex2")
     in_downloads = make_olex2(home / "Downloads", "olex2-1.5")
-    elsewhere = make_olex2(tmp_path / "elsewhere", "my-olex")
-    linked = make_olex2(tmp_path / "linked", "olex2")
-    (linked / "olex2").write_bytes(b"x")
+    make_olex2(tmp_path / "elsewhere", "my-olex")                       # (not looked in: the user gives the folder)
     system = make_olex2(tmp_path / "system", "olex2")
     monkeypatch.setattr(olex2, "LINUX_FOLDERS", (str(tmp_path / "system"),))
-    (home / "bin").mkdir()
-    if hasattr(os, "symlink") and sys.platform != "win32":
-        (home / "bin" / "olex2").symlink_to(linked / "olex2")
     (home / "olex2-data").mkdir()
-    environment = {"HOME": str(home), "OLEX2_DIR": str(elsewhere), "PATH": str(home / "bin")}
-    found = [Path(f) for f in olex2.find_olex2(olex2.LINUX, environment)]
-    assert in_home in found and in_downloads in found and elsewhere in found and system in found
-    assert home / "olex2-data" not in found
-    if hasattr(os, "symlink") and sys.platform != "win32":
-        assert linked in found
-    assert len(found) == len(set(os.path.realpath(f) for f in found))
+    found = [Path(f) for f in olex2.find_olex2(olex2.LINUX, {"HOME": str(home)})]
+    assert found == [in_home, in_downloads, system]
 
 
 def test_a_folder_that_is_given_is_cleaned_and_made_a_full_path(tmp_path, monkeypatch):
@@ -1207,13 +1196,13 @@ def test_a_run_with_the_rights_whose_handle_is_not_given_is_judged_by_the_file_i
         return None, "no handle"
     said = []
     assert olex2.command("setup", str(folder), say=said.append, environment=environment, platform="win32",
-                         elevate=elevate_that_did, patience=0) == 0
+                         elevate=elevate_that_did) == 0
     assert "done with the rights of an administrator" in "\n".join(said)
     olex2.take_out_folder(str(folder), silent, olex2.WINDOWS)
     state["admin"] = False
     said.clear()
     assert olex2.command("setup", str(folder), say=said.append, environment=environment, platform="win32",
-                         elevate=lambda arguments: (None, "no handle"), patience=0) == 1
+                         elevate=lambda arguments: (None, "no handle")) == 1
     assert "not changed, even with the rights" in "\n".join(said) and custom_of(folder) == b"x = 1\n"
     # an exit code that says failure is not covered by a file that looks right
     def elevate_that_failed(arguments):
