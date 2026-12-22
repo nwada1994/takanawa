@@ -66,7 +66,7 @@ def fcf_agrees(report, known=None):
     `F_calc maximum` the largest difference) allowed to differ."""
     known = dict(known or {})
     allowed = known.pop("header", {})
-    if not report.same_reflections or report.phase_over:
+    if not report.same_reflections or report.phase_over or report.status_over:
         return False
     for item in report.header:
         name = next((k for k in allowed if item.startswith(k)), None)
