@@ -332,7 +332,7 @@ def without_hydrogen(res_text, hkl_text, layout="3I4-2F10.4"):
     kept, skip = [], False
     for line in lines:
         words = line.split()
-        if words and re.match(r"^(AFIX|HFIX|HTAB|CONF|MPLA|RTAB|EQIV)$", words[0], re.I):
+        if words and re.match(r"^(AFIX|HFIX|HTAB|CONF|MPLA|RTAB)(_\S+)?$", words[0], re.I):
             continue
         if words and re.match(r"^H(\d|[A-Z]\d|'|_)", words[0]) and len(words) >= 5 and words[1].isdigit():
             skip = line.rstrip().endswith("=")
