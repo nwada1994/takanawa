@@ -107,11 +107,17 @@ takanawa name -t4        # shelxl's flags -a -b -c -g -m -t are accepted
 
 In ShelXle, give the path of takanawa in place of shelxl.
 
-In Olex2 on Windows, `takanawa.exe --setup-olex2` adds takanawa to the refinement programs of the Olex2 that it finds (it
-adds a part, between two marks, to `etc\scripts\customScripts.py`, which Olex2 does not update, and keeps a copy of the old
-file; Windows asks for the rights of an administrator where it has to). Restart Olex2. `takanawa.exe --remove-olex2` takes
-it out again; a structure saved with takanawa as its refinement program cannot read its settings in an Olex2 without it.
-`takanawa.exe --setup-olex2 "C:\path\Olex2-1.5"` names an Olex2 that is not found. takanawa still writes no CIF.
+In Olex2 (Windows, macOS, Linux), put takanawa on your PATH as you would shelxl, and run `takanawa --setup-olex2`
+(`takanawa.exe` on Windows) once, with Olex2 closed. It adds takanawa to the refinement programs of the Olex2 that it
+finds, by adding a part, between two marks, to `etc/scripts/customScripts.py` (which Olex2 does not update) and writing a
+small script in your own data folder; a copy of the old `customScripts.py` stays beside it. Restart Olex2.
+`takanawa --remove-olex2` takes it out again (a structure saved with takanawa as its refinement program cannot read its
+settings in an Olex2 without it). `takanawa --setup-olex2 /path/to/Olex2` (on macOS, the `olex2.app`) names an Olex2 that
+is not found. Where the file cannot be written: Windows asks for the rights of an administrator; macOS and Linux print the
+`sudo` line to run; a signed macOS application is left as it is. Olex2 starts a program by its file name from its own PATH,
+so an Olex2 that was not started from a shell (macOS, from the Finder) is also given the path of the file that ran the
+command. takanawa still writes no CIF. The commands were tried only with folders made like the three distributions of
+Olex2 1.5 and stand-ins for its Python, not in Olex2 itself (`docs/findings/olex2.md` has the steps for trying them).
 
 In a script, do not rely on the exit code: as with shelxl it is 0 even when the run stops with an error. Errors and
 warnings are lines of the form `** ... **` on the standard output, and those that begin with `** Warning:` do not stop

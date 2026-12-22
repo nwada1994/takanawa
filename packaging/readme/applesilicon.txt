@@ -85,6 +85,33 @@ With it in a folder of your PATH, type takanawa name.
 In ShelXle, set the path of the SHELXL executable in the settings to the
 file takanawa where you put it. To go back to shelxl, set the path back.
 
+In Olex2, first put takanawa in a folder of your PATH (as for shelxl; a
+downloaded copy needs xattr -d com.apple.quarantine takanawa once), then run
+once, with Olex2 closed
+
+    takanawa --setup-olex2
+
+It adds takanawa to the refinement programs of the Olex2 that it finds
+(olex2.app in /Applications, ~/Applications, ~/Downloads or ~/Desktop), by
+adding a part between two marks to
+olex2.app/Contents/MacOS/etc/scripts/customScripts.py (the file that Olex2
+does not update; a copy of the old file stays beside it, and --remove-olex2
+does not delete it) and by writing a small script in
+~/Library/Application Support/takanawa/olex2. The olex2.app of olex2.org is
+not signed, so changing the file does not break a signature; a signed
+application is left as it is. If the file cannot be written, the command
+prints the sudo line to run (macOS may also ask you to allow your terminal to
+change applications: System Settings, Privacy & Security, App Management).
+Give the application if it is not found: takanawa --setup-olex2
+/path/to/olex2.app. Restart Olex2. Olex2 starts takanawa by its file name from
+its own PATH; an Olex2 that was started from the Finder does not have the PATH
+of your shell, so it is also given the path of the file that you ran.
+takanawa --remove-olex2 takes the part and the script out again (a structure
+saved with takanawa as its refinement program cannot read its settings in an
+Olex2 without it). takanawa writes no CIF: make the CIF with shelxl. Only
+folders made like the Olex2 1.5 distribution and stand-ins for Olex2's own
+Python were used to try this, not Olex2.
+
 
 4. What it does and does not do
 -------------------------------
