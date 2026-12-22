@@ -45,7 +45,6 @@ the `libgcc` package, under `share/licenses/gcc-libs/`, not in `info/licenses/`.
 | `COPYING.LIB` | `linux_x86_64/` | libiconv (linux-64) | 1.18 `h0cb94f2_3` | `info/licenses/COPYING.LIB` | `20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95` |
 | `RUNTIME.LIBRARY.EXCEPTION` | `linux_x86_64/` | libgcc (linux-64) | 16.2.0 `ha9f2e26_7` | `share/licenses/gcc-libs/RUNTIME.LIBRARY.EXCEPTION` | `9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74` |
 | `RUNTIME.LIBRARY.EXCEPTION` | `linux_arm64/` | libgcc (linux-aarch64) | 16.2.0 `h205dda4_7` | `share/licenses/gcc-libs/RUNTIME.LIBRARY.EXCEPTION` | `9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74` |
-| `COPYING.LIB` | `windows_x86_64/` | libiconv (win-64) | 1.18 `hc1393d2_3` | `info/licenses/COPYING.LIB` | `20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95` |
 | `mkl/license.txt` | `windows_x86_64/` | mkl (win-64) | 2026.2.1 `h5461014_12` | `info/licenses/mkl/info/licenses/license.txt` | `7721633d0ddff43fae25ebfd405f8166a0ce730cbcec44f2f3ad9d5eb8ac9a6f` |
 | `mkl/tpp.txt` | `windows_x86_64/` | mkl (win-64) | 2026.2.1 `h5461014_12` | `info/licenses/mkl/info/licenses/tpp.txt` | `e7dad56601956b5f1fd3317420ad399136a6bfc1c3b9cb6d54eb358a6e1afea2` |
 
