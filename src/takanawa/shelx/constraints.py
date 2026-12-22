@@ -139,10 +139,18 @@ class _nearest_substituent_of_x:
         scatterers = xs.scatterers()
         table = reparametrisation.pair_sym_table
         x_site = pivot_neighbour_sites[0]
-        (j, op_j), = [
+        # X is the neighbour of the pivot that smtbx took (`hydrogens.add_to`: the atoms of conformer 0 and of the conformer of the group): two
+        # atoms of different PARTs on one site (EXYZ) are two neighbours in the table and the group counts one of them
+        conformers = reparametrisation.connectivity_table.conformer_indices
+        mine = 0 if conformers is None else conformers[self.constrained_site_indices[0]]
+        found = [
             (j, op) for j, ops in table[self.pivot].items() for op in ops
             if j not in self.constrained_site_indices
+            and (conformers is None or conformers[j] == 0 or mine == 0 or conformers[j] == mine)
             and uc.distance(op * scatterers[j].site, x_site) < 1e-6]
+        if len(found) != 1:
+            raise smtbx_constraints.InvalidConstraint(smtbx_constraints.bad_connectivity_msg % (self.__class__.__name__, label))
+        (j, op_j), = found
         best = None
         for k, ops in table[j].items():
             if scatterers[k].scattering_type in ("H", "D"):
@@ -197,13 +205,16 @@ class terminal_planar_xh2_sites_nearest_substituent(
 
 class staggered_terminal_tetrahedral_xh3_sites(
         _nearest_substituent_of_x, smtbx_hydrogens.staggered_terminal_tetrahedral_xh3_sites):
-    """AFIX m=3.  smtbx staggers the CH3 on the nearest substituent of X of any PART; SHELXL takes that of PART 0 and of the PART of the
-    group (and of those a BIND links to it), whichever is the nearer (docs/findings/cif-inputs.md, 2.1, 6).  A group in PART 0 is left
-    to smtbx.  (The class has the name of smtbx's: it is the name that smtbx looks the parameter up by.)"""
+    """AFIX m=3.  smtbx staggers the CH3 on the nearest substituent of X of any PART, and takes the site of a substituent without the
+    operation of X, where X is a symmetry equivalent of an atom (`ops_k[0]` only: docs/findings/riding-hydrogens.md, the same for =CH2).
+    SHELXL takes the substituent of PART 0 and of the PART of the group (and of those a BIND links to it), whichever is the nearer, for a
+    group in PART n and the nearest of every PART for a group in PART 0 (docs/findings/cif-inputs.md, 2.1.4); this class takes it with the
+    operation of X for both, and gives smtbx's class what it needs where X has one substituent or more.  (The class has the name of smtbx's: it
+    is the name that smtbx looks the parameter up by.)"""
 
     def add_hydrogen_to(self, reparametrisation, bond_length, pivot_site, pivot_neighbour_sites, pivot_site_param,
                         pivot_neighbour_site_params, pivot_neighbour_substituent_site_params, hydrogens, **kwds):
-        if self.substituent_parts is not None and len(pivot_neighbour_site_params) == 1:
+        if len(pivot_neighbour_site_params) == 1:
             k, op = self.nearest_substituent(reparametrisation, pivot_neighbour_sites, pivot_site_param.scatterers[0].label)
             pivot_neighbour_substituent_site_params = (reparametrisation.add_new_site_parameter(k, op),)
         return super().add_hydrogen_to(

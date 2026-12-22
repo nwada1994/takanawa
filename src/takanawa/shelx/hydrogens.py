@@ -64,9 +64,10 @@ class HeavyAtoms:
         self.table = connectivity.pair_asu_table.extract_pair_sym_table(
             skip_j_seq_less_than_i_seq=False, all_interactions_from_inside_asu=True)
         self.parts = [a.part for a in model.ins.atoms]
-        # the `BIND m n` of PART numbers: a group counts the bonds to the atoms of the PARTs that link to its PART (bonds.allowed_parts)
+        # the `BIND m n` of PART numbers (signed, as read): a group counts the bonds to the atoms of the PARTs that link to its PART
+        # (bonds.allowed_parts: the positive ones) and takes the substituents of X from those (bonds.substituent_parts: the signs as written)
         self.pairs = bonds.bind_pairs(model.ins)
-        self.links = frozenset(pair for pair, positive in self.pairs if positive)
+        self.links = bonds.positive_links(self.pairs)
         self.old = [i for i in range(n) if keep[i]]
         self.new = {o: k for k, o in enumerate(self.old)}
         self.unit_cell = xs.unit_cell()
@@ -80,7 +81,7 @@ class HeavyAtoms:
         return col(self.unit_cell.orthogonalize(site))
 
     def group_part(self, atoms):
-        """The PART (its number: 0 for no PART) of the hydrogen atoms (indices) of a group."""
+        """The PART (as read, signed: 0 for no PART) of the hydrogen atoms (indices) of a group."""
         return bonds.group_part(self.parts, atoms)
 
     def allowed(self, old_index, part=None, links=None):
@@ -168,7 +169,7 @@ class HeavyAtoms:
         k = self.new[old_index]
         parent_k = self.new[parent]
         centre = self.position(old_index, op)
-        allowed = bonds.substituent_parts(part, self.links)
+        allowed = bonds.substituent_parts(part, self.pairs)
         out = []
         for j, ops in self.table[k].items():
             if allowed is not None and self.parts[self.old[j]] not in allowed:
@@ -257,10 +258,10 @@ def _counting(heavy, g, peers):
     counted = heavy.neighbours(g.pivot, g.m, part)
     allowed = heavy.allowed(g.pivot, part)
     needs_bind = _keys(counted) != _keys(own)                # a BIND makes the group count a bond that its own PARTs do not
-    involved = {abs(p) for p in parts} | ({part} if part else set())
-    negative_bind = any(len(pair & involved) == 2 and (not positive or any(heavy.parts[j] < 0 for j in heavy.bonded_atoms(g.pivot))
-                                                       or (part and heavy.parts[g.atoms[0]] < 0))
-                        for pair, positive in heavy.pairs)
+    involved = {abs(p) for p in parts} | ({abs(part)} if part else set())
+    negative_bind = any(len({abs(p) for p in pair} & involved) == 2 and (
+        min(pair) < 0 or any(heavy.parts[j] < 0 for j in heavy.bonded_atoms(g.pivot)) or (part and heavy.parts[g.atoms[0]] < 0))
+        for pair in heavy.pairs)
     reasons = [
         "atoms of PART n and PART -n of one number" if any(-p in parts for p in parts if p > 0) else None,
         "a BIND of PART numbers with a negative number, or atoms of a negative PART, where it counts" if negative_bind else None,
@@ -520,7 +521,7 @@ def idealise_riding_hydrogens(model, heavy=None):
     connectivity = smtbx.utils.connectivity_table(
         trial, conformer_indices=conformers, sym_excl_indices=exclusions)
     bonds.exclude_negative_symmetry(connectivity, [a.part for a in model.ins.atoms])
-    bonds.prune(model.afix_groups, connectivity, [a.part for a in model.ins.atoms], heavy.links)
+    bonds.prune(model.afix_groups, connectivity, [a.part for a in model.ins.atoms], heavy.pairs)
     reparametrisation = smtbx_constraints.reparametrisation(
         trial, model.constraints, connectivity, temperature=model.temperature)
     reparametrisation.linearise()

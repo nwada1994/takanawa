@@ -59,7 +59,7 @@ def test_each_group_counts_the_bonds_to_the_atoms_of_part_0_and_its_own_part(par
     assert labels(model, heavy.neighbours(c3, 2, abs(a))) == ["C2", "C4A"]
     assert labels(model, heavy.neighbours(c3, 2, abs(b))) == ["C2", "C4B"]
     assert labels(model, heavy.neighbours(c3, 2)) == ["C2", "C4A", "C4B"]
-    assert [heavy.group_part(g.atoms) for g in model.afix_groups if g.pivot == c3] == [abs(a), abs(b)]
+    assert [heavy.group_part(g.atoms) for g in model.afix_groups if g.pivot == c3] == [a, b]
 
 
 def test_only_a_group_of_one_part_leaves_the_other_part_alone():
@@ -224,7 +224,7 @@ def test_prune_leaves_the_bond_of_another_part_that_is_far_alone():
 
 
 def test_group_part_of_a_group():
-    assert bonds.group_part(None, [3]) == 0 and bonds.group_part([0, 0, 0, -2], [3, 4]) == 2
+    assert bonds.group_part(None, [3]) == 0 and bonds.group_part([0, 0, 0, -2], [3, 4]) == -2
 
 
 # ------------------------------------------------------------------ groups whose count the PARTs do not change, and the groups that were not compared
@@ -373,7 +373,15 @@ def test_a_ch3_in_part_1_whose_x_has_a_substituent_in_part_2_only_stops_as_shelx
 
 
 def test_the_links_of_bind_add_their_parts_to_the_substituents_of_x():
-    assert bonds.substituent_parts(0, [frozenset((1, 2))]) is None
-    assert bonds.substituent_parts(1, []) == {0, 1, -1}
-    assert bonds.substituent_parts(1, [frozenset((1, 2))]) == {0, 1, -1, 2}
-    assert bonds.substituent_parts(1, [frozenset((2, 3))]) == {0, 1, -1}
+    """The PARTs of a BIND count with the signs they are written with (shelxl: a group in PART -1 does not take PART 2 for `BIND 1 2`, nor
+    a group in PART 1 PART -1)."""
+    pairs = [frozenset(pair) for pair in ((1, 2), (-1, 3), (-2, -3))]
+    assert bonds.substituent_parts(0, pairs) is None
+    assert bonds.substituent_parts(1, []) == {0, 1}
+    assert bonds.substituent_parts(1, pairs) == {0, 1, 2}
+    assert bonds.substituent_parts(-1, pairs) == {0, -1, 3}
+    assert bonds.substituent_parts(2, pairs) == {0, 2, 1}
+    assert bonds.substituent_parts(-3, pairs) == {0, -3, -2}
+    assert bonds.substituent_parts(3, pairs) == {0, 3, -1}
+    assert bonds.substituent_parts(4, pairs) == {0, 4}
+    assert bonds.substituent_parts(1, [frozenset((2, 3))]) == {0, 1}

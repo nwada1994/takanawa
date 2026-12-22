@@ -329,7 +329,7 @@ def _afix_groups(ins, notes):
     return groups
 
 
-def _riding_hydrogen(group, ins_group, parts=None, links=()):
+def _riding_hydrogen(group, ins_group, parts=None, pairs=()):
     name = RIDING_H_CONSTRAINTS[group.m]
     constraint_type = riding_hydrogen_type(name)
     # smtbx says that polyhedral_bh_site (AFIX m = 15) has five constrained sites; it places the
@@ -342,7 +342,7 @@ def _riding_hydrogen(group, ins_group, parts=None, links=()):
     c.constrained_site_indices = tuple(group.atoms)
     if parts is not None and hasattr(c, "substituent_parts"):
         # a group in PART n is oriented by a substituent of X of PART 0, PART n or a PART that BIND links to it (hydrogens.HeavyAtoms)
-        c.substituent_parts = bonds.substituent_parts(bonds.group_part(parts, group.atoms), links)
+        c.substituent_parts = bonds.substituent_parts(bonds.group_part(parts, group.atoms), pairs)
         c.part_of_atom = parts
     return c
 
@@ -385,7 +385,7 @@ def build(res_text, disp_defaults=None):
         crystal_symmetry=cs, min_distance_sym_equiv=MIN_DISTANCE_SYM_EQUIV))
     constraints, placed_constraints = [], []
     groups = _afix_groups(ins, notes)
-    atom_parts, part_links = [a.part for a in ins.atoms], bonds.positive_links(ins)
+    atom_parts, part_pairs = [a.part for a in ins.atoms], bonds.bind_pairs(ins)
     group_of_atom = {i: k for k, g in enumerate(groups) for i in g.atoms}
     conformer_indices, sym_excl_indices = [], []
     near_settings = crystal.special_position_settings(
@@ -462,7 +462,7 @@ def build(res_text, disp_defaults=None):
                 multiplier=atom.riding_u_factor))
         if (k is not None and (groups[k].kind == "riding_h" or groups[k].placed)
                 and atom.index == groups[k].atoms[-1]):
-            c = _riding_hydrogen(groups[k], ins.afix_groups[k], atom_parts, part_links)
+            c = _riding_hydrogen(groups[k], ins.afix_groups[k], atom_parts, part_pairs)
             if c is not None:
                 constraints.append(c)
                 if groups[k].placed:
