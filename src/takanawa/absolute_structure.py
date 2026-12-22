@@ -147,26 +147,19 @@ class Result(NamedTuple):
     pairs: int                  # the Friedel pairs among the data
 
 
-def ordinary(refinement):
-    """Both methods for an anomalous non-twinned model, including EXTI, SWAT and ABIN; None for the others."""
+def _opposite_intensities(refinement, indices, abin=True):
+    """|F|^2 at -h of the miller indices `indices` for the current model (the single structure, before the scale): with ABIN
+    the structure factor at -h is F(-h) + A + iB of -h, as the one at h is (docs/findings/sponge-combinations.md, B); with
+    EXTI and SWAT the corrections of the reflection at h are applied to it."""
     from cctbx import miller
     from cctbx.array_family import flex
 
     from . import native_rows
 
-    # no classical fit for a twin (TWIN with BASF) or for HKLF 5 data (domain fractions, lines of components,
-    # indices that repeat), whose absolute structure the job names instead (D-107, D-130)
-    if refinement.twin_components or refinement.twin_fractions:
-        return None
-    ls = refinement.ls
-    fo = ls.observations.fo_sq
     xs = refinement.model.xray_structure
-    if not fo.anomalous_flag() or not any(sc.fdp != 0 for sc in xs.scatterers()):
-        return None
-    opposite = flex.miller_index([tuple(-v for v in h) for h in fo.indices()])
+    opposite = flex.miller_index([tuple(-v for v in h) for h in indices])
     native = native_rows.structure_factors(xs, opposite)
-    # ABIN: the structure factor at -h is F(-h) + A + iB of -h, as the one at h is (docs/findings/sponge-combinations.md, B)
-    partial = getattr(xs, '_takanawa_abin', None)
+    partial = getattr(xs, '_takanawa_abin', None) if abin else None
     added = (partial.at(np.array([tuple(h) for h in opposite], dtype=np.int64).reshape(-1, 3))
              if partial is not None else None)
     if added is None:
@@ -178,8 +171,6 @@ def ordinary(refinement):
                         .structure_factors_from_scatterers(xs, algorithm='direct').f_calc().data()) if native is None
              else np.asarray(native))
         inverted = flex.double(np.abs(f + added) ** 2)
-    scale = ls.scale_factor()
-    weights = ls.weights
     if refinement.extinction is not None:
         sin_two_theta = np.asarray([
             xs.unit_cell().sin_two_theta(h, refinement.model.wavelength)
@@ -188,9 +179,28 @@ def ordinary(refinement):
         inverted = np.asarray(inverted) / np.sqrt(1 + q * np.asarray(inverted))
     if refinement.swat is not None:
         from . import swat
-        s_sq = swat.s_squared(xs.unit_cell(), fo.indices(), clamp=True)
+        s_sq = swat.s_squared(xs.unit_cell(), indices, clamp=True)
         factor = swat.multipliers(s_sq, *refinement.swat.values)[0]
         inverted = np.asarray(inverted) * factor * factor
+    return inverted
+
+
+def ordinary(refinement, with_free=True):
+    """Both methods for an anomalous non-twinned model, including EXTI, SWAT and ABIN; None for the others.  With R_free the free
+    reflections take part (`with_free`; docs/findings/rfree.md)."""
+    # no classical fit for a twin (TWIN with BASF) or for HKLF 5 data (domain fractions, lines of components,
+    # indices that repeat), whose absolute structure the job names instead (D-107, D-130)
+    if refinement.twin_components or refinement.twin_fractions:
+        return None
+    ls = refinement.ls
+    fo = ls.observations.fo_sq
+    xs = refinement.model.xray_structure
+    if not fo.anomalous_flag() or not any(sc.fdp != 0 for sc in xs.scatterers()):
+        return None
+    inverted = _opposite_intensities(refinement, fo.indices())
+    scale = ls.scale_factor()
+    weights = ls.weights
+    observed, sigmas, corrected = fo.data(), fo.sigmas(), ls.fc_sq.data()
     if refinement.k_res is not None:
         from . import extinction
         corrected = np.asarray(ls.fc_sq.data())
@@ -199,13 +209,32 @@ def ordinary(refinement):
                                      extinction.b_multipliers(refinement), refinement.k_res,
                                      refinement.a, refinement.b)
         scale = np.sum(weights * observed * corrected) / np.sum(weights * corrected * corrected)
-    classical = classical_fit(fo.data(), ls.fc_sq.data(), inverted, weights,
-                              scale, fo.size() - fo.n_bijvoet_pairs(),
+    # the classical fit is made with the reflections of the refinement, but the Friedel classes of the su are those of all
+    # the reflections; Parsons' method has the free reflections as well (docs/findings/rfree.md)
+    free = getattr(refinement, 'free', None)
+    all_data = fo if free is None else free.all
+    classical = classical_fit(observed, corrected, inverted, weights,
+                              scale, all_data.size() - all_data.n_bijvoet_pairs(),
                               refinement.n_parameters_counted)
     if classical is None:
         return None
-    pairs = np.asarray(fo.match_bijvoet_mates()[1].pairs(), dtype=int).reshape(-1, 2)
-    parsons = parsons_fit(fo.data(), fo.sigmas(), scale * np.asarray(ls.fc_sq.data()), pairs.T)
+    if free is not None and free.n_free:
+        # the free reflections are among the quotients (their Fc^2 are those of the model at the scale of the refinement),
+        # laid in the order of the merged reflections
+        from . import fcf
+        _, intensity, m_free, _, _ = fcf.calculated_intensities(refinement, free.free, abin=False)
+        mask = free.mask
+
+        def laid(work, free_part):
+            out = np.empty(len(mask))
+            out[~mask] = np.asarray(work, dtype=float)
+            out[mask] = free_part
+            return out
+        observed = laid(observed, np.asarray(free.free.data(), dtype=float))
+        sigmas = laid(sigmas, np.asarray(free.free.sigmas(), dtype=float))
+        corrected = laid(corrected, m_free * intensity)
+    pairs = np.asarray(all_data.match_bijvoet_mates()[1].pairs(), dtype=int).reshape(-1, 2)
+    parsons = parsons_fit(observed, sigmas, scale * np.asarray(corrected), pairs.T)
     return Result(classical, parsons, len(pairs))
 
 

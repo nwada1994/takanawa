@@ -113,6 +113,9 @@ class Atom:
     u_reference: int | None = None  # atom whose Ueq a U = -T refers to
     generated: bool = False         # a hydrogen atom HFIX made (docs/findings/hfix.md)
     sof_read: Coded | None = None   # the sof as written, where build gave a special position its share
+    # ANIS with a positive nrf (L.S. n nrf): the atom stays isotropic for the first nrf cycles; these are the six Coded of
+    # its round U that it gets after them (docs/findings/rfree.md), None for any other atom
+    anis_delayed: tuple[Coded, ...] | None = None
 
     @property
     def is_isotropic(self):
@@ -267,6 +270,7 @@ class InsFile:
     shel: tuple[float, float] | None = None
     ls_cycles: int | None = None
     ls_extra: tuple[float, ...] = ()    # the numbers of L.S./CGLS after the cycles: nrf, nextra (docs/findings/lsx-nextra.md)
+    anis_atoms: list = field(default_factory=list)      # (atom, its U as written) of the atoms ANIS made anisotropic
     # DAMP damp limse, as the input writes them (the diagonal is multiplied by 1 + damp/1000;
     # SHELXL's defaults when the line is missing: docs/findings/damp.md)
     damp: tuple[float, float] = (0.7, 15.0)
@@ -535,6 +539,7 @@ def _make_anisotropic(ins, atom):
     if ins.cell is None:
         raise ShelxError(atom.record, "CELL MISSING")
     values = hfix.iso_to_cif_u(u.value(ins.fvar), ins.cell)
+    ins.anis_atoms.append((atom, atom.u))
     atom.u = tuple(Coded(v) for v in values)
 
 
@@ -913,6 +918,11 @@ def resolve(records, apply_shared=True):
     _drop_empty_afix_groups(ins)
     _check_free_variables(ins)
     _no_match_warnings(ins, state)
+    if ins.nrf > 0:
+        # L.S. n nrf with nrf > 0: ANIS acts only after nrf cycles (docs/findings/rfree.md); until then the atoms are
+        # isotropic as written, and refine.Refinement makes them anisotropic with the Uij kept here
+        for atom, written in ins.anis_atoms:
+            atom.anis_delayed, atom.u = atom.u, written
     if apply_shared:
         from . import shared
         shared.apply(ins)

@@ -52,10 +52,11 @@ class FourierData:
         return float(np.sum(np.abs(fo - self.f0)) / np.sum(fo)), self.n
 
 
-def structure_factors(indices, symmetry, xs, held=None, parts="both"):
+def structure_factors(indices, symmetry, xs, held=None, parts="both", abin=True):
     """(F, F0) at the miller indices: F with f' and f'', and F0 with f'' set to
     zero (a copy of xs), as complex arrays in the order of the indices.  `parts` "F" or "F0"
-    calculates only that one (the direct sum is the cost) and gives None for the other."""
+    calculates only that one (the direct sum is the cost) and gives None for the other.  `abin` False leaves out the
+    A + iB of ABIN (the free reflections of R_free have none in SHELXL: docs/findings/rfree.md)."""
     if not isinstance(indices, flex.miller_index):
         indices = flex.miller_index([tuple(h) for h in indices])
     if held is None:
@@ -66,7 +67,7 @@ def structure_factors(indices, symmetry, xs, held=None, parts="both"):
     # centre (the real part of A + iB only: shelxl's F0 of a centrosymmetric group is real, the phase of its LIST 6 is 0 or 180
     # degrees whatever the B of the .fab; docs/findings/hklf5-abin-twst.md, T-3) and F0 + A + iB for one without.  The structure
     # carries the A + iB (Refinement)
-    partial = getattr(xs, "_takanawa_abin", None)
+    partial = getattr(xs, "_takanawa_abin", None) if abin else None
     added = partial.at(np.array([tuple(h) for h in indices], dtype=np.int64)) if partial is not None else None
     if parts in ("both", "F"):
         full = np.array(dwcut.structure_factors(ms, xs, held).data(), dtype=complex)

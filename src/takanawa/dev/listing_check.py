@@ -119,7 +119,12 @@ KINDS = (
     ("cycle max shift", lambda s: "Max. shift" in s, "layout", "out"),
     ("final structure factor", lambda s: "Final Structure Factor" in s, "layout", "lst"),
     ("final wR2", lambda s: "wR2 =" in s and "for all data" in s, "final", "out"),
-    ("final R1", lambda s: "Fo > 4sig(Fo)" in s, "final", "out"),
+    ("final R1", lambda s: "Fo > 4sig(Fo)" in s and not s.lstrip().startswith("R1(Free)"), "final", "out"),
+    # R_free (docs/findings/rfree.md): the line of both outputs, the sums of name.lst, and the Sigma-A line that takanawa names
+    # in a warning instead of writing
+    ("R1(Free)", lambda s: s.lstrip().startswith("R1(Free)"), "free", "out"),
+    ("Nfree", lambda s: s.lstrip().startswith("Nfree("), "nfree", "lst"),
+    ("Sigma-A", lambda s: s.lstrip().startswith("Sigma-A ="), "final", "out"),
     ("R1 after merging", lambda s: "unique reflections after merging" in s, "final", "out"),
     ("highest peak", lambda s: "Highest peak" in s, "layout", "out"),
     ("deepest hole", lambda s: "Deepest hole" in s, "layout", "out"),
@@ -382,6 +387,42 @@ def _final_r1_values(sa, sb, ties):
     return not notes, "; ".join(notes)
 
 
+FREE_R1 = re.compile(r"R1\(Free\) =\s*(%s) for\s+(\d+) Fo > 4sig\(Fo\) and\s*(%s) for all\s+(\d+) data" % (PRINTED, PRINTED))
+NFREE = re.compile(r"Nfree\((?:I>2sig|all)\)\s+(\d+)\s+Sum\|Fo-Fc\|\s+(\S+)\s+Sum\(Fo\)\s+(\S+)\s*$")
+
+
+def _free_r1_values(sa, sb):
+    """R1(Free): the numbers of reflections equal, the two R1 within one unit of the last printed digit (the free reflections
+    are few, and the model's agreement with shelxl's is of that order; the sums of the Nfree lines are compared too)."""
+    ms, mt = FREE_R1.search(sa), FREE_R1.search(sb)
+    if ms is None or mt is None:
+        return False, "not read"
+    notes = []
+    if (int(ms.group(2)), int(ms.group(4))) != (int(mt.group(2)), int(mt.group(4))):
+        notes.append("the numbers of free reflections differ")
+    if any(abs(float(ms.group(i)) - float(mt.group(i))) > 1.0001e-4 for i in (1, 3)):
+        notes.append("R1(Free) differs by more than a unit of the last digit")
+    return not notes, "; ".join(notes)
+
+
+def _nfree_values(sa, sb):
+    """The Nfree lines: the same number of reflections, Sum(Fo) within 1e-4 and Sum|Fo-Fc| within 1 % (the model of takanawa
+    is that of shelxl up to 0.05 su, which moves the sum of a few free reflections by that much)."""
+    ms, mt = NFREE.match(sa.strip()), NFREE.match(sb.strip())
+    if ms is None or mt is None:
+        return False, "not read"
+    notes = []
+    if ms.group(1) != mt.group(1):
+        notes.append("the number of free reflections differs")
+    fo_s, fo_t = float(ms.group(3)), float(mt.group(3))
+    if abs(fo_s - fo_t) > 1e-4 * max(abs(fo_s), 1e-30):
+        notes.append("Sum(Fo) differs")
+    d_s, d_t = float(ms.group(2)), float(mt.group(2))
+    if abs(d_s - d_t) > 0.01 * max(abs(d_s), abs(d_t)) + 1e-9:
+        notes.append("Sum|Fo-Fc| differs by more than 1 %")
+    return not notes, "; ".join(notes)
+
+
 CLASSICAL = re.compile(
     r"^\s*Flack x =\s*([-+]?\d+\.\d{3})\((\d+)\) (?:by classical fit to all intensities|from (\d+) selected quotients \(Parsons' method\))\s*$")
 
@@ -456,6 +497,10 @@ def check(shelxl_stdout, shelxl_lst, takanawa_stdout, takanawa_lst, name="case",
                 values, note = _final_wr2_values(sa, sb, blocks)
             elif kind_name == "final R1":
                 values, note = _final_r1_values(sa, sb, ties)
+            elif how == "free":
+                values, note = _free_r1_values(sa, sb)
+            elif how == "nfree":
+                values, note = _nfree_values(sa, sb)
             elif how == "final":
                 values = numbers(sa) == numbers(sb)
                 note = "" if values else "values differ"
