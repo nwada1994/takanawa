@@ -143,10 +143,24 @@ def test_no_disp_warning_when_any_disp_is_given():
     assert policy.DISP_WARNING not in verdict(text).warnings
 
 
-@pytest.mark.parametrize("line", ["L.S. 4 1", "L.S. 4 1 2", "CGLS 4 -1", "CGLS 4 0.5 100", "L.S. 4 -3 0"])
-def test_ls_free_r_reflections_refused(line):
+@pytest.mark.parametrize("line", ["L.S. 4 1", "L.S. 4 1 2", "CGLS 4 -1", "L.S. 4 -3 0", "L.S. 4 -10", "L.S. 0 -2", "CGLS 4 -20 5",
+                                  "L.S. 4 -100000"])
+def test_nrf_that_was_compared_with_shelxl_is_accepted(line):
+    """nrf = -m (m = 2 or more) and -1 (R_free), and a positive nrf (the cycles that ANIS waits for), docs/findings/rfree.md."""
+    assert verdict(with_line(line)).errors == []
+
+
+@pytest.mark.parametrize("line", ["CGLS 4 0.5 100", "L.S. 4 -2.5", "L.S. 4 1.5", "L.S. 4 -0.5"])
+def test_a_fraction_as_nrf_is_refused(line):
     errors = verdict(with_line(line)).errors
-    assert len(errors) == 1 and "nrf" in errors[0]
+    assert len(errors) == 1 and "nrf" in errors[0] and "non-integer" in errors[0]
+
+
+@pytest.mark.parametrize("line", ["L.S. 4 -10", "L.S. 4 -1"])
+def test_nrf_with_hklf_5_data_is_refused_for_r_free(line):
+    text = with_line(line).replace("HKLF 4", "HKLF 5")
+    errors = verdict(text).errors
+    assert any("nrf < 0" in e and "HKLF 5" in e for e in errors), errors
 
 
 @pytest.mark.parametrize("line", ["L.S. 4 0 2", "L.S. 4 0 0", "CGLS 4 0 111", "L.S. 4 0 -5", "L.S. 4 0 2.5", "L.S. 0 0 26",
