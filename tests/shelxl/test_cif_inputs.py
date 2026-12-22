@@ -895,3 +895,101 @@ def test_a_hydroxyl_group_in_part_n_is_turned_from_a_substituent_of_part_0_or_it
     true = substituent_chain(hydrogens_in(part, 8, ["H3A"], [site]), **kwargs)
     ins = substituent_chain(hydrogens_in(part, 8, ["H3A"]), **kwargs)
     agrees(ins, model_data_h(true), tmp_path)
+
+
+# ------------------------------------------------------------------ H: the signs of PART and BIND, atoms too far in PART 1 and -1, an X on an EXYZ site
+
+SIGNED_SUBSTITUENTS = [
+    # (kwargs of substituent_chain, the PART of the group): C3A (PART a) is farther than C3B (PART b) in the first four
+    ("bind-1-2-does-not-link-minus-1", dict(a=-1, b=2, dA=1.54, dB=1.50, binds=["BIND 1 2"]), -1),
+    ("bind-minus-1-2-links-minus-1-and-2", dict(a=-1, b=2, dA=1.54, dB=1.50, binds=["BIND -1 2"]), -1),
+    ("bind-minus-1-minus-2", dict(a=-1, b=-2, dA=1.54, dB=1.50, binds=["BIND -1 -2"]), -1),
+    ("part-1-does-not-take-minus-1", dict(a=-1, b=1, dA=1.50, dB=1.54), 1),
+    ("bind-1-minus-2-links-1-and-minus-2", dict(a=1, b=-2, dA=1.54, dB=1.50, binds=["BIND 1 -2"]), 1),
+    ("bind-minus-1-1", dict(a=-1, b=1, dA=1.54, dB=1.50, binds=["BIND -1 1"]), -1),
+]
+
+
+@pytest.mark.parametrize("name,kwargs,part", slow_after_first(SIGNED_SUBSTITUENTS))
+def test_the_substituent_of_x_takes_the_signs_of_the_part_and_of_bind_as_written(name, kwargs, part, tmp_path):
+    """A CH3 in PART g is staggered on the nearest substituent of X in PART 0, PART g and the PARTs that a BIND links to g with the signs
+    it is written with: PART 1 and PART -1 are two PARTs (a group in PART 1 does not take a nearer substituent of PART -1), `BIND 1 2` does
+    not link PART -1 and PART 2, `BIND -1 2` does (docs/findings/cif-inputs.md, 2.1.4).  L.S. 0."""
+    ins = substituent_chain(hydrogens_in(part, 3, ["H3A", "H3B", "H3C"]), **kwargs)
+    agrees(ins, model_data(ins), tmp_path)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name,kwargs,part", [item for item in SIGNED_SUBSTITUENTS if item[0] in ("bind-1-2-does-not-link-minus-1", "part-1-does-not-take-minus-1")])
+def test_the_plane_of_a_methylene_group_takes_the_signs_of_the_part_and_of_bind_as_written(name, kwargs, part, tmp_path):
+    ins = substituent_chain(hydrogens_in(part, 9, ["H3A", "H3B"]), **kwargs)
+    agrees(ins, model_data(ins, seed=2), tmp_path)
+
+
+@pytest.mark.parametrize("m", [2, pytest.param(1, marks=pytest.mark.slow)])
+def test_a_group_in_part_0_with_atoms_of_part_1_and_part_minus_1_too_far_to_count_is_taken_as_it_was(m, tmp_path):
+    """AFIX 23 (13) in PART 0 on a parent with the bonds that it needs in PART 0 and two atoms 1.95 A away in PART 1 and PART -1: smtbx
+    saw the atom of PART -1 and of PART 1 in the conformer of the group and stopped (InvalidConstraint); the bonds that no group counts
+    are out of the table whatever the PART.  L.S. 0."""
+    if m == 2:
+        neigh = [("C2", 0, 0, 1.52), ("C1", 0, 1, 1.52), ("C4A", 1, 2, 1.95), ("C4B", -1, 3, 1.95)]
+        names = ["H3A", "H3B"]
+    else:
+        neigh = [("C2", 0, 0, 1.52), ("C1", 0, 1, 1.52), ("C0", 0, 2, 1.52), ("C4A", 1, 3, 1.95), ("C4B", -1, (3, PERT), 1.95)]
+        names = ["H3"]
+    agrees(rig(neigh, [dict(part=0, m=m, names=names)]), model_data(rig(neigh, []), seed=2 if m == 1 else 1), tmp_path)
+
+
+def mixed_site(group, cycles):
+    """P3 (PART 0, with `group`) bonded to X, a site of C1 (PART 1) and N1 (PART 2) that EXYZ ties (EADP shares the U), each with a
+    substituent of its PART (C1S at 1.50 A, N1S at 1.54 A at other torsion angles about the bond P3-X)."""
+    rng = random.Random(5)
+    p3 = np.array([2.6, 3.1, 4.2])
+    x2 = p3 + 1.52 * np.array([1.0, 0.0, 0.0])
+    ghost = p3 + 1.52 * np.array([-0.35, 0.94, 0.0])
+    lines = header(["EXYZ C1 N1", "EADP C1 N1"], cycles=cycles)
+    lines.append(atom_line("P3", 1, frac(p3), "11.0", aniso(rng, 0.04)))
+    lines += group
+    for part, name, sfac, follower, distance, torsion in ((1, "C1", 1, "C1S", 1.50, 170.0), (2, "N1", 3, "N1S", 1.54, 65.0)):
+        lines += ["PART %d" % part, atom_line(name, sfac, frac(x2), PART_SOF[part], aniso(rng, 0.04)),
+                  atom_line(follower, 1, frac(nerf(ghost, p3, x2, distance, 112.0, torsion)), PART_SOF[part], aniso(rng, 0.04))]
+    return "\n".join(lines + ["PART 0", "HKLF 4", "END", ""])
+
+
+@pytest.mark.parametrize("m,part", slow_after_first([(3, 1), (3, 2), (3, 0), (9, 0), (9, 1), (9, 2)]))
+def test_a_group_on_x_that_is_a_site_of_two_parts_takes_the_atom_and_the_substituent_of_the_parts_it_counts(m, part, tmp_path):
+    """X is a site of C1 (PART 1) and N1 (PART 2): a CH3 or =CH2 in PART 1 counts C1 and its substituent, in PART 2 N1 and its substituent,
+    in PART 0 the atom of the lowest PART (a `ValueError` where two atoms were at X).  EXYZ needs L.S. >= 1 in takanawa: 4 cycles."""
+    group = hydrogens_in(part, m, ["H3A", "H3B", "H3C"] if m == 3 else ["H3A", "H3B"])
+    ins = mixed_site(group, 4)
+    agrees(ins, model_data(ins, seed=2 if m == 9 else 1), tmp_path)
+
+
+@pytest.mark.parametrize("a,b", [(1, 2)])
+def test_a_methyl_group_in_part_n_refined_four_cycles_agrees_with_shelxl(a, b, tmp_path):
+    """CH3 (AFIX 33) in PART 1 on a parent whose X has the substituent of PART 2 nearer than that of PART 1: refined (L.S. 4; the U of two
+    cycles are not converged enough to be compared), not only L.S. 0."""
+    ins = substituent_chain(hydrogens_in(a, 3, ["H3A", "H3B", "H3C"]), a, b, 1.54, 1.50)
+    agrees(ins.replace("L.S. 0", "L.S. 4"), model_data(ins), tmp_path)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("mn,cycles", [(137, 12), (137, 40), (147, 12), (138, 12), (148, 12)])
+def test_the_ordinary_disordered_group_that_refines_its_torsion_angle_agrees_with_shelxl_but_for_the_number_of_parameters(mn, cycles, tmp_path):
+    """AFIX 137 (147, 138, 148) in PART 1 and in PART 2 on a parent that is bonded to its X in PART 0 only: no bond of the parent is left out,
+    so nothing is refused.  The torsion angles that the two programs refine are the same (the groups do not share one: the angle of PART 2
+    ends 16 degrees from where the start put it relative to PART 1), the statistics and the sites agree; shelxl counts one parameter fewer
+    (31 / 30 for 137 and 147, two fewer for 138 and 148: the second number is the one of the table), docs/findings/cif-inputs.md, 2.1.2."""
+    m, n = divmod(mn, 10)
+    parent, x = ("O", 1.43) if m == 14 else ("C", 1.52)
+    neigh = [("C2", 0, 0, x)]
+    names = (["H3A"], ["H3B"]) if m == 14 else (["H3A", "H3B", "H3C"], ["H3D", "H3E", "H3F"])
+    starts = (-40.0, 20.0) if m == 13 else (100.0, -50.0)
+    truth = (starts[0], starts[1] + 20.0)
+    group = [dict(part=1, m=m, n=n, names=names[0], coords=True, x="C2"), dict(part=2, m=m, n=n, names=names[1], coords=True, x="C2")]
+    hkl = model_data_h(rig(neigh, [dict(g, t0=t) for g, t in zip(group, truth)], parent))
+    ins = rig(neigh, [dict(g, t0=t + 8.0) for g, t in zip(group, starts)], parent).replace("L.S. 0", "L.S. %d" % cycles)
+    result = compare.compare(ins, hkl, tmp_path, name="x", mem="2g")
+    assert [r.item for r in result.failures] == ["parameters"], compare.format_comparison(result)
+    count = row(result, "parameters")
+    assert count.takanawa - count.shelxl == (2 if n == 8 else 1), (count.shelxl, count.takanawa)

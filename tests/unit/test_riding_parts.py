@@ -329,16 +329,14 @@ def x_chain(part, a, b, d_a, d_b, m=3, names=("H3A", "H3B", "H3C"), binds=()):
     """C3 with the group of AFIX m3 in PART `part`, bonded to X2 (PART 0), which has the substituents C3A (PART a, distance d_a, torsion 170
     degrees) and C3B (PART b, d_b, 65 degrees)."""
     partners = [("X2", 0, 0)] + [substituent("C3A", a, d_a, 170.0), substituent("C3B", b, d_b, 65.0)]
-    partners = [(p[0], p[1], p[2], *p[3:]) if len(p) > 3 else p for p in partners]
     return text([group(list(names), part, m)], partners, binds=binds)
 
 
 def staggering(model, reference):
     """The torsion angles H-C3-X2-`reference` of the hydrogen atoms of the group, in degrees."""
-    atoms = {a.label: a.index for a in model.ins.atoms}
     sites = {a.label: col(model.xray_structure.unit_cell().orthogonalize(model.xray_structure.scatterers()[a.index].site))
              for a in model.ins.atoms}
-    return sorted(round(hgeom.dihedral(sites[h], sites["C3"], sites["X2"], sites[reference])) for h in ("H3A", "H3B", "H3C")), atoms
+    return sorted(round(hgeom.dihedral(sites[h], sites["C3"], sites["X2"], sites[reference])) for h in ("H3A", "H3B", "H3C"))
 
 
 @pytest.mark.parametrize("part,a,b,d_a,d_b,expected", [
@@ -361,7 +359,7 @@ def test_the_substituents_of_x_that_a_group_counts_are_those_of_part_0_and_of_it
     (0, 1, 2, 1.50, 1.54, "C3A")])
 def test_a_ch3_is_staggered_on_a_substituent_of_part_0_or_of_its_part(part, a, b, d_a, d_b, on):
     model = build.build(x_chain(part, a, b, d_a, d_b))
-    torsions, _ = staggering(model, on)
+    torsions = staggering(model, on)
     assert torsions == [-60, 60, 180] or torsions == [-60, 60, -180] or sorted(abs(t) for t in torsions) == [60, 60, 180]
 
 
@@ -385,3 +383,135 @@ def test_the_links_of_bind_add_their_parts_to_the_substituents_of_x():
     assert bonds.substituent_parts(3, pairs) == {0, 3, -1}
     assert bonds.substituent_parts(4, pairs) == {0, 4}
     assert bonds.substituent_parts(1, [frozenset((2, 3))]) == {0, 1}
+
+
+@pytest.mark.parametrize("part,a,b,d_a,d_b,binds,on", [
+    # the signs of PART and BIND as written: BIND 1 2 does not link PART -1 and PART 2, BIND -1 2 does, PART 1 and PART -1 are two PARTs
+    (-1, -1, 2, 1.54, 1.50, [], "C3A"),
+    (-1, -1, 2, 1.54, 1.50, ["BIND 1 2"], "C3A"),
+    (-1, -1, 2, 1.54, 1.50, ["BIND -1 2"], "C3B"),
+    (-1, -1, -2, 1.54, 1.50, ["BIND -1 -2"], "C3B"),
+    (-1, -1, -2, 1.54, 1.50, ["BIND 1 2"], "C3A"),
+    (1, -1, 1, 1.50, 1.54, [], "C3B"),
+    (1, 1, -2, 1.54, 1.50, ["BIND 1 -2"], "C3B"),
+    (1, 1, 2, 1.54, 1.50, ["BIND -1 -2"], "C3A")])
+def test_a_ch3_takes_the_substituents_of_x_of_the_part_and_the_bind_with_their_signs(part, a, b, d_a, d_b, binds, on):
+    torsions = staggering(build.build(x_chain(part, a, b, d_a, d_b, binds=binds)), on)
+    assert sorted(abs(t) for t in torsions) == [60, 60, 180]
+
+
+def plane_of(model, reference):
+    """The torsion angles H-C3-X2-`reference` of the two hydrogen atoms of a =CH2 on C3 (0 or 180 where it lies in the plane)."""
+    sites = {a.label: col(model.xray_structure.unit_cell().orthogonalize(model.xray_structure.scatterers()[a.index].site))
+             for a in model.ins.atoms}
+    return sorted(abs(round(hgeom.dihedral(sites[h], sites["C3"], sites["X2"], sites[reference]))) for h in ("H3A", "H3B"))
+
+
+@pytest.mark.parametrize("part,a,b,d_a,d_b,binds,on", [
+    (1, 1, 2, 1.54, 1.50, [], "C3A"),            # the nearer C3B is of PART 2
+    (2, 1, 2, 1.54, 1.50, [], "C3B"),
+    (1, 1, 2, 1.54, 1.50, ["BIND 1 2"], "C3B"),
+    (-1, -1, 2, 1.54, 1.50, ["BIND 1 2"], "C3A"),
+    (-1, -1, 2, 1.54, 1.50, ["BIND -1 2"], "C3B"),
+    (1, 1, -1, 1.54, 1.50, [], "C3A"),
+    (0, 1, 2, 1.54, 1.50, [], "C3B"),            # a group in PART 0: the nearest of every PART
+    (0, 1, 2, 1.50, 1.54, [], "C3A")])
+def test_a_ch2_lies_in_the_plane_of_the_substituent_of_x_of_the_part_and_the_bind_with_their_signs(part, a, b, d_a, d_b, binds, on):
+    model = build.build(x_chain(part, a, b, d_a, d_b, m=9, names=("H3A", "H3B"), binds=binds))
+    assert plane_of(model, on) in ([0, 0], [180, 180], [0, 180])
+
+
+@pytest.mark.parametrize("m,far", [(2, 2), (1, 3)])
+def test_a_group_of_part_0_with_atoms_of_part_1_and_part_minus_1_too_far_to_count_builds(m, far):
+    """The bonds that the group needs are in PART 0, the two atoms 1.95 A away are in PART 1 and PART -1: `prune` takes them out of the
+    table whatever the PART (the atom of PART -1 was in the conformer of the group and smtbx raised an InvalidConstraint)."""
+    near = [("C2", 0, 0), ("C1", 0, 1), ("C0", 0, 2)][:far]
+    tail = TETRAHEDRON[3]
+    chain = [(name, part, k, 1.52) for name, part, k in near] + [
+        ("C4A", 1, TETRAHEDRON[far % 4], 1.95), ("C4B", -1, (TETRAHEDRON[far % 4] + 0.5 * TETRAHEDRON[(far + 1) % 4]), 1.95)]
+    chain = [(name, part, np.asarray(k) / np.linalg.norm(k) if not isinstance(k, int) else k, d) for name, part, k, d in chain]
+    del tail
+    model = build.build(text([group(["H3A", "H3B"] if m == 2 else ["H3"], 0, m)], chain))
+    assert len(model.afix_groups[0].atoms) == (2 if m == 2 else 1)
+    table = raw_table(model)
+    bonds.prune(model.afix_groups, table, [a.part for a in model.ins.atoms], ())
+    assert not has_bond(model, table, "C3", "C4A") and not has_bond(model, table, "C3", "C4B")
+    assert has_bond(model, table, "C3", "C2") and has_bond(model, table, "C3", "C1")
+
+
+def test_x_that_is_a_site_of_two_parts_gives_the_group_the_atom_and_the_substituent_of_its_part():
+    """C1 (PART 1) and C1B (PART 2) are one site (EXYZ) bonded to C3: a CH3 in PART 1 is staggered on the substituent of C1, one in PART 2 on
+    that of C1B (`nearest_substituent` found two atoms at X: a ValueError), and one in PART 0 on that of the PART of the lowest number."""
+    def mixed(part):
+        x = TETRAHEDRON[0]
+        lines = [atom("C1", 1, x, "21.0"), atom("C1B", 2, x, "21.0")]
+        partners = []
+        for name, part_of, torsion in (("S1", 1, 170.0), ("S2", 2, 65.0)):
+            site = substituent(name, part_of, 1.5, torsion)
+            partners.append(site)
+        text_ = text([group(["H3A", "H3B", "H3C"], part, 3)], partners, binds=["EXYZ C1 C1B"])
+        return text_.replace("PART 0\nHKLF", "\n".join(lines) + "\nPART 0\nHKLF")
+    for part, follower in ((1, "S1"), (2, "S2"), (0, "S1")):
+        model = build.build(mixed(part))
+        sites = {a.label: col(model.xray_structure.unit_cell().orthogonalize(model.xray_structure.scatterers()[a.index].site))
+                 for a in model.ins.atoms}
+        first = "C1" if part in (0, 1) else "C1B"
+        torsions = sorted(abs(round(hgeom.dihedral(sites[h], sites["C3"], sites[first], sites[follower]))) for h in ("H3A", "H3B", "H3C"))
+        assert torsions == [60, 60, 180], (part, torsions)
+
+
+def one_substituent(part):
+    return text([group(["H3A", "H3B", "H3C"], part, 3)], [("X2", 0, 0), substituent("C3A", part, 1.52, 170.0)])
+
+
+def positions_and_jacobian(model, constraint_list):
+    import smtbx.refinement.constraints as smtbx_constraints
+    structure = model.xray_structure.deep_copy_scatterers()
+    reparametrisation = smtbx_constraints.reparametrisation(structure, constraint_list, model.connectivity_table(),
+                                                            temperature=model.temperature)
+    reparametrisation.linearise()
+    reparametrisation.store()
+    sites = np.array([structure.scatterers()[i].site for i in range(structure.scatterers().size())])
+    return sites, np.array(reparametrisation.jacobian_transpose_matching_grad_fc().as_dense_matrix())
+
+
+@pytest.mark.parametrize("part", [0, 1])
+def test_the_ch3_class_gives_the_sites_and_the_jacobian_of_smtbx_for_x_that_is_no_equivalent_and_has_one_substituent(part):
+    """`constraints.staggered_terminal_tetrahedral_xh3_sites` (the substituent of X with the operation of X) is smtbx's
+    class where X has one substituent and is no symmetry equivalent of an atom: the same sites of the hydrogen atoms and the same Jacobian."""
+    import smtbx.refinement.constraints.geometrical.hydrogens as smtbx_hydrogens
+    from takanawa.shelx import constraints
+    model = build.build(one_substituent(part))
+    ours = next(c for c in model.constraints if isinstance(c, constraints.staggered_terminal_tetrahedral_xh3_sites))
+    original = smtbx_hydrogens.staggered_terminal_tetrahedral_xh3_sites(
+        rotating=ours.rotating, stretching=ours.stretching, bond_length=ours.bond_length, pivot=ours.pivot)
+    original.constrained_site_indices = tuple(ours.constrained_site_indices)
+    sites_a, jacobian_a = positions_and_jacobian(model, model.constraints)
+    sites_b, jacobian_b = positions_and_jacobian(model, [original if c is ours else c for c in model.constraints])
+    assert type(original) is not type(ours)
+    assert np.abs(sites_a - sites_b).max() < 1e-12
+    assert jacobian_a.shape == jacobian_b.shape and np.abs(jacobian_a - jacobian_b).max() < 1e-12
+
+
+@pytest.mark.parametrize("part,a,b,d_a,d_b", [(1, 1, 2, 1.54, 1.50), (2, 2, 1, 1.54, 1.50)])
+def test_the_order_of_a_rotating_ch3_in_part_n_follows_the_substituent_of_its_part(part, a, b, d_a, d_b):
+    """`_canonical_order` (and `torsion.place`) name the hydrogen atoms from the nearest substituent of PART 0 and the PART of the group,
+    not of every PART: the same three sites are numbered differently for the other substituent (105 degrees away)."""
+    model = build.build(x_chain(part, a, b, d_a, d_b, m=13, names=("H3A", "H3B", "H3C")).replace("AFIX 133", "AFIX 137").replace(
+        "H3A  2 0 0 0", "H3A  2 0.55 0.56 0.57").replace("H3B  2 0 0 0", "H3B  2 0.45 0.56 0.57").replace("H3C  2 0 0 0", "H3C  2 0.50 0.45 0.57"))
+    heavy = hydrogens.HeavyAtoms(model)
+    index = {x.label: x.index for x in model.ins.atoms}
+    c3, x2 = index["C3"], index["X2"]
+    op = next(t[3] for t in heavy.neighbours(c3, 13, part) if t[2] == x2)
+    own = heavy.substituents(x2, op, c3, part)
+    every = heavy.substituents(x2, op, c3)
+    assert own[0][2] != every[0][2]                   # the two choices are two atoms
+    carbon, bonded = heavy.position(c3), heavy.position(x2, op)
+    constraint = next(c for c in model.constraints if set(getattr(c, "constrained_site_indices", ())) == set(model.afix_groups[0].atoms))
+    differs = 0
+    for start in (-100.0, -20.0, 40.0, 100.0, 160.0):
+        sites = [hgeom.site_at_torsion(carbon, bonded, own[0][1], 0.96, start + 120.0 * k) for k in range(3)]
+        got = hydrogens._canonical_order(model, heavy, constraint, 13, 7, sites, None)
+        assert got == hgeom.order_rotating_ch3(carbon, bonded, own[0][1], sites, None)
+        differs += got != hgeom.order_rotating_ch3(carbon, bonded, every[0][1], sites, None)
+    assert differs

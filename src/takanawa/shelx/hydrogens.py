@@ -165,7 +165,7 @@ class HeavyAtoms:
     def substituents(self, old_index, op, parent, part=None):
         """(distance, position, index) of the atoms bonded to the neighbour op * x_old_index
         of `parent`, other than parent itself.  With the PART `part` (not 0) of a group of hydrogen atoms on the parent, only the atoms of
-        the PARTs that its orientation is taken from (`bonds.substituent_parts`: docs/findings/cif-inputs.md, 2.1, 6)."""
+        the PARTs that its orientation is taken from (`bonds.substituent_parts`: docs/findings/cif-inputs.md, 2.1.4)."""
         k = self.new[old_index]
         parent_k = self.new[parent]
         centre = self.position(old_index, op)
@@ -193,7 +193,7 @@ def _names(model, neighbours):
 
 
 # The AFIX mn whose groups were compared with SHELXL where the parent is bonded to atoms that the group does not count because of their
-# PART (docs/findings/cif-inputs.md, 2.1, 5): m = 1, 2, 3, 4, 8, 9, 13, 14, 16 with n = 3.  A group that refines the X-H distance (n = 4,
+# PART (docs/findings/cif-inputs.md, 2.1 and 2.1.2): m = 1, 2, 3, 4, 8, 9, 13, 14, 16 with n = 3.  A group that refines the X-H distance (n = 4,
 # 8) or the torsion angle (n = 7, 8) agrees where it is the only one of its parent that refines such a parameter (SHELXL has one parameter
 # fewer for two of them), and a torsion angle (m = 13, 14) where the one bond it counts is the nearest of the parent by NEAREST_BY (with a
 # bond of another PART as near or nearer SHELXL's refinement of the angle ends elsewhere); the other AFIX were not tried.
@@ -237,8 +237,8 @@ def _not_compared(heavy, g, peers, counted):
 
 def _counting(heavy, g, peers):
     """How the bonds of the parent are counted for the group `g` where that is not as in the table of smtbx for the PART of its atoms
-    (docs/findings/cif-inputs.md, 2.1, 5).  Returns (conformer, reason): the conformer that the hydrogen atoms of the group take in the
-    table (None: its own PART), and why the group is not verified (None: it is).
+    (docs/findings/cif-inputs.md, 2.1 and 2.1.2 to 2.1.4).  Returns (conformer, reason): the conformer that the hydrogen atoms of the group
+    take in the table (None: its own PART), and why the group is not verified (None: it is).
 
     A group in PART n counts PART 0 and n, a group in PART 0 PART 0 and the lowest positive PART (every bond if no PART is positive),
     each with the PARTs that a `BIND m n` of two positive numbers links to it (not through a third PART): `HeavyAtoms.neighbours`.
@@ -255,22 +255,22 @@ def _counting(heavy, g, peers):
     if _keys(own) == _keys(heavy.neighbours(g.pivot, g.m)):
         return conformer, None
     parts = heavy.bonded_parts(g.pivot)
+    if any(-p in parts for p in parts if p > 0):
+        return None, "atoms of PART n and PART -n of one number"
     counted = heavy.neighbours(g.pivot, g.m, part)
-    allowed = heavy.allowed(g.pivot, part)
     needs_bind = _keys(counted) != _keys(own)                # a BIND makes the group count a bond that its own PARTs do not
     involved = {abs(p) for p in parts} | ({abs(part)} if part else set())
-    negative_bind = any(len({abs(p) for p in pair} & involved) == 2 and (
-        min(pair) < 0 or any(heavy.parts[j] < 0 for j in heavy.bonded_atoms(g.pivot)) or (part and heavy.parts[g.atoms[0]] < 0))
-        for pair in heavy.pairs)
-    reasons = [
-        "atoms of PART n and PART -n of one number" if any(-p in parts for p in parts if p > 0) else None,
-        "a BIND of PART numbers with a negative number, or atoms of a negative PART, where it counts" if negative_bind else None,
-        _not_compared(heavy, g, peers, counted),
-        ("a BIND adds a PART to those it counts, but not all the PARTs of the parent"
-         if needs_bind and not (allowed is None or parts <= allowed) else None),
-    ]
-    reason = next((r for r in reasons if r), None)
-    return (None, reason) if reason else (0 if needs_bind else conformer, None)
+    if any(len({abs(p) for p in pair} & involved) == 2 and (
+            min(pair) < 0 or any(heavy.parts[j] < 0 for j in heavy.bonded_atoms(g.pivot)) or (part and part < 0))
+           for pair in heavy.pairs):
+        return None, "a BIND of PART numbers with a negative number, or atoms of a negative PART, where it counts"
+    reason = _not_compared(heavy, g, peers, counted)
+    if reason:
+        return None, reason
+    allowed = heavy.allowed(g.pivot, part)
+    if needs_bind and not (allowed is None or parts <= allowed):
+        return None, "a BIND adds a PART to those it counts, but not all the PARTs of the parent"
+    return (0 if needs_bind else conformer), None
 
 
 def _conflicts(heavy, groups, found, counting):

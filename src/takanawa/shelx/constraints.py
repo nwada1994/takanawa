@@ -127,7 +127,7 @@ class rigid_pivoted_rotatable_group_with_symmetry(rigid_pivoted_rotatable_group)
 class _nearest_substituent_of_x:
     """The substituent Z of the atom X bonded to the pivot that a group is oriented by: the nearest, of the atoms of the PARTs that
     SHELXL takes it from for a group in PART n (`substituent_parts`, set by build with `part_of_atom`; None: of every PART;
-    docs/findings/cif-inputs.md, 2.1, 6)."""
+    docs/findings/cif-inputs.md, 2.1.4)."""
 
     substituent_parts = None        # the PARTs (signed numbers) the substituent is taken from; None: every
     part_of_atom = None             # the PART of each atom (signed, as read)
