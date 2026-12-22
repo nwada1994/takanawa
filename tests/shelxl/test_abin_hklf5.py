@@ -8,9 +8,6 @@ at L.S. 0 and 15, the sections and lines of name.lst and of the standard output,
 the whole structure, the model has some of the atoms and name.fab the others (scripts/dev/hklf5_synth.py).
 """
 
-import io
-import re
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -316,6 +313,22 @@ def test_a_class_that_only_a_component_has_is_named_with_its_twin_component_as_s
     ins, lines, fab = stop_case(s, groups, [spare[0]])
     out = assert_the_same_stop(tmp_path, ins, lines, fab, expect=1)
     assert "(twin component  2)" in out["shelxl"][0]
+
+
+@pytest.mark.slow
+def test_the_res_of_a_stop_with_hklf5_data_has_exti_and_basf_after_wght_as_shelxl_does(tmp_path):
+    """A stop with EXTI and BASF: name.res has EXTI and BASF with their starting values after WGHT (shelxl's order: EXTI, then BASF), not where
+    the .ins has them."""
+    s = structure_of("P2(1)/c")
+    groups, spare = special_groups(s)
+    other = list(s.indices[:200])
+    groups = groups + [[(spare[0], -2), (other[0], 1)]]
+    ins, lines, fab = case_groups(s, groups, lambda b: {1: 0.7, 2: 0.3}[abs(b)], ls=0, basf=(0.3,), extra=("ABIN", "EXTI 0.05"), lists=("LIST 4",), noise=0.0,
+                                  fab_edit=without_classes(spare[0]))
+    assert_the_same_stop(tmp_path, ins, lines, fab, expect=1)
+    res = (tmp_path / "shelxl" / "cmp.res").read_text(encoding="latin-1")
+    heads = [l.split()[0] for l in res.splitlines() if l.split() and l.split()[0] in ("WGHT", "EXTI", "BASF", "FVAR")]
+    assert heads == ["WGHT", "EXTI", "BASF", "FVAR"], heads
 
 
 @pytest.mark.slow

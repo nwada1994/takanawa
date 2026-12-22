@@ -361,6 +361,32 @@ def test_the_stops_of_the_first_calculation_are_shelxls(tmp_path, ls, what):
         assert [l for l in res_s if not l.strip().startswith(("cmp.res", "created by"))] == [l for l in res_t if not l.strip().startswith(("cmp.res", "created by"))]
 
 
+@pytest.mark.parametrize("what", ["exti", "exti and ls 3", "inversion twin", "inversion twin and exti"])
+def test_the_res_of_a_stop_has_exti_and_basf_where_shelxl_puts_them(tmp_path, what):
+    """name.res of the stop of the first calculation is the input as a .res (WGHT and FVAR before the first atom): EXTI, then BASF, with their
+    starting values after WGHT as a finished .res has them, not where the .ins has them (HKLF 4 data, plain or an inversion twin; the HKLF 5
+    data have the same in test_abin_hklf5.py).  The lines that name the classes of an inversion twin are not compared (shelxl asks
+    for the line of each component of a reflection, takanawa for the line of the reflection: see the findings, `ABIN and HKLF 5`, 6)."""
+    if what.startswith("inversion"):
+        s = synth("P 21 21 21", 20, anomalous=True, cell=None, d_min=1.1)
+        extra = ["ABIN", "TWIN", "BASF 0.2"] + (["EXTI 0.03"] if "exti" in what else [])
+        ins, lines, fab = case(s, ls=3, extra=extra, lists=("LIST 4",), twin=0.3, noise=0.0)
+    else:
+        s = synth(d_min=1.1)
+        ins, lines, fab = case(s, ls=3 if "ls 3" in what else 0, extra=["ABIN", "EXTI 0.03"], lists=("LIST 4",), noise=0.0)
+    rows = fab.splitlines()[:-1]
+    out = run_both(tmp_path, ins, lines, "\n".join(rows[:-3]) + "\n0 0 0 0 0\n")
+    for who in ("shelxl", "takanawa"):
+        assert any("TERMINATED BECAUSE" in l for l in stars_and_lines(out[who][0])), who
+    if not what.startswith("inversion"):
+        assert stars_and_lines(out["shelxl"][0]) == stars_and_lines(out["takanawa"][0])
+    res_s, res_t = ((tmp_path / who / "cmp.res").read_text(encoding="latin-1").splitlines() for who in ("shelxl", "takanawa"))
+    keep = lambda text: [l for l in text if not l.strip().startswith(("cmp.res", "created by"))]
+    assert keep(res_s) == keep(res_t)
+    heads = [l.split()[0] for l in keep(res_s) if l.split() and l.split()[0] in ("WGHT", "EXTI", "BASF", "FVAR")]
+    assert heads[0] == "WGHT" and heads[-1] == "FVAR" and ("EXTI" in heads) == ("exti" in what) and ("BASF" in heads) == what.startswith("inversion")
+
+
 def test_the_classes_of_the_data_need_a_line_and_the_others_do_not(tmp_path):
     """Systematic absences, the classes beyond SHEL and OMIT's 2-theta, and an OMIT h k l take their classes out of the data: no line of
     them is asked for (T-0, and here the count of the classes that a short name.fab leaves out is the same in both programs)."""

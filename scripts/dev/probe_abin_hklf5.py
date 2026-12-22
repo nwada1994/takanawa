@@ -11,6 +11,8 @@ what shelxl writes when a class is not there, the count and the names).
 `exp_missing_lines`, `exp_missing_filtered`: which lines are named, in what order, with the twin component, which groups are not asked for.
 `exp_absent`: a line of name.fab for a class that is systematically absent, with a value that is not 0.
 `exp_rows`: B is not 0 in a group with a centre, lines at r and -r of one class.
+`exp_band`: which operation carries a line of name.fab to the other indices of its class when B is not 0 and the model has f'' as well
+(`exp_band Pbca 5 1,2,3`: the group of `BAND_GROUPS`, the data HKLF 5 or 4, the seeds of the order of the SYMM lines).
 `exp_cod`: a COD structure whose part is in name.fab.
 """
 
@@ -26,24 +28,19 @@ import numpy as np                                            # noqa: E402
 
 import test_abin as ta                                        # noqa: E402
 import test_abin_hklf5 as T                                   # noqa: E402
-from takanawa import reflections                              # noqa: E402
 
 OUT = ROOT / "out" / "abin5"
 hs = T.hs
 
 
-def structure_of(form):
-    f = T.FORMS[form]
-    return hs.structure(f["symbol"], seed=f["seed"], d_min=1.0, cell=f["cell"], anomalous=f["anomalous"])
+structure_of = T.structure_of           # the structures, the classes and the groups of lines are those of the tests
+klass = T.klass
+equivalents_of = T.equivalents_of
 
 
 def read_lines(lines):
     """[(h, batch)] of the data lines (not the terminating one)."""
     return [((int(l[0:4]), int(l[4:8]), int(l[8:12])), int(l[28:32])) for l in lines if l[:12].split() != ["0", "0", "0"]]
-
-
-def klass(s, h):
-    return reflections.representative(tuple(h), s.xs.space_group(), friedel=not s.anomalous or s.xs.space_group().is_centric())
 
 
 def show(name, out):
@@ -102,21 +99,9 @@ def exp_duplicates(form="P2(1)/c"):
 
 
 def special_groups(form="P2(1)/c", n=200):
-    """(structure, ordinary groups, indices that no ordinary group uses): groups [(component index, -2), (observation index, 1)] of
-    LAW2 for the first `n` indices, and the later indices that neither they nor their images by the law are in (by class)."""
+    """(structure, ordinary groups, indices that no ordinary group uses): `T.special_groups` of the structure of the form."""
     s = structure_of(form)
-    law = T.LAW2
-    groups = [[(hs.apply_law(law, h), -2), (h, 1)] for h in s.indices[:n]]
-    used = {klass(s, h) for g in groups for h, _ in g}
-    spare = [h for h in s.indices[n:] if klass(s, h) not in used and klass(s, hs.apply_law(law, h)) not in used]
-    return s, groups, spare
-
-
-def equivalents_of(s, h):
-    """The indices of the class of h (the group's operations and the Friedel opposite), the one written first."""
-    from cctbx import miller
-    members = {tuple(int(v) for v in e.h()) for e in miller.sym_equiv_indices(s.xs.space_group(), tuple(h)).indices()}
-    return sorted(members | {tuple(-v for v in m) for m in members})
+    return (s, *T.special_groups(s, n))
 
 
 def exp_missing_lines(form="P2(1)/c"):
@@ -351,7 +336,7 @@ def written_operations(ins_text):
     return ops
 
 
-def band_run(group, name, d_min, g_of, ls=0, symm_order=None, hklf=5, written_of=None):
+def band_run(group, name, d_min, g_of, ls=0, symm_order=None, hklf=5, written_of=None, edit_ins=None):
     """Run shelxl (L.S. 0, LIST 4) on the HKLF 5 data with a line for every index of each class and name.fab with one line for each class
     at `g_of(class number, indices of the class)`.  Returns (s, classes, the index of the .fab line of each class, the rows of the .fcf, the .ins)."""
     from takanawa.dev import fcf_check, shelxl
@@ -369,7 +354,9 @@ def band_run(group, name, d_min, g_of, ls=0, symm_order=None, hklf=5, written_of
     _, omitted = hs.partial_factors(s, keep, anchors)
     fab = hs.fab_text(anchors, omitted, "3I4-2F10.4")
     ins = hs.subset_ins(s, keep, ls=ls, hklf="HKLF %d" % hklf, extra_lines=["ABIN"], fvar="%g" % T.K, lists=("LIST 4",))
-    if symm_order is not None:
+    if edit_ins is not None:
+        ins = edit_ins(ins)
+    elif symm_order is not None:
         ins = reorder_symm(ins, symm_order)
     directory = OUT / "band" / name
     shelxl_dir = directory / "shelxl"
@@ -419,10 +406,50 @@ def observed_conjugates(s, classes, anchors, rows, limit=0.5, ops=None):
     return out
 
 
+def exp_band(group="Pbca", hklf="5", seeds="1,2,3", d_min="1.4"):
+    """A line of name.fab at an index g of a class, the data at the indices of the class (HKLF 5: a line for every index; HKLF 4: the class
+    once): which of the true A + iB and its conjugate shelxl adds at each index h, for the SYMM lines of the .ins in another order (a seed
+    each) with some written as the products with the inversion.  The rule is `the last operation of the .ins that takes g to h decides, and the
+    conjugate is taken when it is the product of a written operation with the inversion`: the lines that disagree with it and with `the first`
+    are counted (HKLF 4: h is the representative index that the .fcf shows)."""
+    import random
+    from cctbx import sgtbx
+    d_min = float(d_min)
+    s0 = band_structure(group, d_min)
+    n = len(list(s0.xs.space_group().smx())) - 1
+    inversion = sgtbx.rt_mx(sgtbx.rot_mx((-1, 0, 0, 0, -1, 0, 0, 0, -1)), sgtbx.tr_vec((0, 0, 0)))
+    for seed in (int(x) for x in seeds.split(",")):
+        rng = random.Random(seed)
+        order = list(range(n))
+        rng.shuffle(order)
+        flipped = [rng.random() < 0.5 for _ in range(n)]
+
+        def edit(ins):
+            ins = reorder_symm(ins, order)
+            lines = ins.splitlines()
+            for i, flip in zip([i for i, l in enumerate(lines) if l.split()[:1] == ["SYMM"]], flipped):
+                if flip:
+                    op = sgtbx.rt_mx("".join(lines[i].split(None, 1)[1].split()))
+                    lines[i] = "SYMM " + inversion.multiply(op).as_xyz().upper().replace(" ", "")
+            return "\n".join(lines) + "\n"
+        s, classes, anchors, rows, ins = band_run("%s" % group, "band_%s_%s_%d" % (group.replace("/", "_").replace(":", "_"), hklf, seed), d_min,
+                                                  lambda i, m: sorted(m)[(seed + i) % len(m)], hklf=int(hklf), symm_order=order, edit_ins=edit)
+        ops = written_operations(ins)
+        last = first = total = 0
+        for i, g, h, p, reached_by in observed_conjugates(s, classes, anchors, rows, ops=ops):
+            if p not in (0, 1):
+                continue
+            total += 1
+            last += (1 if max(reached_by, key=lambda kp: kp[0])[1] < 0 else 0) != p
+            first += (1 if min(reached_by, key=lambda kp: kp[0])[1] < 0 else 0) != p
+        print("%s HKLF %s seed %d: %d lines tell the conjugate; they disagree with `the last operation` in %d, with `the first` in %d"
+              % (group, hklf, seed, total, last, first))
+
+
 if __name__ == "__main__":
     # `probe_abin_hklf5.py exp_missing exp_rows` or `probe_abin_hklf5.py exp_cod 2023298 15 anomalous`
-    if sys.argv[1:2] == ["exp_cod"]:
-        exp_cod(*sys.argv[2:])
+    if sys.argv[1:2] in (["exp_cod"], ["exp_band"]):
+        globals()[sys.argv[1]](*sys.argv[2:])
     else:
         for name in sys.argv[1:] or ["exp_missing"]:
             globals()[name]()
