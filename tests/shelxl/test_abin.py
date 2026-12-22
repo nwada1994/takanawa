@@ -482,22 +482,18 @@ B_GROUPS = [("P 1 21/c 1", t.CELL), ("C 1 2/c 1", None), ("R -3 :H", None), ("P 
             # no centre: a Friedel pair is carried by the product with the inversion alone (the zones h0l of P2(1), hk0 of P4 and P2(1)2(1)2(1)
             # have a proper operation and that product between h and -h)
             ("P 1 21 1", None), ("C 1 2 1", None), ("P 21 21 21", None), ("P 4", None), ("P 41 21 2", None), ("R 3 :H", None)]
-ACENTRIC = ("P 1 21 1", "C 1 2 1", "P 21 21 21", "P 4", "P 41 21 2", "R 3 :H")
 
 
 def known_for_group(symbol):
     """The options of `agree` for the differences that are not ABIN's, in the groups of B_GROUPS: the header of the .fcf of the I- and F-centred
-    groups lists the operators in another form; in a group with no centre, with f'' in the part that name.fab has, the classical Flack x
-    differs by about 0.03 (1.6 su: 0.263 and 0.230 in P2(1)) and the Parsons x by 0.01, with the old rule of the lines and the new one alike
-    (takanawa's own value does not change with them), and the lines about the absolute structure that follow it (shelxl takes A + iB of -h
-    for the inverted structure from somewhere that takanawa does not; it shows only where that A + iB is not the conjugate of the one
-    at h, that is with f'' in the part, which the density of a SQUEEZE has not: recorded, not looked into); and the Fo'^2 of one weak
-    reflection of P2(1) (|F0| 2.96) in LIST 6 divides by a printed |F0| (0.3 sigma)."""
+    groups lists the operators in another form; the Fo'^2 of one weak reflection of P2(1) (|F0| 2.96) in LIST 6 divides by a printed |F0|
+    (0.3 sigma).  The lines of the absolute structure of a group with no centre are not among them: the classical Flack x and Parsons x of
+    both programs are the same, with f'' in the part that name.fab has too (the structure factor at -h is F(-h) + the conjugate of A + iB at
+    h, and Parsons' fit takes 10 steps from the slope 0: docs/findings/absolute-structure.md, 0.4.0)."""
     from cctbx import sgtbx
     if sgtbx.space_group_info(symbol).group().is_centric():
         return dict(known_fcf={"header": {"symmetry": None}} if symbol.startswith(("I", "F")) else None)
-    return dict(known_check=dict.fromkeys(listing_check.ABSOLUTE), known_format=("blank lines round the lines only takanawa writes (name.lst",),
-                known_fcf={"fo2": 0.35} if symbol == "P 1 21 1" else None)
+    return dict(known_fcf={"fo2": 0.35} if symbol == "P 1 21 1" else None)
 
 
 @pytest.mark.slow

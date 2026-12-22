@@ -17,6 +17,8 @@ QUOTIENT_SIGMAS = 3.0 * (1 - 1e-9)
 FEWEST_QUOTIENTS = 10
 # the part of the squared residual of a quotient that is added to its variance (an outlier loses its weight)
 RESIDUAL_SHARE = 0.2
+# the steps of Parsons' fit: from the slope 0 (x = 1/2), exactly this many, converged or not (docs/findings/absolute-structure.md, 0.4.0)
+PARSONS_STEPS = 10
 
 
 def classical_x(observed, calculated, inverted, weights, scale):
@@ -79,7 +81,9 @@ def parsons_fit(observed, sigmas, calculated, pairs):
     `observed`, `sigmas` and `calculated` are the intensities on one scale, `pairs` the positions (h, -h) of the Friedel pairs.
     The quotients Qo = (Io+ - Io-)/(Io+ + Io-) are fitted to those of the model, Qc, by a line through the origin of the slope
     1 - 2x.  The weight of a quotient is 1/(var(Qo) + 0.2 (Qo - slope Qc)^2), with var(Qo) from the sigmas alone (WGHT has no
-    part in it); the fit is repeated until the slope stays.
+    part in it); the fit is repeated 10 times from the slope 0 (x = 1/2), the weights of each step being those of the slope before it,
+    and not until the slope stays: shelxl stops after 10 steps, so that where the slope has not settled (noisy data, a few hundred
+    quotients: the slope still moves in the second decimal after 10 steps) its value is what the 10th step gives.
     """
     i, j = (np.asarray(k, dtype=int) for k in pairs)
     obs, sig, calc = (np.asarray(a, dtype=float) for a in (observed, sigmas, calculated))
@@ -96,12 +100,10 @@ def parsons_fit(observed, sigmas, calculated, pairs):
     variance = 4 * ((b * s) ** 2 + (a * t) ** 2) / (a + b) ** 4
     if not np.any(model) or np.any(variance <= 0):
         return None, None, n
-    slope = 1.0
-    for _ in range(1000):
+    slope = 0.0
+    for _ in range(PARSONS_STEPS):
         weights = 1 / (variance + RESIDUAL_SHARE * (quotient - slope * model) ** 2)
-        previous, slope = slope, np.sum(weights * quotient * model) / np.sum(weights * model ** 2)
-        if abs(slope - previous) <= 1e-9 * max(1.0, abs(slope)):
-            break
+        slope = np.sum(weights * quotient * model) / np.sum(weights * model ** 2)
     residual = quotient - slope * model
     weights = 1 / (variance + RESIDUAL_SHARE * residual ** 2)
     su = 0.5 * np.sqrt(np.sum(residual ** 2 / variance) / ((n - 1) * np.sum(weights * model ** 2)))
@@ -165,9 +167,10 @@ def ordinary(refinement):
         return None
     opposite = flex.miller_index([tuple(-v for v in h) for h in fo.indices()])
     native = native_rows.structure_factors(xs, opposite)
-    # ABIN: the structure factor at -h is F(-h) + A + iB of -h, as the one at h is (docs/findings/sponge-combinations.md, B)
+    # ABIN: the structure factor at -h is F(-h) + the conjugate of A + iB at h (the Friedel law of the part's density; not A + iB at -h,
+    # which, where B is not 0, is the value of another operation; docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 6)
     partial = getattr(xs, '_takanawa_abin', None)
-    added = (partial.at(np.array([tuple(h) for h in opposite], dtype=np.int64).reshape(-1, 3))
+    added = (np.conj(partial.at(np.array([tuple(h) for h in fo.indices()], dtype=np.int64).reshape(-1, 3)))
              if partial is not None else None)
     if added is None:
         inverted = (miller.set(xs.crystal_symmetry(), opposite, anomalous_flag=True)
