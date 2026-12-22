@@ -206,11 +206,11 @@ class terminal_planar_xh2_sites_nearest_substituent(
 class staggered_terminal_tetrahedral_xh3_sites(
         _nearest_substituent_of_x, smtbx_hydrogens.staggered_terminal_tetrahedral_xh3_sites):
     """AFIX m=3.  smtbx staggers the CH3 on the nearest substituent of X of any PART, and takes the site of a substituent without the
-    operation of X, where X is a symmetry equivalent of an atom (`ops_k[0]` only: docs/findings/riding-hydrogens.md, the same for =CH2).
+    operation of X where X is a symmetry equivalent of an atom (`ops_k[0]` only: docs/findings/riding-hydrogens.md, the same for =CH2).
     SHELXL takes the substituent of PART 0 and of the PART of the group (and of those a BIND links to it), whichever is the nearer, for a
-    group in PART n and the nearest of every PART for a group in PART 0 (docs/findings/cif-inputs.md, 2.1.4); this class takes it with the
-    operation of X for both, and gives smtbx's class what it needs where X has one substituent or more.  (The class has the name of smtbx's: it
-    is the name that smtbx looks the parameter up by.)"""
+    group in PART n, and the nearest of every PART for a group in PART 0 (docs/findings/cif-inputs.md, 2.1.4); this class takes it with
+    the operation of X for both (a group of an X with no substituent is stopped before: `hydrogens.check_riding_groups`).  (The class has
+    the name of smtbx's: it is the name that smtbx looks the parameter up by.)"""
 
     def add_hydrogen_to(self, reparametrisation, bond_length, pivot_site, pivot_neighbour_sites, pivot_site_param,
                         pivot_neighbour_site_params, pivot_neighbour_substituent_site_params, hydrogens, **kwds):

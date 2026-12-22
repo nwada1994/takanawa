@@ -559,3 +559,33 @@ def test_a_ch3_on_a_parent_bonded_to_a_symmetry_equivalent_of_x_is_staggered_on_
         z_image = col(cell.orthogonalize(tuple(np.array(flip) * sites["C3"])))
         torsions = sorted(abs(round(hgeom.dihedral(cartesian[h], cartesian["P3"], x_image, z_image))) for h in ("H3A", "H3B", "H3C"))
         assert torsions == [60, 60, 180], (kind, part, torsions)
+
+
+def conformation_columns(model):
+    from takanawa import hydrogen_listing
+    from takanawa.shelx import connectivity
+    graph = connectivity.build(model.ins, model.xray_structure)
+    sites = tuple(tuple(s.site) for s in model.xray_structure.scatterers())
+    lines, _ = hydrogen_listing.rows(model, graph, sites, sites)
+    return {line.split()[0]: line.split()[8:] for line in lines}
+
+
+def test_the_listing_names_the_bonds_and_the_substituent_that_the_group_counts():
+    """`Conformation determined by` of the table of idealized hydrogen atoms: of the bonds of C3 those of PART 0 and of the PART of the
+    group, and the nearest substituent of X of PART 0 and of the PART of the group (names as shelxl's table has them)."""
+    columns = conformation_columns(build.build(text([group(["H3A", "H3B"], 1), group(["H3C", "H3D"], 2)], CHAIN)))
+    assert sorted(columns["H3A"]) == ["C2", "C4A^a"] and sorted(columns["H3C"]) == ["C2", "C4B^b"]
+    columns = conformation_columns(build.build(x_chain(1, 1, 2, 1.54, 1.50)))        # the nearer C3B is of PART 2
+    assert columns["H3A"] == ["X2", "C3A^a"]
+    columns = conformation_columns(build.build(x_chain(0, 1, 2, 1.54, 1.50)))
+    assert columns["H3A"] == ["X2", "C3B^b"]
+    columns = conformation_columns(build.build(x_chain(-1, -1, 2, 1.54, 1.50, binds=["BIND -1 2"])))
+    assert columns["H3A"] == ["X2", "C3B^b"]
+
+
+def test_the_listing_gives_the_hydrogen_atom_of_a_group_in_part_0_the_part_of_the_bond_it_counts():
+    """A CH3 (AFIX 133) in PART 0 on a parent that is bonded to atoms of PART 1 and PART 2 only counts C4A: shelxl's table names its
+    hydrogen atom `H3A^a`."""
+    group_lines = ["PART 0", "AFIX 133", "H3A 2 0.55 0.56 0.57 11.0 -1.5", "H3B 2 0.45 0.56 0.57 11.0 -1.5", "H3C 2 0.50 0.45 0.57 11.0 -1.5", "AFIX 0"]
+    columns = conformation_columns(build.build(text([group_lines], [("C4A", 1, 1), ("C4B", 2, 2)])))
+    assert columns["H3A"] == ["C4A^a", "H3A^a"]
