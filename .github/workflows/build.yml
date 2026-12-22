@@ -209,6 +209,13 @@ jobs:
         env:
           TAKANAWA_REQUIRE_NATIVE: "1"
         run: python -m pytest -q
+      - name: MEASUREMENT (temporary) the folder with nothing left out
+        run: |
+          TAKANAWA_KEEP_LEFT_OUT=1 PYTHON=python scripts/build_binary.sh
+          mkdir -p out/before
+          mv "bin/$FOLDER" out/before/folder
+          mv "bin/one_file/$PLATFORM" out/before/one_file
+          ls -l out/before/one_file
       - name: Build the folder and the one file
         run: |
           PYTHON=python scripts/build_binary.sh
@@ -265,6 +272,32 @@ jobs:
           python scripts/dev/compare_binary.py "$EXE" --list scripts/dev/ci_inputs.txt --work out/compare
           # the same with two threads
           python scripts/dev/compare_binary.py "$EXE" tests/data/cod/extra/2023082.cif -t 2 --work out/compare-t2
+      - name: MEASUREMENT (temporary) before and after
+        run: |
+          SUFFIX=""
+          if [ "$RUNNER_OS" = Windows ]; then SUFFIX=".exe"; fi
+          BEFORE="out/before/folder/takanawa$SUFFIX"
+          AFTER="bin/$FOLDER/takanawa$SUFFIX"
+          echo "== sizes"
+          ls -l out/before/one_file "bin/one_file/$PLATFORM"
+          python scripts/dev/check_left_out.py out/before/folder --no-dependencies || true
+          python scripts/dev/check_left_out.py "bin/$FOLDER" --no-dependencies || true
+          echo "== the same output, the folder before and after (the 9 inputs; the 4 of the BLAS on Windows)"
+          python scripts/dev/compare_binary.py "$AFTER" --list scripts/dev/ci_inputs.txt --reference "$BEFORE" --work out/compare-before-after
+          if [ "$RUNNER_OS" = Windows ]; then
+            python scripts/dev/compare_binary.py "$AFTER" --list scripts/dev/ci_inputs_blas.txt --reference "$BEFORE" --work out/compare-before-after-blas
+          fi
+          echo "== times, before and after"
+          python scripts/dev/time_folders.py "$BEFORE" "$AFTER" tests/data/cod/stage4/2023221.cif tests/data/cod/extra/2023082.cif --repeat 5 -t 1 -t 2 --work out/time
+          python scripts/dev/time_folders.py "$BEFORE" "$AFTER" tests/data/cod/stage4/2020017.cif --repeat 2 -t 2 --work out/time-large
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "== MKL_VERBOSE of the folder after"
+            cd out/compare/2023221/exe
+            for layer in "" TBB SEQUENTIAL GNU; do
+              echo "-- MKL_THREADING_LAYER=$layer"
+              MKL_THREADING_LAYER=$layer MKL_VERBOSE=1 timeout 120 "$OLDPWD/$AFTER" 2023221 -t1 2>&1 | grep -m2 MKL_VERBOSE || true
+            done
+          fi
       - name: The Intel MKL that the folder keeps, on the inputs that it does most of the work in, and with a threading layer of the user's (Windows)
         if: runner.os == 'Windows'
         env:
