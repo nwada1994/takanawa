@@ -439,6 +439,30 @@ def test_a_group_of_part_0_with_atoms_of_part_1_and_part_minus_1_too_far_to_coun
     assert has_bond(model, table, "C3", "C2") and has_bond(model, table, "C3", "C1")
 
 
+@pytest.mark.parametrize("m,names,rest", [(3, ["H7A", "H7B", "H7C"], 0), (8, ["H7A"], 0), (3, ["H7A", "H7B", "H7C"], 2)])
+def test_the_bond_that_a_group_of_part_1_does_not_count_stays_for_the_group_at_its_other_end(m, names, rest):
+    """A carbon atom of an aromatic ring (PART 0) that has H in PART 1 and a sulfur or silicon atom (PART 2, 1.77 A: too far for the CH to
+    count) with a CH3, an H or three CH3: the group on the far side is oriented by the ring, and needs the bond."""
+    ring = [("C2", 0, 0, 1.39), ("C6", 0, 1, 1.39)]
+    centre = np.array([6.0, 6.0, 6.0])
+    far = 1.77 * TETRAHEDRON[2]
+    lines = [group(["H3A"], 1, 4)]
+    out = []
+    for k in range(rest + 1):
+        vector = far - 1.82 * TETRAHEDRON[(0, 1, 3)[k]]
+        if m != 8:
+            out.append("PART 2\nC7%s 1 %.6f %.6f %.6f 21.0 0.05" % ("ABC"[k], *((centre + vector) / CELL)))
+            out += ["AFIX 33"] + ["H%d%s 2 0 0 0 21.0 -1.5" % (7 + k, x) for x in "ABC"] + ["AFIX 0"]
+        else:
+            out += ["AFIX 83", "H7A 2 0 0 0 21.0 -1.5", "AFIX 0"]
+    ins = text(lines, ring)
+    ins = ins.replace("SFAC C H", "SFAC C H S").replace("DISP H 0 0 0", "DISP H 0 0 0\nDISP S 0 0 0").replace("UNIT 8 8", "UNIT 8 8 1")
+    s1 = "PART 2\nS1   3 %.6f %.6f %.6f 21.0 0.05" % tuple((centre + far) / CELL)
+    ins = ins.replace("PART 0\nHKLF 4", "\n".join([s1, *out, "PART 0", "HKLF 4"]))
+    model = build.build(ins)
+    assert has_bond(model, model.connectivity_table(), "S1", "C3")
+
+
 def test_x_that_is_a_site_of_two_parts_gives_the_group_the_atom_and_the_substituent_of_its_part():
     """C1 (PART 1) and C1B (PART 2) are one site (EXYZ) bonded to C3: a CH3 in PART 1 is staggered on the substituent of C1, one in PART 2 on
     that of C1B (`nearest_substituent` found two atoms at X: a ValueError), and one in PART 0 on that of the PART of the lowest number."""

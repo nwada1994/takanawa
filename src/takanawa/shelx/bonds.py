@@ -151,8 +151,8 @@ def prune(afix_groups, connectivity, parts=None, pairs=()):
     the PART of each atom (signed, as read): the bonds that a group in PART n counts are those to
     the atoms of PART 0 and PART n (`allowed_parts`, with the links that the BIND of the `pairs` (`bind_pairs`) make), and a bond is removed only
     if no group of the parent counts it.  A group for which the PARTs leave no bond of its parent out (the bonds that it counts are the
-    same with and without them: the others are too far to count) takes every bond into account, whichever PART the atom is in: an atom
-    of another PART that only a conformer of smtbx would see is out of the table too.  Returns the number of bonds removed."""
+    same with and without them: the others are too far to count) takes the bonds to the PARTs of the same numbers with the other sign into
+    account too: a conformer of smtbx would see those atoms.  Returns the number of bonds removed."""
     structure = connectivity.structure
     scatterers = structure.scatterers()
     uc = structure.unit_cell()
@@ -207,7 +207,9 @@ def prune(afix_groups, connectivity, parts=None, pairs=()):
             continue
         keep = {(j, str(op)) for _, j, op in counted(bonds, g.m, others(i, part))}
         if keep == {(j, str(op)) for _, j, op in counted(every, g.m, others(i, part))}:
-            bonds = every
+            # (smtbx's conformers have no sign: the atoms of PART -1 are seen where those of PART 1 are.  The bonds to the other PARTs
+            # stay: a group on the atom at their other end may count them)
+            bonds = [b for b in every if allowed is None or parts[b[1]] in allowed or -parts[b[1]] in allowed]
         kept.setdefault(i, set()).update(keep)
         dropped.setdefault(i, {}).update({(j, str(op)): (j, op) for _, j, op in bonds
                                           if (j, str(op)) not in keep})
