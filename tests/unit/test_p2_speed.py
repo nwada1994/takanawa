@@ -15,7 +15,7 @@ from cctbx.array_family import flex
 from scitbx import linalg
 
 from takanawa import dwcut, fourier_data, inverse, job, refine
-from takanawa.dev import cifref
+from takanawa.dev import cifref, shelxl
 
 COD = Path(__file__).parents[1] / "data" / "cod"
 
@@ -187,7 +187,8 @@ def test_the_hash_of_a_factor_does_not_depend_on_the_pieces_it_is_taken_in(monke
 
 def refined(cod_id, tmp_path, n_cycles):
     d = cifref.read_deposit(COD / ("%s.cif" % cod_id))
-    (tmp_path / "x.ins").write_text(d.res_text, encoding="latin-1")
+    # without the ACTA: it gives the input an FMAP 2, whose map the run of refine_files makes (and keeps the sums of)
+    (tmp_path / "x.ins").write_text(shelxl.edited(d.res_text, drop={"ACTA"}), encoding="latin-1")
     (tmp_path / "x.hkl").write_text(d.hkl_text, encoding="latin-1")
     return job.refine_files(tmp_path / "x.ins", n_cycles=n_cycles).refinement
 
@@ -372,7 +373,8 @@ def refined_with_extinction(cod_id, tmp_path, n_cycles):
     """The refinement of a COD structure whose .ins has EXTI (the deposited .res has none)."""
     d = cifref.read_deposit(COD / ("%s.cif" % cod_id))
     assert "\nEXTI" not in d.res_text and "\nWGHT" in d.res_text
-    (tmp_path / "x.ins").write_text(d.res_text.replace("\nWGHT", "\nEXTI 0.002\nWGHT", 1), encoding="latin-1")
+    text = shelxl.edited(d.res_text, drop={"ACTA"}).replace("\nWGHT", "\nEXTI 0.002\nWGHT", 1)     # (no ACTA: see `refined`)
+    (tmp_path / "x.ins").write_text(text, encoding="latin-1")
     (tmp_path / "x.hkl").write_text(d.hkl_text, encoding="latin-1")
     return job.refine_files(tmp_path / "x.ins", n_cycles=n_cycles).refinement
 

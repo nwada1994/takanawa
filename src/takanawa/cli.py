@@ -1,11 +1,17 @@
 """Command line, as shelxl's:
 
     takanawa name [-a<n>] [-b<n>] [-c<n>] [-g<n>] [-m<n>] [-t<n>]
+    takanawa --setup-olex2 [folder]
+    takanawa --remove-olex2 [folder]
 
 reads name.ins and name.hkl and writes name.res and name.lst.  The flags are
 shelxl's and may come before or after the name; -t sets the number of
 threads, the others are accepted and ignored.  An unknown flag is a bad
 command line (exit code 1, as shelxl); a second name replaces the first.
+
+--setup-olex2 and --remove-olex2 (Windows, macOS, Linux; olex2.py) stand alone
+and give the usage with the exit code 1 when anything else comes with them but
+the folder of an Olex2.
 """
 
 from __future__ import annotations
@@ -22,10 +28,15 @@ USAGE = """\
  takanawa %s - SHELXL-compatible refinement on cctbx/smtbx
 
  usage: takanawa name [-a<n>] [-b<n>] [-c<n>] [-g<n>] [-m<n>] [-t<n>]
+        takanawa --setup-olex2 [folder of Olex2]
+        takanawa --remove-olex2 [folder of Olex2]
 
  Reads name.ins and name.hkl and writes name.res and name.lst, as shelxl.
  -t sets the number of threads; -a, -b, -c, -g and -m are shelxl's flags,
  accepted and ignored.
+ --setup-olex2 adds takanawa to the refinement programs of the Olex2 that it
+ finds, or of the one in the folder given (put takanawa on the PATH, as
+ shelxl); --remove-olex2 takes it out again.
 """ % __version__
 
 
@@ -64,6 +75,28 @@ def _know_the_memory():
         libtbx.introspection.get_mac_os_x_memory_total = lambda: total
 
 
+OLEX2_COMMANDS = {"--setup-olex2": "setup", "--remove-olex2": "remove"}
+
+
+def _olex2(argv):
+    """The exit code of `--setup-olex2 [folder]` or `--remove-olex2 [folder]` when `argv` has one of them, else None.  Anything
+    else with it but the folder is a bad command line: the usage, and the exit code 1.  (`--elevated folder...` after it is the
+    command started again as an administrator on Windows, olex2.elevated_command; not for people to type.)"""
+    commands = [arg for arg in argv if arg in OLEX2_COMMANDS]
+    if not commands:
+        return None
+    action = OLEX2_COMMANDS[commands[0]]
+    rest = [arg for arg in argv if arg != commands[0]]
+    from . import olex2
+    if argv[0] == commands[0] and len(commands) == 1:
+        if rest[:1] == ["--elevated"] and len(rest) >= 2:
+            return olex2.elevated_command(action, rest[1:])
+        if len(rest) <= 1 and not any(arg.startswith("-") for arg in rest):
+            return olex2.command(action, rest[0] if rest else None)
+    print(USAGE + _beside_the_executable())
+    return 1
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     # characters from the .ins that the terminal's encoding cannot show
@@ -71,6 +104,9 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace")
+    code = _olex2(argv)
+    if code is not None:
+        return code
     try:
         name, flags = parse(argv)
     except BadCommandLine:

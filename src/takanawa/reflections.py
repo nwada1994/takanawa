@@ -232,6 +232,15 @@ def read_hklf4(text, crystal_symmetry):
     return array.set_observation_type_xray_intensity()
 
 
+def read_batch_numbers(text):
+    """The batch numbers of the lines of an HKLF 4 file (the I4 after the sigma, columns 29 to 32, as iotbx and SHELXL read
+    them: blanks are ignored and an unreadable field is no number), in the order of the array that `read_hklf4` gives; None
+    when no line has one."""
+    reader = iotbx.shelx.hklf.reader(file_object=io.StringIO(text))
+    numbers = reader.batch_numbers()
+    return None if numbers is None else np.asarray(numbers.as_numpy_array(), dtype=int)
+
+
 def _clip(array, s):
     if s > 0:
         raise NotImplementedError(
@@ -425,7 +434,8 @@ CIF_LIMIT_WARNING = 1e-6
 @dataclass
 class Statistics:
     """The numbers of `Reflection statistics` (found and possible unique reflections, for all the
-    data and for d > 0.833 A; the Friedel pair rows are None unless the lattice is non-centrosymmetric)."""
+    data and for d > 0.833 A, or the d of an ACTA's full data; the Friedel pair rows are None unless the lattice is
+    non-centrosymmetric)."""
     d_min: float                    # the data's resolution (the heading's first d)
     found_point: tuple              # (all data, d > 0.833)
     possible_point: tuple
@@ -440,6 +450,9 @@ class Statistics:
     # counts only some
     band_possible: tuple = (0, 0)
     n_at_cif_limit: int = 0
+    # the d of the second column, as the heading prints it: 0.833 A without an ACTA; with one the d of its 2 theta (or 0.833
+    # A without a number), and the data's own d(min) where the data do not reach it (then the columns are the same)
+    d_full: float = CIF_FULL_D
 
 
 def _band_count(possible, d_min):
@@ -449,11 +462,25 @@ def _band_count(possible, d_min):
     return int(np.count_nonzero(d < d_min * (1 - _BAND_ROUNDING)))
 
 
-def _counts(d, d_min):
-    return (len(d), int(np.count_nonzero(d >= CIF_FULL_D * (1 - LIMIT_SLACK))))
+def cif_full_d(ins):
+    """The d of the full data of the CIF that an ACTA before HKLF asks for, or None without an ACTA (`Reflection statistics`
+    then counts down to 0.833 A whatever the data reach): sin(theta)/lambda 0.6 for a bare ACTA, and for `ACTA 2theta` the d of
+    that angle at the wavelength of CELL (docs/findings/acta.md)."""
+    acta = ins.acta
+    if acta is None:
+        return None
+    if acta.two_theta_full is None or not ins.wavelength:
+        return CIF_FULL_D
+    if acta.two_theta_full >= 180.0:
+        return 0.0              # beyond any data (SHELXL: the data's own limit for 180, 181, 360 and 1000 alike)
+    return ins.wavelength / (2.0 * math.sin(math.radians(acta.two_theta_full / 2.0)))
 
 
-def reflection_statistics(fo, noncentrosymmetric_lattice):
+def _counts(d, d_min, limit=CIF_FULL_D):
+    return (len(d), int(np.count_nonzero(d >= limit * (1 - LIMIT_SLACK))))
+
+
+def reflection_statistics(fo, noncentrosymmetric_lattice, full_d=None):
     """Found and possible unique reflections of the merged data `fo` (a miller.array from `prepare`).
 
     point group: the unique reflections as merged (Friedel opposites apart for MERG 2 in a
@@ -462,44 +489,53 @@ def reflection_statistics(fo, noncentrosymmetric_lattice):
     d = 0.833 whatever the data reach.  `noncentrosymmetric_lattice` (LATT < 0) adds the rows of the
     Friedel pairs, found - found and possible - possible of the two groups.  `fo` may be any miller set or
     array, so also the set of indices that the components of a twin make (`twin_statistics_set`: SHELXL counts
-    those for a TWIN with TWST 0)."""
+    those for a TWIN with TWST 0).  `full_d` is the d that an ACTA gives the second column (`cif_full_d`; None without
+    one): the columns are the same where the data do not reach it (their d(min) is then the limit)."""
     cs = fo.crystal_symmetry()
     d = np.asarray(fo.d_spacings().data().as_numpy_array())
     d_min = float(d.min())
     centric = cs.space_group().is_centric()
     anomalous = fo.anomalous_flag()
-    found_point = _counts(d, d_min)
+    # the d of the second column: 0.833 A, or the ACTA's; where the data stop short of it (d(min) above it) the second
+    # column is the first (SHELXL, with an ACTA: docs/findings/acta.md) and the limit is d(min)
+    limit = CIF_FULL_D if full_d is None else full_d
+    data_limited = full_d is not None and limit <= d_min * (1 + LIMIT_SLACK)
+    if data_limited:
+        limit = d_min
+    found_point = _counts(d, d_min, limit)
     if anomalous:
         unique = miller.set(cs, fo.indices(), anomalous_flag=False).map_to_asu()
         laue_indices = np.unique(np.array(list(unique.indices()), dtype=np.int64).reshape(-1, 3), axis=0)
         laue_set = miller.set(cs, flex.miller_index([tuple(int(v) for v in h) for h in laue_indices]),
                               anomalous_flag=False)
         laue_d = np.asarray(laue_set.d_spacings().data().as_numpy_array())
-        found_laue = _counts(laue_d, d_min)
+        found_laue = _counts(laue_d, d_min, limit)
     else:
         found_laue = found_point
     slack_d = d_min * (1 - DATA_LIMIT_SLACK)
-    full_d = CIF_FULL_D * (1 - LIMIT_SLACK)
-    wide_d = CIF_FULL_D * (1 - CIF_LIMIT_WARNING)
+    counted_d = limit * (1 - LIMIT_SLACK)
+    wide_d = limit * (1 - CIF_LIMIT_WARNING)
     possible = {}
     band = {}
     sets = {}
     for name, flag in (("point", not centric), ("laue", False)):
         if flag not in sets:            # a centric group: the same set for both
             to_d_min = miller.build_set(cs, anomalous_flag=flag, d_min=slack_d)
-            to_wide = miller.build_set(cs, anomalous_flag=flag, d_min=wide_d)
+            to_wide = (to_d_min if data_limited
+                       else miller.build_set(cs, anomalous_flag=flag, d_min=wide_d))
             sets[flag] = to_d_min, np.asarray(to_wide.d_spacings().data().as_numpy_array())
         to_d_min, d_wide = sets[flag]
-        possible[name] = (to_d_min.size(), int(np.count_nonzero(d_wide >= full_d)))
+        possible[name] = (to_d_min.size(), to_d_min.size() if data_limited else int(np.count_nonzero(d_wide >= counted_d)))
         band[name] = _band_count(to_d_min, d_min)
     d_wide = sets[False][1]
-    at_cif_limit = int(np.count_nonzero(np.abs(d_wide - CIF_FULL_D) <= CIF_FULL_D * CIF_LIMIT_WARNING))
+    at_cif_limit = (0 if data_limited
+                    else int(np.count_nonzero(np.abs(d_wide - limit) <= limit * CIF_LIMIT_WARNING)))
     friedel_found = friedel_possible = None
     if noncentrosymmetric_lattice:
         friedel_found = tuple(a - b for a, b in zip(found_point, found_laue))
         friedel_possible = tuple(a - b for a, b in zip(possible["point"], possible["laue"]))
     return Statistics(d_min, found_point, possible["point"], found_laue, possible["laue"],
-                      friedel_found, friedel_possible, (band["point"], band["laue"]), at_cif_limit)
+                      friedel_found, friedel_possible, (band["point"], band["laue"]), at_cif_limit, limit)
 
 
 # ---- TWST: which reflections `Reflection statistics` count (step T-2, docs/findings/hklf5-abin-twst.md) ----------------------

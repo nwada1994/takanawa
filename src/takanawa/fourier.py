@@ -439,15 +439,19 @@ def _numbers(record):
 
 def settings(ins):
     """The Fourier settings of a resolved .ins (insfile.InsFile), or None when it
-    has no FMAP (shelxl then calculates no map, and no PLAN alone starts one)."""
-    from .shelx import lexer
+    has no FMAP (shelxl then calculates no map, and no PLAN alone starts one).  An ACTA before HKLF gives an
+    FMAP 2 to an input that has no FMAP (docs/findings/acta.md), except with a general twin."""
+    from .shelx import lexer, policy
     after = {id(r) for r in ins.after_hklf}
     found = {}
     for r in ins.records:
         if r.kind == lexer.INSTRUCTION and r.keyword in ("FMAP", "GRID", "PLAN") and id(r) not in after:
             found[r.keyword] = _numbers(r)
     if "FMAP" not in found:
-        return None
+        # (a general twin: the FMAP 2 of the ACTA is not verified with it, shelx/policy.general_twin_refuses_fmap)
+        if ins.acta is None or policy.general_twin_refuses_fmap(ins):
+            return None
+        found["FMAP"] = []
     values = found["FMAP"]
     code = int(abs(values[0])) if values else 2
     explicit = None

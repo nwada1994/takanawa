@@ -26,7 +26,7 @@ TAKANAWA_PYTHON=3.12 scripts/bootstrap.sh     # another Python for the env
 
 The executable (not in git) is built with
 `scripts/build_binary.sh`, on the OS it is for (PyInstaller cannot build for another OS): first a folder with Python and
-cctbx inside, `bin/takanawa_<platform>/` (`applesilicon`, about 200 MB, `linux_x86_64`, `linux_arm64`, and `windows_x86_64`
+cctbx inside, `bin/takanawa_<platform>/` (`applesilicon`, about 170 MB, `linux_x86_64`, `linux_arm64`, and `windows_x86_64`
 in Git Bash), then the one file that this folder is packed into, `bin/one_file/<platform>/takanawa` (`packaging/onefile/`).
 The files of the Releases page are built that way, on GitHub's runners.
 

@@ -1,7 +1,7 @@
 """Compare a takanawa executable with the project's own run (the env version).
 
     PYTHONPATH=src env/bin/python scripts/dev/compare_binary.py EXE [CIF[@LINE]...] [--list FILE]
-        [-t N] [--work DIR] [--reference "CMD ..."]
+        [-t N] [--work DIR] [--reference "CMD ..."] [--exe-env NAME=VALUE ...] [--olex2-environment FOLDER]
 
 For each CIF (a SHELXL CIF with the embedded .res and .hkl, as scripts/extract.py reads them,
 and the .fab of an ABIN input when the CIF has one) the .res is made into an .ins without its
@@ -20,6 +20,21 @@ environment without the conda env that built it (PATH only the system folders, n
 CONDA variables), so a DLL or module missing from the folder shows as a stop.  The exit code is 1
 when any input is not the same.
 
+`--exe-env NAME=VALUE` (more than once) adds a variable to the environment of the executable only, for a value of a user's that the
+executable has to stand (MKL_THREADING_LAYER=TBB on Windows).  `--reference` may be another executable (the one of an earlier build):
+a first word that is an existing file is made an absolute path, since the runs are in other folders.
+
+`--olex2-environment FOLDER` starts the executable in the environment that Olex2 gives a program (olex2/unirun/main.cpp,
+DoLaunch, and setup_cctbx in path_utils.py of its GUI): PYTHONHOME, LIBTBX_BUILD (a folder with a libtbx_env that cannot be read),
+and on Linux LD_LIBRARY_PATH or on macOS DYLD_LIBRARY_PATH, set to folders of its own, and on macOS and Linux the two
+BOOST_ADAPTBX variables.  FOLDER is the folder of PyInstaller that the one file
+holds: the library folder has, for each shared library that FOLDER has, a library of that name with nothing in it, which a program
+that takes it in place of its own stops at.  On macOS, a name that the OS has too (libc++.1.dylib, libz.1.dylib: in /usr/lib, in dyld's
+shared cache) is not empty but a copy of the library of FOLDER: dyld puts a library of the name of an OS library in the place of the OS's
+for the launcher itself and for everything in the cache that uses it, and one with nothing in it is a missing symbol for each of them
+(0xBAD4007, and a line on the standard output for each).  Olex2 would have its own libraries there.  (A C compiler is needed on Linux and
+macOS: $CC or cc.)
+
 `--list FILE` reads more inputs from FILE, one `CIF[@LINE]` per line (paths from the repository's
 root; blank lines and lines from `#` on are skipped): scripts/dev/ci_inputs.txt is the list that
 .github/workflows/build.yml runs.
@@ -32,6 +47,7 @@ import difflib
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -108,6 +124,61 @@ def executable_environment():
     return env
 
 
+def os_has_library(name):
+    """macOS: does the OS have a library of this name that its own programs load (/usr/lib/NAME or /usr/lib/system/NAME: a file, or,
+    since macOS 11, only in dyld's shared cache)?  Elsewhere False."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        import ctypes
+        contains = ctypes.CDLL(None)._dyld_shared_cache_contains_path
+        contains.restype, contains.argtypes = ctypes.c_bool, [ctypes.c_char_p]
+    except (OSError, AttributeError):
+        contains = lambda path: False
+    return any(os.path.exists(os.path.join(place, name)) or contains(os.path.join(place, name).encode())
+               for place in ("/usr/lib", "/usr/lib/system"))
+
+
+def library_plan(folder, in_the_os=os_has_library):
+    """{name: a file to copy under that name, or None for a library with nothing in it}: one name for each shared library in `folder`;
+    a name that `in_the_os(name)` says the OS has too gets the file of the folder (a link is followed), the others get None."""
+    plan = {}
+    for path in sorted(Path(folder).rglob("*")):
+        if re.fullmatch(r"lib.*\.(so(\.[0-9.]+)?|dylib)", path.name) and path.name not in plan:
+            plan[path.name] = path.resolve() if in_the_os(path.name) and path.resolve().is_file() else None
+    return plan
+
+
+def olex2_environment(folder, work):
+    """The environment that Olex2 gives a program that it starts, with folders made in `work` (see the head of this file)."""
+    base = Path(work).resolve() / "olex2-like"
+    python = base / "Python"
+    python.mkdir(parents=True)
+    build = base / "cctbx" / "cctbx_build"
+    build.mkdir(parents=True)
+    (build / "libtbx_env").write_bytes(b"not the libtbx_env of takanawa")
+    given = {"PYTHONHOME": str(python), "LIBTBX_BUILD": str(build)}
+    if sys.platform == "win32":
+        return given
+    library = base / "lib"
+    library.mkdir()
+    source = base / "decoy.c"
+    source.write_text("int decoy(void) { return 0; }\n")
+    decoy = library / "decoy"
+    subprocess.run(shlex.split(os.environ.get("CC") or "cc") + ["-dynamiclib" if sys.platform == "darwin" else "-shared", "-fPIC",
+                                                             str(source), "-o", str(decoy)], check=True)
+    plan = library_plan(folder)
+    for name, real in plan.items():
+        shutil.copy2(real or decoy, library / name)
+    decoy.unlink()
+    copied = sorted(name for name, real in plan.items() if real)
+    print("olex2 environment: %d libraries of the names of those in %s are in %s%s" % (
+        len(plan), folder, library, "; %d of them are copies, not empty, as the OS has the names (%s)" % (
+            len(copied), " ".join(copied)) if copied else ""))
+    return {**given, "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH": str(library),
+            "BOOST_ADAPTBX_FPE_DEFAULT": "1", "BOOST_ADAPTBX_SIGNALS_DEFAULT": "1", "OLEX2_DIR": str(base)}
+
+
 def run(command, name, folder, threads, env):
     """Run one takanawa command in `folder`; returns (exit code, wall seconds)."""
     started = time.perf_counter()
@@ -171,6 +242,10 @@ def main(argv=None):
     parser.add_argument("-t", "--threads", type=int, default=1)
     parser.add_argument("--work", default="out/compare", help="working folder (default: out/compare)")
     parser.add_argument("--reference", help="the reference command (default: this python -m takanawa.cli)")
+    parser.add_argument("--exe-env", action="append", default=[], metavar="NAME=VALUE",
+                        help="a variable for the environment of the executable only")
+    parser.add_argument("--olex2-environment", metavar="FOLDER",
+                        help="run the executable in the environment that Olex2 gives a program; FOLDER: the folder of PyInstaller")
     args = parser.parse_args(argv)
     inputs = list(args.cif)
     if args.list:
@@ -183,9 +258,18 @@ def main(argv=None):
 
     exe = [str(Path(args.exe).resolve())]
     reference = shlex.split(args.reference) if args.reference else [sys.executable, "-m", "takanawa.cli"]
+    if args.reference and Path(reference[0]).is_file():
+        reference[0] = str(Path(reference[0]).resolve())
     env = dict(os.environ, PYTHONPATH=str(REPO / "src"))
     exe_env = executable_environment()
+    for given in args.exe_env:
+        name, equals, value = given.partition("=")
+        if not equals or not name:
+            parser.error("--exe-env wants NAME=VALUE, not %r" % given)
+        exe_env[name] = value
     work = Path(args.work).resolve()
+    if args.olex2_environment:
+        exe_env.update(olex2_environment(args.olex2_environment, work))
 
     print("| structure | reflections | parameters | reference s | executable s | result |")
     print("|---|---|---|---|---|---|")

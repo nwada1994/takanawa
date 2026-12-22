@@ -334,7 +334,7 @@ def reflection_statistics_of(fo, ins):
     if stop:
         return None, heading, True
     unique = reflections.twin_statistics_set(fo, ins, component)
-    return reflections.reflection_statistics(unique, ins.latt < 0), heading, False
+    return reflections.reflection_statistics(unique, ins.latt < 0, reflections.cif_full_d(ins)), heading, False
 
 
 def hklf5_twst(data, ins, with_basf):
@@ -356,10 +356,22 @@ def hklf5_statistics_of(data, ins, with_basf):
     if stop:
         return None, heading, True
     unique = hklf5.statistics_set(data, data.fo_sq.crystal_symmetry(), component)
-    return reflections.reflection_statistics(unique, ins.latt < 0), heading, False
+    return reflections.reflection_statistics(unique, ins.latt < 0, reflections.cif_full_d(ins)), heading, False
 
 
-def reflection_lines(report, more, floating=False):
+# the line SHELXL gives with an ACTA when no reflection of the input has an equivalent (docs/findings/acta.md): on the terminal
+# before the `Data:` line, in name.lst after the absence violations
+MERGED_WARNING = "WARNING: Input data appear to be merged: CIF file will be incomplete"
+
+
+def appears_merged(report):
+    """Whether the data read have no equivalents (as many reflections used as unique ones: SHELXL's own test is not known; one
+    reflection that is a second of its class takes the line away)."""
+    return (not report.hklf5 and report.n_merged > 0
+            and report.n_read - report.n_rejected == report.n_merged)
+
+
+def reflection_lines(report, more, floating=False, merged_warning=False):
     """[(blank lines before, line)] of the sections of name.lst about the reflections that are read,
     from `Why rejected` (or the counts of the rejected reflections) to the inconsistent equivalents; the
     lines the listing then goes on with are `Unique reflections` and the statistics.  The blank lines
@@ -393,6 +405,8 @@ def reflection_lines(report, more, floating=False):
     if report.hklf5:
         # nothing is merged: no inconsistent equivalents (the `Data suppressed` line follows, job._print_data)
         return lines
+    if merged_warning:
+        lines.append((1, listing.stars(MERGED_WARNING)))
     listed, etc = inconsistent_listing(report, more)
     if listed:
         lines.append((3, listing.INCONSISTENT_HEADING))

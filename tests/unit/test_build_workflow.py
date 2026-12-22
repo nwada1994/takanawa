@@ -46,6 +46,13 @@ def test_the_plan_agrees_with_the_names_of_the_release_files():
     assert mac["os"] == "macos-15" and mac["arch"] == "arm64"
 
 
+def test_every_platform_has_a_size_limit_for_its_one_file_and_the_build_checks_it(workflow):
+    for entry in ci_matrix.matrix(True, True)["include"]:
+        assert isinstance(entry.get("max_mb"), int) and entry["max_mb"] > 0, entry["platform"]
+    (check,) = [s for j, s in steps_of(workflow) if j == "build" and "check_left_out.py" in str(s.get("run", ""))]
+    assert '--max-mb "${{ matrix.max_mb }}"' in check["run"]
+
+
 def test_the_plan_command_writes_the_matrix_for_github_output(tmp_path, monkeypatch, capsys):
     out = tmp_path / "output"
     monkeypatch.setenv("GITHUB_OUTPUT", str(out))
