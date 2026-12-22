@@ -56,11 +56,11 @@ L.S. 0 が最後まで通るまで、止まった検査を 1 つずつ仮に外�
 
 **製品の扱い**（`shelx/hydrogens.py`、`shelx/bonds.py`）:
 
-- 1 と 3 と 5 は `bonds.allowed_parts(part, 親の相手の PART, links)` が決める（PART n なら {0, n}、PART 0 で 2 つ以上の PART に結合していれば {0, 一番小さい PART}、それに BIND の相手を足す。`links` は `BIND m n`（正の数 2 つ）の組）。`HeavyAtoms.neighbours(親, m, part)` が使い、`check_riding_groups` の数え方、`build` の rigid 群の参照、`_canonical_order`、OH の位置、CH3 の回転の探索（`torsion.py`）が同じ値を使う。`part` を渡さなければ全部の結合。
+- 1 と 3 と 5 は `bonds.allowed_parts(part, 親の相手の PART, links)` が決める（PART n なら {0, n}、PART 0 で 2 つ以上の PART に結合していれば {0, 正の PART の一番小さいもの}（正の PART が無ければ全部）、それに BIND の相手を足す。`links` は `BIND m n`（正の数 2 つ）の組）。`HeavyAtoms.neighbours(親, m, part)` が使い、`check_riding_groups` の数え方、`build` の rigid 群の参照、`_canonical_order`、OH の位置、CH3 の回転の探索（`torsion.py`）が同じ値を使う。`part` を渡さなければ全部の結合。
 - smtbx は、群の H の conformer の番号に従って、conformer 0 の相手と同じ conformer の相手を数える（H の conformer が 0 なら全部）。PART n の群はそのまま合う。**PART 0 の群は、H の conformer を一番小さい PART にして**（`model.riding_conformers`、`bonds.indices_for_riding`）、同じ数え方にする。BIND が相手を足す群は、足した PART が親の相手の PART の全部を含めば conformer 0（全部を数える）、含まなければ smtbx で表せないので止める。
 - `prune` は群ごとに（上の規則の PART で選んだ）結合を数え、**どの群も数えない結合だけ**を表から消す。群が数えない PART の結合には触らない（`remove_bond` は両方の原子から結合を外すので、別の PART の C の群が使う結合を消してしまう）。ほかの PART の相手が 0.3 Å 以上遠い形（1.90 Å）が、PART を渡さない `prune` を落とす（最初の版の試験は結合がどれも 1.52 Å で、PART を渡さなくても通った）。
 - 2 は `BAD AFIX` の文の相手の一覧（`HeavyAtoms.listed`）を、数える相手に、数えない PART の結合を全部足して距離の順に並べたものにした。`BAD CONNECTIVITY OR GEOMETRY FOR AFIX` は数えた相手だけ。
-- **止める形**（`policy.Refused`、`hydrogens._counting`）: 親が 2 つ以上の PART の原子に結合する（BIND が PART を足す場合もある）とき、(i) AFIX が表の（m = 1、2、3、4、8、9、13、14、16、n = 3）以外の群（n = 7、8 の 137、147 や、m = 15、n = 0、1、2、4 など）は、PART n の群なら止め、PART 0 の群は「全部で数えた相手」と「規則 3 で数えた相手」が違うときに止める。同じとき（遠い金属が乱れた Cp の環の C など、数える相手が変わらない形）は今までどおり通す。(ii) 親の相手の PART か群が負の PART で、かつ関係する BIND がある形、(iii) BIND が足した PART が親の相手の PART の全部を含まない形。
+- **止める形**（`policy.Refused`、`hydrogens._counting`）: 親が 2 つ以上の PART の原子に結合する（BIND が PART を足す場合もある）とき、(i) AFIX が表の（m = 1、2、3、4、8、9、13、14、16、n = 3）以外の群（n = 7、8 の 137、147 や、m = 15、n = 0、1、2、4 など）は、PART n の群なら止め、PART 0 の群は「全部で数えた相手」と「規則 3 で数えた相手」が違うときに止める。同じとき（遠い金属が乱れた Cp の環の C など、数える相手が変わらない形）は今までどおり通す。(ii) 親の相手の PART か群が負の PART で、かつ関係する BIND がある形、(iii) BIND が足した PART が親の相手の PART の全部を含まない形、(iv) 親の相手に PART n と PART −n（同じ番号）が両方ある形（比べていない）。
 
 ### 2.1.1 PART 0 の群の以前の版との違い
 
