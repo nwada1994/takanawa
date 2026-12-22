@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import __version__, abin, adp, atom_listing, cellsummary, cycle_tables, fcf, fork_blocks, fourier, geometry_listing, grids, hklf5, hydrogen_listing, listing, listing_values, peaks_listing, reflections, restraint_summary, rms, torsion, variance, weighting
+from . import __version__, abin, adp, atom_listing, cellsummary, cycle_tables, fcf, fork_blocks, fourier, geometry_listing, grids, hklf5, hydrogen_listing, listing, listing_values, peaks_listing, reflections, restraint_summary, rfree, rms, torsion, variance, weighting
 from . import swat as swat_module
 
 gl = geometry_listing       # the tables of the geometry (CONF, RTAB, MPLA, HTAB)
@@ -234,7 +234,7 @@ def _input_listing(text):
 
 # shelxl compares the cell contents from UNIT with the atoms of the .ins, one SFAC
 # entry at a time; a difference above CONTENTS_TOLERANCE in any entry gives this
-# line in name.lst only (docs/findings/unit.md)
+# line in name.lst only, and on the terminal too with an ACTA (docs/findings/unit.md, acta.md)
 CONTENTS_TOLERANCE = 0.1
 CONTENTS_WARNING = "Cell contents from UNIT instruction and atom list do not agree"
 
@@ -502,6 +502,17 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
         fo_sq, report = reflections.prepare(
             raw, model.wavelength,
             reflections.options_for(model, merge_algorithm=merge_algorithm))
+    fo_all = fo_sq          # the merged reflections as they are: the refinement's (fo_sq) and, with R_free, the free ones
+    free_set = None
+    if hklf5_set is None and rfree.free_every(parsed):
+        # L.S. n -m (docs/findings/rfree.md): every m-th reflection of the .fcf's order is left out of the refinement
+        free_set = rfree.split(fo_all, rfree.free_every(parsed))
+        fo_sq = free_set.work
+    elif hklf5_set is None and rfree.flags_from_batches(parsed):
+        # L.S. n -1: the reflections whose measurements all have a negative batch number in the file
+        numbers = reflections.read_batch_numbers(hkl_path.read_text(encoding="latin-1"))
+        free_set = rfree.FreeSet(fo_all, rfree.batch_free_mask(raw, numbers, fo_all))
+        fo_sq = free_set.work
     # the instructions: everything up to here but the reading of the intensities
     timing["Read and process instructions"] = (prepare_started - started
                                                - timing["Read intensity data, sort/merge etc."])
@@ -538,7 +549,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                  report.twst_stop) = listing_values.hklf5_statistics_of(hklf5_set, ins, has_basf)
             else:
                 (report.statistics, report.statistics_heading,
-                 report.twst_stop) = listing_values.reflection_statistics_of(fo_sq, ins)
+                 report.twst_stop) = listing_values.reflection_statistics_of(fo_all, ins)
         except Exception as e:      # noqa: BLE001 - a line of the listing only
             report.statistics_error = "%s: %s" % (type(e).__name__, e)
         on_data(report)
@@ -610,12 +621,14 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                             hklf5=hklf5_set,
                             basf=[float(word.replace("D", "E").replace("d", "e")) for word in basf_values]
                             if hklf5_set is not None and has_basf else None,
-                            abin=partial)
+                            abin=partial, free=free_set)
     refusal = refinement.extra_parameters_refusal()
     if refusal is not None:
         raise policy.Refused([refusal])
     if partial is not None:
-        entries = _classes_without_partial_factors(partial, fo_sq, hklf5_set, model, twinned=bool(twin_components))
+        # (all the merged reflections, the free ones of R_free too: shelxl asks for the A + iB of the classes that the free reflections
+        # are in as well, docs/findings/rfree.md; with HKLF 5 data `fo_all` is `fo_sq`)
+        entries = _classes_without_partial_factors(partial, fo_all, hklf5_set, model, twinned=bool(twin_components))
         if entries:
             _stop_for_missing_factors(refinement, entries, n_cycles, res_path)
     initial = refinement.evaluate()
@@ -639,6 +652,8 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
         k_res = fvar[0] ** 2
         final = refinement.statistics_at_osf(k_res)
     refinement.k_res = k_res
+    if free_set is not None:
+        final.free = refinement.free_statistics(final.r1_scale)
     fourier_started = time.perf_counter()
     difference, difference_error = _difference_map(refinement, k_res)
     timing["Fourier summations"] = time.perf_counter() - fourier_started
@@ -1194,12 +1209,16 @@ def _print_data(out, report, early_warnings=(), ins=None, floating_origin=False)
     out.flush_early()
     for message in early_warnings:
         out.stdout_only(listing.stars(message))
+    # with an ACTA SHELXL says that data without an equivalent cannot make a complete CIF
+    merged = ins is not None and ins.acta is not None and listing_values.appears_merged(report)
+    if merged:
+        out.stdout_only(listing.stars(listing_values.MERGED_WARNING))
     if not report.hklf5:
         # HKLF 5 data are not merged, and SHELXL writes neither of these two lines for them (step T-1a)
         out.stdout_only(listing.data(report.n_merged, 0, report.r_int, report.r_sigma))
         out.stdout_only(listing.absences(report.n_absence_violations, report.n_inconsistent))
     _reflection_warnings(out, report, ins, more, floating_origin)
-    _model_section(out, "Reflections read", lambda: _print_reflections_read(out, report, more, floating_origin))
+    _model_section(out, "Reflections read", lambda: _print_reflections_read(out, report, more, floating_origin, merged))
     out.gap(1)
     if report.hklf5:
         out.lst_only(listing.data_suppressed(0, report.r_sigma))
@@ -1243,14 +1262,20 @@ def _reflection_warnings(out, report, ins, more, floating_origin=False):
                   "reflections possible for all the data are not in the data and lie within a relative "
                   "%g below its d(min), where SHELXL's limit is not verified; its numbers possible may "
                   "differ" % (*statistics.band_possible, reflections.DATA_LIMIT_SLACK))
-    if statistics.n_at_cif_limit:
+    if statistics.n_at_cif_limit and statistics.d_full == reflections.CIF_FULL_D:
         out.stars("Warning: reflection statistics: %d unique reflection(s) have d within a relative %g of "
                   "0.833A (5/6 A); SHELXL counts only some of the reflections at that limit, so the numbers "
                   "for d > 0.833A may differ" % (statistics.n_at_cif_limit, reflections.CIF_LIMIT_WARNING))
+    elif statistics.n_at_cif_limit:
+        # the limit of an ACTA with a 2 theta (not compared at that limit)
+        out.stars("Warning: reflection statistics: %d unique reflection(s) have d within a relative %g of "
+                  "%.3fA, the limit of ACTA; SHELXL may count only some of the reflections at that limit, so the "
+                  "numbers for d > %.3fA may differ" % (statistics.n_at_cif_limit, reflections.CIF_LIMIT_WARNING,
+                                                        statistics.d_full, statistics.d_full))
 
 
-def _print_reflections_read(out, report, more, floating_origin=False):
-    for gap, line in listing_values.reflection_lines(report, more, floating_origin):
+def _print_reflections_read(out, report, more, floating_origin=False, merged_warning=False):
+    for gap, line in listing_values.reflection_lines(report, more, floating_origin, merged_warning):
         out.gap(gap)
         out.lst_only(line)
 
@@ -1274,6 +1299,9 @@ def _print_model(out, model, contents_warning):
     if contents_warning is not None:
         out.gap(2)
         out.lst_only(listing.stars(contents_warning))
+        if ins.acta is not None:
+            # with an ACTA shelxl writes this line on the terminal too (docs/findings/acta.md; without one name.lst alone)
+            out.stdout_only(listing.stars(contents_warning))
     if contents_warning is not None or level >= 2:
         _model_section(out, "Unit-cell contents",
                        lambda: _unit_cell_section(out, model, more, contents_warning))
@@ -1646,6 +1674,15 @@ def _final(out, result, tables=None):
         out.lst_only(listing.weight_line(*weights))
     out.gap(1)
     out.line(listing.final_wr2(s.wr2, s.goof, restrained))
+    if s.free is not None and s.free.n_all and refinement.abin is not None:
+        out.stars(rfree.ABIN_WARNING)
+    if s.free is not None:
+        # R_free: the sums of the free reflections (name.lst only), then R1(Free) before R1
+        out.gap(1)
+        for text in rfree.nfree_lines(s.free):
+            out.lst_only(text)
+        out.gap(1)
+        out.line(" " + rfree.r1_free_line(s.free))
     out.line(listing.final_r1(s.r1_gt, s.n_gt, s.r1_all, s.n_all))
     from . import absolute_structure
     absolute = absolute_structure.ordinary(refinement)
@@ -1680,6 +1717,12 @@ def _final(out, result, tables=None):
         out.gap(0)
         out.lst_only(listing.final_swat(*refinement.swat.values))
     _principal_displacements(out, refinement, more0)
+    if s.free is not None and s.free.n_gt:
+        # SHELXL's line `Sigma-A = ... for reference set and ... for working set, ratio = ...` follows the table of the principal
+        # displacements, when a free reflection has I > 2 sigma; its shells are not known, so the values can differ
+        # from its own in the third or fourth decimal (docs/findings/rfree.md, section 1.8)
+        out.gap(1)
+        out.line(" " + rfree.sigma_a_line(*refinement.sigma_a()))
     if refinement.extinction is None and refinement.swat is None:
         # SHELXL may write ` ** Extinction (EXTI) or solvent water (SWAT) correction may be required **` here, under a
         # condition that was not found (not the K of the analysis of variance, which has its own warning with EXTI)
@@ -1702,13 +1745,13 @@ def _final(out, result, tables=None):
         out.gap(1)
         sg = refinement.model.xray_structure.crystal_symmetry().space_group()
         friedel = not refinement.ls.observations.fo_sq.anomalous_flag()
-        for hkl, fo_sq, fc_sq, error_esd, fc_rel, d in refinement.most_disagreeable(
-                listing_values.most_disagreeable_rows(listing_values.listing_level(ins))):
+        for hkl, fo_sq, fc_sq, error_esd, fc_rel, d, is_free in refinement.most_disagreeable(
+                listing_values.most_disagreeable_rows(listing_values.listing_level(ins)), with_free_flag=True):
             # the index is that of the .fcf: the largest (l, k, h) of the class; of HKLF 5 data the index of
             # the measurement as it is written (nothing is merged; step T-1a)
             if refinement.hklf5 is None:
                 hkl = fcf.representative(hkl, sg, friedel=friedel)
-            out.lst_only(listing.worst_row(hkl, fo_sq, abs(fc_sq), error_esd, fc_rel, d, starred=fc_sq < 0))
+            out.lst_only(listing.worst_row(hkl, fo_sq, abs(fc_sq), error_esd, fc_rel, d, starred=fc_sq < 0 or is_free))
     # shelxl writes the BOND tables before the FMAP and GRID lines, and a failure of the tables
     # must not stop the lines after them (R1 after merging, the peaks)
     try:
@@ -1846,7 +1889,7 @@ def _bond_tables(out, result, tables):
     ins = refinement.model.ins
     bonds = [r for r in ins.records if r.keyword == 'BOND' and id(r) not in
              {id(item) for item in ins.after_hklf}]
-    if not bonds:
+    if not bonds and ins.acta is None:
         return
 
     def atom_names(record):
@@ -1855,6 +1898,9 @@ def _bond_tables(out, result, tables):
     named_ids = {id(r) for r in named}
     writing = [r for r in bonds if id(r) not in named_ids or any(
         word.upper() == '$H' for word in r.words)]
+    if ins.acta is not None:
+        # ACTA gives a BOND without names, whatever BOND lines the input has: the table of every bond (docs/findings/acta.md)
+        writing.append(None)
     if named:
         explained = []
         if not writing:
@@ -1875,7 +1921,7 @@ def _bond_tables(out, result, tables):
     graph.sites = refinement.model.xray_structure.sites_frac()
     operators = (tables.bond_operators if tables is not None else
                  bond_listing.Operators(ins))
-    include_h = any(word.upper() == '$H' for record in writing for word in record.words)
+    include_h = any(word.upper() == '$H' for record in writing if record is not None for word in record.words)
     lines, notes = bond_listing.bond_lines(
         graph, operators, refinement, _su_written(result), include_h,
         tables.bond_hydrogens if tables is not None else None,
@@ -2153,13 +2199,13 @@ def _principal_displacements(out, refinement, more0=False):
 
 
 def list_code(ins):
-    """The LIST the .fcf is written for: the last one before HKLF, LIST 6 when there is none,
-    as shelxl writes it.  shelxl reads no LIST between HKLF and END (findings O02), so one there
-    is not used."""
+    """The LIST the .fcf is written for: the last one before HKLF, LIST 6 when there is none (LIST 4 when there is an
+    ACTA before HKLF: docs/findings/acta.md), as shelxl writes it.  shelxl reads no LIST between HKLF and END
+    (findings O02), so one there is not used."""
     after_hklf = {id(r) for r in ins.after_hklf}
     lists = [r for r in ins.records
              if r.keyword == "LIST" and r.words and id(r) not in after_hklf]
-    return int(float(lists[-1].words[0])) if lists else 6
+    return int(float(lists[-1].words[0])) if lists else 4 if ins.acta is not None else 6
 
 
 def note_message(note):

@@ -26,7 +26,7 @@ def test_the_names_of_the_files_of_a_release():
         "takanawa-0.1.0-applesilicon.tar.gz", "takanawa-0.1.0-applesilicon-lgpl-sources.tar.gz",
         "takanawa-0.1.0-linux_x86_64.tar.gz", "takanawa-0.1.0-linux_x86_64-lgpl-sources.tar.gz",
         "takanawa-0.1.0-linux_arm64.tar.gz",
-        "takanawa-0.1.0-windows_x86_64.zip", "takanawa-0.1.0-windows_x86_64-lgpl-sources.tar.gz",
+        "takanawa-0.1.0-windows_x86_64.zip",
         "SHA256SUMS.txt"]
 
 
@@ -78,7 +78,7 @@ def test_the_checksums_are_in_the_form_of_sha256sum(tmp_path):
     lines = release_notes.write_checksums(VERSION, tmp_path)
     written = (tmp_path / "SHA256SUMS.txt").read_text(encoding="ascii")
     assert "".join(lines) == written
-    assert len(lines) == 6 + 1
+    assert len(lines) == 6                       # the archives and the LGPL sources of the three platforms that have them
     for line in lines:
         digest, two_blanks, name = line.rstrip("\n").partition("  ")
         assert two_blanks and digest == hashlib.sha256((tmp_path / name).read_bytes()).hexdigest()

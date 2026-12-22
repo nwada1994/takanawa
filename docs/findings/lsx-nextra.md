@@ -25,7 +25,7 @@
 - **値**: 負の値も整数でない値も、そのまま p に足す（−5、2.5、−800）。n − p − m が 1 以下になると、shelxl は GooF 99.999、Restrained GooF 100.000 を書いて続け、WGHT の提案も入力のままにする。su も独自の上限で書く。
 - **CGLS**: 同じ効き方（0 と 100 で GooF の比が同じ）。
 - **L.S. 0**: 同じ効き方。
-- **2 つめの数 nrf**（R_free）: `L.S. 6 3 100` の shelxl の出力では、データは 862 のままで R_free の行も無く、効き方は分からなかった。takanawa はエラーのまま。
+- **2 つめの数 nrf**: `L.S. 6 3 100` の nrf = 3 は正で、ANIS の無い入力では何も変わらない（データは 862 のまま、R_free の行も無い）ので、ここでは効き方が見えなかった。nrf は `rfree.md` で調べた（負は R_free、正は ANIS の遅れ）。takanawa は受け付ける（2026-12-22）。
 - **4 つめの数**: shelxl は `L.S. 6 0 100 50` を ` ** WRONG NUMBER OF NUMERICAL PARAMETERS **` で止める。takanawa の読みも前から同じ文言で止める（`insfile` の L.S.・CGLS の数は 0〜3 個）。変えていない。
 
 途中のサイクルの `Mean shift/esd`（今の試験の `micro` を L.S. 2 にしたもの、nextra 0 と 100）では、途中の値そのものは D-10（OSF の扱い）のとおり shelxl と違う。ただし nextra での変わり方は同じだった。サイクル 1 の Mean は shelxl 0.949 → 0.920、takanawa 1.152 → 1.117 で、どちらも 0.969 倍。Maximum は 19.268 → 18.677、19.624 → 19.022 で、どちらも 0.969 倍。
@@ -33,7 +33,7 @@
 ## 2. takanawa の実装
 
 - `insfile`: `L.S.`・`CGLS` の 2 つめと 3 つめの数を `nrf`・`nextra` として読む（`ls_extra`）。
-- `policy`: nrf ≠ 0 はエラー（`takanawa does not support L.S./CGLS nrf other than 0 yet (R_free reflections)`）。nextra は受け付ける。
+- `policy`: nrf と nextra を受け付ける（nrf の止める形は `rfree.md` の 5 節、`policy._check_nrf`）。
 - p に nextra を足す所: GooF（`stats.compute`、`refine.py` の最終の GooF）、Restrained GooF（`refine.py`）、su（`refine.py` の `su_scale` の n_F − p）、WGHT の提案（`weighting.py`）、Analysis of variance（`job.py`）、古典の Flack x の su（`absolute_structure.py`）。`refine.py` の `n_parameters_counted = n_parameters + nextra` か、`stats` の `n_extra` を使う。負の nextra でデータがパラメータより少ないとき、su の倍率は根号の中が負になるので nan にする。
 - **n − p − m ≤ 1**、または **n_F − p − m ≤ 1** は、takanawa の文言でエラーにする。shelxl の 99.999 と su の上限の作り方を確かめていないため（`… nextra = m … is not more than 1 (shelxl prints GooF 99.999 there)`）。n − p − m の境目は shelxl と同じ（1.1 で GooF 32.670、1 以下で 99.999。レビューが `out/lsx/` で確かめた）。n_F の境目は shelxl では確かめていない（安全な側のエラー）。
 - **HKLF 5 と、反転でない双晶**との組はエラーにする。shelxl と比べていないため（レビューの M2）。反転双晶、EXTI、SWAT との組は比べて受け付ける（3 節）。

@@ -144,8 +144,12 @@ def tail_lines(title, stats=None, n_restraints=None, restrained_goof=None,
         goof = "REM wR2 = %.4f, GooF = S = %.3f" % (stats.wr2, stats.goof)
         if restrained_goof is not None:
             goof += ", Restrained GooF = %.3f" % restrained_goof
-        lines += [goof + " for all data",
-                  "REM R1 = %.4f for %d Fo > 4sig(Fo) and %.4f for all %d data"
+        lines += [goof + " for all data"]
+        if getattr(stats, "free", None) is not None:
+            # R_free: the line is in front of R1 (rfree.r1_free_line)
+            from .. import rfree
+            lines.append("REM " + rfree.r1_free_line(stats.free))
+        lines += ["REM R1 = %.4f for %d Fo > 4sig(Fo) and %.4f for all %d data"
                   % (stats.r1_gt, stats.n_gt, stats.r1_all, stats.n_all),
                   "REM %d parameters refined using %d restraints"
                   % (stats.n_parameters, n_restraints or 0)]

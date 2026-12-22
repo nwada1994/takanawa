@@ -42,6 +42,7 @@ PRINT_LIST6 = 0.01
 class Row:
     hkl: tuple
     values: dict              # fc2, fo2, sigma, fc, phase (those the list has)
+    status: str = ""          # LIST 4: o (observed) or x (left out of the refinement for R_free)
 
 
 @dataclass
@@ -100,7 +101,7 @@ def read(text):
                 h = (int(line[0:4]), int(line[4:8]), int(line[8:12]))
                 v = line[12:].split()
                 doc.rows.append(Row(h, {"fc2": float(v[0]), "fo2": float(v[1]),
-                                        "sigma": float(v[2])}))
+                                        "sigma": float(v[2])}, v[3] if len(v) > 3 else ""))
             elif doc.list_code == 6 and len(s.split()) == 7:
                 p = s.split()
                 h = tuple(int(x) for x in p[:3])
@@ -132,12 +133,13 @@ class Report:
     phase_over: int = 0             # rows with a phase difference >= 1 degree
     phase_tiny: int = 0             # rows not compared (|Fc| < 1)
     fo2_max: float = 0.0            # |dFo^2| / sigma, for information
+    status_over: int = 0            # rows whose status flag (LIST 4) is not shelxl's
     worst: list = field(default_factory=list)
 
     @property
     def ok(self):
         return self.same_reflections and not self.header and self.fc2_over == 0 \
-            and self.phase_over == 0 and self.fo2_over == 0 and self.sigma_over == 0
+            and self.phase_over == 0 and self.fo2_over == 0 and self.sigma_over == 0 and self.status_over == 0
 
 
 def compare(shelxl_text, takanawa_text, name="case"):
@@ -169,6 +171,8 @@ def compare(shelxl_text, takanawa_text, name="case"):
         pairs = [(r, other[r.hkl]) for r in a.rows if r.hkl in other]
     for r, t in pairs:
         sigma = r.values["sigma"]
+        if r.status != t.status:
+            rep.status_over += 1
         if a.list_code == 4:
             dfc = abs(t.values["fc2"] - r.values["fc2"])
             allowance = 0.0                         # LIST 4: 0.05 sigma as it is
@@ -222,6 +226,8 @@ def format_report(rep):
     lines.append("- Fo^2 and sigma beyond the printed unit (LIST 4 and 6): Fo^2 max %.3f sigma, "
                  "%d rows out; sigma max %.3f sigma, %d rows out"
                  % (rep.fo2_beyond_max, rep.fo2_over, rep.sigma_beyond_max, rep.sigma_over))
+    if rep.status_over:
+        lines.append("- %d rows with a status flag that is not shelxl's" % rep.status_over)
     if rep.worst:
         lines.append("- largest Fc^2 differences: %s" % rep.worst)
     return "\n".join(lines) + "\n"

@@ -8,6 +8,8 @@ weighed them without the m (Fo'^2 0.087 sigma off for a P2(1)2(1)2(1) input with
 kind of data now.  A class of one line (a centrosymmetric group, MERG 3) has the same Fo'^2 whatever the weight.  The inputs here have a
 strong EXTI (0.5 or 2) so that m differs among the lines of a class; the deposits with EXTI of the other tests (a weak EXTI, m near 1)
 do not show it.
+
+The two values of Flack x differ with so strong an EXTI (`t.flack_near`, docs/findings/absolute-structure.md).
 """
 
 import sys
@@ -53,7 +55,7 @@ def test_the_list_6_of_a_non_centrosymmetric_group_with_a_strong_exti_agrees_wit
     0.087 sigma (L.S. 0) and 0.103 sigma (L.S. 15) off without the m in the weights, 0.004 with it; `R1 after merging` (0.1515
     against 0.1516), the position of the deepest hole and the Q peaks follow."""
     ins, hkl = hklf4_map_input(tmp_path, "P2(1)2(1)2(1) with f'', MERG 2", ls)
-    tf.assert_map_agrees(tmp_path, ins, hkl, "cmp")
+    tf.assert_map_agrees(tmp_path, ins, hkl, "cmp", known_flack=True)
 
 
 @pytest.mark.slow
@@ -63,7 +65,7 @@ def test_the_list_6_of_a_class_of_one_line_with_a_strong_exti_is_as_before_and_a
     """MERG 3 and a centrosymmetric group merge the Friedel opposites before the Fourier data: one line to a class, whose
     Fo'^2 does not depend on the weight (the output is the same as without the m in the weights)."""
     ins, hkl = hklf4_map_input(tmp_path, form, ls)
-    tf.assert_map_agrees(tmp_path, ins, hkl, "cmp")
+    tf.assert_map_agrees(tmp_path, ins, hkl, "cmp", known_flack=True)
 
 
 @pytest.mark.slow
@@ -71,7 +73,7 @@ def test_the_list_6_of_p21_with_f_double_prime_at_l_s_0_with_a_strong_exti_agree
     """The polar axis (a shift of the origin along y at L.S. > 0, I-9) does not come into L.S. 0; Fo'^2 0.040 sigma without the m in
     the weights, 0.008 with it."""
     ins, hkl = hklf4_map_input(tmp_path, "P2(1) with f'', MERG 2", 0)
-    tf.assert_map_agrees(tmp_path, ins, hkl, "cmp")
+    tf.assert_map_agrees(tmp_path, ins, hkl, "cmp", known_flack=True)
 
 
 # ---- twins (FMAP is not accepted with TWIN and EXTI: the .fcf and `R1 after merging`) ------------------------------------------

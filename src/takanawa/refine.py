@@ -519,8 +519,10 @@ class Refinement:
 
     def __init__(self, model, fo_sq, damping=0.7, limse=15.0,
                  weighting_b="smtbx", riding_u="shelxl", may_parallelise=True,
-                 extinction=None, twin_components=(), swat=None, hklf5=None, basf=None, abin=None):
+                 extinction=None, twin_components=(), swat=None, hklf5=None, basf=None, abin=None, free=None):
         self.model = model
+        # R_free (rfree.FreeSet): `fo_sq` is the work set, and `free.free` the reflections left out of it
+        self.free = free
         self._native = {}       # what native_rows keeps over the builds of this refinement
         self.extinction = extinction
         self.swat = swat
@@ -857,10 +859,13 @@ class Refinement:
         return self.n_parameters + self.n_extra
 
     def extra_parameters_refusal(self):
-        """The words of a refusal when nextra leaves one reflection or less to GooF (n - p - nextra <= 1) or to the su (n_F - p -
-        nextra <= 1), or None.  SHELXL runs on there with GooF 99.999 and Restrained GooF 100.000 and, in the su, a bound of its own
-        that the calculation here does not follow (docs/findings/lsx-nextra.md)."""
-        if not self.n_extra:
+        """The words of a refusal when nextra or R_free leave one reflection or less to GooF (n - p - nextra <= 1) or to the su
+        (n_F - p - nextra <= 1), or None.  SHELXL runs on there with GooF 99.999 and Restrained GooF 100.000 and, in the su, a bound
+        of its own that the calculation here does not follow (docs/findings/lsx-nextra.md); with no reflection left in the
+        refinement (`L.S. 4 -1` with every measurement of a negative batch number) it writes `wR2 = 99.9999 before cycle 1 for
+        0 data`, GooF 99.999 and ` ** REFINEMENT UNSTABLE - CANNOT INVERT L.S. MATRIX **` (docs/findings/rfree.md).  Without nextra
+        and R_free nothing is refused here."""
+        if not self.n_extra and self.free is None:
             return None
         n = self.fo_sq.size()
         n_f = self._n_f_of_su()
@@ -868,10 +873,16 @@ class Refinement:
         for what, count in (("n", n), ("n_F", n_f)):
             left = count - p - self.n_extra
             if left <= 1:
+                counted = "" if what == "n" else " (n_F = %d, the reflections the su counts)" % n_f
+                if not self.n_extra:
+                    return ("takanawa does not support L.S./CGLS nrf < 0 (R_free) with %d reflections in the refinement%s and %d "
+                            "parameters: %s - p = %d is not more than 1 (SHELXL prints GooF 99.999 there%s)"
+                            % (n, counted, p, what, left,
+                               ", and stops with REFINEMENT UNSTABLE - CANNOT INVERT L.S. MATRIX when no reflection is left"
+                               if not n else ""))
                 return ("takanawa does not support L.S./CGLS nextra = %s with %d reflections%s and %d parameters: %s - p - "
                         "nextra = %s is not more than 1 (shelxl prints GooF 99.999 there)"
-                        % (("%g" % self.n_extra), n, "" if what == "n" else " (n_F = %d, the reflections the su counts)" % n_f,
-                           p, what, ("%g" % left)))
+                        % (("%g" % self.n_extra), n, counted, p, what, ("%g" % left)))
         return None
 
     @property
@@ -999,6 +1010,38 @@ class Refinement:
             r1_gt=float(r1_gt), n_gt=int(gt.sum()), r1_all=float(r1_all), n_all=n,
             wr2=float(wr2), wr2_gt=float(wr2_gt), goof=float(goof),
             n_parameters=self.n_parameters, scale=float(k), r1_scale=float(k_res), n_extra=self.n_extra)
+
+    def free_statistics(self, scale):
+        """R1(Free) and the sums of Nfree (rfree.FreeStatistics) of the free reflections for the current model at the scale
+        `scale` (that of R1: Statistics.r1_scale), None when no reflection is left out.  Fc^2 is calculated as the .fcf's
+        is (fcf.calculated_intensities): twin components, SWAT and the Debye-Waller correction are in it, and the extinction
+        enters as in R1 (Fo^2/m against the uncorrected Fc^2)."""
+        from . import fcf, rfree
+        free = self.free
+        if free is None:
+            return None
+        if not free.n_free:
+            return rfree.statistics([], [], [], scale)
+        _, intensity, multiplier, _, _ = fcf.calculated_intensities(self, free.free, abin=False)
+        return rfree.statistics(free.free.data().as_numpy_array(), free.free.sigmas().as_numpy_array(), intensity, scale,
+                                multiplier)
+
+    def sigma_a(self):
+        """SHELXL's Sigma-A of R_free: (reference, working), the values of rfree.sigma_a for the reflections of the refinement
+        and the free ones as the .fcf has them (Fo^2 over the extinction multiplier, Fc^2 before the extinction correction, the
+        free reflections without the A + iB of ABIN), None when no reflection is left out."""
+        from . import fcf, rfree
+        free = self.free
+        if free is None or not free.n_free:
+            return None
+        fo_sq, fc_sq, d, flags = [], [], [], []
+        for observations, is_free in ((self.ls.observations.fo_sq, False), (free.free, True)):
+            _, intensity, multiplier, _, _ = fcf.calculated_intensities(self, observations, abin=not is_free)
+            fo_sq.append(np.asarray(observations.data().as_numpy_array(), dtype=float) / multiplier)
+            fc_sq.append(intensity)
+            d.append(np.asarray(observations.d_spacings().data().as_numpy_array(), dtype=float))
+            flags.append(np.full(observations.size(), is_free))
+        return rfree.sigma_a(*(np.concatenate(part) for part in (fo_sq, fc_sq, d, flags)))
 
     def display_rows(self):
         return tuple(row for name in ("native_rows", "sadi_rows", "chiv_rows", "sump_rows", "flat_rows", "delu_rows", "rigu_rows", "similar_adp_rows")
@@ -1701,14 +1744,19 @@ class Refinement:
         """One statistics state shared by the listing, terminal and .res REM."""
         return self.restrained_goof(stats)
 
-    def most_disagreeable(self, n=50):
+    def most_disagreeable(self, n=50, with_free_flag=False):
         """The n reflections with the largest Error/esd, as shelxl's table
         gives them: (hkl, Fo^2, Fc^2, Error/esd, Fc/Fc(max), d), with Fo^2
         on the Fc scale (divided by the scale factor) and Fc^2 unscaled.
         Error/esd = sqrt(w D^2 / <w D^2>), D = Fo^2 - Fc^2 on the Fc scale,
         the mean over all reflections.  With EXTI the table is on the scale of the
         uncorrected Fc: Fo^2 is divided by K m as well, Fc^2 and Fc(max) are those
-        before the extinction correction (docs/findings/exti.md)."""
+        before the extinction correction (docs/findings/exti.md).
+
+        With R_free (`self.free`) the free reflections are in the table too: their weights are those of the weight
+        formula at the scale K, the mean of the weighted squared residuals is that of the refinement's reflections
+        alone, and Fc(max) is the largest over both (docs/findings/rfree.md).  `with_free_flag` adds to each row
+        whether the reflection is a free one (the rows are (hkl, Fo^2, Fc^2, Error/esd, Fc/Fc(max), d, free))."""
         ls = self.ls
         fo = ls.observations.fo_sq
         k = ls.scale_factor()
@@ -1728,7 +1776,6 @@ class Refinement:
             fo_scaled = fo_scaled / m
         # a negative Fc^2 (a twin with BASF < 0) is written as |Fc^2|, Fc/Fc(max) from |Fc^2|, and
         # starred, as SHELXL does (job.py; docs/findings/differential-stage34-fixes.md)
-        fc = np.sqrt(np.abs(fc_sq_np))
         d = np.asarray(fo.d_spacings().data().as_numpy_array())
         indices = fo.indices()
         if getattr(self, "hklf5", None) is not None:
@@ -1737,12 +1784,30 @@ class Refinement:
             indices = [tuple(int(v) for v in h) for h in labels]
             cell = fo.unit_cell()
             d = np.array([cell.d(h) for h in indices])
+        is_free = np.zeros(len(err), dtype=bool)
+        free = getattr(self, "free", None)
+        if free is not None and free.n_free and getattr(self, "hklf5", None) is None:
+            from . import fcf
+            reps, intensity, m_free, _, _ = fcf.calculated_intensities(self, free.free, abin=False)
+            fo_free = np.asarray(free.free.data().as_numpy_array(), dtype=float)
+            sigma_free = np.asarray(free.free.sigmas().as_numpy_array(), dtype=float)
+            corrected = m_free * intensity
+            w_free = extinction.weights(fo_free, sigma_free, corrected, m_free, k, self.a, self.b)
+            err_free = np.sqrt(w_free * (fo_free - k * corrected) ** 2 / mean)
+            err = np.concatenate([err, err_free])
+            fo_scaled = np.concatenate([fo_scaled, fo_free / (k * m_free)])
+            fc_sq_np = np.concatenate([fc_sq_np, intensity])
+            d = np.concatenate([d, np.asarray(free.free.d_spacings().data().as_numpy_array())])
+            indices = [tuple(h) for h in indices] + [tuple(r) for r in reps]
+            is_free = np.concatenate([is_free, np.ones(len(err_free), dtype=bool)])
+        fc = np.sqrt(np.abs(fc_sq_np))
         fc_max = math.sqrt(max(float(fc_sq_np.max()), 0.0))
         rows = []
         for i in np.argsort(-err, kind="stable")[:n]:
             i = int(i)
-            rows.append((tuple(indices[i]), float(fo_scaled[i]), float(fc_sq_np[i]),
-                         float(err[i]), float(fc[i] / fc_max), float(d[i])))
+            row = (tuple(indices[i]), float(fo_scaled[i]), float(fc_sq_np[i]),
+                   float(err[i]), float(fc[i] / fc_max), float(d[i]))
+            rows.append(row + (bool(is_free[i]),) if with_free_flag else row)
         return rows
 
     def extinction_indices(self):
@@ -1811,11 +1876,50 @@ class Refinement:
         gives it after merging Friedel opposites (spec §9.2)."""
         return self.fourier_data().r1()
 
+    def delayed_anis(self):
+        """The atoms that ANIS makes anisotropic only after the first nrf cycles (L.S. n nrf, nrf > 0; insfile.Atom.anis_delayed),
+        while they are still isotropic."""
+        ins = self.model.ins
+        return [] if ins is None else [a for a in ins.atoms if a.anis_delayed]
+
+    def apply_delayed_anis(self):
+        """ANIS acts: the delayed atoms become anisotropic, round, with the U they have now (the refined one: SHELXL turns the
+        isotropic U of the cycles into the six Uij of a round atom at the start of the cycle after the nrf-th, docs/findings/rfree.md);
+        the parameters change from here on, so the names of the parameters and the shifts of the last cycle are forgotten."""
+        from .shelx import hfix
+        from .shelx.insfile import Coded
+        xs = self.model.xray_structure
+        unit_cell = xs.unit_cell()
+        for atom in self.delayed_anis():
+            scatterer = xs.scatterers()[atom.index]
+            u = hfix.iso_to_cif_u(scatterer.u_iso, tuple(unit_cell.parameters()))
+            scatterer.u_star = adptbx.u_cif_as_u_star(unit_cell, (u[0], u[1], u[2], u[5], u[4], u[3]))
+            flags = scatterer.flags
+            flags.set_use_u_iso(False)
+            flags.set_use_u_aniso(True)
+            flags.set_grad_u_iso(False)
+            flags.set_grad_u_aniso(True)
+            atom.u = tuple(Coded(float(v)) for v in u)
+            atom.anis_delayed = False
+        self._names = None
+        self._parameter_owner = None
+        self._iso_parameter = None
+        self._lever_arm = {}
+        self._shift_history = None
+
+    def _anis_due(self, cycles_done):
+        """Whether ANIS acts for the cycle after `cycles_done` cycles (the final calculation counts as one): the cycle
+        number is above the nrf of `L.S. n nrf`."""
+        return bool(self.delayed_anis()) and cycles_done + 1 > self.model.ins.nrf
+
     def run(self, n_cycles, callback=None, should_stop=None):
         """n_cycles least-squares cycles; callback(cycle) after each, and
         should_stop() after each (True ends the run after that cycle, as name.fin
-        does for shelxl: docs/findings/stop-fin.md)."""
+        does for shelxl: docs/findings/stop-fin.md).  With ANIS and `L.S. n nrf` (nrf > 0) the atoms are made anisotropic
+        before the cycle number nrf + 1, or before the final calculation if the cycles end first."""
         for number in range(1, n_cycles + 1):
+            if self._anis_due(len(self.cycles)):
+                self.apply_delayed_anis()
             c = self.cycle()
             # the last cycle of the plan (a name.fin that stops the run earlier is not known yet)
             c.is_last = number == n_cycles
@@ -1823,6 +1927,8 @@ class Refinement:
                 callback(c)
             if should_stop is not None and should_stop():
                 break
+        if self._anis_due(len(self.cycles)):
+            self.apply_delayed_anis()
         return self.cycles
 
     def free_variables(self):
@@ -2036,8 +2142,9 @@ class Refinement:
         return ratio ** 0.5
 
     def _n_f_of_su(self):
-        """n_F of `su_scale`: the number of the reflections that the su counts."""
-        fo_sq = self.fo_sq
+        """n_F of `su_scale`: the number of the reflections that the su counts.  With R_free these are all the merged
+        reflections, the free ones too (docs/findings/rfree.md)."""
+        fo_sq = self.fo_sq if self.free is None else self.free.all
         n = fo_sq.size()
         ins = self.model.ins
         if self.hklf5 is not None:

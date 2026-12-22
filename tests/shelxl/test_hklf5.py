@@ -52,6 +52,18 @@ def named_absolute(pair):
     return pair.kind in ABSOLUTE and bool(pair.shelxl) and not pair.takanawa
 
 
+def flack_near(pair):
+    """The two values of Flack x with a strong EXTI (0.3 to 0.5), a known difference (docs/findings/absolute-structure.md): the same
+    number of quotients, x within 0.6 of the su and the su within 10 %.  Larger differences are not excused."""
+    if pair.kind not in ("Flack x", "Parsons x") or not pair.layout_ok:
+        return False
+    a, b = (re.search(r"x = +(-?\d+\.(\d+))\((\d+)\)(?: from +(\d+))?", line) for line in (pair.shelxl, pair.takanawa))
+    if not (a and b) or a[4] != b[4]:
+        return False
+    su = [int(m[3]) / 10 ** len(m[2]) for m in (a, b)]
+    return abs(float(a[1]) - float(b[1])) <= 0.6 * su[0] and abs(su[0] - su[1]) <= 0.1 * su[0]
+
+
 def synth(symbol="P 1 21/c 1", seed=7, d_min=1.3, anomalous=False, cell=CELL):
     return hs.structure(symbol, seed=seed, d_min=d_min, cell=cell, anomalous=anomalous)
 
@@ -103,7 +115,7 @@ def fcf_agrees(report, known=None):
     difference of a cell parameter (a display edge of the cell: the angle written 90.656 or 90.657) that the `cell` item of the header
     may have} for the known differences.  No other item of the header may differ."""
     known = known or {}
-    if not report.same_reflections or report.phase_over:
+    if not report.same_reflections or report.phase_over or report.status_over:
         return False
     for item in report.header:
         if "cell" in known and item.startswith("cell "):

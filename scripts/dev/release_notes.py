@@ -28,7 +28,7 @@ PLATFORMS = (
     ("applesilicon", "tar.gz", True, "macOS on Apple Silicon (arm64)"),
     ("linux_x86_64", "tar.gz", True, "Linux x86_64"),
     ("linux_arm64", "tar.gz", False, "Linux arm64"),
-    ("windows_x86_64", "zip", True, "Windows x86_64"),
+    ("windows_x86_64", "zip", False, "Windows x86_64"),
 )
 CHECKSUMS = "SHA256SUMS.txt"
 
@@ -95,7 +95,7 @@ The program is not signed, so the system asks about it once.
 
 ### License
 
-takanawa is under the BSD 3-Clause License. The program also contains Python, cctbx/smtbx and other parts under their own licenses; their texts are in `licenses/` in the folder that it unpacks (`THIRD_PARTY_LICENSES.txt`). On macOS and Linux x86_64 it contains libquadmath, and on Windows libiconv, shared libraries under the LGPL-2.1 that are separate, replaceable files in that folder (a file that you replace there stays as long as the folder does). The complete corresponding source of the conda-forge package that each came from is attached to this release as `takanawa-@VERSION@-<platform>-lgpl-sources.tar.gz` (the Linux arm64 program has no such library).
+takanawa is under the BSD 3-Clause License. The program also contains Python, cctbx/smtbx and other parts under their own licenses; their texts are in `licenses/` in the folder that it unpacks (`THIRD_PARTY_LICENSES.txt`). On macOS and Linux x86_64 it contains libquadmath, a shared library under the LGPL-2.1 that is a separate, replaceable file in that folder (a file that you replace there stays as long as the folder does). The complete corresponding source of the conda-forge package that it came from is attached to this release as `takanawa-@VERSION@-<platform>-lgpl-sources.tar.gz` (the Linux arm64 and Windows programs have no LGPL library, so they have no such file).
 
 takanawa is a personal project and is not affiliated with, or endorsed by, the authors of SHELX. To compare with shelxl you need your own licensed copy; takanawa itself runs without it.
 """

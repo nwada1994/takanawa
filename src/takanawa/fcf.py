@@ -287,6 +287,74 @@ def _f000(ins, xs):
     return f000_from_atoms(ins, xs) if value is None else value
 
 
+def calculated_intensities(refinement, fo, abin=True):
+    """(representatives, |F|^2, extinction multipliers, F, A) of the merged reflections `fo` (a miller array: those of the
+    refinement, or the free ones) for the current model, as LIST 4 has them: the representatives are the indices the .fcf
+    writes, |F|^2 is the calculated intensity before the scale and before the extinction correction (mixed over the twin
+    components, and with SWAT multiplied by A^2), the multiplier m is 1 without EXTI, F the structure factor of the
+    representative and A the SWAT multiplier (1 without SWAT).  Not for HKLF 5 data.  `abin` False leaves A + iB of ABIN
+    out, as SHELXL does for the free reflections of R_free (docs/findings/rfree.md)."""
+    from . import fourier_data
+
+    xs = refinement.model.xray_structure
+    cs = xs.crystal_symmetry()
+    sg = cs.space_group()
+    classes = [tuple(int(v) for v in h) for h in fo.indices()]
+    # the LIST 4 classes are the merged data: Friedel opposites are one class
+    # only when they are merged (MERG 3; MERG 2 keeps them apart)
+    reps = [representative(h, sg, friedel=not fo.anomalous_flag()) for h in classes]
+    full, _ = fourier_data.structure_factors(reps, cs, xs, held=refinement._held, parts="F", abin=abin)
+    components = getattr(refinement, "twin_components", ())
+    mates = []
+    if components:
+        for component in components:
+            law = component.twin_law
+            if law.den() != 1:
+                raise NotImplementedError("non-integral twin laws are not verified")
+            matrix = law.num()
+            indices = [tuple(sum(int(h[i]) * matrix[3*i+j] for i in range(3))
+                             for j in range(3)) for h in reps]
+            factors, _ = fourier_data.structure_factors(indices, cs, xs, held=refinement._held, parts="F", abin=abin)
+            partial = getattr(xs, "_takanawa_abin", None) if abin else None
+            if partial is not None:
+                # ABIN (only the inversion twin is accepted with it): the second component takes the conjugate of A + iB at h, not
+                # A + iB at -h (rule: F(-h) of a twin component = F(-h) + conj(A + iB at h), as the classical Flack x has it;
+                # native_rows.abin_lines, which the least squares uses)
+                factors = (np.asarray(factors) - partial.at(np.array(indices, dtype=np.int64).reshape(-1, 3))
+                           + np.conj(partial.at(np.array(reps, dtype=np.int64).reshape(-1, 3))))
+            mates.append(factors)
+    a = np.ones(len(reps))
+    swat = getattr(refinement, "swat", None)
+    if swat is not None:
+        # SWAT multiplies F by A(s) (swat.py): Fc^2 and the maximum Fc are those of A F
+        a = swat_module.multipliers(
+            swat_module.s_squared(xs.unit_cell(), reps, True), *swat.values)[0]
+    intensity = []
+    for index in range(len(reps)):
+        value = float(abs(full[index]) ** 2)
+        if swat is not None:
+            value *= float(a[index] ** 2)
+        if components:
+            value = ((1 - sum(component.value for component in components)) * value
+                     + sum(component.value * float(abs(factors[index]) ** 2)
+                           for component, factors in zip(components, mates)))
+        intensity.append(value)
+    extinction = getattr(refinement, "extinction", None)
+    multiplier = [extinction.compute(hkl, value, False)[0] if extinction is not None else 1.0
+                  for hkl, value in zip(reps, intensity)]
+    return reps, np.asarray(intensity, dtype=float), np.asarray(multiplier, dtype=float), full, a
+
+
+def _observation_sets(refinement):
+    """The merged reflections of the refinement with the status of the .fcf (`o`), then the free reflections of
+    R_free (`x`), when there are any."""
+    sets = [(refinement.ls.observations.fo_sq, "o")]
+    free = getattr(refinement, "free", None)
+    if free is not None and free.n_free:
+        sets.append((free.free, "x"))
+    return sets
+
+
 def document(refinement, ins, name, list_code):
     """The Document of the refined model: the reflections as shelxl lists them for
     LIST 4 (symmetry classes, Fo^2 and |F|^2) or LIST 6 (Friedel classes, Fo'^2
@@ -300,6 +368,7 @@ def document(refinement, ins, name, list_code):
     sg = cs.space_group()
     k = refinement.fcf_scale()
     rows = []
+    header_only = []        # the free reflections that LIST 6 leaves out (the resolution of the header has them)
     if list_code == 6:
         data = refinement.fourier_data()
         reps = [representative(h, sg, friedel=True) for h in data.indices]
@@ -325,6 +394,19 @@ def document(refinement, ins, name, list_code):
         for hkl, fo, sig, z, multiplier in zip(reps, data.fo_sq, data.sigma, zero, a):
             rows.append(Reflection(hkl=hkl, f_sq_meas=float(fo), f_sq_sigma=float(sig),
                                    f_calc=float(abs(z) * multiplier), phase=phase_degrees(z)))
+        free = getattr(refinement, "free", None)
+        if free is not None and free.n_free and refinement.hklf5 is None:
+            # LIST 6 has none of the free reflections, but the header (the maximum |F| and the resolution) counts them
+            free_reps = [representative(tuple(int(v) for v in h), sg, friedel=True) for h in free.free.indices()]
+            header_only = list(free_reps)
+            f_free, _ = fourier_data.structure_factors(free_reps, cs, xs, held=refinement._held, parts="F", abin=False)
+            f_mate, _ = fourier_data.structure_factors([tuple(-v for v in r) for r in free_reps], cs, xs,
+                                                       held=refinement._held, parts="F", abin=False)
+            a_free = np.ones(len(free_reps))
+            if swat is not None:
+                a_free = swat_module.multipliers(
+                    swat_module.s_squared(xs.unit_cell(), free_reps, True), *swat.values)[0]
+            magnitudes += list(abs(f_free) * a_free) + list(abs(f_mate) * a_free)
     elif refinement.hklf5 is not None:
         # HKLF 5 (docs/findings/hklf5-abin-twst.md, T-1b): one row for each measurement, in the order of the file,
         # under its label, however many times an index is there; Fc^2 is the mixed intensity of its group.  With EXTI it
@@ -344,51 +426,14 @@ def document(refinement, ins, name, list_code):
             rows.append(Reflection(hkl=hkl, f_sq_calc=max(float(intensity), 0.0), f_sq_meas=float(value) / (k * multiplier),
                                    f_sq_sigma=float(sig) / (k * multiplier)))
     else:
-        fo = refinement.ls.observations.fo_sq
-        classes = [tuple(int(v) for v in h) for h in fo.indices()]
-        # the LIST 4 classes are the merged data: Friedel opposites are one class
-        # only when they are merged (MERG 3; MERG 2 keeps them apart)
-        reps = [representative(h, sg, friedel=not fo.anomalous_flag()) for h in classes]
-        full, _ = fourier_data.structure_factors(reps, cs, xs, held=refinement._held, parts="F")
-        components = getattr(refinement, "twin_components", ())
-        mates = []
-        if components:
-            for component in components:
-                law = component.twin_law
-                if law.den() != 1:
-                    raise NotImplementedError("non-integral twin laws are not verified")
-                matrix = law.num()
-                indices = [tuple(sum(int(h[i]) * matrix[3*i+j] for i in range(3))
-                                 for j in range(3)) for h in reps]
-                factors, _ = fourier_data.structure_factors(indices, cs, xs, held=refinement._held, parts="F")
-                partial = getattr(xs, "_takanawa_abin", None)
-                if partial is not None:
-                    # ABIN (only the inversion twin is accepted with it): the second component takes the conjugate of A + iB at h, not
-                    # A + iB at -h (native_rows.abin_lines, which the least squares uses)
-                    here = np.array(indices, dtype=np.int64).reshape(-1, 3)
-                    factors = np.asarray(factors) - partial.at(here) + np.conj(partial.at(np.array(reps, dtype=np.int64).reshape(-1, 3)))
-                mates.append(factors)
-        magnitudes = list(abs(full))
-        swat = getattr(refinement, "swat", None)
-        if swat is not None:
-            # SWAT multiplies F by A(s) (swat.py): Fc^2 and the maximum Fc are those of A F
-            a = swat_module.multipliers(
-                swat_module.s_squared(xs.unit_cell(), reps, True), *swat.values)[0]
-            magnitudes = list(abs(full) * a)
-        for index, (hkl, value, sig, f) in enumerate(zip(reps, fo.data(), fo.sigmas(), full)):
-            intensity = float(abs(f) ** 2)
-            if swat is not None:
-                intensity *= float(a[index] ** 2)
-            if components:
-                intensity = ((1 - sum(component.value for component in components)) * intensity
-                             + sum(component.value * float(abs(factors[index]) ** 2)
-                                   for component, factors in zip(components, mates)))
-            extinction = getattr(refinement, "extinction", None)
-            multiplier = (extinction.compute(hkl, intensity, False)[0]
-                          if extinction is not None else 1.0)
-            rows.append(Reflection(hkl=hkl, f_sq_calc=intensity,
-                                   f_sq_meas=float(value) / (k * multiplier),
-                                   f_sq_sigma=float(sig) / (k * multiplier)))
+        # LIST 4: the merged reflections of the refinement (status o) and, with R_free, the free ones (status x)
+        magnitudes = []
+        for fo, status in _observation_sets(refinement):
+            reps, intensity, multiplier, full, a = calculated_intensities(refinement, fo, abin=status == "o")
+            magnitudes += list(abs(full) * a)
+            for hkl, value, sig, i, m in zip(reps, fo.data(), fo.sigmas(), intensity, multiplier):
+                rows.append(Reflection(hkl=hkl, f_sq_calc=float(i), f_sq_meas=float(value) / (k * m),
+                                       f_sq_sigma=float(sig) / (k * m), status=status))
     components = getattr(refinement, "twin_components", ())
     if refinement.hklf5 is not None:
         # the header maximum of HKLF 5 data is the square root of the largest mixed intensity, LIST 6 as well as LIST 4
@@ -405,10 +450,15 @@ def document(refinement, ins, name, list_code):
         corrected = np.asarray(refinement.ls.fc_sq.data())
         if refinement.extinction is not None:
             corrected = corrected / refinement.ls.extinction_multipliers
-        magnitudes = [math.sqrt(max(corrected, default=0.0))]
+        largest = max(corrected, default=0.0)
+        free = getattr(refinement, "free", None)
+        if free is not None and free.n_free:
+            # (the free reflections have their mixed intensity too: calculated_intensities)
+            largest = max(largest, float(calculated_intensities(refinement, free.free, abin=False)[1].max()))
+        magnitudes = [math.sqrt(largest)]
     if refinement.hklf5 is None or list_code == 6:
         rows.sort(key=lambda r: (r.hkl[2], r.hkl[1], r.hkl[0]))
-    all_reps = flex.miller_index([r.hkl for r in rows])
+    all_reps = flex.miller_index([r.hkl for r in rows] + [tuple(h) for h in header_only])
     d = miller.set(cs, all_reps, anomalous_flag=True).d_spacings().data()
     d_high = float(min(d)) if len(d) else 0.0
     if refinement.hklf5 is not None:
