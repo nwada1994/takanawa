@@ -77,6 +77,33 @@
 
 1 個のファイルの takanawa を起動したのは launcher で、中身は利用者のキャッシュに広がり、その中の takanawa が動く。Olex2 に渡すのは、利用者が置いた元のファイル（launcher）。広がったほうを渡すと、新しい版に置き換えたあとも古い版の中身を指したままになる。launcher は、子を起こす前に、自分のフルパスを環境変数 `TAKANAWA_LAUNCHER` に入れる（`packaging/onefile/launcher.c`。Windows は `GetModuleFileNameW`、Linux は `/proc/self/exe`、macOS は `_NSGetExecutablePath` と `realpath`）。**自分のパスが取れなかったときは、親から継いだ値を消す**（ほかの launcher のパスを渡さない）。`olex2.launcher_path()` はこれを読む。変数が無ければ、実行ファイルとして固めたもの（広がったフォルダの形）なら `sys.executable`、`takanawa`（`takanawa.exe`）という名前のスクリプト（pip、conda）なら `sys.argv[0]` の絶対パス、それ以外（ソースの Python）は「控え無し」（PATH の知らせだけ）。
 
+### 3.5 手で足すとき（署名のある macOS のアプリなど、コマンドが書かないもの）
+
+署名の封印が壊れることを承知で足すなら、`etc/scripts/customScripts.py` の末尾に、次の部分をそのまま足す（`takanawa --remove-olex2` も同じ形の部分を取る）。追加スクリプト `takanawa_olex2.py` は、書ける Olex2 に対して `--setup-olex2` を 1 度実行すれば、利用者のデータのフォルダに書かれる。
+
+```python
+# >>> takanawa (takanawa --setup-olex2) >>>
+# Added by `takanawa --setup-olex2`; `takanawa --remove-olex2` takes it out again.
+try:
+    import os as _tk_os, sys as _tk_sys
+    if _tk_sys.platform.startswith("win"):
+        _tk_dir = _tk_os.environ.get("LOCALAPPDATA", "")
+    elif _tk_sys.platform == "darwin":
+        _tk_dir = _tk_os.path.expanduser("~/Library/Application Support")
+    else:
+        _tk_dir = _tk_os.environ.get("XDG_DATA_HOME", "")
+        if not _tk_os.path.isabs(_tk_dir):
+            _tk_dir = _tk_os.path.expanduser("~/.local/share")
+    if _tk_os.path.isabs(_tk_dir):
+        _tk_dir = _tk_os.path.join(_tk_dir, "takanawa", "olex2")
+        if _tk_os.path.isfile(_tk_os.path.join(_tk_dir, "takanawa_olex2.py")):
+            _tk_sys.path.append(_tk_dir)
+            import takanawa_olex2
+except Exception:
+    pass
+# <<< takanawa (takanawa --setup-olex2) <<<
+```
+
 ### 3.4 受け入れる危険
 
 同じ利用者が Olex2 を管理者の権限で動かすと、その利用者が書ける追加スクリプト（`%LOCALAPPDATA%\takanawa\olex2\takanawa_olex2.py`）が管理者の権限で走る（customScripts.py の部分は、その利用者のフォルダのスクリプトを読むため）。その利用者の権限で動くほかのプログラムが、この追加スクリプトを書き換えれば、管理者の権限のコードが走りうる。普通は Olex2 を管理者で動かさないので、この危険は受け入れる（持ち主の方針）。共有の Olex2 を使う別の利用者のスクリプトは、その人の Olex2 の中でその人の権限で走るだけ。

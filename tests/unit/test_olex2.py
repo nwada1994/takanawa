@@ -1425,3 +1425,9 @@ def test_the_commands_do_not_load_the_calculation(tmp_path):
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60,
                             env={**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")})
     assert "LOADED []" in result.stdout, result.stdout + result.stderr
+
+
+def test_the_part_in_the_findings_is_the_part_that_the_command_writes():
+    # the lines that a user is told to add by hand (a signed macOS application: the command does not write there)
+    text = (Path(__file__).resolve().parents[2] / "docs" / "findings" / "olex2.md").read_text(encoding="utf-8")
+    assert olex2.block_text("\n") in text
