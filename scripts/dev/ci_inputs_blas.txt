@@ -1,0 +1,8 @@
+# The inputs that .github/workflows/build.yml runs on Windows besides scripts/dev/ci_inputs.txt, to try the parts of Intel MKL that
+# the folder keeps (packaging/left_out.py): the largest COD structure (a big normal matrix, the threads of MKL) and CGLS in place
+# of L.S. (the inputs of ci_inputs.txt have L.S. only; takanawa solves CGLS by full-matrix least squares, with a warning).
+# Same form as ci_inputs.txt: one CIF per line, `CIF@LINE` puts the instruction LINE before HKLF.
+tests/data/cod/stage4/2020017.cif            # Cc + Ir, 824 parameters, 13146 reflections, L.S. 32 (17 s on an M1 Mac with -t1)
+tests/data/cod/extra/1569852.cif@CGLS 6      # as in ci_inputs.txt, CGLS in place of L.S.: DFIX and DANG restraints
+tests/data/cod/2243994.cif@CGLS 6            # Pna2_1 (polar)
+tests/data/cod/extra/2023082.cif@CGLS 6      # 571 parameters (scipy's LAPACK for the su)

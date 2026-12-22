@@ -1,7 +1,7 @@
 """Compare a takanawa executable with the project's own run (the env version).
 
     PYTHONPATH=src env/bin/python scripts/dev/compare_binary.py EXE [CIF[@LINE]...] [--list FILE]
-        [-t N] [--work DIR] [--reference "CMD ..."] [--olex2-environment FOLDER]
+        [-t N] [--work DIR] [--reference "CMD ..."] [--exe-env NAME=VALUE ...] [--olex2-environment FOLDER]
 
 For each CIF (a SHELXL CIF with the embedded .res and .hkl, as scripts/extract.py reads them,
 and the .fab of an ABIN input when the CIF has one) the .res is made into an .ins without its
@@ -19,6 +19,10 @@ rows) and the line ends are read as lines (CRLF and LF are the same).  The execu
 environment without the conda env that built it (PATH only the system folders, no PYTHONPATH or
 CONDA variables), so a DLL or module missing from the folder shows as a stop.  The exit code is 1
 when any input is not the same.
+
+`--exe-env NAME=VALUE` (more than once) adds a variable to the environment of the executable only, for a value of a user's that the
+executable has to stand (MKL_THREADING_LAYER=TBB on Windows).  `--reference` may be another executable (the one of an earlier build):
+a first word that is an existing file is made an absolute path, since the runs are in other folders.
 
 `--olex2-environment FOLDER` starts the executable in the environment that Olex2 gives a program (olex2/unirun/main.cpp,
 DoLaunch): PYTHONHOME, and on Linux LD_LIBRARY_PATH or on macOS DYLD_LIBRARY_PATH, set to folders of its own (on Windows
@@ -201,6 +205,8 @@ def main(argv=None):
     parser.add_argument("-t", "--threads", type=int, default=1)
     parser.add_argument("--work", default="out/compare", help="working folder (default: out/compare)")
     parser.add_argument("--reference", help="the reference command (default: this python -m takanawa.cli)")
+    parser.add_argument("--exe-env", action="append", default=[], metavar="NAME=VALUE",
+                        help="a variable for the environment of the executable only")
     parser.add_argument("--olex2-environment", metavar="FOLDER",
                         help="run the executable in the environment that Olex2 gives a program; FOLDER: the folder of PyInstaller")
     args = parser.parse_args(argv)
@@ -215,8 +221,15 @@ def main(argv=None):
 
     exe = [str(Path(args.exe).resolve())]
     reference = shlex.split(args.reference) if args.reference else [sys.executable, "-m", "takanawa.cli"]
+    if args.reference and Path(reference[0]).is_file():
+        reference[0] = str(Path(reference[0]).resolve())
     env = dict(os.environ, PYTHONPATH=str(REPO / "src"))
     exe_env = executable_environment()
+    for given in args.exe_env:
+        name, equals, value = given.partition("=")
+        if not equals or not name:
+            parser.error("--exe-env wants NAME=VALUE, not %r" % given)
+        exe_env[name] = value
     work = Path(args.work).resolve()
     if args.olex2_environment:
         exe_env.update(olex2_environment(args.olex2_environment, work))

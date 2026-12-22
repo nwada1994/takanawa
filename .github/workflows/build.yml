@@ -184,6 +184,12 @@ jobs:
           python -VV
           uname -a
           if [ "$RUNNER_OS" = macOS ]; then sw_vers; fi
+          # the CPU: the speed of the one file and the part of Intel MKL that runs (Windows) depend on it
+          case "$RUNNER_OS" in
+            Windows) powershell -NoProfile -Command '(Get-CimInstance Win32_Processor | ForEach-Object { $_.Name + ", " + $_.NumberOfLogicalProcessors + " logical processors" })' ;;
+            macOS) sysctl -n machdep.cpu.brand_string; sysctl -n hw.ncpu ;;
+            *) lscpu | grep -E "^(Model name|CPU\(s\))" ;;
+          esac
           if [ "$(uname -m)" != "$ARCH" ]; then
             echo "::error::this runner is $(uname -m), not $ARCH, as the folder $FOLDER needs"; exit 1
           fi
@@ -207,6 +213,11 @@ jobs:
         run: |
           PYTHON=python scripts/build_binary.sh
           ls -la "bin/$FOLDER" "bin/one_file/$PLATFORM"
+      - name: Nothing that is left out is in the folder, and the one file is small enough
+        run: |
+          EXE="bin/one_file/$PLATFORM/takanawa"
+          if [ "$RUNNER_OS" = Windows ]; then EXE="$EXE.exe"; fi
+          python scripts/dev/check_left_out.py "bin/$FOLDER" --exe "$EXE" --max-mb "${{ matrix.max_mb }}"
       - name: PyInstaller warnings
         if: always()
         run: |
@@ -254,6 +265,20 @@ jobs:
           python scripts/dev/compare_binary.py "$EXE" --list scripts/dev/ci_inputs.txt --work out/compare
           # the same with two threads
           python scripts/dev/compare_binary.py "$EXE" tests/data/cod/extra/2023082.cif -t 2 --work out/compare-t2
+      - name: The Intel MKL that the folder keeps, on the inputs that it does most of the work in, and with a threading layer of the user's (Windows)
+        if: runner.os == 'Windows'
+        env:
+          TAKANAWA_REQUIRE_NATIVE: "1"
+        run: |
+          # the parts of MKL that the folder leaves out (packaging/left_out.py) are opened by name when they are needed, and a
+          # part that is needed and not there stops the run with "Intel MKL FATAL ERROR"
+          EXE="bin/$FOLDER/takanawa.exe"
+          python scripts/dev/compare_binary.py "$EXE" --list scripts/dev/ci_inputs_blas.txt --work out/compare-blas
+          python scripts/dev/compare_binary.py "$EXE" tests/data/cod/stage4/2020017.cif -t 2 --work out/compare-blas-t2
+          # a MKL_THREADING_LAYER of the user's for a layer that the folder does not have (entry.py sets INTEL)
+          for layer in TBB GNU SEQUENTIAL; do
+            python scripts/dev/compare_binary.py "$EXE" tests/data/cod/stage4/2023221.cif --exe-env "MKL_THREADING_LAYER=$layer" --work "out/compare-layer-$layer"
+          done
       - name: The one file, started as a user starts it
         env:
           TAKANAWA_REQUIRE_NATIVE: "1"
@@ -289,6 +314,16 @@ jobs:
       - name: Libraries and their licenses
         if: always()
         run: python scripts/dev/bundle_licenses.py "bin/$FOLDER" --markdown "out/licenses/$PLATFORM.md"
+      - name: Unit tests of the env without the files that the folder leaves out (Windows)
+        if: runner.os == 'Windows'
+        env:
+          TAKANAWA_REQUIRE_NATIVE: "1"
+          MKL_THREADING_LAYER: INTEL
+        run: |
+          # what the unit tests use of Intel MKL (numpy, scipy, cctbx) and of the rest: the files go from the env, so a part of MKL
+          # that is left out and is used stops a test (the env is not used after this)
+          python scripts/dev/hide_left_out.py "$RUNNER_TEMP/hidden"
+          python -m pytest -q
       - name: Source of the LGPL libraries (draft release)
         if: ${{ env.DRAFT == 'true' }}
         env:
