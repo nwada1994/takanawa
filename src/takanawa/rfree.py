@@ -224,10 +224,6 @@ def sigma_a_line(reference, working):
     return "Sigma-A = %s for reference set and %s for working set, ratio = %s" % (printed(reference), printed(working), printed(ratio))
 
 
-# the shells are not SHELXL's (docs/findings/rfree.md, section 1.8)
-SIGMA_A_WARNING = ("Warning: Sigma-A of R_free: SHELXL's resolution shells were not found (%d shells of equal numbers of reflections "
-                   "are used), so the values can differ from SHELXL's by 0.001 or more" % SIGMA_A_SHELLS)
-
 # SHELXL calculates the free reflections without the A + iB of the .fab (R1(Free) of a run with ABIN is that of a model that lacks
 # what the .fab adds), and so does takanawa
 ABIN_WARNING = ("Warning: the free reflections of R_free have no A + iB of the .fab in R1(Free), the .fcf and the table of the "

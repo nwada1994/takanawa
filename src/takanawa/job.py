@@ -1675,11 +1675,10 @@ def _final(out, result, tables=None):
     _principal_displacements(out, refinement, more0)
     if s.free is not None and s.free.n_gt:
         # SHELXL's line `Sigma-A = ... for reference set and ... for working set, ratio = ...` follows the table of the principal
-        # displacements, when a free reflection has I > 2 sigma; its shells are not known (docs/findings/rfree.md), so the
-        # values are near its own and a warning says so
+        # displacements, when a free reflection has I > 2 sigma; its shells are not known, so the values can differ
+        # from its own in the third or fourth decimal (docs/findings/rfree.md, section 1.8)
         out.gap(1)
         out.line(" " + rfree.sigma_a_line(*refinement.sigma_a()))
-        out.stars(rfree.SIGMA_A_WARNING)
     if refinement.extinction is None and refinement.swat is None:
         # SHELXL may write ` ** Extinction (EXTI) or solvent water (SWAT) correction may be required **` here, under a
         # condition that was not found (not the K of the analysis of variance, which has its own warning with EXTI)

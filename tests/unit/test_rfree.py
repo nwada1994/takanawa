@@ -291,7 +291,7 @@ def listing_of(tmp_path, tag, ins_text, hkl_text_):
     return (directory / "x.lst").read_text(encoding="latin-1"), stream.getvalue()
 
 
-def test_the_listing_has_the_sigma_a_line_after_the_principal_displacements_and_the_warning(tmp_path, micro):
+def test_the_listing_has_the_sigma_a_line_after_the_principal_displacements(tmp_path, micro):
     ins, hkl = micro
     lst, out = listing_of(tmp_path, "free", with_nrf(ins, -3), hkl)
     for text in (lst, out):
@@ -299,7 +299,6 @@ def test_the_listing_has_the_sigma_a_line_after_the_principal_displacements_and_
         at = [i for i, line in enumerate(lines) if line.startswith(" Sigma-A = ")]
         assert len(at) == 1 and re.fullmatch(r" Sigma-A = [\d.]+ for reference set and [\d.]+ for working set, ratio = [\d.]+", lines[at[0]])
         assert "atoms may be split and" in lines[at[0] - 2 if text is lst else at[0] - 1]
-        assert any(rfree.SIGMA_A_WARNING in line for line in lines)
     assert "Analysis of variance" in lst[lst.index(" Sigma-A = "):] and lst.index(" Sigma-A = ") > lst.index("R1(Free)")
     plain, plain_out = listing_of(tmp_path, "plain", ins, hkl)
     assert "Sigma-A" not in plain and "Sigma-A" not in plain_out

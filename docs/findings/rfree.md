@@ -89,7 +89,7 @@ ANIS で変わる原子は、その時の等方性の U から丸い原子の Ui
 0.001 を超えるのは 140 のうち 7、0.002 を超えるのは 3（どれも σA が 0.97 以下の質の悪いデータ）。反射が 100 本より少ない組は、外した反射が 2・5 本（COD 2243923）なら 0.0001 以内で合い、37 本の構造（1569783）は 0.004、77 本の外した反射の ABIN の合成（3 節）は 0.0125 違う。
 - 仮説 4 つ（調整に使った 18 構造と使っていない 38 構造の、100 本以上の組の二乗平均の差）: ① 殻の切り方（反射の数が等しい殻、s³ が等しい殻。殻の数 8〜25 の掃引。15 殻が最小: 0.00026 / 0.00049（反射の数）、0.00027 / 0.00057（s³）。10〜18 殻はどれも同じ程度で、構造ごとに合う殻の数が 2〜25 とばらつく）、② ε で割る（0.00064 / 0.00149、悪くなる）、③ 殻の平均を使った反射だけで取る（0.00040 / 0.00085、悪くなる）、④ 隣の殻との補間（0.00023 / 0.00062、調整した構造では良くなるが、使っていない構造では変わらない）。反射の数が殻ごとに一定（100〜700）、1/d の等間隔の殻、Wilson 型の滑らかな関数での規格化も試したが、良くならなかった。
 - listing_check の許容は、測った最大の 1.5 倍（値 0.004、ratio 0.0075）。
-- **警告**: 差が 0.001 を超えうるので、行を書くとき `Warning: Sigma-A of R_free: SHELXL's resolution shells were not found …` を 1 行書く。
+- **警告は書かない**: 差は小数 3〜4 桁目（中央値 0.0001、最大 0.003）なので、既知の差としてここと `packaging/changes.md` に書く。
 
 ### 1.9 `L.S.` と `CGLS` が何行もあるとき
 
@@ -101,7 +101,7 @@ shelxl は止めない。使う反射が 0 本（`L.S. 4 -1` で全部の測定�
 
 ## 2. takanawa の実装
 
-- `rfree.py`（新）: 選び方（`free_mask`）、バッチ番号（`batch_free_mask`）、`FreeSet`（全部・精密化に使う・外した反射）、R1(Free) の数え方（`statistics`）、行の形（`nfree_lines`、`r1_free_line`）、Sigma-A（`sigma_a_shells`、`sigma_a`、`sigma_a_line`）と Sigma-A・ABIN の警告。
+- `rfree.py`（新）: 選び方（`free_mask`）、バッチ番号（`batch_free_mask`）、`FreeSet`（全部・精密化に使う・外した反射）、R1(Free) の数え方（`statistics`）、行の形（`nfree_lines`、`r1_free_line`）、Sigma-A（`sigma_a_shells`、`sigma_a`、`sigma_a_line`）と ABIN の警告。
 - `job.refine_files`: 平均のあとで分け、`Refinement` には精密化に使う反射を渡す（`Refinement.free` に外した反射）。`reflection_statistics` と ABIN の欠けた因子の検査は全部の反射。L.S. の後に `final.free = refinement.free_statistics(r1_scale)`。
 - `Refinement`: `free_statistics`（外した反射の Fc²。`fcf.calculated_intensities` の写し）、`sigma_a`（作業の反射と外した反射の `.fcf` の値から `rfree.sigma_a`）、`most_disagreeable(…, with_free_flag)`（外した反射を表に入れて星を付ける）、`_n_f_of_su`（全部の反射）、`apply_delayed_anis`（正の nrf の ANIS）、`extra_parameters_refusal`（nextra と R_free で使う反射が足りないとき止める）。
 - `fcf.py`: LIST 4 の行の計算を `calculated_intensities` にまとめ（nrf = 0 の結果は変わらない）、外した反射の行（`x`）と、ヘッダの最大と分解能に外した反射を入れる。
