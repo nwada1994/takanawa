@@ -14,14 +14,15 @@ of its last line.
 HKLF 5 data take A + iB for every line of a group, the components too, at the index written on the line (docs/findings/hklf5-abin-twst.md,
 `ABIN and HKLF 5`): `at(indices, lines=True)`.  A systematically absent index has F = 0, takes no A + iB and needs no line.
 
-A group with its centre at the origin and a group with no centre are read (docs/findings/hklf5-abin-twst.md, T-3, and
-docs/findings/sponge-combinations.md, B); one with a centre away from the origin (I4(1)/a and P4/n of the first setting) was not
-compared.  In a group with a centre shelxl carries the line to the other indices of its class by the last operation of the SYMM
-lines of the .ins (each with its product with the inversion) that takes the index of the line there, and takes the conjugate where
-that is the product with the inversion: the SYMM lines are read in the order they are written (`PartialFactors`).  For a group with no
-centre a Friedel pair is two classes: a line gives A + iB at its index (carried to the equivalent indices of the class by the phase of
-the operation) and the conjugate at the opposite index, and of the lines of a pair the later counts, as shelxl's does (the lines at -h
-and at h are both used when the file has both).
+A group with its centre at the origin and a group with no centre are read (docs/findings/hklf5-abin-twst.md, T-3, `ABIN and HKLF 5`,
+and docs/findings/sponge-combinations.md, B); one with a centre away from the origin (I4(1)/a and P4/n of the first setting) was
+not compared.  shelxl carries a line at the index g to another index h of its class by one operation of a list, the same in
+every group: the identity and the SYMM lines of the .ins in the order they are written, each followed by its product with the
+inversion (the Friedel opposite; in a group with no centre it is not an operation of the group).  The last operation of the
+list that takes g to h is the one used; the value at h is the line moved by the phase of its translation, and the conjugate of that when
+the operation is the product with the inversion (the Friedel law of a density).  Of the lines of a class (a class and its Friedel
+opposite are one here) the last counts.  The order of the SYMM lines matters where a proper operation and one with the inversion both
+take g to h (the zones whose indices a proper operation carries to their opposites).
 """
 
 from __future__ import annotations
@@ -30,10 +31,8 @@ import hashlib
 import re
 
 import numpy as np
-from cctbx import crystal, miller, sgtbx
+from cctbx import miller, sgtbx
 from cctbx.array_family import flex
-
-from .reflections import representative
 
 
 class FabError(ValueError):
@@ -100,55 +99,51 @@ def _order_key(indices):
 
 
 def _operations(group, symm):
-    """[(R, t)] the rotation parts (integer 3x3 arrays) and translations of the identity and the symmetry operations of the group,
-    in the order shelxl takes them: the identity, the SYMM lines of the .ins as written (`symm`, strings), then the operations of the
-    group that the lines do not give (a product of the lines; shelxl stops at a list that is not complete, so these are for a group
-    given without an .ins), each with the product with the inversion that a group with a centre has as well.  The lattice
-    centring is left out: it changes no index."""
+    """[(R, t)]: the rotation parts (integer 3x3 arrays) and the translations of the identity and the SYMM lines of the .ins in the order
+    they are written (`symm`, the strings of the lines).  The lattice centring is left out: it changes no index.  A list that does not
+    give every rotation of the group (shelxl stops at it) is refused; without `symm` only a group of the identity alone is read (the
+    order of the lines is what decides which operation shelxl takes)."""
     ops = [sgtbx.rt_mx("x,y,z")]
     if symm is None:
-        ops += list(group.smx())[1:]
+        if len(list(group.smx())) > 1:
+            raise ValueError("PartialFactors needs the SYMM lines of the .ins, in the order they are written")
     else:
         ops += [sgtbx.rt_mx("".join(str(line).split()).rstrip(",")) for line in symm]
-    listed = {tuple(int(v) for v in np.array(op.r().num()) // op.r().den()) for op in ops}
-    for op in group.smx():
-        r = tuple(int(v) for v in np.array(op.r().num()) // op.r().den())
-        if r not in listed and tuple(-v for v in r) not in listed:
-            ops.append(op)
-            listed.add(r)
-    return [(np.array(op.r().num(), dtype=np.int64).reshape(3, 3) // op.r().den(), np.array(op.t().num(), dtype=float) / op.t().den())
-            for op in ops]
+    rotations = [(np.array(op.r().num(), dtype=np.int64).reshape(3, 3) // op.r().den(), np.array(op.t().num(), dtype=float) / op.t().den())
+                 for op in ops]
+    given = {tuple(r.ravel()) for r, _ in rotations} | {tuple(-r.ravel()) for r, _ in rotations}
+    wanted = {tuple((np.array(op.r().num(), dtype=np.int64) // op.r().den()).ravel()) for op in group.smx()}
+    if not wanted <= given:
+        raise FabError("the SYMM lines of the .ins do not give every operation of the space group: not read (SHELXL stops at such a list)")
+    return rotations
 
 
 class PartialFactors:
-    """A + iB of the classes of the data, from the lines of a name.fab for `crystal_symmetry` (with the centre at the origin, or with no
-    centre: `centric`; for a group with no centre read the rules below with "the representative index" and "the opposite index" as the
-    index of the class and its Friedel opposite, which is another class: A + iB at an index of the data is that of its class, moved by
-    the phase of the operation, and the line at the opposite index gives the conjugate to the other).
+    """A + iB of the classes of the data, from the lines of a name.fab for `crystal_symmetry` (the centre of symmetry, if there is one, at the
+    origin).
 
-    A group with a centre (docs/findings/hklf5-abin-twst.md, T-3 and `ABIN and HKLF 5`; the lines of COD 2023116 and 2023343 have B
-    different from 0, where the Friedel law and the inversion of the group give different values).  shelxl carries the A + iB of
-    a line at the index g to another index h of its class by one of the operations of the group: the identity, the SYMM lines of the .ins
-    and the product of each with the inversion, taken in the order they are written (`symm`), **the last that takes g to h**.
-    The value at h is the line moved by the phase of the translation of that operation, **and its complex conjugate when the operation
-    is the product with the inversion** (the Friedel law of a density, which the inversion of the group does not give where B is not 0).
-    Where the proper operation and the one with the inversion both take g to h (g and h in a zone whose indices a proper operation
-    carries to their opposites: h0l of P2(1)/c and C2/c, hk0 of Pbca) the one later in the list decides, whatever the group.
+    shelxl carries the A + iB of a line at the index g to another index h of its class by one operation of a list (docs/findings/
+    hklf5-abin-twst.md, T-3 and `ABIN and HKLF 5`; the lines of COD 2023116 and 2023343 have B different from 0, where the Friedel law and the
+    inversion of the group give different values): the identity and the SYMM lines of the .ins in the order they are written (`symm`), each
+    followed by its product with the inversion, **the last that takes g to h**.  The value at h is the line moved by the phase of the
+    translation of that operation, **and the complex conjugate of that when the operation is the product with the inversion** (the Friedel
+    law of a density, which the inversion of a group with a centre does not give where B is not 0; a group with no centre has no such
+    operation, and a Friedel pair is carried by it alone).  Where a proper operation and one with the inversion both take g to h (g and h in
+    a zone whose indices a proper operation carries to their opposites: h0l of P2(1)/c, C2/c and P2(1), hk0 of Pbca and P4) the one later in the
+    list decides, whatever the group.  A class and its Friedel opposite are one class here, and of the lines of a class the last counts.
     - HKLF 5 data take A + iB at the index written on each line (`at(indices, lines=True)`): the line of the file carried to that
       index;
-    - HKLF 4 data are merged: the reflection is at the representative index r of its class (the index that name.fcf shows: the largest
-      (l, k, h) of the class and of its opposites, `reflections.representative`) and takes A + iB there as above; the index of the data
-      (cctbx's asymmetric unit) has that of r moved by the group's operations, the inversion included, **without a conjugate**: F of a
-      centrosymmetric structure with the centre at the origin is the same at h and -h, so |F + A + iB| is the same at every index of
-      the class.
-    A class that the file has twice has the values of its last line.  `at(indices)` gives A + iB at any miller indices (the
-    class of an index with no line has none: `missing`)."""
+    - HKLF 4 data: the reflection is at the representative index r of its class (the index that name.fcf shows: the largest (l, k, h) of the
+      indices of the class: of the equivalents of the index and, in a group with a centre, of their opposites too, `reflections.representative`)
+      and takes A + iB there as above; the index of the data (cctbx's asymmetric unit) has that of r moved by the group's operations
+      **without a conjugate**: F at it is that of r by the same operations, so |F + A + iB| is the same at every index of the class.
+    `at(indices)` gives A + iB at any miller indices (the class of an index with no line has none: `missing`)."""
 
     CACHE = 6               # the index lists whose lookups are kept (the data, the .fcf, the map: a few)
 
     def __init__(self, indices, values, crystal_symmetry, symm=None):
         """`symm`: the SYMM operators of the .ins as written, in the order of the file (the identity is first, the lattice centring
-        and the centre of the LATT are not in them); the order is what decides which operation shelxl takes in a group with a centre."""
+        and the centre of the LATT are not in them); the order decides which operation shelxl takes."""
         group = crystal_symmetry.space_group()
         # a group with a centre that is not at the origin (I41/a:1, P4/n:1) was not compared; a group with no centre is
         # (sponge-combinations.md, B)
@@ -157,110 +152,70 @@ class PartialFactors:
             raise FabError("ABIN with a space group whose centre of symmetry is not at the origin is not verified")
         self.crystal_symmetry = crystal_symmetry
         self.n_lines = len(values)
+        self._operations = _operations(group, symm)
         self._images = {}
-        if self.centric:
-            self._operations = _operations(group, symm)
-            self._lines = {}                # representative index of the class -> (the index of its last line, the line)
-            if len(values):
-                indices = np.asarray(indices, dtype=np.int64).reshape(-1, 3)
-                for h, representative_of_h, value in zip(indices, self._representatives(indices), values):
-                    self._lines[tuple(int(v) for v in representative_of_h)] = (h, value)
-            return
-        # the proper operations only: the classes that the Friedel law (the complex conjugate) joins in pairs (for a group with no
-        # centre they are the group's own operations, and a Friedel pair is two classes)
-        self._proper = crystal.symmetry(unit_cell=crystal_symmetry.unit_cell(), space_group=group.build_derived_acentric_group())
-        self._table = {}
+        self._lines = {}                    # representative index of the class and its opposite -> (the index of its last line, the line)
         if len(values):
             indices = np.asarray(indices, dtype=np.int64).reshape(-1, 3)
-            keys, phases = self._classes(indices)
-            keys_opposite, phases_opposite = self._classes(-indices)
-            for h, key, phase, key_opposite, phase_opposite, value in zip(
-                    indices, keys, phases, keys_opposite, phases_opposite, values):
-                # a class whose proper operations carry h to -h (a zone of a group with no centre, h0l of P2(1)) is reached from the
-                # line by two operations that end at the same index, which is not verified; the other classes have the line itself at
-                # the index of the line and its conjugate at the opposite index
-                if key == key_opposite and tuple(int(v) for v in h) == tuple(-v for v in self._representative(h)):
-                    self._table[key] = value * phase
-                    continue
-                self._table[key_opposite] = np.conj(value) * phase_opposite
-                if key != key_opposite:
-                    self._table[key] = value * phase
+            for h, key, value in zip(indices, self._representatives(indices, True), values):
+                self._lines[tuple(int(v) for v in key)] = (h, value)
 
-    def _representative(self, h):
-        return representative(tuple(int(v) for v in h), self.crystal_symmetry.space_group(), friedel=True)
-
-    def _representatives(self, indices):
-        """The representative index of each of `indices` (n, 3): the largest (l, k, h) of the images of the index by the rotation
-        parts of the group and their products with the inversion (a group with a centre)."""
+    def _representatives(self, indices, opposites):
+        """The representative index of each of `indices` (n, 3): the largest (l, k, h) of the images of the index by the rotation parts of
+        the SYMM lines and, with `opposites`, by their products with the inversion."""
         indices = np.asarray(indices, dtype=np.int64).reshape(-1, 3)
         best = indices.copy()
         best_key = _order_key(best)
         for rotation, _ in self._operations:
-            for image in (indices @ rotation, -(indices @ rotation)):
+            for image in ((indices @ rotation, -(indices @ rotation)) if opposites else (indices @ rotation,)):
                 key = _order_key(image)
                 better = key > best_key
                 best[better] = image[better]
                 best_key[better] = key[better]
         return best
 
-    def _classes(self, indices):
-        """(keys, phases): the asymmetric-unit index of each index under the proper operations of the group (the
-        opposite index is another class) and the phase that takes a value at the index to there (`map_to_asu` of the unit
-        complex number at each index)."""
-        indices = [tuple(int(v) for v in h) for h in indices]
-        if not indices:
-            return [], np.zeros(0, dtype=complex)
-        miller_set = miller.set(self._proper, flex.miller_index(indices), anomalous_flag=True)
-        moved = miller.array(miller_set, flex.complex_double([1 + 0j] * len(indices))).map_to_asu()
-        return [tuple(h) for h in moved.indices()], np.array(moved.data(), dtype=complex)
-
-    def _lookup(self, indices):
-        """(keys, phases) of `indices` for the table of a group with no centre; kept for the last few lists of indices."""
-        indices = np.ascontiguousarray(np.asarray(indices, dtype=np.int64).reshape(-1, 3))
-        token = (len(indices), hashlib.blake2b(indices.tobytes(), digest_size=16).digest())
-        if token not in self._images:
-            if len(self._images) >= self.CACHE:
-                self._images.pop(next(iter(self._images)))
-            keys, phases = self._classes(indices)
-            self._images[token] = (keys, np.asarray(phases, dtype=complex))
-        return self._images[token]
-
     def _of_class(self, indices):
-        """(representatives, anchors, values, has_line) of `indices` for a group with a centre: the representative index of each, and
-        the index and value of the line that its class has (anchor 0 and value 0 where it has none); kept for the last few lists."""
+        """(classes, representatives, anchors, values, has_line) of `indices`: the representative index of the class of each (with its
+        opposite) and the one of the merged data of HKLF 4 (the opposite counts in a group with a centre only), the index and the value of the
+        line that the class has (anchor 0 and value 0 where it has none); kept for the last few lists of indices."""
         indices = np.ascontiguousarray(np.asarray(indices, dtype=np.int64).reshape(-1, 3))
         token = (len(indices), hashlib.blake2b(indices.tobytes(), digest_size=16).digest())
         if token not in self._images:
             if len(self._images) >= self.CACHE:
                 self._images.pop(next(iter(self._images)))
-            reps = self._representatives(indices)
-            lines = [self._lines.get(tuple(int(v) for v in r)) for r in reps]
+            classes = self._representatives(indices, True)
+            lines = [self._lines.get(tuple(int(v) for v in r)) for r in classes]
             has = np.array([line is not None for line in lines], dtype=bool)
             anchors = np.array([line[0] if line is not None else (0, 0, 0) for line in lines], dtype=np.int64).reshape(-1, 3)
             values = np.array([line[1] if line is not None else 0j for line in lines], dtype=complex)
-            self._images[token] = (reps, anchors, values, has)
+            reps = classes if self.centric else self._representatives(indices, False)
+            self._images[token] = (classes, reps, anchors, values, has)
         return self._images[token]
 
-    def _carry(self, anchors, targets):
-        """(phase, product): what carries the value at each of `anchors` (n, 3) to the index in `targets` (a group with a centre): the phase
-        of the translation of the operation that takes the one to the other, the last such operation of the list in the order of shelxl
-        (a product with the inversion where the operation is one), and whether it is a product with the inversion (the conjugate follows
-        for a line, not for the move of a merged reflection from the representative index to the index of the data)."""
+    def _carry(self, anchors, targets, proper_first=False):
+        """(phase, product): what carries the value at each of `anchors` (n, 3) to the index in `targets`: the phase of the translation of
+        the last operation of the list that takes the one to the other, exp(-2 pi i g.t) of the written line (F(gR) = F(g) exp(-2 pi i g.t)),
+        and whether that operation is the product with the inversion (the conjugate of the value with the phase follows for a line).
+        `proper_first`: the last operation that is a written line, if one takes the anchor there (the move of a merged reflection from
+        the representative index to the index of the data takes no conjugate), the product with the inversion if none does."""
         n = len(anchors)
         used = np.full(n, -1)
         product = np.zeros(n, dtype=bool)
+        last_proper = np.full(n, -1)
         for k, (rotation, _) in enumerate(self._operations):
             image = anchors @ rotation
             plain = np.all(image == targets, axis=1)
             inverted = np.all(-image == targets, axis=1)
             used[plain | inverted] = k
             product[plain | inverted] = inverted[plain | inverted]
+            last_proper[plain] = k
+        if proper_first:
+            used = np.where(last_proper >= 0, last_proper, used)
+            product = np.where(last_proper >= 0, False, product)
         if np.any(used < 0):
-            raise FabError("ABIN: an index of name.fab is not in the class of the index asked for (internal error)")
+            raise RuntimeError("no operation of the SYMM lines takes an index of name.fab to the index of its class")
         translations = np.array([t for _, t in self._operations])[used]
-        # F(g R) = F(g) exp(-2 pi i g.t) for an operation (R, t); the product with the inversion is (-R, -t)
-        exponent = np.einsum("ij,ij->i", anchors, translations) * np.where(product, -1.0, 1.0)
-        return np.exp(-2j * np.pi * exponent), product
+        return np.exp(-2j * np.pi * np.einsum("ij,ij->i", anchors, translations)), product
 
     def absent(self, indices):
         """Which of `indices` (n, 3) are systematically absent in the group.  An absent line of HKLF 5 data (a component or an
@@ -275,40 +230,30 @@ class PartialFactors:
 
     def at(self, indices, lines=False):
         """A + iB at `indices` (n, 3), a complex array; 0 at a class that has no line (use `missing` to find them) and at a
-        systematically absent index.  `lines`: the indices are those of lines that are not merged (HKLF 5): in a group with a centre
-        each takes the line of its class carried to the index it is written at, with the conjugate where the operation that shelxl takes is
-        a product with the inversion; the merged data of HKLF 4 are looked up at the representative index of their class and have that,
-        without a conjugate, at the index they are given (docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 3)."""
+        systematically absent index.  `lines`: the indices are those of lines that are not merged (HKLF 5): each takes the line of its class
+        carried to the index it is written at, with the conjugate where the operation that shelxl takes is a product with the inversion;
+        merged data (HKLF 4) take the line carried to the representative index of their class and from there to the index they are given,
+        without a conjugate (docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 3)."""
         indices = np.asarray(indices, dtype=np.int64).reshape(-1, 3)
         out = np.zeros(len(indices), dtype=complex)
-        if self.centric:
-            reps, anchors, values, has = self._of_class(indices)
-            if has.any():
-                if lines:
-                    phase, product = self._carry(anchors[has], indices[has])
-                    carried = values[has] * phase
-                    out[has] = np.where(product, np.conj(carried), carried)
-                else:
-                    phase, product = self._carry(anchors[has], reps[has])
-                    at_representative = values[has] * phase
-                    at_representative = np.where(product, np.conj(at_representative), at_representative)
-                    move, _ = self._carry(reps[has], indices[has])
-                    out[has] = at_representative * move
-        else:
-            keys, phases = self._lookup(indices)
-            for i, key in enumerate(keys):
-                value = self._table.get(key)
-                if value is not None:
-                    out[i] = value * np.conj(phases[i])
+        _, reps, anchors, values, has = self._of_class(indices)
+        if has.any():
+            if lines:
+                phase, product = self._carry(anchors[has], indices[has])
+                carried = values[has] * phase
+                out[has] = np.where(product, np.conj(carried), carried)
+            else:
+                phase, product = self._carry(anchors[has], reps[has])
+                carried = values[has] * phase
+                at_representative = np.where(product, np.conj(carried), carried)
+                move, _ = self._carry(reps[has], indices[has], proper_first=True)
+                out[has] = at_representative * move
         out[self.absent(indices)] = 0.0
         return out
 
     def missing(self, indices):
         """The positions (in `indices`) of the classes that have no line in the file (a systematically absent index asks for none)."""
         indices = np.asarray(indices, dtype=np.int64).reshape(-1, 3)
+        _, _, _, _, has = self._of_class(indices)
         absent = self.absent(indices)
-        if self.centric:
-            _, _, _, has = self._of_class(indices)
-            return [i for i in range(len(indices)) if not has[i] and not absent[i]]
-        keys, _ = self._lookup(indices)
-        return [i for i, key in enumerate(keys) if key not in self._table and not absent[i]]
+        return [i for i in range(len(indices)) if not has[i] and not absent[i]]

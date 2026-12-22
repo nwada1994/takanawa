@@ -42,7 +42,7 @@ BOTH_SIDES = dict(anomalous=3.0, elements={0: "S", 5: "S"})
 
 
 def reordered_symm(ins, seed=1):
-    """`ins` with its SYMM lines in another order and half of them written as the product with the inversion (the same group): shelxl
+    """`ins` with its SYMM lines in another order and, in a group with a centre, half of them written as the product with the inversion (the same group): shelxl
     carries A + iB of a line to another index of its class by the last operation, in the order of the file, that reaches it, and takes the
     conjugate where that is the product of a written operation with the inversion (docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`)."""
     import random
@@ -53,8 +53,10 @@ def reordered_symm(ins, seed=1):
     ops = [sgtbx.rt_mx("".join(lines[i].split(None, 1)[1].split())) for i in at]
     rng.shuffle(ops)
     inversion = sgtbx.rt_mx(sgtbx.rot_mx((-1, 0, 0, 0, -1, 0, 0, 0, -1)), sgtbx.tr_vec((0, 0, 0)))
+    centric = any(line.split()[:1] == ["LATT"] and int(line.split()[1]) > 0 for line in lines)
     for i, op in zip(at, ops):
-        lines[i] = "SYMM " + (inversion.multiply(op) if rng.random() < 0.5 else op).as_xyz().upper().replace(" ", "")
+        # (a group with no centre has no product with the inversion among its operations)
+        lines[i] = "SYMM " + (inversion.multiply(op) if centric and rng.random() < 0.5 else op).as_xyz().upper().replace(" ", "")
     return "\n".join(lines) + "\n"
 
 
@@ -447,7 +449,11 @@ def test_b_different_from_zero_agrees_with_shelxl(tmp_path, ls):
 
 
 B_GROUPS = [("P 1 21/c 1", t.CELL), ("C 1 2/c 1", None), ("R -3 :H", None), ("P -1", None), ("P b c a", None), ("I 41/a :2", None),
-            ("F d d d :2", None), ("P 42/n :2", None), ("P 63/m", None), ("P a -3", None)]
+            ("F d d d :2", None), ("P 42/n :2", None), ("P 63/m", None), ("P a -3", None),
+            # no centre: a Friedel pair is carried by the product with the inversion alone (the zones h0l of P2(1), hk0 of P4 and P2(1)2(1)2(1)
+            # have a proper operation and that product between h and -h)
+            ("P 1 21 1", None), ("C 1 2 1", None), ("P 21 21 21", None), ("P 4", None), ("P 41 21 2", None), ("R 3 :H", None)]
+ACENTRIC = ("P 1 21 1", "C 1 2 1", "P 21 21 21", "P 4", "P 41 21 2", "R 3 :H")
 
 
 @pytest.mark.slow
@@ -470,7 +476,8 @@ def test_b_different_from_zero_at_any_index_of_the_class_agrees_with_shelxl(tmp_
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("symbol,cell", [("P b c a", None), ("I 41/a :2", None), ("P 63/m", None), ("P a -3", None), ("C 1 2/c 1", None)])
+@pytest.mark.parametrize("symbol,cell", [("P b c a", None), ("I 41/a :2", None), ("P 63/m", None), ("P a -3", None), ("C 1 2/c 1", None),
+                                         ("P 21 21 21", None), ("P 4", None), ("P 41 21 2", None)])
 @pytest.mark.parametrize("seed", [1, 2])
 def test_the_order_of_the_symm_lines_decides_which_operation_carries_the_line_with_abin(tmp_path, symbol, cell, seed):
     """The SYMM lines of the .ins in another order, half of them as the product with the inversion (`reordered_symm`): the lines at a

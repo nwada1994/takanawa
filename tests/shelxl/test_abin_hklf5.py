@@ -10,6 +10,7 @@ the whole structure, the model has some of the atoms and name.fab the others (sc
 
 import numpy as np
 import pytest
+from cctbx import sgtbx
 
 import test_abin as a
 import test_hklf5 as t
@@ -650,27 +651,43 @@ def test_lines_at_both_indices_of_a_class_with_b_not_0_agree_with_shelxl(tmp_pat
 # can tell it (a real F has |F + A + iB| = |F + A - iB|): BOTH_SIDES of test_abin.py.
 
 BAND_GROUPS = [("C 1 2/c 1", None), ("P b c a", None), ("P 42/n :2", None), ("I 41/a :2", None), ("P 63/m", None), ("F d d d :2", None),
-               ("P a -3", None)]
+               ("P a -3", None),
+               # no centre: the same list of operations with the Friedel opposite for the product with the inversion (the zones h0l of P2(1), hk0
+               # of P4 and P2(1)2(1)2(1), where a proper operation and that product both take h to -h)
+               ("P 1 21 1", None), ("C 1 2 1", None), ("P 21 21 21", None), ("P 4", None), ("P 41 21 2", None), ("R 3 :H", None), ("P 61", None)]
+
+
+def known_absolute(symbol):
+    """The lines of the absolute structure that shelxl writes for HKLF 5 data of a group with no centre and takanawa does not (D-107, D-145)."""
+    return dict.fromkeys(t.listing_check.ABSOLUTE) if not sgtbx.space_group_info(symbol).group().is_centric() else ()
 
 
 def one_line_per_class(s, anchor, seed):
-    """`fab_edit` of `case_groups` with one line for each class of the indices of the lines, at an index of the class that `anchor` tells:
-    "first" the smallest, "random" one of them (the value of the line is the true A + iB there)."""
+    """`fab_edit` of `case_groups` with one line for each class of the indices of the lines (a class and its Friedel opposite are one), at an
+    index of the class that `anchor` tells: "first" the smallest, "random" one of them (the value of the line is the true A + iB there)."""
     import random
     rng = random.Random(seed)
+    sg = s.xs.space_group()
 
     def edit(indices, factors):
         by_class = {}
         for h, f in zip(indices, factors):
-            by_class.setdefault(klass(s, h), []).append((h, f))
+            by_class.setdefault(reflections.representative(tuple(h), sg, True), []).append((h, f))
         chosen = [members[0] if anchor == "first" else rng.choice(members) for members in by_class.values()]
         return hs.fab_text([h for h, _ in chosen], [f for _, f in chosen], "3I4-2F10.4")
     return edit
 
 
 def every_index_of_each_class(s):
-    """The groups of one line each for every index of every class of the data's unique reflections (no systematically absent one)."""
-    return [[(h, 1)] for u in s.indices if not hs.is_absent(s, u) for h in equivalents_of(s, u)]
+    """The groups of one line each for every index of every class (and its Friedel opposite) of the data's reflections that is not
+    systematically absent."""
+    seen = []
+    for u in s.indices:
+        if not hs.is_absent(s, u):
+            for h in equivalents_of(s, u):
+                if h not in seen:
+                    seen.append(h)
+    return [[(h, 1)] for h in seen]
 
 
 @pytest.mark.slow
@@ -682,7 +699,8 @@ def test_every_index_of_a_class_with_b_not_0_agrees_with_shelxl(tmp_path, symbol
     s = hs.structure(symbol, seed=11, d_min=1.4, cell=cell, **a.BOTH_SIDES)
     ins, lines, fab = case_groups(s, every_index_of_each_class(s), lambda b: 1.0, ls=0, basf=(), lists=("LIST 4",), noise=0.0,
                                   fab_edit=one_line_per_class(s, anchor, seed=3))
-    a.agree(tmp_path, ins, lines, fab, table=False, known_fcf={"header": {"symmetry": None}} if symbol.startswith(("I", "F")) else None)
+    a.agree(tmp_path, ins, lines, fab, table=False, known_fcf={"header": {"symmetry": None}} if symbol.startswith(("I", "F")) else None,
+            known_check=known_absolute(symbol))
 
 
 @pytest.mark.slow
@@ -692,4 +710,5 @@ def test_the_order_of_the_symm_lines_decides_which_operation_carries_the_line_wi
     s = hs.structure(symbol, seed=11, d_min=1.4, cell=cell, **a.BOTH_SIDES)
     ins, lines, fab = case_groups(s, every_index_of_each_class(s), lambda b: 1.0, ls=0, basf=(), lists=("LIST 4",), noise=0.0,
                                   fab_edit=one_line_per_class(s, "random", seed=4))
-    a.agree(tmp_path, a.reordered_symm(ins, 2), lines, fab, table=False, known_fcf={"header": {"symmetry": None}} if symbol.startswith(("I", "F")) else None)
+    a.agree(tmp_path, a.reordered_symm(ins, 2), lines, fab, table=False, known_fcf={"header": {"symmetry": None}} if symbol.startswith(("I", "F")) else None,
+            known_check=known_absolute(symbol))

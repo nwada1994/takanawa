@@ -289,6 +289,15 @@ BAND_GROUPS = {
     "Fm-3": dict(symbol="F m -3", cell=None, seed=11),
     "I4/m": dict(symbol="I 4/m", cell=None, seed=11),
     "R-3:H": dict(symbol="R -3 :H", cell=None, seed=11),
+    # groups with no centre (a Friedel pair is another reflection; the class of an index here is the class of its group and its opposite)
+    "P2(1)": dict(symbol="P 1 21 1", cell=None, seed=11),
+    "C2": dict(symbol="C 1 2 1", cell=None, seed=11),
+    "P2(1)2(1)2(1)": dict(symbol="P 21 21 21", cell=None, seed=11),
+    "P4": dict(symbol="P 4", cell=None, seed=11),
+    "P4(1)2(1)2": dict(symbol="P 41 21 2", cell=None, seed=11),
+    "R3:H": dict(symbol="R 3 :H", cell=None, seed=11),
+    "P6(1)": dict(symbol="P 61", cell=None, seed=11),
+    "P2(1)3": dict(symbol="P 21 3", cell=None, seed=11),
 }
 
 
@@ -301,10 +310,14 @@ def band_classes(s):
     """[(representative index of cctbx's asymmetric unit, [the indices of its class])] of the unique reflections that are not systematically
     absent."""
     out = []
+    seen = set()
     for h in s.indices:
         if hs.is_absent(s, h):
             continue
-        out.append((tuple(h), equivalents_of(s, h)))
+        members = equivalents_of(s, h)
+        if tuple(members) not in seen:              # (a group with no centre: the class and that of its Friedel opposite are one here)
+            seen.add(tuple(members))
+            out.append((tuple(h), members))
     return out
 
 
@@ -320,9 +333,12 @@ def operations(s, ops=None):
     return out
 
 
-def reached(s, g, h, ops=None):
-    """[(k, parity)] of the operations of the group (rotation parts, in the order of the .ins) that take the index g to h."""
-    return [(k, parity) for k, parity, r in operations(s, ops) if tuple(int(v) for v in np.array(g) @ r) == tuple(h)]
+def reached(s, g, h, ops=None, direction="forward"):
+    """[(k, parity)] of the operations of the group (rotation parts, in the order of the .ins) that take the index g to h (`forward`: g R = h;
+    `backward`: h R = g)."""
+    if direction == "forward":
+        return [(k, parity) for k, parity, r in operations(s, ops) if tuple(int(v) for v in np.array(g) @ r) == tuple(h)]
+    return [(k, parity) for k, parity, r in operations(s, ops) if tuple(int(v) for v in np.array(h) @ r) == tuple(g)]
 
 
 def written_operations(ins_text):
@@ -344,6 +360,8 @@ def band_run(group, name, d_min, g_of, ls=0, symm_order=None, hklf=5, written_of
     classes = band_classes(s)
     if hklf == 5:
         groups = [[(h, 1)] for _, members in classes for h in members]
+    elif not s.xs.space_group().is_centric():           # HKLF 4, no centre: every reflection of the data (a Friedel pair is two)
+        groups = [[(tuple(h), 1)] for h in s.indices if not hs.is_absent(s, h)]
     else:                                               # HKLF 4: a line for each class, at the index of cctbx's asymmetric unit or `written_of`
         groups = [[((h if written_of is None else written_of(i, members)), 1)] for i, (h, members) in enumerate(classes)]
     lines = hs.raw_lines(s, groups, lambda b: 1.0, noise=0.0, scale=3000.0)
@@ -383,16 +401,20 @@ def reorder_symm(ins, order):
 
 def observed_conjugates(s, classes, anchors, rows, limit=0.5, ops=None):
     """[(class number, g, h, p, reached)] for the lines of the .fcf: p is 0 when Fc^2 of shelxl is that of the true A + iB at h
-    (|F + A + iB|^2), 1 when it is that of the conjugate, None when the two are not told apart (closer than `limit` in Fc^2) or neither."""
+    (|F + A + iB|^2), 1 when it is that of the conjugate of the true A + iB at -h, None when the two are not told apart (closer than
+    `limit` in Fc^2), -1 when it is neither."""
     keep = [0, 1, 2, 3, 4]
     where = {h: i for i, (_, members) in enumerate(classes) for h in members}
     indices = [row.hkl for row in rows]
     f_keep, f_omit = hs.partial_factors(s, keep, indices)
+    _, f_omit_opposite = hs.partial_factors(s, keep, [tuple(-v for v in h) for h in indices])
     out = []
-    for row, fk, fo in zip(rows, f_keep, f_omit):
+    for row, fk, fo, fo_opposite in zip(rows, f_keep, f_omit, f_omit_opposite):
         i = where[row.hkl]
+        # the true A + iB at h, or the conjugate of the true one at -h (the Friedel law of a density: the same as conj(A + iB at h)
+        # in a group with a centre, where F(-h) = F(h))
         a = abs(fk + fo) ** 2
-        b = abs(fk + np.conj(fo)) ** 2
+        b = abs(fk + np.conj(fo_opposite)) ** 2
         tolerance = 0.02 + 2e-4 * max(a, b, 1.0)            # the printed 0.01 and single precision
         if abs(a - b) < max(limit, 4 * tolerance):
             p = None
@@ -406,23 +428,42 @@ def observed_conjugates(s, classes, anchors, rows, limit=0.5, ops=None):
     return out
 
 
+# the ways of choosing the operation that carries a line from g to h that `exp_band` counts the disagreements of: where the operations that
+# reach h from g are put in a row (the written operations each followed by the product with the inversion; the written ones first and the
+# products after; the products first; each product before its operation) and which of the row is taken (the first or the last)
+ORDERS = {
+    "each operation, then its product": lambda k, parity: (k, 0 if parity > 0 else 1),
+    "each product, then its operation": lambda k, parity: (k, 1 if parity > 0 else 0),
+    "the operations, then the products": lambda k, parity: (0 if parity > 0 else 1, k),
+    "the products, then the operations": lambda k, parity: (1 if parity > 0 else 0, k),
+}
+
+
+def chosen_parity(reached_by, order, which):
+    row = sorted(reached_by, key=lambda kp: ORDERS[order](*kp))
+    return 1 if (row[0] if which == "first" else row[-1])[1] < 0 else 0
+
+
 def exp_band(group="Pbca", hklf="5", seeds="1,2,3", d_min="1.4"):
-    """A line of name.fab at an index g of a class, the data at the indices of the class (HKLF 5: a line for every index; HKLF 4: the class
-    once): which of the true A + iB and its conjugate shelxl adds at each index h, for the SYMM lines of the .ins in another order (a seed
-    each) with some written as the products with the inversion.  The rule is `the last operation of the .ins that takes g to h decides, and the
-    conjugate is taken when it is the product of a written operation with the inversion`: the lines that disagree with it and with `the first`
-    are counted (HKLF 4: h is the representative index that the .fcf shows)."""
+    """A line of name.fab at an index g of a class, the data at the indices of the class (HKLF 5: a line for every index; HKLF 4: the
+    reflections of the data), f'' in the model and in name.fab: which of the true A + iB at h and the conjugate of the true one at -h shelxl
+    adds at each index h (the same in a group with a centre), for the SYMM lines of the .ins in another order (a seed each) and, in a group
+    with a centre, some written as the products with the inversion.  Printed: the lines that tell the two apart, those that are neither (the
+    phase or the value is not the one that the operation gives) and those no operation reaches, and for each way of choosing the operation
+    (ORDERS x first or last x g R = h or h R = g) the number of lines that disagree with it.  The rule that holds: the last operation of the
+    .ins that takes g to h, the conjugate when it is the product with the inversion (HKLF 4: h is the index that the .fcf shows)."""
     import random
     from cctbx import sgtbx
     d_min = float(d_min)
     s0 = band_structure(group, d_min)
+    centric = s0.xs.space_group().is_centric()
     n = len(list(s0.xs.space_group().smx())) - 1
     inversion = sgtbx.rt_mx(sgtbx.rot_mx((-1, 0, 0, 0, -1, 0, 0, 0, -1)), sgtbx.tr_vec((0, 0, 0)))
     for seed in (int(x) for x in seeds.split(",")):
         rng = random.Random(seed)
         order = list(range(n))
         rng.shuffle(order)
-        flipped = [rng.random() < 0.5 for _ in range(n)]
+        flipped = [rng.random() < 0.5 and centric for _ in range(n)]
 
         def edit(ins):
             ins = reorder_symm(ins, order)
@@ -435,15 +476,16 @@ def exp_band(group="Pbca", hklf="5", seeds="1,2,3", d_min="1.4"):
         s, classes, anchors, rows, ins = band_run("%s" % group, "band_%s_%s_%d" % (group.replace("/", "_").replace(":", "_"), hklf, seed), d_min,
                                                   lambda i, m: sorted(m)[(seed + i) % len(m)], hklf=int(hklf), symm_order=order, edit_ins=edit)
         ops = written_operations(ins)
-        last = first = total = 0
-        for i, g, h, p, reached_by in observed_conjugates(s, classes, anchors, rows, ops=ops):
-            if p not in (0, 1):
-                continue
-            total += 1
-            last += (1 if max(reached_by, key=lambda kp: kp[0])[1] < 0 else 0) != p
-            first += (1 if min(reached_by, key=lambda kp: kp[0])[1] < 0 else 0) != p
-        print("%s HKLF %s seed %d: %d lines tell the conjugate; they disagree with `the last operation` in %d, with `the first` in %d"
-              % (group, hklf, seed, total, last, first))
+        told = [(g, h, p) for _, g, h, p, _ in observed_conjugates(s, classes, anchors, rows, ops=ops)]
+        neither = sum(1 for _, _, p in told if p == -1)
+        apart = [(g, h, p) for g, h, p in told if p in (0, 1)]
+        unreached = sum(1 for g, h, _ in apart if not reached(s, g, h, ops))
+        print("%s HKLF %s seed %d: %d lines tell the two apart, %d are neither, %d are reached by no operation" % (group, hklf, seed, len(apart), neither, unreached))
+        for direction in ("forward", "backward"):
+            for name in ORDERS:
+                for which in ("first", "last"):
+                    wrong = sum(1 for g, h, p in apart if reached(s, g, h, ops, direction) and chosen_parity(reached(s, g, h, ops, direction), name, which) != p)
+                    print("    %-8s %-34s %-5s disagree in %d" % (direction, name, which, wrong))
 
 
 if __name__ == "__main__":

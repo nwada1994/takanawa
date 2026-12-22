@@ -123,13 +123,18 @@ def test_a_line_at_any_index_of_a_class_gives_the_true_factor_at_every_index_of_
     truth = f_at(xs, chosen)
     text = "".join("%d %d %d %.6f %.6f\n" % (*h, z.real, z.imag) for h, z in zip(chosen, truth)) + "0 0 0 0 0\n"
     indices, values = abin.read(text)
-    partial = abin.PartialFactors(indices, values, symmetry)
+    partial = abin.PartialFactors(indices, values, symmetry, symm=symm_of(symmetry))
     assert partial.n_lines == len(classes)
     everything = [m for _, members in classes for m in members]
     got = partial.at(everything)
     expected = f_at(xs, everything)
     assert np.max(np.abs(got - expected)) < 1e-4 * max(1.0, np.max(np.abs(expected)))
     assert partial.missing(np.array([h for h, _ in classes])) == []
+
+
+def symm_of(symmetry):
+    """The SYMM lines of an .ins for the group, in cctbx's order (without the identity): what `job` hands to `PartialFactors`."""
+    return [op.as_xyz() for op in list(symmetry.space_group().smx())[1:]]
 
 
 def anomalous_structure(symbol, seed=3, n=4, volume=1500):
@@ -142,18 +147,19 @@ def anomalous_structure(symbol, seed=3, n=4, volume=1500):
 
 
 def written_symm(xs, seed):
-    """The SYMM lines of the group in another order than cctbx's, a part of them as the product with the inversion: [(the line, R, the
-    rotation part the line gives as an index map)]."""
+    """The SYMM lines of the group in another order than cctbx's, in a group with a centre a part of them as the product with the inversion."""
     rng = random.Random(seed)
     lines = [op for op in xs.space_group().smx()][1:]
     rng.shuffle(lines)
     inversion = sgtbx.rt_mx(sgtbx.rot_mx((-1, 0, 0, 0, -1, 0, 0, 0, -1)), sgtbx.tr_vec((0, 0, 0)))
-    return [(inversion.multiply(op) if rng.random() < 0.5 else op) for op in lines]
+    centric = xs.space_group().is_centric()
+    return [(inversion.multiply(op) if centric and rng.random() < 0.5 else op) for op in lines]
 
 
 def last_operation(lines, g, h):
-    """(k, product): the last of the identity and the lines, each with its product with the inversion, that takes the index g to h: the
-    index of the line (the identity is 0) and whether it is the product with the inversion.  Written out in the plainest way."""
+    """(k, product): the last of the identity and the lines, each with its product with the inversion (the Friedel opposite: in a group with no
+    centre too), that takes the index g to h: the index of the line (the identity is 0) and whether it is the product with the inversion.
+    Written out in the plainest way."""
     operations = [sgtbx.rt_mx("x,y,z")] + list(lines)
     for k in range(len(operations) - 1, -1, -1):
         rotation = np.array(operations[k].r().num()).reshape(3, 3) // operations[k].r().den()
@@ -165,53 +171,67 @@ def last_operation(lines, g, h):
     return None
 
 
-@pytest.mark.parametrize("symbol", GROUPS + ["P 63/m"])
+REFERENCE_GROUPS = GROUPS + ["P 63/m", "P 21", "C 2", "P 21 21 21", "P 4", "P 41 21 2", "R 3 :H", "P 61", "P 21 3"]
+
+
+@pytest.mark.parametrize("symbol", REFERENCE_GROUPS)
 @pytest.mark.parametrize("seed", [1, 2])
 def test_a_line_is_carried_to_an_index_of_its_class_by_the_last_operation_of_the_ins_that_takes_it_there(symbol, seed):
-    """The part has f'' (F is complex in a group with a centre) and its true F is written at one index of each class.  shelxl carries
-    the line to another index of the class by the last of the identity and the SYMM lines of the .ins, each with its product with the
-    inversion, that takes the one to the other, and the product with the inversion takes the conjugate (the Friedel law of a density; a
-    proper operation and one with the inversion both reach h from g in a zone whose indices a proper operation carries to their opposites,
-    h0l of P2(1)/c, hk0 of Pbca, and in a group with two indices that a 4-fold axis joins, the later in the file decides): the
-    SYMM lines of the .ins in any order, a part of them as the product with the inversion.  HKLF 5 lines (`lines=True`) take the line
-    carried to the index they are written at; merged data (HKLF 4) the line carried to the representative index of the class, and from
-    there to the index of the data by the group (a phase, no conjugate): tests/shelxl/test_abin.py and test_abin_hklf5.py hold shelxl to
-    this."""
+    """The part has f'' (F is complex in a group with a centre, and F(-h) is not the conjugate of F(h) in a group with no centre) and its true
+    F is written at one index of each class.  shelxl carries the line to another index of the class by the last of the identity and the
+    SYMM lines of the .ins, each with its product with the inversion (a Friedel pair in a group with no centre), that takes the one to the
+    other: a proper operation gives the true F at the index, the product with the inversion the conjugate of the true F at the opposite
+    index (the Friedel law of a density; in a group with a centre it is the conjugate of the true F there too).  A proper operation and
+    one with the inversion both reach h from g in a zone whose indices a proper operation carries to their opposites (h0l of P2(1)/c and
+    P2(1), hk0 of Pbca and P4, the zones of Pa-3 and P6(3)/m), and then the later in the file decides: the SYMM lines of the .ins in any
+    order, in a group with a centre a part of them as the product with the inversion.  HKLF 5 lines (`lines=True`) take the line carried
+    to the index they are written at; merged data (HKLF 4) the line carried to the representative index of the class (the index of the
+    class and its images by the SYMM lines, and their opposites in a group with a centre), and from there to the index of the data by the
+    group (a phase, no conjugate): tests/shelxl/test_abin.py and test_abin_hklf5.py hold shelxl to this."""
     xs = anomalous_structure(symbol, seed=seed)
     symmetry = xs.crystal_symmetry()
-    group = symmetry.space_group()
+    centric = symmetry.space_group().is_centric()
     lines = written_symm(xs, seed)
     rng = random.Random(seed)
-    classes = classes_of(xs)
-    chosen = [rng.choice(members) for _, members in classes]
+    classes = classes_of(xs) if centric else acentric_classes(xs)
+    seen, kept = set(), []
+    for h, members in classes:                          # (a class and its opposite are one for the lines)
+        if tuple(members) not in seen:
+            seen.add(tuple(members))
+            kept.append((h, members))
+    chosen = [rng.choice(members) for _, members in kept]
     truth = f_at(xs, chosen)
     text = "".join("%d %d %d %.9f %.9f\n" % (*h, z.real, z.imag) for h, z in zip(chosen, truth)) + "0 0 0 0 0\n"
     indices, values = abin.read(text)
     partial = abin.PartialFactors(indices, values, symmetry, symm=[op.as_xyz() for op in lines])
-    pairs = [(g, h, members) for g, (_, members) in zip(chosen, classes) for h in members]
-    everything = [h for _, h, _ in pairs]
+    pairs = [(g, h) for g, (_, members) in zip(chosen, kept) for h in members]
+    everything = [h for _, h in pairs]
     true_at = f_at(xs, everything)
+    true_opposite = f_at(xs, [tuple(-v for v in h) for h in everything])
     got = partial.at(everything, lines=True)
     flagged = 0
-    for (g, h, _), t, value in zip(pairs, true_at, got):
+    for (g, h), t, t_minus, value in zip(pairs, true_at, true_opposite, got):
         k, product = last_operation(lines, g, h)
-        expected = np.conj(t) if product else t
+        expected = np.conj(t_minus) if product else t
         assert value == pytest.approx(expected, abs=1e-5 * max(1.0, abs(t))), (symbol, g, h, k, product)
-        flagged += product and abs(t.imag) > 0.1
+        flagged += product and abs(t_minus.imag) > 0.1
     assert flagged                                                  # the conjugate is seen: B is not 0 where it is taken
     # merged data: the reflection is at the representative index r of its class, whose line is carried there and then moved to the index
     # of the data by the group without a conjugate (F(h) and F(r) differ by a phase only), so that |F + A + iB| is the same at every index
     sg = symmetry.space_group()
-    reps = {h: reflections.representative(h, sg, True) for h in everything}
-    f_part = f_at(xs, everything)
+    reps = {h: reflections.representative(h, sg, centric) for h in everything}
     f_rep = f_at(xs, [reps[h] for h in everything])
+    f_rep_minus = f_at(xs, [tuple(-v for v in reps[h]) for h in everything])
     merged = partial.at(everything)
-    for (g, h, _), fh, fr, value in zip(pairs, f_part, f_rep, merged):
+    checked = 0
+    for (g, h), fh, fr, fr_minus, value in zip(pairs, true_at, f_rep, f_rep_minus, merged):
         k, product = last_operation(lines, g, reps[h])
-        at_r = np.conj(fr) if product else fr
+        at_r = np.conj(fr_minus) if product else fr
         if abs(fr) < 1.0:
             continue
+        checked += 1
         assert value == pytest.approx(at_r * fh / fr, abs=1e-5 * max(1.0, abs(fh))), (symbol, g, h, reps[h])
+    assert checked
 
 
 ACENTRIC_GROUPS = ["P 1", "P 21", "C 2", "P 21 21 21", "P n a 21", "P 41 21 2", "R 3 :H", "P 61", "P 21 3"]
@@ -247,7 +267,7 @@ def test_a_line_at_any_index_of_a_class_or_of_its_friedel_opposite_gives_the_tru
     truth = f_at(xs, chosen)
     text = "".join("%d %d %d %.6f %.6f\n" % (*h, z.real, z.imag) for h, z in zip(chosen, truth)) + "0 0 0 0 0\n"
     indices, values = abin.read(text)
-    partial = abin.PartialFactors(indices, values, symmetry)
+    partial = abin.PartialFactors(indices, values, symmetry, symm=symm_of(symmetry))
     assert not partial.centric
     everything = [m for _, members in classes for m in members]
     expected = f_at(xs, everything)
@@ -261,13 +281,13 @@ def test_a_line_of_a_friedel_pair_gives_the_conjugate_to_the_other_and_the_later
     scripts/dev/probe_sponge_abin.py, `exp_order`)."""
     symmetry = crystal.symmetry(unit_cell=(7, 8, 9, 90, 90, 90), space_group_symbol="P 21 21 21")
     h, minus = (1, 2, 3), (-1, -2, -3)
-    only = abin.PartialFactors(np.array([h]), np.array([3 + 4j]), symmetry)
+    only = abin.PartialFactors(np.array([h]), np.array([3 + 4j]), symmetry, symm=symm_of(symmetry))
     assert only.at(np.array([h]))[0] == pytest.approx(3 + 4j)
     assert only.at(np.array([minus]))[0] == pytest.approx(3 - 4j)
-    later = abin.PartialFactors(np.array([h, minus]), np.array([3 + 4j, 1 + 1j]), symmetry)
+    later = abin.PartialFactors(np.array([h, minus]), np.array([3 + 4j, 1 + 1j]), symmetry, symm=symm_of(symmetry))
     assert later.at(np.array([minus]))[0] == pytest.approx(1 + 1j)
     assert later.at(np.array([h]))[0] == pytest.approx(1 - 1j)
-    earlier = abin.PartialFactors(np.array([minus, h]), np.array([1 + 1j, 3 + 4j]), symmetry)
+    earlier = abin.PartialFactors(np.array([minus, h]), np.array([1 + 1j, 3 + 4j]), symmetry, symm=symm_of(symmetry))
     assert earlier.at(np.array([h]))[0] == pytest.approx(3 + 4j)
     assert earlier.at(np.array([minus]))[0] == pytest.approx(3 - 4j)
 
@@ -278,12 +298,12 @@ def test_a_class_without_a_line_is_missing_and_the_last_line_of_a_class_counts()
     classes = classes_of(xs)
     heads = [h for h, _ in classes]
     lines = [(h, 1.0 + 0j) for h in heads[:-3]]
-    partial = abin.PartialFactors(np.array([h for h, _ in lines]), np.array([z for _, z in lines]), symmetry)
+    partial = abin.PartialFactors(np.array([h for h, _ in lines]), np.array([z for _, z in lines]), symmetry, symm=symm_of(symmetry))
     assert partial.missing(np.array(heads)) == [len(heads) - 3, len(heads) - 2, len(heads) - 1]
     # the same class twice, once at an equivalent index: the last line counts
     members = classes[5][1]
     lines = [(members[0], 1.0 + 0j), (members[-1], 7.0 + 0j)]
-    partial = abin.PartialFactors(np.array([h for h, _ in lines]), np.array([z for _, z in lines]), symmetry)
+    partial = abin.PartialFactors(np.array([h for h, _ in lines]), np.array([z for _, z in lines]), symmetry, symm=symm_of(symmetry))
     assert partial.at(np.array([classes[5][0]]))[0] == pytest.approx(7.0)
 
 
@@ -297,7 +317,7 @@ def test_the_conjugate_goes_with_the_opposite_index_of_a_line_at_the_representat
     assert reflections.representative(h, symmetry.space_group(), True) == h
     opposite = (-1, -2, -3)
     for written, wanted in ((h, 3 + 4j), (opposite, 3 - 4j)):
-        partial = abin.PartialFactors(np.array([written]), np.array([3 + 4j]), symmetry)
+        partial = abin.PartialFactors(np.array([written]), np.array([3 + 4j]), symmetry, symm=symm_of(symmetry))
         assert partial.at(np.array([h]))[0] == pytest.approx(wanted)
         assert partial.at(np.array([opposite]))[0] == pytest.approx(wanted)
 
@@ -315,11 +335,11 @@ def test_a_class_whose_proper_operations_carry_h_to_minus_h_takes_the_conjugate_
     value = 2.0 + 5.0j
     # (the phases of the translation of the 2(1) axis are +-1 for h 0 l: the line or its conjugate, or the negative of it)
     for written, wanted in ((zone, value.conjugate()), ((-3, 0, -4), value)):
-        partial = abin.PartialFactors(np.array([written]), np.array([value]), symmetry)
+        partial = abin.PartialFactors(np.array([written]), np.array([value]), symmetry, symm=symm_of(symmetry))
         for asked in (zone, (-3, 0, -4)):
             got = partial.at(np.array([asked]))[0]
             assert got == pytest.approx(wanted) or got == pytest.approx(-wanted), (written, asked, got)
-    partial = abin.PartialFactors(np.array([general]), np.array([value]), symmetry)
+    partial = abin.PartialFactors(np.array([general]), np.array([value]), symmetry, symm=symm_of(symmetry))
     rep = reflections.representative(general, group, True)
     assert abs(partial.at(np.array([rep]))[0]) == pytest.approx(abs(value))
     assert partial.at(np.array([general]))[0] == pytest.approx(value) or partial.at(np.array([general]))[0] == pytest.approx(-value)
@@ -329,10 +349,10 @@ def test_the_factors_of_a_group_with_the_centre_away_from_the_origin_are_refused
     # the inversion has a translation: not compared (a group with no centre at all is: sponge-combinations.md, B)
     symmetry = crystal.symmetry(unit_cell=(7, 7, 11, 90, 90, 90), space_group_symbol="I 41/a :1")
     with pytest.raises(abin.FabError, match="centre of symmetry"):
-        abin.PartialFactors(np.zeros((0, 3)), np.zeros(0), symmetry)
+        abin.PartialFactors(np.zeros((0, 3)), np.zeros(0), symmetry, symm=symm_of(symmetry))
     for symbol in ("P 21", "P 21 21 21"):
         symmetry = crystal.symmetry(unit_cell=(7, 8, 9, 90, 90, 90), space_group_symbol=symbol)
-        assert not abin.PartialFactors(np.zeros((0, 3)), np.zeros(0), symmetry).centric
+        assert not abin.PartialFactors(np.zeros((0, 3)), np.zeros(0), symmetry, symm=symm_of(symmetry)).centric
 
 
 # ---- policy ----------------------------------------------------------------------------------------------------------------
@@ -769,7 +789,7 @@ def test_abin_with_hklf5_data_needs_the_kernel(tmp_path, monkeypatch):
 
 def test_the_partial_factors_of_an_absent_index_are_none_and_ask_for_none():
     cs = crystal.symmetry(unit_cell=CELL, space_group_symbol="P 1 21/c 1")
-    p = abin.PartialFactors(np.array([[1, 0, 1], [1, 0, 2], [2, 1, 3]]), np.array([5 + 1j, 6 + 0j, 7 + 0j]), cs)
+    p = abin.PartialFactors(np.array([[1, 0, 1], [1, 0, 2], [2, 1, 3]]), np.array([5 + 1j, 6 + 0j, 7 + 0j]), cs, symm=symm_of(cs))
     absent = [(1, 0, 1), (3, 0, 3), (0, 1, 0)]                      # h 0 l with l odd, 0 k 0 with k odd
     present = [(1, 0, 2), (2, 1, 3), (4, 0, 2)]
     assert p.absent(absent).tolist() == [True, True, True] and p.absent(present).tolist() == [False, False, False]
@@ -811,18 +831,19 @@ def test_a_line_of_hklf5_data_at_the_opposite_of_the_representative_takes_the_co
     general = (1, 2, 3)
     rep = reflections.representative(general, cs.space_group(), friedel=True)
     opposite = tuple(-v for v in rep)
-    p = abin.PartialFactors(np.array([rep]), np.array([5.0 + 2.0j]), cs)
+    p = abin.PartialFactors(np.array([rep]), np.array([5.0 + 2.0j]), cs, symm=symm_of(cs))
     # a general class: the representative has the value, its opposite the conjugate for a line, the same for merged data
     assert p.at([rep], lines=True)[0] == pytest.approx(5.0 + 2.0j) and p.at([opposite], lines=True)[0] == pytest.approx(5.0 - 2.0j)
     assert p.at([rep])[0] == pytest.approx(5.0 + 2.0j) and p.at([opposite])[0] == pytest.approx(5.0 + 2.0j)
     # a class whose proper operations carry r to -r (h 0 l): the line at r has what the class has (the line of the file at r gave the
     # conjugate of it, the rule of the rows), the line at -r the conjugate
     band = reflections.representative((2, 0, 4), cs.space_group(), friedel=True)
-    q = abin.PartialFactors(np.array([band]), np.array([5.0 + 2.0j]), cs)
+    q = abin.PartialFactors(np.array([band]), np.array([5.0 + 2.0j]), cs, symm=symm_of(cs))
     at_rep, at_minus = q.at([band], lines=True)[0], q.at([tuple(-v for v in band)], lines=True)[0]
     assert at_minus == pytest.approx(np.conj(at_rep)) and abs(at_rep.imag) == pytest.approx(2.0)
-    # a group with no centre has two classes for a Friedel pair and no such rule
+    # a group with no centre: a Friedel pair is carried by the product with the inversion alone, and in a general class a line and a merged
+    # reflection have the same value at each of the two indices
     acentric = crystal.symmetry(unit_cell=CELL, space_group_symbol="P 1 21 1")
-    r = abin.PartialFactors(np.array([general]), np.array([5.0 + 2.0j]), acentric)
-    assert r.at([general], lines=True)[0] == r.at([general])[0]
-    assert r.at([tuple(-v for v in general)], lines=True)[0] == r.at([tuple(-v for v in general)])[0] == pytest.approx(5.0 - 2.0j)
+    r = abin.PartialFactors(np.array([general]), np.array([5.0 + 2.0j]), acentric, symm=symm_of(acentric))
+    assert r.at([general], lines=True)[0] == pytest.approx(r.at([general])[0])
+    assert r.at([tuple(-v for v in general)], lines=True)[0] == pytest.approx(r.at([tuple(-v for v in general)])[0]) == pytest.approx(5.0 - 2.0j)
