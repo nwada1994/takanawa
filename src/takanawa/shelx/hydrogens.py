@@ -83,12 +83,13 @@ class HeavyAtoms:
         """The PART (its number: 0 for no PART) of the hydrogen atoms (indices) of a group."""
         return bonds.group_part(self.parts, atoms)
 
-    def allowed(self, old_index, part=None):
-        """The PARTs (numbers) of the bonds of the atom that a group of hydrogen atoms in PART `part` counts (`bonds.allowed_parts`);
-        None: every bond (also for `part` None: no group)."""
+    def allowed(self, old_index, part=None, links=None):
+        """The PARTs (numbers) of the bonds of the atom that a group of hydrogen atoms in PART `part` counts (`bonds.allowed_parts`, with
+        the `links` of BIND: those of the input unless given); None: every bond (also for `part` None: no group)."""
         if old_index not in self.new:
             return None
-        return bonds.allowed_parts(part, [self.parts[self.old[j]] for j in self.table[self.new[old_index]]], self.links)
+        return bonds.allowed_parts(part, [self.parts[self.old[j]] for j in self.table[self.new[old_index]]],
+                                   self.links if links is None else links)
 
     def bonded_atoms(self, old_index):
         """The indices (as in the model) of the atoms bonded to the atom (the same atom twice for two operations)."""
@@ -102,18 +103,19 @@ class HeavyAtoms:
             return set()
         return {self.parts[self.old[j]] for j in self.table[self.new[old_index]]} - {0}
 
-    def neighbours(self, old_index, m=None, part=None):
+    def neighbours(self, old_index, m=None, part=None, links=None):
         """(distance, position, index, op) of the atoms bonded to the atom, nearest
         first; the position is that of the symmetry equivalent op * x.  With the AFIX m
         of a hydrogen group on the atom, only the bonds SHELXL counts for it (bonds.py);
         with its PART n (not 0), only the bonds to the atoms of PART 0 and PART n, which are
         all it counts, and with PART 0 on a parent bonded to atoms of two or more PARTs the bonds to the atoms of PART 0 and of
-        the lowest PART (docs/findings/cif-inputs.md, 2.1); with no `part`, every bond."""
+        the lowest PART (docs/findings/cif-inputs.md, 2.1); with no `part`, every bond.  `links`: the BIND of PART numbers to take
+        (those of the input unless given: `()` for none)."""
         if old_index not in self.new:
             return []
         k = self.new[old_index]
         centre = self.position(old_index)
-        allowed = self.allowed(old_index, part)
+        allowed = self.allowed(old_index, part, links)
         out = []
         for j, ops in self.table[k].items():
             if allowed is not None and self.parts[self.old[j]] not in allowed:
@@ -185,53 +187,107 @@ def _names(model, neighbours):
                     for a in (atoms[t[2]] for t in neighbours)) or "NO ATOMS"
 
 
-# The AFIX mn whose groups were compared with SHELXL where the parent is bonded to atoms of two or more PARTs, for a group in PART n
-# and for a group in PART 0 (docs/findings/cif-inputs.md, 2.1): n = 3, with m = 1, 2, 3, 4, 8, 9, 13, 14, 16.  The groups that refine the
-# torsion angle (n = 7, 8) did not agree with SHELXL there (SHELXL has one torsion parameter for the groups of one parent, and its
-# refinement of the angle differed), and the groups of the other n and of m = 15 were not tried.
-MULTIPART_VERIFIED = frozenset(10 * m + 3 for m in (1, 2, 3, 4, 8, 9, 13, 14, 16))
-NOT_COMPARED = "which of the bonds SHELXL counts for that AFIX was not compared (it was for AFIX %s)" % ", ".join(
-    str(mn) for mn in sorted(MULTIPART_VERIFIED))
+# The AFIX mn whose groups were compared with SHELXL where the parent is bonded to atoms that the group does not count because of their
+# PART (docs/findings/cif-inputs.md, 2.1, 5): m = 1, 2, 3, 4, 8, 9, 13, 14, 16 with n = 3.  A group that refines the X-H distance (n = 4,
+# 8) or the torsion angle (n = 7, 8) agrees where it is the only one of its parent that refines such a parameter (SHELXL has one parameter
+# fewer for two of them), and a torsion angle (m = 13, 14) where the one bond it counts is the nearest of the parent by NEAREST_BY (with a
+# bond of another PART as near or nearer SHELXL's refinement of the angle ends elsewhere); the other AFIX were not tried.
+MULTIPART_M = (1, 2, 3, 4, 8, 9, 13, 14, 16)
+ROTATING_M = (13, 14)
+REFINED_N = (4, 7, 8)
+MULTIPART_VERIFIED = frozenset(10 * m + 3 for m in MULTIPART_M)
+NEAREST_BY = 0.01       # A
+NOT_COMPARED = ("which of the bonds SHELXL counts for that AFIX was not compared (it was for AFIX %s and, as the only group of its parent "
+                "that refines the X-H distance or the torsion angle, for AFIX %s)" % (
+                    ", ".join(str(mn) for mn in sorted(MULTIPART_VERIFIED)),
+                    ", ".join(str(10 * m + 4) for m in MULTIPART_M) + " and " + ", ".join(
+                        str(10 * m + n) for m in ROTATING_M for n in (7, 8))))
+SHARED = ("SHELXL refines the X-H distance and the torsion angle of the groups of one parent with one parameter fewer than takanawa "
+          "does for two of them")
+NOT_NEAREST = ("the torsion angle that SHELXL refines ends elsewhere than takanawa's where a bond of another PART is as near as the "
+               "bond that the group counts, or nearer")
 
 
-def _counting(heavy, g):
+def _keys(neighbours):
+    """The bonds of a list of `HeavyAtoms.neighbours` as a set (atom, operation)."""
+    return {(t[2], str(t[3])) for t in neighbours}
+
+
+def _not_compared(heavy, g, peers, counted):
+    """Why the group `g` is not one that was compared with SHELXL, where a bond of its parent is left out because of its PART (None: it
+    was).  `peers`: the other groups of the parent; `counted`: the bonds that the group counts."""
+    if g.m not in MULTIPART_M or g.n not in (3, *REFINED_N) or (g.n in (7, 8) and g.m not in ROTATING_M):
+        return NOT_COMPARED
+    if g.n == 3:
+        return None
+    if any(h.n in REFINED_N for h in peers):
+        return SHARED
+    if g.n in (7, 8):
+        kept = _keys(counted)
+        left = [t[0] for t in heavy.neighbours(g.pivot) if (t[2], str(t[3])) not in kept]
+        if left and min(left) - max(t[0] for t in counted) < NEAREST_BY:
+            return NOT_NEAREST
+    return None
+
+
+def _counting(heavy, g, peers):
     """How the bonds of the parent are counted for the group `g` where that is not as in the table of smtbx for the PART of its atoms
-    (docs/findings/cif-inputs.md, 2.1, 3).  Returns (conformer, reason): the conformer that the hydrogen atoms of the group take in the
+    (docs/findings/cif-inputs.md, 2.1, 5).  Returns (conformer, reason): the conformer that the hydrogen atoms of the group take in the
     table (None: its own PART), and why the group is not verified (None: it is).
 
-    Only a parent that is bonded to atoms of two or more PARTs, or where a BIND adds a PART to the PARTs that the group counts, is a
-    problem.  A group in PART n counts PART 0 and n, a group in PART 0 PART 0 and the lowest positive PART (every bond if no PART is
-    positive), each with the PARTs that a `BIND m n` of two positive numbers links to it (not through a third PART); that is what
-    `HeavyAtoms.neighbours` does.  smtbx counts
-    the bonds to PART 0 and the conformer of the group, or all of them for the conformer 0, so a BIND that makes the group count more
-    is taken only if the PARTs counted are all those of the parent.  The AFIX mn not in MULTIPART_VERIFIED, and a BIND with a negative
-    number or atoms in a negative PART, are not verified."""
-    parts = heavy.bonded_parts(g.pivot)
+    A group in PART n counts PART 0 and n, a group in PART 0 PART 0 and the lowest positive PART (every bond if no PART is positive),
+    each with the PARTs that a `BIND m n` of two positive numbers links to it (not through a third PART): `HeavyAtoms.neighbours`.
+    **Where that leaves no bond of the parent out (the bonds counted are those that the AFIX takes of all the bonds: the bond that is left
+    is too far to count, a metal 2.05 A from an aromatic CH), the PARTs change nothing** and the group is taken as it was, whatever the
+    PARTs and BIND of the parent.  Where a bond is left out, smtbx counts the bonds to PART 0 and the conformer of the group, or all of
+    them for the conformer 0, so a BIND that makes the group count more is taken only if the PARTs counted are all those of the parent.
+    The AFIX not compared (`_not_compared`), atoms of PART n and PART -n of one number, and a BIND with a negative number or atoms of a
+    negative PART where it counts, are not verified."""
     part = heavy.group_part(g.atoms)
+    own = heavy.neighbours(g.pivot, g.m, part, ())           # the bonds of the PARTs of the group (the BIND left out)
     plain = bonds.allowed_parts(part, [heavy.parts[j] for j in heavy.bonded_atoms(g.pivot)])
+    conformer = min(plain - {0}) if plain is not None and not part else None
+    if _keys(own) == _keys(heavy.neighbours(g.pivot, g.m)):
+        return conformer, None
+    parts = heavy.bonded_parts(g.pivot)
+    counted = heavy.neighbours(g.pivot, g.m, part)
     allowed = heavy.allowed(g.pivot, part)
-    # (a PART that a BIND links and that no atom bonded to the parent is in changes nothing)
-    linked = allowed is not None and plain is not None and (allowed & ({0} | parts)) != (plain & ({0} | parts))
-    if len(parts) < 2 and not linked:
-        return None, None
-    if any(-p in parts for p in parts if p > 0):
-        return None, "atoms of PART n and PART -n of one number"
+    needs_bind = _keys(counted) != _keys(own)                # a BIND makes the group count a bond that its own PARTs do not
     involved = {abs(p) for p in parts} | ({part} if part else set())
-    if any(len(pair & involved) == 2 and (not positive or any(
-            heavy.parts[j] < 0 for j in heavy.bonded_atoms(g.pivot)) or part and heavy.parts[g.atoms[0]] < 0)
-           for pair, positive in heavy.pairs):
-        return None, "a BIND of PART numbers with a negative number, or atoms of a negative PART, where it counts"
-    if g.mn not in MULTIPART_VERIFIED:
-        if part:
-            return None, NOT_COMPARED
-        every = {(t[2], str(t[3])) for t in heavy.neighbours(g.pivot, g.m)}
-        if every != {(t[2], str(t[3])) for t in heavy.neighbours(g.pivot, g.m, 0)}:
-            return None, NOT_COMPARED
-    if linked:
-        if allowed is None or parts <= allowed:
-            return 0, None
-        return None, "a BIND adds a PART to those it counts, but not all the PARTs of the parent"
-    return (min(plain - {0}) if plain is not None and not part else None), None
+    negative_bind = any(len(pair & involved) == 2 and (not positive or any(heavy.parts[j] < 0 for j in heavy.bonded_atoms(g.pivot))
+                                                       or (part and heavy.parts[g.atoms[0]] < 0))
+                        for pair, positive in heavy.pairs)
+    reasons = [
+        "atoms of PART n and PART -n of one number" if any(-p in parts for p in parts if p > 0) else None,
+        "a BIND of PART numbers with a negative number, or atoms of a negative PART, where it counts" if negative_bind else None,
+        _not_compared(heavy, g, peers, counted),
+        ("a BIND adds a PART to those it counts, but not all the PARTs of the parent"
+         if needs_bind and not (allowed is None or parts <= allowed) else None),
+    ]
+    reason = next((r for r in reasons if r), None)
+    return (None, reason) if reason else (0 if needs_bind else conformer, None)
+
+
+def _conflicts(heavy, groups, found, counting):
+    """{id(group): reason} for the groups of a parent that smtbx would count differently from SHELXL.  smtbx's table has the bonds that
+    any group of the parent counts (`bonds.prune` takes out the others) and a group sees those to the atoms of PART 0 and of its own
+    conformer (every one for the conformer 0); a bond to an atom of PART 0 that one group counts and another does not (=CH2 groups
+    in PART 1 and 2 with the nearer bond of PART 0 and of PART 2: one counts C2 and the other C4B) is in the table of both."""
+    out = {}
+    for g in groups:
+        if counting[id(g)][1]:
+            continue
+        peers = [h for h in groups if h is not g and h.pivot == g.pivot and not counting[id(h)][1]]
+        conformer = counting[id(g)][0]
+        if conformer is None:
+            conformer = abs(heavy.parts[g.atoms[0]]) if g.atoms else 0
+        seen = {key for h in [g] + peers for key in _keys(found[id(h)])
+                if not conformer or abs(heavy.parts[key[0]]) in (0, conformer)}
+        if seen != _keys(found[id(g)]):
+            other = next((h for h in peers if (_keys(found[id(h)]) - _keys(found[id(g)])) & seen), peers[0] if peers else g)
+            out[id(g)] = ("smtbx counts the bonds of PART 0 that any group of a parent counts for all of them, and the group of line %d "
+                          "counts a bond that this one does not" % other.line)
+    return out
 
 
 def check_riding_groups(model, heavy=None):
@@ -265,9 +321,11 @@ def check_riding_groups(model, heavy=None):
     # a group in PART n counts the bonds of its parent to the atoms of PART 0 and PART n (HeavyAtoms.neighbours); the atoms
     # that a message names are all the bonds of the parent, whichever their PART (docs/findings/cif-inputs.md, 2.1)
     found = {id(g): heavy.neighbours(g.pivot, g.m, heavy.group_part(g.atoms)) for g in groups}
-    counting = {id(g): _counting(heavy, g) for g in groups}
-    unverified = [(g, counting[id(g)][1]) for g in groups if counting[id(g)][1]]
-    skip = {id(g) for g, _ in unverified}
+    counting = {id(g): _counting(heavy, g, [h for h in groups if h is not g and h.pivot == g.pivot]) for g in groups}
+    reasons = {id(g): counting[id(g)][1] for g in groups if counting[id(g)][1]}
+    reasons.update(_conflicts(heavy, groups, found, counting))
+    unverified = [(g, reasons[id(g)]) for g in groups if id(g) in reasons]
+    skip = set(reasons)
     model.riding_conformers = {i: counting[id(g)][0] for g in groups for i in g.atoms
                                if counting[id(g)][0] is not None and id(g) not in skip}
 
@@ -309,10 +367,9 @@ def check_riding_groups(model, heavy=None):
         raise ShelxMessages(lines + [TERMINATING])
     if unverified:
         raise Refused(["takanawa has not verified the riding hydrogen atoms of %s (AFIX %d, line %d%s) on a parent that is bonded to "
-                       "atoms of %s (%s): %s" % (display_name(atoms[g.pivot]), g.mn, g.line,
-                                                 ", PART %d" % heavy.group_part(g.atoms) if heavy.group_part(g.atoms) else "",
-                                                 "two or more PARTs" if len(heavy.bonded_parts(g.pivot)) > 1 else "a PART",
-                                                 " ".join(_names(model, heavy.listed(g.pivot, g.m)).split()), reason)
+                       "atoms of different PARTs (%s): %s" % (display_name(atoms[g.pivot]), g.mn, g.line,
+                                                              ", PART %d" % heavy.group_part(g.atoms) if heavy.group_part(g.atoms) else "",
+                                                              " ".join(_names(model, heavy.listed(g.pivot, g.m)).split()), reason)
                        for g, reason in unverified])
     return heavy
 
