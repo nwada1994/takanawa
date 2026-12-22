@@ -1856,7 +1856,7 @@ class Refinement:
         """The atoms that ANIS makes anisotropic only after the first nrf cycles (L.S. n nrf, nrf > 0; insfile.Atom.anis_delayed),
         while they are still isotropic."""
         ins = self.model.ins
-        return [] if ins is None else [a for a in ins.atoms if a.anis_delayed is not None]
+        return [] if ins is None else [a for a in ins.atoms if a.anis_delayed]
 
     def apply_delayed_anis(self):
         """ANIS acts: the delayed atoms become anisotropic, round, with the U they have now (the refined one: SHELXL turns the
@@ -1876,7 +1876,7 @@ class Refinement:
             flags.set_grad_u_iso(False)
             flags.set_grad_u_aniso(True)
             atom.u = tuple(Coded(float(v)) for v in u)
-            atom.anis_delayed = None
+            atom.anis_delayed = False
         self._names = None
         self._parameter_owner = None
         self._iso_parameter = None

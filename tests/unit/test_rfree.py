@@ -336,8 +336,27 @@ def test_anis_with_nrf_is_read_as_isotropic_until_the_refinement_makes_it_anisot
     text = isotropic_with_anis(ins)
     now = insfile.read(text)
     later = insfile.read(text.replace("L.S. 4", "L.S. 4 2"))
-    assert all(not a.is_isotropic for a in now.atoms) and all(a.anis_delayed is None for a in now.atoms)
-    assert all(a.is_isotropic and len(a.anis_delayed) == 6 for a in later.atoms)
+    assert all(not a.is_isotropic for a in now.atoms) and not any(a.anis_delayed for a in now.atoms)
+    assert all(a.is_isotropic and a.anis_delayed for a in later.atoms)
+    assert all(a.is_or_becomes_anisotropic for a in now.atoms) and all(a.is_or_becomes_anisotropic for a in later.atoms)
+
+
+NEAR_SPECIAL = ("TITL near\nCELL .71073 10 10 10 90 90 90\nZERR 1 0 0 0 0 0 0\nLATT -1\nSYMM -X,Y,-Z\nSFAC C\nUNIT 4\n%s"
+                "FVAR 1 .5 .5\nPART -1\nC1 1 %s 11 .03\nPART 0\nC2 1 .2 .2 .2 11 .03\nC3 1 .3 .2 .2 11 .03\n"
+                "C4 1 .3 .3 .2 11 .03\nHKLF 4\nEND\n")
+
+
+@pytest.mark.parametrize("instructions, site, refused", [
+    ("L.S. 6\nANIS C1\n", ".021 .2 0", True),         # anisotropic from the start (the image 0.42 A away): stopped by name
+    ("L.S. 6 2\nANIS C1\n", ".021 .2 0", True),       # anisotropic from the third cycle on: stopped as well, not silently
+    ("L.S. 6 2\nANIS C1\n", ".009 .2 0", True),
+    ("L.S. 6 2\nANIS C1\n", ".03 .2 0", False),       # the image farther than that is a general position
+    ("L.S. 6 2\n", ".021 .2 0", False),                # no ANIS: isotropic throughout
+])
+def test_a_negative_part_atom_near_a_special_position_with_a_delayed_anis_is_stopped_as_without_the_delay(instructions, site, refused):
+    from takanawa.shelx import build
+    model = build.build(NEAR_SPECIAL % (instructions, site))
+    assert any("anisotropic negative PART" in u and "C1" in u for u in model.unsupported) == refused, model.unsupported
 
 
 @pytest.mark.parametrize("extra, nrf, refused", [("", 2, False), ("", 4, True), ("DELU C1 C2", 2, True), ("ISOR C1", 2, True),

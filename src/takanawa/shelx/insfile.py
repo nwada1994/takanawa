@@ -113,13 +113,19 @@ class Atom:
     u_reference: int | None = None  # atom whose Ueq a U = -T refers to
     generated: bool = False         # a hydrogen atom HFIX made (docs/findings/hfix.md)
     sof_read: Coded | None = None   # the sof as written, where build gave a special position its share
-    # ANIS with a positive nrf (L.S. n nrf): the atom stays isotropic for the first nrf cycles; these are the six Coded of
-    # its round U that it gets after them (docs/findings/rfree.md), None for any other atom
-    anis_delayed: tuple[Coded, ...] | None = None
+    # ANIS with a positive nrf (L.S. n nrf): the atom stays isotropic for the first nrf cycles and refine.Refinement gives it
+    # the six Uij of its round U after them (docs/findings/rfree.md)
+    anis_delayed: bool = False
 
     @property
     def is_isotropic(self):
         return len(self.u) == 1
+
+    @property
+    def is_or_becomes_anisotropic(self):
+        """Anisotropic now, or isotropic only until the cycle that ANIS acts in (nrf > 0).  A check that must stop what takanawa
+        has not compared for anisotropic atoms asks this, not `is_isotropic`."""
+        return not self.is_isotropic or self.anis_delayed
 
     @property
     def riding_u_factor(self):
@@ -922,7 +928,7 @@ def resolve(records, apply_shared=True):
         # L.S. n nrf with nrf > 0: ANIS acts only after nrf cycles (docs/findings/rfree.md); until then the atoms are
         # isotropic as written, and refine.Refinement makes them anisotropic with the Uij kept here
         for atom, written in ins.anis_atoms:
-            atom.anis_delayed, atom.u = atom.u, written
+            atom.anis_delayed, atom.u = True, written
     if apply_shared:
         from . import shared
         shared.apply(ins)
