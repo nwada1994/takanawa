@@ -14,6 +14,12 @@ the stage at which it places the group:
   one.  SHELXL stops with `BAD CONNECTIVITY OR GEOMETRY FOR AFIX` where the first carbon of the two nearest (the nearest where neither is a
   carbon) lies in line with P and X (the cosine above LINE_STAGGERED).  A nearest that is no carbon and has the cosine between LINE_STAGGERED
   and LINE_BEYOND is the reference and does not stop when the second is a carbon that does not lie in line.
+
+The n of the AFIX does not change either rule: SHELXL places a CH3 or an OH of no coordinates as n = 3 first, so AFIX and HFIX 30, 31, 32,
+33, 34, 37, 38 and 80 to 88 stop alike.  The stops are read once, from the input (`hydrogens.check_riding_groups`); the constraint built at
+every cycle takes the reference of the same rule and does not stop (the two rules choose the same reference where PLACED does not stop).  A
+CH3 of n = 7 or 8 that has coordinates (AFIX 37, 38) is a rotating group as AFIX 137 and 138 are: SHELXL does not stop on it, and takanawa
+gives it their constraint (`build._riding_hydrogen`).
 """
 
 from __future__ import annotations
