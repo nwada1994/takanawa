@@ -410,6 +410,7 @@ spec §11 と D-139 のとおり。各フォルダに、フォルダに入った
   | Linux x86_64 | 121.3 → **104.5**（−16.8） | 343.4 → 299.8（−43.6） | 21 ファイル（リンクも）。ICU と SQLite |
   | Linux arm64 | 112.1 → **95.1**（−17.0） | 328.0 → 283.4（−44.6） | 同じ |
   | Mac（Apple Silicon、手元の M1） | 74.8 → **58.7**（−16.1） | 213.3 → 171.7（−41.6） | 同じ（21 ファイル） |
+  | Mac（Actions の macos-15 ランナー、Apple M1 (Virtual)。run 7・8） | — → **60.1** | — → 178.0 | 同じ（`LEFT OUT` は手元と同じ 21 ファイル。env の版が手元と違い、実行ファイルは手元より 1.4 MB、広げたあとは 6.3 MB 大きい） |
 
   「前」は同じコミットを `TAKANAWA_KEEP_LEFT_OUT=1`（何も抜かない）で作ったもの。実行ファイルは `ls -l`（1e6 バイト）、広げたあとは `scripts/dev/check_left_out.py` が数えるファイルの大きさの和（リンクを除く）。
 - 抜く一覧は `packaging/left_out.py`（名前の型。大文字小文字は区別しない）。`takanawa.spec` が numpy の hook の集めた `a.binaries`・`a.datas` から外し、組み立てのログに `LEFT OUT <バイト数> <名前>` で 1 行ずつ出す。`sqlite3` を `excludes` に足しただけでは**足りない**: SQLite と ICU は `sqlite3` を import するから入るのではなく、numpy の PyInstaller の hook が「numpy の conda の依存の全部の共有ライブラリ」（python → libsqlite → icu）として集めるため（`readline` と同じ。spec に既にある外し方）。takanawa・cctbx・libtbx は `sqlite3` を import しない（`grep` と、PyInstaller の解析に `excluded module named sqlite3 - imported by …` の行が 1 つも出ないこと）。
@@ -481,10 +482,21 @@ spec §11 と D-139 のとおり。各フォルダに、フォルダに入った
 - **大きさ（前の run と比べるときの注意）**: 実行ファイル（1 個）は 178.6 → **177.3 MB**（上限 188、余り 10.7 MB）。広げたあとのフォルダは 535.6 → **546.3 MB** に**増えた**。`micromamba list` の差は mkl の 1 行だけ（2026.2.1 → **2026.3.0**）で、MKL の見出しも Update 2 → Update 3 になった。libiconv の分（約 1.1 MB）より MKL の分が大きい。1 個の大きさが小さくなった理由は調べていない。0.4.0 の `packaging/changes.md` の Windows の数字（254 → 179 MB、743 → 536 MB）は MKL 2026.2.1 のときの測り。リリースの前に測り直す。
 - 上限 188 MB は、実行ファイル 177.3 MB から 10.7 MB 上（7〜13 MB の範囲）。ICU が戻れば 16 MB 以上増えるので、上限を超える。
 
+### Mac の job（run 7、run 8。`gh workflow run build.yml --ref <branch> -f applesilicon=true`、2026-12-22）
+
+Mac の job を Actions で回したのは、これが初めて（macos-15、arm64、Apple M1 (Virtual)、3 コア）。
+
+| 番号 | run id | 中身 | 結果 |
+|---|---|---|---|
+| 7 | `51080676593`（main の `100bcbf`） | main の形 | Windows と Linux は全部通った。**Mac は「The one file in the environment that Olex2 gives a program」で落ちた**: 2023082 が 5419 行違い（`.res`・`.lst`・`.fcf` は同じで、標準出力の違い。最初の 6 行は `dyld[…]: symbol '…' missing from root that overrides /usr/lib/libc++.1.dylib. Use of that symbol in …Security.framework… is being set to 0xBAD4007.`）。原因と直しは `olex2.md` 3.6 |
+| 8 | `51088178452`（`f6ea962`、`fix/mac-olex2-environment`） | OS にもある名前の共有ライブラリは、確かめの道具が中身の無い物でなく写しを置く | 全部成功（Mac は 5 分 9 秒。ランナーを待ったのが 10 分ほど）。Mac の step は全部通った: 単体試験 4820 本、組み立て、抜いたものが無いこと（共有ライブラリ 292 個を読んだ）、macOS 11.0 が下限、env 版との比べ（`ci_inputs.txt` の 9 入力と 2023082 の `-t 2`、全部 same）、1 個の形（初回 1.41 秒、次から 0.15〜0.17 秒）、**Olex2 の環境（2023082 が same、dyld の行は 0）**、`.res` の版（10 個）、詰める step（`takanawa_applesilicon-20261222.tar.gz` 59.7 MB）、詰めたものが 1 個で動くこと、添付（artifact） |
+
+Mac の実行ファイル（1 個）は run 7・8 とも **60.1 MB**（上限 66.0）。手元の M1 の 58.7 MB より 1.4 MB 大きい。
+
 ### 分かったこと・残ること
 
 - **libiconv（`iconv.dll`・`charset.dll`、LGPL-2.1）は、libxml2 を抜いたあと、フォルダの誰も求めない**（`check_left_out.py --who iconv.dll`。`iconv.dll` が `charset.dll` を求めるだけ）。抜くと Windows の版に LGPL の部品が無くなり、`NOTICE.txt` の 1 節、`lgpl_sources.py`、release の `…-lgpl-sources.tar.gz`、`ci_matrix.py` の `lgpl`、`release_notes.py` の LGPL の扱いが要らなくなる（約 1.7 MB）。ライセンスの扱いに触れるので持ち主に聞いたところ、2026-12-22 に「libiconv は抜いていい」と了承を得て、抜いた（run 6。下の「libiconv を抜いた」の節）。
 - `packaging/licenses/common/sqlite-public-domain.txt` と libsqlite の項は、どの OS のフォルダにも SQLite が無くなったので、消した（`PACKAGE_TEXTS` は空。`common/` の仕組みは残した）。
 - Windows の ICU は、名前に版の数字があるものと無いもの（`icuuc79.dll` と `icuuc.dll`、`icuin`・`icuio`・`icutu`・`icutest` も）が同じ大きさで 2 組入っていた（run 4 の組み立てのログの `LEFT OUT` の行: `icuuc` 2,793,984 バイトずつ。どちらも `Library\bin`。なぜ 2 組かは調べていない）。**例外は `icudt.dll`**: 1024 バイト（1 KB）で、`icudt79.dll`（33,561,088 バイト、33.6 MB）とは違う。
-- **確かめていないこと**: Windows の MKL は、ランナーの AMD EPYC（run 1・2 は 9V45 = Zen 5、run 3 は 9V74 = Zen 4。どちらも AVX-512 の命令を持つ）でしか動かしていない。AMD の run の `MKL_VERBOSE` の見出しには AVX2 や AVX-512 の名前が出ていない。だから、どの CPU 別の部品を使ったかは見えておらず、AMD では `mkl_def` の道を使うと思われる（推測。確かめていない）。**Intel の CPU で `mkl_avx2`・`mkl_avx512`・`mkl_avx10`・`mkl_mc3` の道を、VML を抜いた形で動かしたことは、まだ無い**。公開の前に、Intel の Windows 機で 1 入力動かして確かめる。build.yml の Windows の MKL の step は、`MKL_VERBOSE=1` で 2023221 を 1 回動かし、見出しの行（MKL の版と CPU の種類）をログに出す（取れなくても step は落ちない。終了コードが 0 でなければ落ちる）。Intel のランナーに当たった run の見出しで、どの道を通ったかが分かる。run 5 では探す語の誤りで取れなかった（上の run の表）。`mkl_vml_*` は 4703 本の単体試験と 13 入力で一度も開かれなかった（開かれれば止まる）が、MKL の LAPACK の中で VML を使う関数が takanawa や scipy の道にあれば、別の入力で止まる恐れは残る。そのときの表れ方は `Intel MKL FATAL ERROR: Cannot load mkl_vml_<cpu>.3.dll` で、黙って別の値になることは無い。Mac は Actions では作っていない（手元の M1 の数）。
+- **確かめていないこと**: Windows の MKL は、ランナーの AMD EPYC（run 1・2 は 9V45 = Zen 5、run 3 は 9V74 = Zen 4。どちらも AVX-512 の命令を持つ）でしか動かしていない。AMD の run の `MKL_VERBOSE` の見出しには AVX2 や AVX-512 の名前が出ていない。だから、どの CPU 別の部品を使ったかは見えておらず、AMD では `mkl_def` の道を使うと思われる（推測。確かめていない）。**Intel の CPU で `mkl_avx2`・`mkl_avx512`・`mkl_avx10`・`mkl_mc3` の道を、VML を抜いた形で動かしたことは、まだ無い**。公開の前に、Intel の Windows 機で 1 入力動かして確かめる。build.yml の Windows の MKL の step は、`MKL_VERBOSE=1` で 2023221 を 1 回動かし、見出しの行（MKL の版と CPU の種類）をログに出す（取れなくても step は落ちない。終了コードが 0 でなければ落ちる）。Intel のランナーに当たった run の見出しで、どの道を通ったかが分かる。run 5 では探す語の誤りで取れなかった（上の run の表）。`mkl_vml_*` は 4703 本の単体試験と 13 入力で一度も開かれなかった（開かれれば止まる）が、MKL の LAPACK の中で VML を使う関数が takanawa や scipy の道にあれば、別の入力で止まる恐れは残る。そのときの表れ方は `Intel MKL FATAL ERROR: Cannot load mkl_vml_<cpu>.3.dll` で、黙って別の値になることは無い。Mac は run 8 で初めて Actions で作った（上の「Mac の job」。この節の前後の測りと時間は手元の M1 の数）。
 - 案 B（AVX-512・AVX10・mc3 の部品を抜く。さらに約 52 MB）は、この作業ではしていない。
