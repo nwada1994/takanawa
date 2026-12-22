@@ -301,6 +301,21 @@ def test_acta_after_hklf_is_not_read(tmp_path):
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("cod, acta, every", [("2243923", "ACTA", 10), ("2243923", "ACTA 50", 7), ("2023085", "ACTA", 20)])
+def test_acta_goes_with_r_free(tmp_path, cod, acta, every):
+    """`L.S. n -m` with an ACTA (each was compared by itself first): the LIST 4 that ACTA implies has all the reflections, the free
+    ones with the status x, and the map, the statistics and the lines of R1(Free) are shelxl's."""
+    ins, hkl = deposit_input(cod, add=[acta])
+    ins, n = re.subn(r"(?m)^L\.S\. (\d+).*$", lambda m: "L.S. %s -%d" % (m.group(1), every), ins)
+    assert n == 1
+    out = run_both(tmp_path, ins, hkl)
+    assert problems(tmp_path, out) == []
+    free = [[line.split()[:3] for line in out[program + "_fcf"].split("\n") if line.endswith(" x")] for program in ("shelxl", "takanawa")]
+    assert free[0] == free[1] and free[0]
+    assert all("R1(Free)" in out[program][1] for program in ("shelxl", "takanawa"))
+
+
+@pytest.mark.slow
 def test_the_last_acta_decides_the_number(tmp_path):
     ins, hkl = deposit_input("2243923", add=["ACTA 50", "ACTA"])
     out = run_both(tmp_path, ins, hkl)
