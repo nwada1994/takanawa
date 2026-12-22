@@ -152,7 +152,7 @@ class Result(NamedTuple):
 
 def _opposite_intensities(refinement, indices):
     """|F|^2 at -h of the miller indices `indices` for the current model (the single structure, before the scale): with ABIN
-    the structure factor at -h is F(-h) + A + iB of -h, as the one at h is (docs/findings/sponge-combinations.md, B); with
+    the structure factor at -h is F(-h) + the conjugate of A + iB at h (docs/findings/sponge-combinations.md, B); with
     EXTI and SWAT the corrections of the reflection at h are applied to it."""
     from cctbx import miller
     from cctbx.array_family import flex

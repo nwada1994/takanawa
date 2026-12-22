@@ -40,7 +40,11 @@
 
 LIST 4 の Fc² と R1(Free) は、最終のモデルの F から（EXTI は Fo²/m と補正前の Fc²、SWAT は A²|F|²、双晶は成分を混ぜた強度）。**ABIN だけは、外した反射の Fc に `.fab` の A + iB を足さない**（shelxl は足さない。A + iB が大きく効く入力では R1(Free) が 0.36 と大きくなる）。`.fcf`（LIST 4 の `x` の行）、表の行の Fc²、R1(Free)、Nfree の和が全部その値で shelxl と合う。takanawa も同じにして、`Warning: the free reflections of R_free have no A + iB …` と書く（R1(Free) は ABIN のあるモデルの指標にならないことも）。
 
-**非対称心の群と反転双晶**（合成の入力。LIST 4、`ABIN`、`L.S. 6 -m`）: P2₁（異常散乱あり、`.fab` の B ≠ 0）、P2₁2₁2₁、P1 で m = 3・5・10・20 を shelxl と比べた。R1(Free)・Nfree・`.fcf` の `x`・Sigma-A（1.8 節の限度内。別の P2₁ の合成、R1(Free) が 0.41 で σA が 0.66 の入力でも、shelxl の 0.6581/0.9964 に対し 0.6577/0.9962）・古典の Flack x は全部合う。**Parsons の x**: 外した反射は A + iB 無し、その相手（作業の反射）は A + iB 付きで商に入れる規則で、15 通りのうち 12 は 0.002 以内で合う。m = 10 で 3 通り違う: P2₁ は 0.189(15) に対し 0.178(15)（0.7 su）、P2₁2₁2₁ は 0.170(20) に対し 0.163(20)、P1 は 0.282(8) に対し 0.281(8) で商が 3196 と 3195。外した反射にも A + iB を足すと x は 0（−0.003）、外した反射とその相手の両方で足さないと 0.001 で、shelxl の 0.19 から遠いので、規則は違わない。**shelxl 自身の `.fcf` から takanawa の `parsons_fit` で x を作ると 0.178（P2₁ の m = 10）で、shelxl の印字の 0.189 に合わない**（m = 3・5・20 では `.fcf` から作った値が印字と合う）ので、m = 10 では shelxl の商の Fc² が `.fcf` のとおりではない。理由は見つけていない（外した反射と相手の組み替えも、1 つの組の入れ替えも、尺度も試した）。試験は m = 10 の Parsons の x に 0.012 の幅を許す。反転双晶 + ABIN（P2₁2₁2₁、TWIN、BASF 0.2、m = 10）は R1(Free)・Nfree・`.fcf` が合う（両方の成分の F に A + iB、外した反射は両方とも無し）。
+**非対称心の群と反転双晶**（合成の入力。LIST 4、`ABIN`、`L.S. 6 -m`）: P2₁（異常散乱あり、`.fab` の B ≠ 0）、P2₁2₁2₁、P1 で m = 3・5・10・20 を shelxl と比べた。R1(Free)・Nfree・`.fcf` の `x`・Sigma-A（1.8 節の限度内。別の P2₁ の合成、R1(Free) が 0.41 で σA が 0.66 の入力でも、shelxl の 0.6581/0.9964 に対し 0.6577/0.9962）・古典の Flack x は全部合う。**Parsons の x**: 外した反射は A + iB 無し、その相手（作業の反射）は A + iB 付きで商に入れる規則で、**shelxl と全部合う**（P2₁、P2₁2₁2₁、P1 の m = 3・5・10・20 の 12 通り。su まで）。これは、当てはめを shelxl と同じ「傾き 0 から 10 回」にしてから（`absolute-structure.md` の 0.4.0）。前の版（傾きが落ち着くまで繰り返す）では 12 通りのうち 3 通りの m = 10 が違い（P2₁ は 0.189(15) に対し 0.178(15)、P2₁2₁2₁ は 0.170(20) に対し 0.163(20)、P1 は 0.282(8) に対し 0.281(8) で商が 3196 と 3195）、shelxl 自身の `.fcf` から作った値も 0.178 で印字に合わなかった。shelxl が 10 回で止まるためで、m = 10 の入力は落ち着くのに 10 回より多くかかるだけだった。外した反射にも A + iB を足すと x は 0（−0.003）、外した反射とその相手の両方で足さないと 0.001 で、shelxl の 0.19 から遠いので、「外した反射は A + iB 無し、相手は付き」の規則は違わない。反転双晶 + ABIN（P2₁2₁2₁、TWIN、BASF 0.2、m = 10）は R1(Free)・Nfree・`.fcf` が合う（両方の成分の F に A + iB、外した反射は両方とも無し）。
+
+**f″ がモデルと `.fab` の両方にある入力**（2026-12-23。`test_abin.BOTH_SIDES`: モデルに S が 1 つ、`.fab` の部分にも S があって f″ は 3 e。B ≠ 0 で、部分の −h の A + iB は h のものの共役でない。LIST 4、`ABIN`、データは雑音あり）。P2₁2₁2₁・P4₁2₁2・P2₁3（極性の軸が無い群）を m = 3・10 で、L.S. 0 と（P2₁2₁2₁は）L.S. 6 で比べた。**古典の Flack x と Parsons の x（su まで）、R1(Free)、Nfree、`.fcf`（外した反射の行も）は全部 shelxl と合う**。古典の Flack x の反転した構造は F(−h) + conj(A + iB at h)（`absolute_structure._opposite_intensities`）で、−h の値に戻すと x が 0.03〜0.06 ずれる。**L.S. 6 の小さい群（P4₁2₁2、P2₁3。データが 322 本と 234 本）では、`.fcf` の Fc² が最大 0.4σ、R1 が末桁 1 違う**。このデータはモデルに合わず（部分の −h の A + iB がデータの −h と違う。GooF が 4）極小が浅いので、パラメータが 1e-4 違うためで、shelxl の最後の .res のパラメータから takanawa を L.S. 0 -m で回すと、外した反射も使った反射も 0.004σ 以内で合う（P2₁2₁2₁・P4₁2₁2・P2₁3 の m = 3・10）。Sigma-A は外した反射が 35〜318 本で 0.02 まで違う（1.8 節）。極性の軸のある群（P2₁、同じ入力）は、R_free が無くても同じに違う（wR2 が 0.3227 に対し 0.3180、古典の Flack x が 0.358(16) に対し 0.364(15)。極性の軸の原点の、ABIN の既知の差が f″ の両側のデータで大きく出る）ので、ここでは比べていない。反転双晶 + ABIN（同じ入力、TWIN、BASF 0.2、L.S. 6、P2₁2₁2₁・P4₁2₁2・P2₁3 の m = 3・10）の `.fcf`・R1(Free)・Nfree も合う（成分 2 は F(−h) + conj(A + iB at h)、外した反射は両方の成分とも A + iB 無し。成分 2 を −h の値に戻すと `.fcf` の Fc² が 29〜36σ ずれる）。試験は `tests/shelxl/test_rfree.py`。
+
+**`.fab` に行が無い類**（ABIN の最初の計算の止まり。2026-12-23）: shelxl が行を求めるのは**精密化に使う反射の類だけ**。外した反射だけが入る類（ゾーンの反射で、h と −h が群の中で同じ反射になる類）の行が無くても止まらず、結果は完全な `.fab` のときと同じ。精密化に使う反射の類の行が無ければ、R_free が無いときと同じに止まり、数えて名指すのも使う反射の類だけ（反転双晶では類ごとに 2 行、成分 2 が先。`name.res`・標準出力・`name.lst` も shelxl と同じ）。最初の版（R_free の実装）は全部の反射の類を求めていて、外した反射だけの類の行が無いと止まった。P2₁2₁2₁（HKLF 4、反転双晶の有無）で、外した反射だけ・使った反射だけ・両方の類を 3 つずつ抜いて shelxl と比べ、使う反射の類だけに直した。
 
 ### 1.6 `-1`: バッチ番号
 
@@ -102,7 +106,7 @@ shelxl は止めない。使う反射が 0 本（`L.S. 4 -1` で全部の測定�
 ## 2. takanawa の実装
 
 - `rfree.py`（新）: 選び方（`free_mask`）、バッチ番号（`batch_free_mask`）、`FreeSet`（全部・精密化に使う・外した反射）、R1(Free) の数え方（`statistics`）、行の形（`nfree_lines`、`r1_free_line`）、Sigma-A（`sigma_a_shells`、`sigma_a`、`sigma_a_line`）と ABIN の警告。
-- `job.refine_files`: 平均のあとで分け、`Refinement` には精密化に使う反射を渡す（`Refinement.free` に外した反射）。`reflection_statistics` と ABIN の欠けた因子の検査は全部の反射。L.S. の後に `final.free = refinement.free_statistics(r1_scale)`。
+- `job.refine_files`: 平均のあとで分け、`Refinement` には精密化に使う反射を渡す（`Refinement.free` に外した反射）。`reflection_statistics` は全部の反射。ABIN の欠けた因子の検査は精密化に使う反射だけ（1.5 節）。L.S. の後に `final.free = refinement.free_statistics(r1_scale)`。
 - `Refinement`: `free_statistics`（外した反射の Fc²。`fcf.calculated_intensities` の写し）、`sigma_a`（作業の反射と外した反射の `.fcf` の値から `rfree.sigma_a`）、`most_disagreeable(…, with_free_flag)`（外した反射を表に入れて星を付ける）、`_n_f_of_su`（全部の反射）、`apply_delayed_anis`（正の nrf の ANIS）、`extra_parameters_refusal`（nextra と R_free で使う反射が足りないとき止める）。
 - `fcf.py`: LIST 4 の行の計算を `calculated_intensities` にまとめ（nrf = 0 の結果は変わらない）、外した反射の行（`x`）と、ヘッダの最大と分解能に外した反射を入れる。
 - `absolute_structure.ordinary`: 古典の Flack x と Parsons の x の反射の分け方（1.3 節）。
@@ -139,7 +143,6 @@ shelxl は止めない。使う反射が 0 本（`L.S. 4 -1` で全部の測定�
 ## 4. 見つからなかったこと・記録だけ
 
 - **Sigma-A の殻**（1.8 節）。式は決まったが殻は見つからず、反射の数が等しい 15 殻がいちばん近い。構造ごとに合う殻の数が 2〜25 とばらつくので、shelxl の殻は反射の数や s³ の等分とは別の切り方だろう。差の中央値は 0.00008、質の悪いデータで 0.003 まで。
-- **ABIN と R_free の Parsons の x**（1.5 節）: 非対称心の群の m = 10 で 0.007〜0.011 違う入力がある（shelxl 自身の `.fcf` からは takanawa の値が出る）。理由は見つけていない。
 - 古典の Flack x の su は、n_F を全部の反射にすると shelxl より 0.2〜0.7 % 小さい（P2₁2₁2₁ の m = 3）。nrf = 0 の入力にも COD では古典の Flack の差がある（COD 2243787 と 2243994 で x が 0.003〜0.004）。記録だけ。
 - Parsons の選んだ商の数が m = 3 で 1 つ違う入力がある（2243787 と 2244034 で 1 つ）。境目の 3σ の差で、nrf = 0 の入力にもある。
 - Q ピークの弱い極大（0.22 e/Å³、ノイズ）の位置が 0.03 Å 動くのは、nrf = 0 の L.S. 0 にもある（2023475）。

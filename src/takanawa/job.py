@@ -647,7 +647,9 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     if refusal is not None:
         raise policy.Refused([refusal])
     if partial is not None:
-        entries = _classes_without_partial_factors(partial, fo_all, hklf5_set, model, twinned=bool(twin_components),
+        # (the reflections of the refinement: shelxl asks for the A + iB of the classes that they are in, not of those that only free
+        # reflections of R_free are in, which have none; docs/findings/rfree.md, ABIN)
+        entries = _classes_without_partial_factors(partial, fo_sq, hklf5_set, model, twinned=bool(twin_components),
                                                    law_rows=twin_law_rows)
         if entries:
             _stop_for_missing_factors(refinement, entries, n_cycles, res_path)
