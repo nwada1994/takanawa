@@ -336,3 +336,23 @@ def test_anis_acts_after_nrf_cycles_as_in_shelxl(tmp_path, ls):
     if ls != "L.S. 6 9":
         result = compare.compare(ins, hkl, tmp_path / "compare", name="x", mem="2g")
         assert not result.failures, compare.format_comparison(result)
+
+
+# ---- slow: the hydrogen atoms of CH3 and OH groups, placed from the difference map of the reflections of the refinement --------------------
+
+@slow
+@pytest.mark.parametrize("name", ["2023085", "1571068", "2244206"])
+def test_ch3_and_oh_groups_without_coordinates_are_placed_with_the_reflections_of_the_refinement(tmp_path, name):
+    """HFIX 137 and 147 at L.S. 0 -10 (the torsion angle is searched in the difference map of the reflections that are not free; the
+    criterion is that of test_hfix_cod, 0.1 A).  The warning that names the Sigma-A line is takanawa's own, so the stars of the two
+    programs are not compared."""
+    import hinputs
+    import test_hfix as th
+    from test_hfix_cod import SEARCHED
+    from test_stop_read import run_both
+    ins, hkl, made = hinputs.stripped(name)
+    r = run_both(tmp_path, ins.replace("L.S. 0", "L.S. 0 -10", 1), hkl)
+    assert r["shelxl"]["res"], "shelxl stopped: %s" % r["shelxl"]["stars"]
+    th.same_groups(r["shelxl"]["res"], r["takanawa"]["res"], searched=SEARCHED, cell=hinputs.cell_of(ins), allowed=None)
+    th.same_atoms(r["shelxl"]["res"], r["takanawa"]["res"])
+    assert [s for s in th.stars(r, "takanawa") if "Sigma-A" not in s] == th.stars(r, "shelxl")

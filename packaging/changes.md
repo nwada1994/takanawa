@@ -6,6 +6,7 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 
 **Accepted now**
 
+- R_free: `L.S. n -m` and `CGLS n -m` (every m-th reflection, in the order of the `.fcf`, is left out of the refinement), and `L.S. n -1` (the reflections whose measurements all have a negative batch number in the `.hkl`). The `R1(Free)` line, the `Nfree` lines, the `x` of the `.fcf`, the starred rows of the table of the most disagreeable reflections and the other effects are those of SHELXL; the `Sigma-A` line of SHELXL is not written (a warning names it). A positive nrf (`L.S. n nrf`) makes `ANIS` act only after nrf cycles. R_free with HKLF 5 data, and a nrf that is not a whole number, still stop with a message.
 - `SAME` with atoms of several PARTs, in its list or among the atoms that follow it (a disordered guest). A range whose end is a name in two PARTs needs the PART written: `C3^a > C6^b`.
 
 **Corrected**
