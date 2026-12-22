@@ -1164,12 +1164,15 @@ def _check_afix(ins, v):
                                 "(%s; %s; %s)" % (g.mn, names, _at(g.record), "; ".join(reasons)))
         elif (g.m in hfix.H_PER_GROUP and g.m != 12 and g.atoms
               and hfix.partly_without_coordinates([ins.atoms[i] for i in g.atoms])
-              and (g.n in (0, 1, 2) or (g.m == 13 and not hfix.has_no_coordinates(
+              and (g.n in (0, 1, 2) or (g.n in (4, 7, 8) and g.m != 13) or (g.m == 13 and not hfix.has_no_coordinates(
                   [ins.atoms[g.atoms[0]]])))):
             # a group of which only some atoms have coordinates: SHELXL idealises a riding group
             # of CH2, CH3 (staggered), =CH2 whatever the given atoms are, and puts a CH3 with a
             # torsion angle by the search if its first atom has no coordinates; the rest it does
-            # in ways that depend on the position of the cell origin (docs/findings/hfix.md §3)
+            # in ways that depend on the position of the cell origin (docs/findings/hfix.md §3).
+            # A group that refines the X-H distance or the torsion angle (n = 4, 7, 8: AFIX 24, 28, 34, 37, 38, 94, 98) starts from the
+            # atom of the group that sets its distance and its torsion angle: a first atom (a second one for m = 2) at 0 0 0 started it at
+            # the origin (X-H 10.4 A, or a torsion angle off by 0.08 A), and takanawa has not compared what SHELXL does there
             v.errors.append("takanawa does not place a group of hydrogen atoms of which only some "
                             "have coordinates (AFIX %d, %s)" % (g.mn, _at(g.record)))
         elif (g.m in IDEALISED_M and g.n in (0, 1, 2) and g.atoms

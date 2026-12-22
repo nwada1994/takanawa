@@ -334,6 +334,24 @@ def test_a_ch2_and_a_ch3_with_coordinates_are_built_again_where_the_plane_has_mo
     rebuilt(model)           # the second substituent is not in line: the plane is that of it
 
 
+@pytest.mark.parametrize("afix", ["AFIX 33", "AFIX 34", "AFIX 93"])
+@pytest.mark.parametrize("cosine", [0.9995, 0.99995])
+def test_a_plane_whose_every_substituent_has_moved_in_line_goes_on_with_the_nearest(afix, cosine):
+    """The one substituent of X of a nitrile starts at the cosine 0.998 (a plane takes it), and the geometry moves it beyond 0.999 during the
+    refinement, where `orient` has no reference for a plane: the constraint takes the nearest substituent, as it did before this rule was
+    written (an InvalidConstraint reached the user: `check_riding_groups` stops at the reading only).  AFIX 33 and 34 with coordinates, and 93."""
+    if afix == "AFIX 93":
+        group = ["AFIX 93", "H3A 2 0 0 0 11.0 -1.2", "H3B 2 0 0 0 11.0 -1.2", "AFIX 0"]
+    else:
+        group = [afix] + ["H3%s 2 %.3f 0.560 0.550 11.0 -1.5" % (c, 0.45 + 0.01 * k) for k, c in enumerate("ABC")] + ["AFIX 0"]
+    model = build.build(model_text(group, [("N", substituent(1.14, 0.998, "N"))]))
+    rebuilt(model)
+    moved_to(model, "N1", substituent(1.14, cosine, "N")[1])
+    rebuilt(model)
+    if afix != "AFIX 93":                   # the CH3 stays staggered on the one substituent there is
+        assert torsions_about(model, "N1") == [60, 60, 180]
+
+
 # ------------------------------------------------------------------ AFIX and HFIX 37, 38: staggered first, then turning
 
 def refined(tmp_path, text):

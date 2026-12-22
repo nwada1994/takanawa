@@ -172,11 +172,14 @@ class _nearest_substituent_of_x:
         chosen = orientation.orient(orientation.rule_for(self.afix_m, self.no_coordinates, self.afix_n), parent, x_cartesian, [c[2] for c in candidates])
         # the stops are those of `hydrogens.check_riding_groups`, which reads them from the input as SHELXL does; the geometry moves during
         # the refinement, and a group that went on where it started must go on when the substituent comes in line (docs/findings/cif-inputs.md,
-        # 2.1.4).  This is for no reference at all (no substituent; a plane with every substituent in line)
-        if not chosen.order:
+        # 2.1.4).  A plane (=CH2, a CH3 with coordinates) has no reference where every substituent lies in line (`orient` gives an empty
+        # order with a stop, which only the reading uses): the nearest substituent then, as before this was written.  An error is for X with
+        # no substituent at all
+        order = chosen.order or orientation.nearest_first([c[2][0] for c in candidates])
+        if not order:
             raise smtbx_constraints.InvalidConstraint(
                 smtbx_constraints.bad_connectivity_msg % (self.__class__.__name__, label))
-        k, op, _ = candidates[chosen.order[0]]
+        k, op, _ = candidates[order[0]]
         return k, op
 
 
