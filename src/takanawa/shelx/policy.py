@@ -4,7 +4,9 @@
   the run, so that takanawa never quietly differs from SHELXL;
 - an instruction that only asks for output not produced yet is warned about
   and kept in the .res;
-- ACTA stops the run: CIFs are left to shelxl;
+- ACTA is read as SHELXL reads it and does not stop the run: takanawa writes no CIF, says so in a warning and leaves
+  the CIF to shelxl (the instructions that ACTA implies, and what it cannot go with, are acta_conflict and the
+  places that read `ins.acta`);
 - SIZE, which only matters for a CIF, is accepted silently.
 
 Nothing here depends on cctbx.
@@ -70,6 +72,31 @@ def _at(record):
     return "line %d" % record.first_line
 
 
+# the one line that says what ACTA does here (takanawa writes no CIF), at the first ACTA before HKLF
+ACTA_WARNING = "Warning: ACTA is read but takanawa writes no CIF: make the CIF with shelxl (%s)"
+
+
+def acta_conflict(ins):
+    """The text of the error SHELXL gives when the ACTA before HKLF does not go with the rest of the instructions, or None.
+    It gives it after it has read every instruction and before it reads the reflections (docs/findings/acta.md): CGLS,
+    L.S. 0 (also no L.S. at all) and an FMAP of another code than 2 are incompatible with ACTA, in this order."""
+    from .. import listing_values
+    if ins.acta is None:
+        return None
+    if listing_values.conjugate_gradient(ins):
+        return "CGLS incompatible with ACTA"
+    if not ins.ls_cycles:
+        return "L.S. 0 incompatible with ACTA"
+    after = {id(r) for r in ins.after_hklf}
+    fmap = [r for r in ins.records if r.kind == lexer.INSTRUCTION and r.keyword == "FMAP" and id(r) not in after]
+    if fmap:
+        numbers = [float(w) for w in fmap[-1].words if insfile.is_number(w)]
+        code = int(abs(numbers[0])) if numbers else 2
+        if code != 2:
+            return "FMAP %2d incompatible with ACTA" % code
+    return None
+
+
 def check(ins):
     """Errors and warnings for a resolved .ins (insfile.InsFile)."""
     v = Verdict()
@@ -88,6 +115,11 @@ def check(ins):
         # SECTION", probe_frag_lines.py); the atoms there are not read, and the checks skip them
         v.errors.append("takanawa does not read instructions inside a FRAG ... FEND block; "
                         "shelxl stops there (%s: %s)" % (_at(stop), stop.keyword))
+    conflict = acta_conflict(ins)
+    if conflict is not None and stop is None:
+        # shelxl stops here, with this message alone
+        v.errors.append(conflict)
+        return v
     for r in ins.records:
         if id(r) in after_hklf:
             continue
@@ -106,8 +138,9 @@ def check(ins):
         if kw == "DEFS" and len(r.words) >= 5 and _number(r.words[4]) != 1:
             v.errors.append("DEFS maxsof other than 1 is not supported yet (%s)" % _at(r))
         if kw == "ACTA":
-            v.errors.append("ACTA: takanawa does not write CIFs; run shelxl for the "
-                            "CIF (%s)" % _at(r))
+            if kw not in seen_warn:
+                v.warnings.append(ACTA_WARNING % _at(r))
+                seen_warn.add(kw)
         elif kw in NOT_YET:
             v.errors.append("takanawa does not support %s yet (%s)" % (kw, _at(r)))
         elif kw in OUT_OF_SCOPE:
@@ -246,6 +279,20 @@ def is_verified_general_twin(ins):
             and abs(gamma-60) < 1e-4 and ins.latt == 1 and not symm)
 
 
+# What a general TWIN (is_verified_general_twin) was not compared with, so that the input is refused with it.  FMAP is one: a written
+# FMAP is refused, and the FMAP 2 that an ACTA implies is left out (general_twin_refuses_fmap).  When the general twins take an
+# FMAP, take "FMAP" out of this set and both stop at once.
+GENERAL_TWIN_UNVERIFIED = frozenset({"DFIX", "DANG", "SADI", "FLAT", "DELU", "SIMU", "RIGU", "ISOR", "AFIX", "HFIX", "EADP",
+                                     "FMAP", "PART"})
+
+
+def general_twin_refuses_fmap(ins):
+    """Whether the input has a general twin, with which an FMAP is not verified (the one place of this rule: `_check_twin` refuses
+    a written FMAP by it, and an ACTA gives no FMAP 2, so no difference map and no Q peaks, with it: `fourier.settings`,
+    `_check_fourier`, docs/findings/acta.md)."""
+    return "FMAP" in GENERAL_TWIN_UNVERIFIED and is_verified_general_twin(ins)
+
+
 def is_hklf5(ins):
     """Whether the .ins reads its reflections as HKLF 5 (batch numbers, nothing merged; step T-1a)."""
     return ins.hklf is not None and ins.hklf_format == 5
@@ -380,13 +427,11 @@ def _check_twin(ins, verdict, after_hklf):
         if general:
             # the inversion twin with EXTI takes what it takes without EXTI (sponge-combinations.md, C); the general twins with
             # EXTI were compared with BASF alone
-            blocked |= {"DFIX", "DANG", "SADI", "FLAT", "DELU", "SIMU", "RIGU", "ISOR",
-                        "AFIX", "HFIX", "EADP", "FMAP", "PART", "DAMP", "SUMP"}
+            blocked |= GENERAL_TWIN_UNVERIFIED | {"DAMP", "SUMP"}
         if not fractions:
             verdict.errors.append("TWIN with EXTI and fixed fractions is not verified yet")
     if general:
-        blocked |= {"DFIX", "DANG", "SADI", "FLAT", "DELU", "SIMU", "RIGU", "ISOR",
-                    "AFIX", "HFIX", "EADP", "FMAP", "PART"}
+        blocked |= GENERAL_TWIN_UNVERIFIED
         if count != 2:
             blocked.add("DAMP")
     for r in ins.records:
@@ -732,16 +777,24 @@ def _check_fourier(ins, v, after_hklf):
         elif len(r.words) > 3:
             v.errors.append("takanawa does not read an FMAP with more than three numbers (%s)"
                             % _at(r))
-    if not fmap:
+    if not fmap and ins.acta is None:
         if grids:
             v.warnings.append("Warning: GRID without FMAP is ignored (%s)" % _at(grids[0]))
         return
-    numbers = [float(w) for w in fmap[-1].words if insfile.is_number(w)]
+    if not fmap and general_twin_refuses_fmap(ins):
+        # the FMAP 2 that ACTA implies is not verified with a general twin: a written FMAP stops the run (`_check_twin`), this
+        # one does not (the owner: ACTA is a warning); only the outputs that need the map are left out
+        v.warnings.append("Warning: ACTA implies an FMAP 2, which is not verified with this TWIN: no difference map is "
+                          "calculated, so there are no highest peak, deepest hole or Q peaks (%s)" % _at(ins.acta.record))
+        return
+    # ACTA gives an FMAP 2 where the input has no FMAP (docs/findings/acta.md); then there is no line of its own to name
+    fmap_record = fmap[-1] if fmap else ins.acta.record
+    numbers = [float(w) for w in fmap[-1].words if insfile.is_number(w)] if fmap else []
     code = int(abs(numbers[0])) if numbers else 2
     if code != 2:
         v.warnings.append("Warning: takanawa calculates only the difference map (FMAP 2); "
                           "FMAP %d gives no highest peak, deepest hole or Q peaks (%s)"
-                          % (code, _at(fmap[-1])))
+                          % (code, _at(fmap_record)))
         return
     # PLAN npeaks only; the numbers after it make shelxl list some of the peaks: those
     # meeting its distance conditions (the sites of water molecules), by rules not
@@ -765,7 +818,7 @@ def _check_fourier(ins, v, after_hklf):
                           % _at(grids[-1]))
     elif grid is None and axis:
         v.warnings.append("Warning: FMAP axis and nl without GRID are not supported; "
-                          "the grid is set automatically (%s)" % _at(fmap[-1]))
+                          "the grid is set automatically (%s)" % _at(fmap_record))
 
 
 def _check_nrf(ins, v):

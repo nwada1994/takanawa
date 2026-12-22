@@ -49,12 +49,8 @@ LIBRARY_PARTS = [
 ]
 
 # A package that carries no license text: the text is a file of packaging/licenses/common/
-# (copied from the source named in the note).
-PACKAGE_TEXTS = {
-    "libsqlite": ("sqlite-public-domain.txt",
-                  "SQLite copyright page, https://www.sqlite.org/copyright.html, section "
-                  "'SQLite Is Public Domain' (the package states the license as 'blessing')"),
-}
+# (copied from the source named in the note).  None now: libsqlite, which had one, is left out of the folders.
+PACKAGE_TEXTS = {}
 
 # Packages that the spec excludes (packaging/takanawa.spec); none of their files may be in the folder.
 EXCLUDED_PACKAGES = ("certifi",)
@@ -354,7 +350,7 @@ def main(argv=None):
         "takanawa itself (the executable's own modules, src/takanawa) is not listed.",
         "The license texts are copied unchanged from the packages (LF line endings), except three",
         "kinds that are named where they are used: a text labelled packaging/licenses/common/ is from",
-        "the source that its label names (libsqlite's text is from sqlite.org, not from the package);",
+        "the source that its label names;",
         "a text labelled licenses/COPYING.LIB is the LGPL-2.1 text of the libiconv package, used for",
         "libquadmath (the libgcc package has no LGPL text); a text labelled 'installed' is a license file",
         "among the installed files of its package.",

@@ -671,9 +671,10 @@ def statistics_heading(twin_heading):
 
 def reflection_statistics(statistics, twin_heading=TWIN_COMPONENTS_COMBINED):
     """The lines of `Reflection statistics`: the found and possible unique reflections for all the
-    data and for d > 0.833 A (the rows of the Friedel pairs when the lattice is non-centrosymmetric)."""
+    data and for d > 0.833 A, or the d of the full data of an ACTA (the rows of the Friedel pairs when the lattice is
+    non-centrosymmetric)."""
     lines = [statistics_heading(twin_heading),
-             " Number of data for d > %5.3fA (CIF: max) and d > 0.833A (CIF: full)" % statistics.d_min,
+             " Number of data for d >%6.3fA (CIF: max) and d >%6.3fA (CIF: full)" % (statistics.d_min, statistics.d_full),
              " (ignoring systematic absences):"]
 
     def row(label, counts):
