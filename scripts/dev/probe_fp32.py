@@ -643,7 +643,7 @@ def variant_dir_of(dirname, n, variant):
 
 # ------------------------------------------------------------------------------------------------------------- timing
 
-def quiet(limit=60.0, wait=25.0):
+def quiet(limit=60.0, wait=30.0):
     """Wait until the processes of others (everything but this run) use less than `limit` % of one core together; returns (True,
     that sum) or (False, the last sum) after `wait` seconds.  The VMs of shelxl runs and the tests of other workers show here."""
     deadline = time.time() + wait
