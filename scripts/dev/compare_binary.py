@@ -29,7 +29,11 @@ DoLaunch, and setup_cctbx in path_utils.py of its GUI): PYTHONHOME, LIBTBX_BUILD
 and on Linux LD_LIBRARY_PATH or on macOS DYLD_LIBRARY_PATH, set to folders of its own, and on macOS and Linux the two
 BOOST_ADAPTBX variables.  FOLDER is the folder of PyInstaller that the one file
 holds: the library folder has, for each shared library that FOLDER has, a library of that name with nothing in it, which a program
-that takes it in place of its own stops at.  (A C compiler is needed on Linux and macOS: $CC or cc.)
+that takes it in place of its own stops at.  On macOS, a name that the OS has too (libc++.1.dylib, libz.1.dylib: in /usr/lib, in dyld's
+shared cache) is not empty but a copy of the library of FOLDER: dyld puts a library of the name of an OS library in the place of the OS's
+for the launcher itself and for everything in the cache that uses it, and one with nothing in it is a missing symbol for each of them
+(0xBAD4007, and a line on the standard output for each).  Olex2 would have its own libraries there.  (A C compiler is needed on Linux and
+macOS: $CC or cc.)
 
 `--list FILE` reads more inputs from FILE, one `CIF[@LINE]` per line (paths from the repository's
 root; blank lines and lines from `#` on are skipped): scripts/dev/ci_inputs.txt is the list that
@@ -120,6 +124,31 @@ def executable_environment():
     return env
 
 
+def os_has_library(name):
+    """macOS: does the OS have a library of this name that its own programs load (/usr/lib/NAME or /usr/lib/system/NAME: a file, or,
+    since macOS 11, only in dyld's shared cache)?  Elsewhere False."""
+    if sys.platform != "darwin":
+        return False
+    try:
+        import ctypes
+        contains = ctypes.CDLL(None)._dyld_shared_cache_contains_path
+        contains.restype, contains.argtypes = ctypes.c_bool, [ctypes.c_char_p]
+    except (OSError, AttributeError):
+        contains = lambda path: False
+    return any(os.path.exists(os.path.join(place, name)) or contains(os.path.join(place, name).encode())
+               for place in ("/usr/lib", "/usr/lib/system"))
+
+
+def library_plan(folder, in_the_os=os_has_library):
+    """{name: a file to copy under that name, or None for a library with nothing in it}: one name for each shared library in `folder`;
+    a name that `in_the_os(name)` says the OS has too gets the file of the folder (a link is followed), the others get None."""
+    plan = {}
+    for path in sorted(Path(folder).rglob("*")):
+        if re.fullmatch(r"lib.*\.(so(\.[0-9.]+)?|dylib)", path.name) and path.name not in plan:
+            plan[path.name] = path.resolve() if in_the_os(path.name) and path.resolve().is_file() else None
+    return plan
+
+
 def olex2_environment(folder, work):
     """The environment that Olex2 gives a program that it starts, with folders made in `work` (see the head of this file)."""
     base = Path(work).resolve() / "olex2-like"
@@ -138,11 +167,14 @@ def olex2_environment(folder, work):
     decoy = library / "decoy"
     subprocess.run(shlex.split(os.environ.get("CC") or "cc") + ["-dynamiclib" if sys.platform == "darwin" else "-shared", "-fPIC",
                                                              str(source), "-o", str(decoy)], check=True)
-    names = {p.name for p in Path(folder).rglob("*") if re.fullmatch(r"lib.*\.(so(\.[0-9.]+)?|dylib)", p.name)}
-    for name in names:
-        shutil.copy2(decoy, library / name)
+    plan = library_plan(folder)
+    for name, real in plan.items():
+        shutil.copy2(real or decoy, library / name)
     decoy.unlink()
-    print("olex2 environment: %d libraries of the names of those in %s are in %s" % (len(names), folder, library))
+    copied = sorted(name for name, real in plan.items() if real)
+    print("olex2 environment: %d libraries of the names of those in %s are in %s%s" % (
+        len(plan), folder, library, "; %d of them are copies, not empty, as the OS has the names (%s)" % (
+            len(copied), " ".join(copied)) if copied else ""))
     return {**given, "DYLD_LIBRARY_PATH" if sys.platform == "darwin" else "LD_LIBRARY_PATH": str(library),
             "BOOST_ADAPTBX_FPE_DEFAULT": "1", "BOOST_ADAPTBX_SIGNALS_DEFAULT": "1", "OLEX2_DIR": str(base)}
 
