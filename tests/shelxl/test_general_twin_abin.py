@@ -150,6 +150,58 @@ def test_the_lines_that_name_fab_lacks_are_named_as_shelxl_names_them(tmp_path, 
     assert mine(out.getvalue()) == reference
 
 
+def with_free(ins, m):
+    return re.sub(r"(?m)^L\.S\. (\d+).*$", lambda mo: "L.S. %s -%d" % (mo.group(1), m), ins, count=1)
+
+
+@pytest.mark.parametrize("name", [pytest.param("p21c_two"), pytest.param("pm1_three", marks=pytest.mark.slow),
+                                  pytest.param("p212121_neg4", marks=pytest.mark.slow), pytest.param("c2c_two", marks=pytest.mark.slow)])
+def test_the_free_reflections_of_a_general_twin_have_no_a_plus_ib_as_in_shelxl(tmp_path, name):
+    """ABIN, a general twin and `L.S. 6 -5`: R1(Free), Nfree, the lines of name.lst and the .fcf (the free reflections are calculated
+    without A + iB, the components of them too) are shelxl's."""
+    ins, hkl, fab, info, law, n = case(name, 71 + list(CASES).index(name), anomalous=True, noise=True, cycles=6, lists=("LIST 4",))
+    ins = with_free(ins, 5)
+    assert re.search(r"(?m)^L\.S\. 6 -5", ins)
+    out = listing_check.run_both(ins, hkl, tmp_path, "cmp", fab_text=fab)
+    report = listing_check.check(out["shelxl"][0], out["shelxl"][1], out["takanawa"][0], out["takanawa"][1], name, symmetry=out["symmetry"],
+                                 ties=out["ties"])
+    # (Sigma-A of a small reference set is within the limit of docs/findings/rfree.md, 1.8, but the check's own limit is tighter)
+    bad = [p for p in report.pairs if not (p.layout_ok and p.values_ok is not False) and p.kind != "Sigma-A"]
+    assert not bad and not report.missing and not report.extra, listing_check.format_report(report)
+    sigma = [float(re.search(r"Sigma-A = ([\d.]+) for reference", t).group(1)) for t in (out["shelxl"][1], out["takanawa"][1])]
+    assert abs(sigma[0] - sigma[1]) < 0.01, sigma
+    assert "R1(Free)" in out["shelxl"][1] and "R1(Free)" in out["takanawa"][1]
+    assert fcf_check.compare(out["shelxl_fcf"], out["takanawa_fcf"], name).ok
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ["p21c_two", "p212121_neg4"])
+def test_the_lines_that_only_free_reflections_need_are_not_asked_for(tmp_path, name):
+    """Twelve classes (and their Friedel opposites) left out of name.fab with R_free: shelxl asks for the lines of the components of the
+    reflections that the refinement keeps and not for those of the free ones; the count of the stop (every component of every work reflection)
+    and the number of the lines named are takanawa's too.  The lines named are the first 20 in the order of the calculation, and that order is not: with R_free shelxl calculates the reflections in an order in which the
+    work reflections at the end of the list stand in the places of the free ones (the same with no twin and with an inversion twin,
+    docs/findings/twin.md, `ABIN and general twins`)."""
+    import random
+    ins, hkl, fab, info, law, n = case(name, 81 + list(CASES).index(name), both_sides=True, noise=False, cycles=0)
+    ins = with_free(ins.replace("L.S. 0", "L.S. 1"), 4)
+    rows = fab.splitlines()
+    body, end = rows[:-1], rows[-1]
+    keys = [tuple(int(v) for v in r.split()[:3]) for r in body]
+    pick = random.Random(2).sample(range(len(body)), 12)
+    gone = {i for i in pick} | {keys.index(tuple(-v for v in keys[i])) for i in pick if tuple(-v for v in keys[i]) in keys}
+    short = "\n".join([r for i, r in enumerate(body) if i not in gone] + [end]) + "\n"
+    write(tmp_path / "shelxl", "cmp", ins, hkl, short)
+    write(tmp_path / "takanawa", "cmp", ins, hkl, short)
+    mine = lambda text: [line for line in text.splitlines() if "artial" in line or "TERMINATED" in line]
+    reference = mine(shelxl.run(tmp_path / "shelxl", "cmp", flags=("-t1",), mem="2g").stdout)
+    assert reference and "TERMINATED" in reference[-1]
+    out = io.StringIO()
+    job.run(str(tmp_path / "takanawa" / "cmp"), threads=1, stream=out)
+    named = mine(out.getvalue())
+    assert named[-1] == reference[-1] and len(named) == len(reference)
+
+
 COD = Path(__file__).resolve().parents[1] / "data" / "cod" / "twin"
 
 
