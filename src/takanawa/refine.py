@@ -534,12 +534,10 @@ class Refinement:
         # mask of the least squares (the Debye-Waller correction is added through it too); the Fourier and .fcf
         # calculations read it from the structure (fourier_data.structure_factors)
         self.abin = abin
-        if abin is not None and hklf5 is not None:
-            raise NotImplementedError("ABIN with HKLF 5 data is not verified")
-        if abin is not None and twin_components and native_rows.LIB is None:
-            # the lines of a twin take A + iB of their own index in the C++ kernel only (native_rows.build; the rows of
-            # normal_eqns have one A + iB for each measurement)
-            raise NotImplementedError("ABIN with a TWIN needs takanawa's C++ kernel (scripts/build_native.sh)")
+        if abin is not None and (twin_components or hklf5 is not None) and native_rows.LIB is None:
+            # the lines of a twin and of the groups of HKLF 5 data take A + iB of their own index in the C++ kernel only
+            # (native_rows.build; the rows of normal_eqns have one A + iB for each measurement)
+            raise NotImplementedError("ABIN with a TWIN or HKLF 5 data needs takanawa's C++ kernel (scripts/build_native.sh)")
         self.abin_f = abin.at(fo_sq.indices()) if abin is not None else None
         model.xray_structure._takanawa_abin = abin
         self.twin_fractions = tuple(hklf5.twin_fractions(basf)) if hklf5 is not None else ()
