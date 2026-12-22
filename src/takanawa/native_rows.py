@@ -577,8 +577,6 @@ def build(ls, objective_only):
     # the rows and the product in single precision (single.py), except for the matrix of the final su
     float32 = (not objective_only and ls.single is not None and ls.single.on and not ls.for_final_su
                and blas.ssyrk() is not None)
-    if not objective_only:
-        ls.built_single = float32
     lines, fo, sigma = ls.native["lines"], ls.native["fo"], ls.native["sigma"]
     workers = fork_blocks.SETTINGS.workers
     n = lines.n
@@ -637,6 +635,12 @@ def build(ls, objective_only):
             return weights[start:end], calculated[start:end]
         with blas.threads(1):
             ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), float32)
+            if float32 and not all(np.isfinite(part).all() for part in ls.native_sums):
+                single.LOG.debug("the sums are not finite in single precision: made again in double")
+                float32 = False
+                ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n))
+    if not objective_only:
+        ls.built_single = float32
     if lines.hklf5 is not None and not np.all(np.isfinite(calculated)):
         ls.refuse_not_finite(calculated)
     ls.reset()

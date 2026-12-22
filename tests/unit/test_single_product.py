@@ -61,12 +61,13 @@ def products(monkeypatch):
     return seen
 
 
-def break_products(monkeypatch, wanted):
-    """Leave a matrix that is not positive definite (the negative of the product) from the blocks that `wanted(dtype)` says."""
+def break_products(monkeypatch, wanted, bad=None):
+    """Leave a matrix that is not positive definite (the negative of the product), or `bad` (nan, inf), from the blocks that
+    `wanted(dtype)` says."""
     def broken(design, w, fo, c, part, scratch):
         BLOCK_PRODUCT(design, w, fo, c, part, scratch)
         if wanted(design.dtype):
-            part[0][...] = -part[0]
+            part[0][...] = -part[0] if bad is None else bad
     monkeypatch.setattr(native_rows, "block_product", broken)
 
 
@@ -212,6 +213,25 @@ def test_the_run_stops_as_before_when_double_fails_too(monkeypatch, caplog, cod_
     r.evaluate()
     with pytest.raises(RuntimeError, match="cholesky.failure"):
         r.run(3)
+
+
+@needs
+@pytest.mark.parametrize("bad", [np.nan, np.inf])
+def test_sums_that_are_not_finite_are_made_again_in_double_in_the_same_build(monkeypatch, caplog, bad):
+    monkeypatch.setenv("TAKANAWA_DOUBLE", "1")
+    reference = refinement("2243923")
+    reference.evaluate()
+    reference.run(3)
+    expected = values_and_su(reference)
+    monkeypatch.delenv("TAKANAWA_DOUBLE")
+    break_products(monkeypatch, lambda dtype: dtype == np.float32, bad)
+    r = refinement("2243923")
+    r.evaluate()
+    with caplog.at_level(logging.DEBUG, logger="takanawa.single"):
+        r.run(3)
+    assert r.single.on and len(r.cycles) == 3 and "not finite" in caplog.text     # the build, not the cycle, was made again
+    found = values_and_su(r)
+    assert max(abs(found[k][0] - expected[k][0]) / expected[k][1] for k in expected if expected[k][1] > 0) < 1e-12
 
 
 @needs

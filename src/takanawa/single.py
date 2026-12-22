@@ -15,7 +15,8 @@ The safeguards, which keep the results of shelxl's criteria (§2):
   keeps the condition number of the normal matrix where a float product carries it);
 - a cycle whose normal matrix has no Cholesky factor is made again in double, and so are the cycles after it
   (`Refinement.cycle`); when double fails too, the run stops as it always did;
-- a block of rows whose values leave float's range is made again in double (`native_rows.Kernel.rows`).
+- a block of rows whose values leave float's range, and sums that are not finite, are made again in double
+  (`native_rows.normal_sums`, `native_rows.build`).
 
 TAKANAWA_DOUBLE=1 in the environment makes everything double (for comparisons and tests; read at each build).  What happens is written to the
 logger "takanawa.single" (DEBUG): nothing of it is in the output of the run.
