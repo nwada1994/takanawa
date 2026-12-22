@@ -581,6 +581,26 @@ def test_the_classes_that_the_data_do_not_use_need_no_line(tmp_path):
     assert "TERMINATED" not in out and "** CANNOT" not in out and "R1 = " in (tmp_path / "t.lst").read_text()
 
 
+def test_with_r_free_only_the_classes_of_the_reflections_of_the_refinement_need_a_line(tmp_path):
+    """L.S. 2 -10: every 10th reflection in the order of name.fcf is left out of the refinement and is calculated without A + iB, so that SHELXL asks
+    for the line of the class of a reflection of the refinement and not for that of a class that only a free reflection is in
+    (tests/shelxl/test_rfree.py)."""
+    s, indices, f_omit, _ = synthetic(tmp_path, ls=2)
+    (tmp_path / "t.ins").write_text((tmp_path / "t.ins").read_text().replace("L.S. 2", "L.S. 2 -10"))
+    sg = s.xs.space_group()
+    classes = sorted((reflections.representative(h, sg, True) for h in indices), key=lambda h: (h[2], h[1], h[0]))
+    free, work = classes[9::10][:3], [c for i, c in enumerate(classes) if i % 10 != 9][:3]
+    at = {reflections.representative(h, sg, True): i for i, h in enumerate(indices)}
+    (tmp_path / "t.fab").write_text(fab_of(indices, f_omit, skip=[at[c] for c in free]))
+    out = run(tmp_path)
+    assert "TERMINATED" not in out and "R1(Free) = " in (tmp_path / "t.lst").read_text()
+    (tmp_path / "t.fab").write_text(fab_of(indices, f_omit, skip=[at[c] for c in free + work]))
+    out = run(tmp_path)
+    named = [l for l in out.splitlines() if l.startswith(" No partial structure factors A and B for reflection")]
+    assert "** TERMINATED BECAUSE 3 PARTIAL STRUCTURE FACTORS MISSING **" in out
+    assert named == [" No partial structure factors A and B for reflection%4d%4d%4d" % h for h in work]
+
+
 def test_a_line_that_is_no_number_is_refused_in_takanawas_words(tmp_path):
     s, indices, f_omit, _ = synthetic(tmp_path)
     (tmp_path / "t.fab").write_text("   1   2 abc  1.00  2.00\n" + fab_of(indices, f_omit))
