@@ -31,7 +31,7 @@ from scitbx.lstbx import normal_eqns_solving
 from smtbx.refinement import constraints, least_squares
 from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
 
-from . import adp, blas, cycle_tables, dwcut, extinction, inverse, lapack, listing, native_rows, origin, reflections, restraints
+from . import adp, blas, cycle_tables, dwcut, extinction, inverse, lapack, listing, native_rows, origin, reflections, restraints, single
 from . import hklf5 as hklf5_module
 from . import swat as swat_module
 from . import fourier_data as fourier
@@ -250,9 +250,14 @@ def _stable_least_squares(*args, **kwargs):
     # restraint equations, followed by origin fixing and regularization.
     class StableLeastSquares(least_squares.crystallographic_ls_class()):
         _factor = _lapack_step = None       # LAPACK's, of the last `solve`
+        single = None                       # single.Single of the refinement (Refinement._setup)
+        built_single = False                # the last normal matrix was made in single precision
+        for_final_su = False                # the matrix of the final su: double (single.py)
 
         def build_up(self, objective_only=False):
             self._factor = self._lapack_step = None
+            if not objective_only:
+                self.built_single = False
             correction = self.dw_correction
             if correction is not None:
                 if (self.f_mask is not None
@@ -442,8 +447,7 @@ def _stable_least_squares(*args, **kwargs):
         def solve(self):
             """The step, from LAPACK's Cholesky factor; scitbx's where LAPACK is not used or the matrix is not
             positive definite (it raises the failure)."""
-            self._factor = lapack.factorise(self.normal_matrix_packed_u(), self.reparametrisation.n_independents,
-                                            getattr(self, "_fp64_final", False))
+            self._factor = lapack.factorise(self.normal_matrix_packed_u(), self.reparametrisation.n_independents)
             if self._factor is None:
                 return super().solve()
             self._lapack_step = self._factor.solve(self.opposite_of_gradient())
@@ -525,6 +529,7 @@ class Refinement:
         # R_free (rfree.FreeSet): `fo_sq` is the work set, and `free.free` the reflections left out of it
         self.free = free
         self._native = {}       # what native_rows keeps over the builds of this refinement
+        self.single = single.Single(damping)    # whether the normal matrices of the cycles are single precision
         self.extinction = extinction
         self.swat = swat
         # HKLF 5 (hklf5.Hklf5Set, step T-1a): `fo_sq` is the set's measurements, whose indices may repeat, so
@@ -788,6 +793,7 @@ class Refinement:
                                            if self.origin_rows_in_matrix else oop.null()))
         self.ls.wavelength = self.model.wavelength
         self.ls.native = self._native
+        self.ls.single = self.single
         if self.abin_f is not None:
             self.ls.abin_f = self.abin_f
             self.ls.abin = self.abin
@@ -1051,6 +1057,19 @@ class Refinement:
                      for row in getattr(getattr(self.ls, name, None), "display_rows", ()))
 
     def cycle(self):
+        """One cycle.  When the normal matrix of a cycle was made in single precision and has no Cholesky factor, the cycle
+        is made again in double, and so are the cycles after it (single.py); when double fails too, the run stops as it
+        always did."""
+        try:
+            return self._cycle()
+        except (RuntimeError, np.linalg.LinAlgError) as error:
+            if not (self.single.on and self.ls.built_single
+                    and (_cholesky_failure(error) or isinstance(error, np.linalg.LinAlgError))):
+                raise
+        self.single.give_up("no Cholesky factor of the normal matrix of cycle %d" % (len(self.cycles) + 1))
+        return self._cycle()
+
+    def _cycle(self):
         t0 = time.perf_counter()
         swat_g_before = None
         if self.swat is not None:
@@ -2034,7 +2053,7 @@ class Refinement:
 
     def _build_covariance_of(self, ls):
         if not getattr(ls, "matrix_built", False):
-            ls._fp64_final = True       # the matrix of the final su (TAKANAWA_FP32 `final64`, fp32.py)
+            ls.for_final_su = True      # its rows and product are double (single.py)
             ls.build_up()
         if not getattr(ls, "covariance_damped", False):
             if self._linear_transform is None:

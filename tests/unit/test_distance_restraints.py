@@ -61,7 +61,8 @@ def test_independent_distance_derivatives(pair, operation):
     assert row == pytest.approx(numerical, abs=1e-7)
 
 
-def test_matrix_addition_and_data_covariance_scale():
+def test_matrix_addition_and_data_covariance_scale(monkeypatch):
+    monkeypatch.setenv("TAKANAWA_DOUBLE", "1")      # the double matrix against data_normal_equations' (single.py: 1e-7)
     r = refinement('DFIX 1.6 .02 C1 C2\nDANG 2.6 .07 C1 C3')
     ls = r.ls
     from takanawa.normal_eqns import data_normal_equations

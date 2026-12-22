@@ -16,6 +16,13 @@ from takanawa.refine import Refinement, _regularize_unidentifiable_columns
 from takanawa.shelx import build
 
 
+@pytest.fixture(autouse=True)
+def double_precision(monkeypatch):
+    """The product is compared with smtbx's BLAS-2 equations to 1e-12: the double route.  (The rows and the product in
+    single precision of single.py have 1e-7; tests/unit/test_native_paths.py compares them with smtbx's to 1e-5.)"""
+    monkeypatch.setenv("TAKANAWA_DOUBLE", "1")
+
+
 class Reference(least_squares.crystallographic_ls_class(
         normal_eqns.non_linear_ls_with_separable_scale_factor_BLAS_2)):
     """smtbx's BLAS-2 normal equations of the data, the restraints manager and the distance restraints.  The rows that

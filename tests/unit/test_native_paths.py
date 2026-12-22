@@ -12,6 +12,17 @@ from takanawa import native_rows
 pytestmark = pytest.mark.skipif(native_rows.LIB is None, reason="the C++ kernel is not built")
 
 
+@pytest.fixture(params=["double", "single"])
+def tolerance(request, monkeypatch):
+    """The route of the kernel in double (against smtbx to 2e-11), and in single precision (single.py: the rows and the
+    product in float, to 1e-5 of the largest value)."""
+    if request.param == "double":
+        monkeypatch.setenv("TAKANAWA_DOUBLE", "1")
+    else:
+        monkeypatch.delenv("TAKANAWA_DOUBLE", raising=False)
+    return 2e-11 if request.param == "double" else 1e-5
+
+
 def state(r, native, objective_only=False):
     """What a build leaves on the least-squares object, from a fresh object of the same structure."""
     r._setup()
@@ -37,6 +48,8 @@ def state(r, native, objective_only=False):
 
 
 def assert_same(r, tolerance=2e-11):
+    """The normal equations are those of the other route to `tolerance`; what is not built in the normal equations (the
+    objective only) is double always."""
     for objective_only in (False, True):
         expected, mine = state(r, False, objective_only), state(r, True, objective_only)
         assert expected.keys() == mine.keys()
@@ -44,7 +57,7 @@ def assert_same(r, tolerance=2e-11):
             size = np.max(np.abs(value))
             if name == "rhs":       # the difference of two large vectors (test_blas3_product.py)
                 size = max(size, mine["scale"][0] * np.max(np.abs(mine["cross"])) / mine["sum w Fo^4"][0])
-            assert np.max(np.abs(mine[name] - value)) <= tolerance * size, name
+            assert np.max(np.abs(mine[name] - value)) <= (2e-11 if objective_only else tolerance) * size, name
 
 
 def with_abin(cod_id):
@@ -56,32 +69,32 @@ def with_abin(cod_id):
 
 
 @pytest.mark.parametrize("name", sorted(PATHS))
-def test_the_path_is_that_of_smtbx(name):
+def test_the_path_is_that_of_smtbx(name, tolerance):
     cod_id, arguments, setup = PATHS[name]
-    assert_same(refinement_of(cod_id, setup, **arguments(_model_of(cod_id))))
+    assert_same(refinement_of(cod_id, setup, **arguments(_model_of(cod_id))), tolerance)
 
 
-def test_abin_is_that_of_smtbx():
-    assert_same(with_abin("2243923"))
+def test_abin_is_that_of_smtbx(tolerance):
+    assert_same(with_abin("2243923"), tolerance)
 
 
-def test_abin_with_extinction_is_that_of_smtbx():
+def test_abin_with_extinction_is_that_of_smtbx(tolerance):
     cod_id, arguments, setup = PATHS["exti"]
     r = refinement_of(cod_id, setup, **arguments(_model_of(cod_id)))
     r.abin_f = with_abin(cod_id).abin_f
-    assert_same(r)
+    assert_same(r, tolerance)
 
 
 @pytest.mark.parametrize("cod_id", ["2023298", "2023092", "2023478"])
-def test_hklf5_is_that_of_smtbx(hklf5_structure, cod_id):      # noqa: F811
-    assert_same(hklf5_structure[cod_id])
+def test_hklf5_is_that_of_smtbx(hklf5_structure, cod_id, tolerance):      # noqa: F811
+    assert_same(hklf5_structure[cod_id], tolerance)
 
 
-def test_swat_with_the_spacing_limit_is_that_of_the_other_route():
+def test_swat_with_the_spacing_limit_is_that_of_the_other_route(tolerance):
     cod_id, arguments, setup = PATHS["swat"]
     r = refinement_of(cod_id, setup, **arguments(_model_of(cod_id)))
     r.swat.clamp = True
-    assert_same(r)
+    assert_same(r, tolerance)
 
 
 def test_a_mask_of_another_program_is_left_to_smtbx():

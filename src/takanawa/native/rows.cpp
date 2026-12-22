@@ -96,9 +96,9 @@ inline void wave(double x, double a, double &re, double &im) {
 
 inline double clamp(double a) { return a < -700.0 ? -700.0 : (a > 700.0 ? 700.0 : a); }
 
-// The same in single precision (the J of docs/findings/fp32.md): cos and sin of 2 pi x (x: turns), and exp(a), multiplied;
-// a in [-80, 80] (float's range), the series cut where float's last bit is.  An argument of any size is reduced in float
-// (the all-float phase of the study), or the caller reduces it to [-1/2, 1/2] in double first.
+// The same in single precision (the rows of the least squares, docs/findings/fp32.md): cos and sin of 2 pi x (x: turns,
+// reduced to [-1/2, 1/2] in double by the caller), and exp(a), multiplied; a in [-80, 80] (float's range), the series cut
+// where float's last bit is.
 const float ROUND_F = 12582912.0f;                              // 1.5 * 2^23
 
 inline int32_t bits(float x) { int32_t i; memcpy(&i, &x, 4); return i; }
@@ -306,37 +306,33 @@ TK_API int tk_rows(const Model *m, int64_t n, const int32_t *hkl, const double *
     return 0;
 }
 
-// ---- single precision (the J of docs/findings/fp32.md) ----
+// ---- single precision (the rows of the least squares, docs/findings/fp32.md) ----
 //
-// The same rows with the work in float: R is float, D the type of the rows written (float or double), PHASE64 reduces the
-// phase 2 pi (h x + k y + l z + h t) to [-1/2, 1/2] turns in double before it becomes float (otherwise all float), ACC the
-// type of the sums over the atoms of a scattering type.  F and I come back as double (the float values widened).
+// The rows of tk_rows with the work in float and the rows written as float.  The phase 2 pi (h x + k y + l z + h t) is
+// reduced to [-1/2, 1/2] turns in double first (the indices of an operation are exact in double): the integer turns taken
+// off there are what float cannot hold.  The sums over the atoms of a scattering type and over the operations of the
+// intensity are made in double.  F and I come back as double (the float values widened).
 // Returns 0, 1 (no memory) or 2 (a value is not finite: the exponent of a very negative U is beyond float's range; the
 // caller makes the rows again in double).
-template <typename D, bool PHASE64, typename ACC>
-static int rows_single(const Model *m, int64_t n, const int32_t *hkl, const double *f0, const double *d_star_sq,
-                       const double *add, double *f_out, double *i_out, D *design, const int64_t *target,
-                       const double *factor) {
+TK_API int tk_rows_single(const Model *m, int64_t n, const int32_t *hkl, const double *f0,
+                          const double *d_star_sq, const double *add, double *f_out, double *i_out, float *design,
+                          const int64_t *target, const double *factor) {
     typedef float R;
     const int64_t na = m->n_atoms, ns = m->n_ops, nt = m->n_types;
     const int64_t pad = (na + 15) / 16 * 16;
-    // the model as float: x y z (3), u (6), u_iso, occ, weight, then the work arrays
-    const int64_t nconv = 3 * pad + 6 * pad + 3 * pad;
-    R *store = static_cast<R *>(calloc(nconv + pad * (2 * ns + 12) + 3 * ns + m->n_grad + 1 + 12 * ns, sizeof(R)));
+    // u (6), u_iso, occ and weight of the atoms as float, then the work arrays
+    R *store = static_cast<R *>(calloc(9 * pad + pad * (2 * ns + 12) + 3 * ns + m->n_grad + 1 + 9 * ns, sizeof(R)));
     if (!store) return 1;
-    R *xf = store, *yf = xf + pad, *zf = yf + pad, *uf = zf + pad, *uif = uf + 6 * pad, *occf = uif + pad,
-      *wf = occf + pad;
+    R *uf = store, *uif = uf + 6 * pad, *occf = uif + pad, *wf = occf + pad;
     for (int64_t j = 0; j < na; j++) {
-        xf[j] = static_cast<R>(m->x[j]); yf[j] = static_cast<R>(m->y[j]); zf[j] = static_cast<R>(m->z[j]);
         for (int d = 0; d < 6; d++) uf[d * pad + j] = static_cast<R>(m->u[d * na + j]);
         uif[j] = static_cast<R>(m->u_iso[j]); occf[j] = static_cast<R>(m->occ[j]); wf[j] = static_cast<R>(m->weight[j]);
     }
     R *zr = wf + pad, *zi = zr + pad * ns;
     R *scale = zi + pad * ns, *g = scale + pad;                       // g: [11][pad]
     R *hr = g + 11 * pad, *grad = hr + 3 * ns;
-    R *rotf = grad + m->n_grad + 1, *transf = rotf + 9 * ns;           // 9 ns + 3 ns floats
+    R *rotf = grad + m->n_grad + 1;                                    // 9 ns floats
     for (int64_t s = 0; s < 9 * ns; s++) rotf[s] = static_cast<R>(m->rot[s]);
-    for (int64_t s = 0; s < 3 * ns; s++) transf[s] = static_cast<R>(m->trans[s]);
     const R TWO_PI_F = 6.2831855f, TWO_PI_SQ_F = 19.739208f;
     int bad = 0;
     for (int64_t i = 0; i < n; i++) {
@@ -354,30 +350,20 @@ static int rows_single(const Model *m, int64_t n, const int32_t *hkl, const doub
             const R h1 = h * R_[0] + k * R_[3] + l * R_[6], h2 = h * R_[1] + k * R_[4] + l * R_[7],
                     h3 = h * R_[2] + k * R_[5] + l * R_[8];
             hr[3 * s] = h1; hr[3 * s + 1] = h2; hr[3 * s + 2] = h3;
-            const R ht = h * transf[3 * s] + k * transf[3 * s + 1] + l * transf[3 * s + 2];
             const R q11 = -TWO_PI_SQ_F * h1 * h1, q22 = -TWO_PI_SQ_F * h2 * h2, q33 = -TWO_PI_SQ_F * h3 * h3,
                     q12 = -2 * TWO_PI_SQ_F * h1 * h2, q13 = -2 * TWO_PI_SQ_F * h1 * h3,
                     q23 = -2 * TWO_PI_SQ_F * h2 * h3;
-            const R *RESTRICT x = xf, *RESTRICT y = yf, *RESTRICT z = zf, *RESTRICT u = uf;
+            const R *RESTRICT u = uf;
             R *RESTRICT r = zr + pad * s, *RESTRICT q = zi + pad * s;
-            if (PHASE64) {
-                // the integer turns are taken off in double (the indices of the operation are exact in double)
-                const double d1 = hd * Rd[0] + kd * Rd[3] + ld * Rd[6], d2 = hd * Rd[1] + kd * Rd[4] + ld * Rd[7],
-                             d3 = hd * Rd[2] + kd * Rd[5] + ld * Rd[8];
-                const double dt = hd * Td[0] + kd * Td[1] + ld * Td[2];
-                const double *RESTRICT xd = m->x, *RESTRICT yd = m->y, *RESTRICT zd = m->z;
-                for (int64_t j = 0; j < na; j++) {
-                    R a = q11 * u[j] + q22 * u[pad + j] + q33 * u[2 * pad + j] + q12 * u[3 * pad + j]
-                        + q13 * u[4 * pad + j] + q23 * u[5 * pad + j];
-                    const double turns = d1 * xd[j] + d2 * yd[j] + d3 * zd[j] + dt;
-                    wave(static_cast<R>(turns - ((turns + ROUND) - ROUND)), clamp(a), r[j], q[j]);
-                }
-            } else {
-                for (int64_t j = 0; j < na; j++) {
-                    R a = q11 * u[j] + q22 * u[pad + j] + q33 * u[2 * pad + j] + q12 * u[3 * pad + j]
-                        + q13 * u[4 * pad + j] + q23 * u[5 * pad + j];
-                    wave(h1 * x[j] + h2 * y[j] + h3 * z[j] + ht, clamp(a), r[j], q[j]);
-                }
+            const double d1 = hd * Rd[0] + kd * Rd[3] + ld * Rd[6], d2 = hd * Rd[1] + kd * Rd[4] + ld * Rd[7],
+                         d3 = hd * Rd[2] + kd * Rd[5] + ld * Rd[8];
+            const double dt = hd * Td[0] + kd * Td[1] + ld * Td[2];
+            const double *RESTRICT xd = m->x, *RESTRICT yd = m->y, *RESTRICT zd = m->z;
+            for (int64_t j = 0; j < na; j++) {
+                R a = q11 * u[j] + q22 * u[pad + j] + q33 * u[2 * pad + j] + q12 * u[3 * pad + j]
+                    + q13 * u[4 * pad + j] + q23 * u[5 * pad + j];
+                const double turns = d1 * xd[j] + d2 * yd[j] + d3 * zd[j] + dt;
+                wave(static_cast<R>(turns - ((turns + ROUND) - ROUND)), clamp(a), r[j], q[j]);
             }
         }
         {
@@ -399,19 +385,19 @@ static int rows_single(const Model *m, int64_t n, const int32_t *hkl, const doub
             const R *RESTRICT r = zr + pad * s, *RESTRICT q = zi + pad * s;
             for (int64_t j = 0; j < na; j++) { sr[j] += r[j]; si[j] += q[j]; }
         }
-        ACC fr = 0, fi = 0;
+        double fr = 0, fi = 0;
         for (int64_t t = 0; t < nt; t++) {
-            ACC a = 0, b = 0;
+            double a = 0, b = 0;
             for (int64_t j = m->type_start[t]; j < m->type_start[t + 1]; j++) {
-                const ACC w = static_cast<ACC>(scale[j] * occf[j]);
+                const double w = static_cast<double>(scale[j] * occf[j]);
                 a += w * sr[j];
                 b += w * si[j];
             }
             if (m->centric) {
-                const ACC p = a + (c_re * a + c_im * b), q = b + (c_im * a - c_re * b);
+                const double p = a + (c_re * a + c_im * b), q = b + (c_im * a - c_re * b);
                 a = p; b = q;
             }
-            const ACC ffr = static_cast<ACC>(f0[nt * i + t] + m->fp[t]), ffi = static_cast<ACC>(m->fdp[t]);
+            const double ffr = f0[nt * i + t] + m->fp[t], ffi = m->fdp[t];
             fr += ffr * a - ffi * b;
             fi += ffr * b + ffi * a;
         }
@@ -421,7 +407,6 @@ static int rows_single(const Model *m, int64_t n, const int32_t *hkl, const doub
         f_out[2 * i] = frf; f_out[2 * i + 1] = fif;
         i_out[i] = intensity;
         if (!(intensity <= 3.0e38f)) bad = 1;       // also NaN
-        if (!design) continue;
 
         const R ds = static_cast<R>(d_star_sq[i]);
         for (int64_t t = 0; t < nt; t++) {
@@ -468,35 +453,17 @@ static int rows_single(const Model *m, int64_t n, const int32_t *hkl, const doub
                 }
             }
         }
-        D *RESTRICT row = design + (target ? target[i] : i) * m->n_rows;
-        if (!target) memset(row, 0, m->n_rows * sizeof(D));
+        R *RESTRICT row = design + (target ? target[i] : i) * m->n_rows;
+        if (!target) memset(row, 0, m->n_rows * sizeof(R));
         const R f = target ? static_cast<R>(factor[i]) : 1.0f;
         for (int64_t c = 0; c < m->n_grad; c++) {
             const R v = f * grad[c];
             for (int64_t e = m->jac_start[c]; e < m->jac_start[c + 1]; e++)
-                row[m->jac_row[e]] += static_cast<D>(m->jac_value[e] * v);
+                row[m->jac_row[e]] += static_cast<R>(m->jac_value[e] * v);
         }
     }
     free(store);
     return bad ? 2 : 0;
-}
-
-// flags: 1 the phase reduced in double, 2 sums over the atoms of a type in float (otherwise double), 4 the rows are
-// float (otherwise double).
-TK_API int tk_rows_single(const Model *m, int64_t n, const int32_t *hkl, const double *f0,
-                          const double *d_star_sq, const double *add, double *f_out, double *i_out, void *design,
-                          const int64_t *target, const double *factor, int64_t flags) {
-    const bool phase64 = flags & 1, acc_float = flags & 2, rows_float = flags & 4;
-#define TK_CALL(D, P, A) return rows_single<D, P, A>(m, n, hkl, f0, d_star_sq, add, f_out, i_out, \
-                                                      static_cast<D *>(design), target, factor)
-    if (rows_float) {
-        if (phase64) { if (acc_float) TK_CALL(float, true, float); else TK_CALL(float, true, double); }
-        else { if (acc_float) TK_CALL(float, false, float); else TK_CALL(float, false, double); }
-    } else {
-        if (phase64) { if (acc_float) TK_CALL(double, true, float); else TK_CALL(double, true, double); }
-        else { if (acc_float) TK_CALL(double, false, float); else TK_CALL(double, false, double); }
-    }
-#undef TK_CALL
 }
 
 // Multiply row i of `design` (n x p) by sqrt(w_i), after adding w_i fo_i and w_i fc_i times it to yo and yc, in the
@@ -554,25 +521,7 @@ TK_API void tk_add_upper(int64_t n, const double *part, double *sum) {
     }
 }
 
-// The single-precision parts (docs/findings/fp32.md; TAKANAWA_FP32 in fp32.py).
-// Like tk_weigh, but the weighted row goes to `out` as float32 (design is not changed); yo and yc are sums in double of
-// the double rows, as before.
-TK_API void tk_weigh32(int64_t n, int64_t p, const double *w, const double *fo, const double *fc,
-                       const double *design, double *yo, double *yc, float *out) {
-    for (int64_t i = 0; i < n; i++) {
-        const double *RESTRICT row = design + i * p;
-        float *RESTRICT o = out + i * p;
-        double *RESTRICT a = yo, *RESTRICT b = yc;
-        const double wo = w[i] * fo[i], wc = w[i] * fc[i], root = sqrt(w[i]);
-        for (int64_t j = 0; j < p; j++) {
-            const double v = row[j];
-            a[j] += v * wo;
-            b[j] += v * wc;
-            o[j] = static_cast<float>(v * root);
-        }
-    }
-}
-
+// The product of single precision (docs/findings/fp32.md).
 // Like tk_weigh for rows that are float already: the row is multiplied by sqrt(w) in place (in float), yo and yc are sums
 // in double.
 TK_API void tk_weigh_float(int64_t n, int64_t p, const double *w, const double *fo, const double *fc,
@@ -591,40 +540,6 @@ TK_API void tk_weigh_float(int64_t n, int64_t p, const double *w, const double *
     }
 }
 
-// TF32 (10 bits of mantissa), round to nearest even, of a float: the rows that a tensor core multiplies.
-static inline float tf32(float x) {
-    uint32_t u;
-    memcpy(&u, &x, 4);
-    if ((u & 0x7f800000u) == 0x7f800000u) return x;         // inf, NaN
-    u += 0x0fffu + ((u >> 13) & 1u);
-    u &= ~0x1fffu;
-    memcpy(&x, &u, 4);
-    return x;
-}
-
-// Like tk_weigh32, with the row as float first (what the rows of a float product are) and then as TF32: `high` gets
-// the TF32 rounding H; with `split` `low` gets the TF32 rounding of what is left, L (so that H + L is the float row up to
-// 2^-21), for HtH + HtL + LtH (TF32x3).
-TK_API void tk_weigh_tf32(int64_t n, int64_t p, const double *w, const double *fo, const double *fc,
-                          const double *design, double *yo, double *yc, float *high, float *low, int64_t split) {
-    for (int64_t i = 0; i < n; i++) {
-        const double *RESTRICT row = design + i * p;
-        float *RESTRICT h = high + i * p;
-        float *RESTRICT l = low + i * p;
-        double *RESTRICT a = yo, *RESTRICT b = yc;
-        const double wo = w[i] * fo[i], wc = w[i] * fc[i], root = sqrt(w[i]);
-        for (int64_t j = 0; j < p; j++) {
-            const double v = row[j];
-            a[j] += v * wo;
-            b[j] += v * wc;
-            const float x = static_cast<float>(v * root);
-            const float hi = tf32(x);
-            h[j] = hi;
-            if (split) l[j] = tf32(x - hi);
-        }
-    }
-}
-
 // part (double) = the upper triangle of part32 (float), both row-major n x n.
 TK_API void tk_widen_upper(int64_t n, const float *part32, double *part) {
     for (int64_t i = 0; i < n; i++) {
@@ -634,42 +549,7 @@ TK_API void tk_widen_upper(int64_t n, const float *part32, double *part) {
     }
 }
 
-// The packed upper triangle (by rows) scaled by dinv[i] dinv[j] (a unit diagonal) into the upper triangle of a row-major
-// n x n matrix, as float or as double (the double one also symmetric when `full`).
-TK_API void tk_scale_unpack32(int64_t n, const double *packed, const double *dinv, float *out) {
-    for (int64_t i = 0; i < n; i++) {
-        for (int64_t j = i; j < n; j++) out[i * n + j] = static_cast<float>(packed[j - i] * dinv[i] * dinv[j]);
-        packed += n - i;
-    }
-}
-
-TK_API void tk_scale_unpack64(int64_t n, const double *packed, const double *dinv, double *out, int64_t full) {
-    for (int64_t i = 0; i < n; i++) {
-        for (int64_t j = i; j < n; j++) {
-            const double v = packed[j - i] * dinv[i] * dinv[j];
-            out[i * n + j] = v;
-            if (full) out[j * n + i] = v;
-        }
-        packed += n - i;
-    }
-}
-
-// packed[i][j] = dense[i][j] dinv[i] dinv[j] for the upper triangle of a row-major float or double matrix.
-TK_API void tk_pack_unscale32(int64_t n, const float *dense, const double *dinv, double *packed) {
-    for (int64_t i = 0; i < n; i++) {
-        for (int64_t j = i; j < n; j++) packed[j - i] = static_cast<double>(dense[i * n + j]) * dinv[i] * dinv[j];
-        packed += n - i;
-    }
-}
-
-TK_API void tk_pack_unscale64(int64_t n, const double *dense, const double *dinv, double *packed) {
-    for (int64_t i = 0; i < n; i++) {
-        for (int64_t j = i; j < n; j++) packed[j - i] = dense[i * n + j] * dinv[i] * dinv[j];
-        packed += n - i;
-    }
-}
-
-TK_API int64_t tk_version() { return 5; }
+TK_API int64_t tk_version() { return 6; }
 
 // The first 16 digits of the SHA-256 of this file when the library was built (scripts/build_native.sh).
 #ifndef TK_SOURCE
