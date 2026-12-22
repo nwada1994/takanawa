@@ -20,6 +20,7 @@ import numpy as np
 import pytest
 
 import test_hklf5 as t
+from cctbx import miller
 from takanawa import job, reflections
 from takanawa.dev import cifref, compare, fcf_check, fourier_check as fc, listing_check, listing_format_check as lfc, listing_reflections_check as lrc, shelxl
 
@@ -363,12 +364,41 @@ def test_the_stops_of_the_first_calculation_are_shelxls(tmp_path, ls, what):
         assert [l for l in res_s if not l.strip().startswith(("cmp.res", "created by"))] == [l for l in res_t if not l.strip().startswith(("cmp.res", "created by"))]
 
 
+@pytest.mark.parametrize("symbol,seed", [("P 21 21 21", 20), ("P 1 21 1", 5), ("P 4", 20)])
+@pytest.mark.parametrize("what", ["a reflection (both of its indices)", "a reflection of a zone", "one index of a Friedel pair", "30 reflections"])
+def test_the_classes_without_a_line_of_an_inversion_twin_are_named_as_shelxl_does(tmp_path, symbol, seed, what):
+    """HKLF 4 data with TWIN: a reflection whose class (with its Friedel opposite) name.fab has no line for asks for two lines, the second
+    component's at -h (` (twin component  2)`) first and its own after it, in the order of the reflections of name.fcf, and the count is of
+    those lines; one line of a Friedel pair is enough (as without a twin).  The first 20 are named, all are counted."""
+    s = synth(symbol, seed, anomalous=True, cell=None, d_min=1.3)
+    ins, lines, fab = case(s, ls=3, extra=["ABIN", "TWIN", "BASF 0.2"], lists=("LIST 4",), twin=0.3, noise=0.0)
+    rows = fab.splitlines()[:-1]
+    indices = [tuple(int(v) for v in r.split()[:3]) for r in rows]
+    sg = s.xs.space_group()
+    classes = {}
+    for h in indices:
+        classes.setdefault(reflections.representative(h, sg, True), []).append(h)
+    ordered = sorted(classes.values(), key=lambda m: reflections.representative(m[0], sg, True)[::-1])
+    zone = next(m for m in ordered if len(m) == 1 and tuple(-v for v in m[0]) in {tuple(int(x) for x in e.h()) for e in miller.sym_equiv_indices(sg, m[0]).indices()})
+    pair = next(m for m in ordered if len(m) == 2)
+    dropped = {"a reflection (both of its indices)": pair, "a reflection of a zone": zone, "one index of a Friedel pair": pair[:1],
+               "30 reflections": [h for m in ordered[10:40] for h in m]}[what]
+    out = run_both(tmp_path, ins, lines, "\n".join(r for r, h in zip(rows, indices) if h not in dropped) + "\n0 0 0 0 0\n")
+    assert stars_and_lines(out["shelxl"][0]) == stars_and_lines(out["takanawa"][0])
+    assert stars_and_lines(out["shelxl"][1]) == stars_and_lines(out["takanawa"][1])
+    assert (what == "one index of a Friedel pair") == (not stars_and_lines(out["shelxl"][0])), what
+    if what == "30 reflections":
+        shown = stars_and_lines(out["shelxl"][0])
+        assert sum("No partial" in l for l in shown) == 20 and int(re.search(r"BECAUSE (\d+) PARTIAL", shown[-1])[1]) > 20
+    report = lfc.check(out["shelxl"][0], out["shelxl"][1], out["takanawa"][0], out["takanawa"][1], "cmp")
+    assert not [p for p in report.pairs if not p.ok], lfc.format_report(report)
+
+
 @pytest.mark.parametrize("what", ["exti", "exti and ls 3", "inversion twin", "inversion twin and exti"])
 def test_the_res_of_a_stop_has_exti_and_basf_where_shelxl_puts_them(tmp_path, what):
     """name.res of the stop of the first calculation is the input as a .res (WGHT and FVAR before the first atom): EXTI, then BASF, with their
     starting values after WGHT as a finished .res has them, not where the .ins has them (HKLF 4 data, plain or an inversion twin; the HKLF 5
-    data have the same in test_abin_hklf5.py).  The lines that name the classes of an inversion twin are not compared (shelxl asks
-    for the line of each component of a reflection, takanawa for the line of the reflection: see the findings, `ABIN and HKLF 5`, 6)."""
+    data have the same in test_abin_hklf5.py)."""
     if what.startswith("inversion"):
         s = synth("P 21 21 21", 20, anomalous=True, cell=None, d_min=1.1)
         extra = ["ABIN", "TWIN", "BASF 0.2"] + (["EXTI 0.03"] if "exti" in what else [])
@@ -380,8 +410,7 @@ def test_the_res_of_a_stop_has_exti_and_basf_where_shelxl_puts_them(tmp_path, wh
     out = run_both(tmp_path, ins, lines, "\n".join(rows[:-3]) + "\n0 0 0 0 0\n")
     for who in ("shelxl", "takanawa"):
         assert any("TERMINATED BECAUSE" in l for l in stars_and_lines(out[who][0])), who
-    if not what.startswith("inversion"):
-        assert stars_and_lines(out["shelxl"][0]) == stars_and_lines(out["takanawa"][0])
+    assert stars_and_lines(out["shelxl"][0]) == stars_and_lines(out["takanawa"][0])
     res_s, res_t = ((tmp_path / who / "cmp.res").read_text(encoding="latin-1").splitlines() for who in ("shelxl", "takanawa"))
     keep = lambda text: [l for l in text if not l.strip().startswith(("cmp.res", "created by"))]
     assert keep(res_s) == keep(res_t)

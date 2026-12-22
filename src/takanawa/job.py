@@ -615,7 +615,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     if refusal is not None:
         raise policy.Refused([refusal])
     if partial is not None:
-        entries = _classes_without_partial_factors(partial, fo_sq, hklf5_set, model)
+        entries = _classes_without_partial_factors(partial, fo_sq, hklf5_set, model, twinned=bool(twin_components))
         if entries:
             _stop_for_missing_factors(refinement, entries, n_cycles, res_path)
     initial = refinement.evaluate()
@@ -680,9 +680,11 @@ def _partial_factors(fab_path, model):
         raise Stop(str(e)) from None
 
 
-def _classes_without_partial_factors(partial, fo_sq, hklf5_set, model):
+def _classes_without_partial_factors(partial, fo_sq, hklf5_set, model, twinned=False):
     """[(index, component number)] of what name.fab has no A + iB for, in the order SHELXL names them.  HKLF 4 data: the classes of
-    the data, each once, by the largest (l, k, h) of the class (the order of name.fcf).  HKLF 5 data: a line of a group that is kept (the
+    the data, each once, by the largest (l, k, h) of the class (the order of name.fcf); with an inversion twin (`twinned`) each of them is
+    two entries, the second component's at -h first (` (twin component  2)`) and the reflection's own after it, and the count is of
+    entries (docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 6).  HKLF 5 data: a line of a group that is kept (the
     components too: each takes A + iB of its own index) whose class has no line, by the line, at the index it is written at, in the
     order of the file (a class that many lines are in is named for each of them), with the batch number of the line (the number of its
     domain: the name has ' (twin component n)' at 2 or more); a systematically absent line asks for no class, and the lines of the
@@ -691,7 +693,10 @@ def _classes_without_partial_factors(partial, fo_sq, hklf5_set, model):
         indices = [tuple(int(v) for v in h) for h in fo_sq.indices()]
         sg = model.xray_structure.space_group()
         classes = {reflections.representative(indices[i], sg, friedel=not fo_sq.anomalous_flag()) for i in partial.missing(indices)}
-        return [(h, 1) for h in sorted(classes, key=lambda h: (h[2], h[1], h[0]))]
+        found = sorted(classes, key=lambda h: (h[2], h[1], h[0]))
+        if twinned:
+            return [entry for h in found for entry in ((tuple(-v for v in h), 2), (h, 1))]
+        return [(h, 1) for h in found]
     import numpy as np
     indices = np.vstack([np.array([tuple(h) for h in fo_sq.indices()], dtype=np.int64).reshape(-1, 3),
                          hklf5_set.component_hkl.reshape(-1, 3)])
