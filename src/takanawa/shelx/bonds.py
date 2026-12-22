@@ -100,6 +100,16 @@ def allowed_parts(part, bonded_parts, links=()):
     return base | {q for pair in links for p in base if p > 0 and p in pair for q in pair}
 
 
+def substituent_parts(part, links=()):
+    """The PARTs (signed numbers) of the substituents of the atom X that a group of hydrogen atoms in PART `part` (the number without its
+    sign) takes its orientation from (the substituent of X that a CH3 is staggered on, that the plane of a =CH2 is that of): PART 0, its
+    own PART and the PARTs a BIND of two positive numbers links to it, as for the bonds of the parent (`allowed_parts`).  None: every
+    PART, for a group in PART 0 (docs/findings/cif-inputs.md, 2.1, 6)."""
+    if not part:
+        return None
+    return {0, part, -part} | {q for pair in links if part in pair for q in pair}
+
+
 def indices_for_riding(model):
     """Use signed source PARTs to build a riding table without losing same-part bonds.  The hydrogen atoms of a group in PART 0 on a
     parent that bonds to two or more PARTs take the conformer of the lowest of them, which is what makes smtbx count the bonds of PART 0
@@ -149,12 +159,14 @@ def prune(afix_groups, connectivity, parts=None, links=()):
     def is_hydrogen(j):
         return scatterers[j].scattering_type in ("H", "D")
 
-    def others(i):
+    def others(i, part):
+        allowed = None if parts is None else substituent_parts(part, links)
+
         def count(bond):
             _, j, op = bond
             n = 0
             for k, ops_k in table[j].items():
-                if is_hydrogen(k):
+                if is_hydrogen(k) or (allowed is not None and parts[k] not in allowed):
                     continue
                 for op_k in operations(ops_k):
                     if k == i and op.multiply(op_k).is_unit_mx():
@@ -187,7 +199,7 @@ def prune(afix_groups, connectivity, parts=None, links=()):
             removed += 1
         if g.m not in HANDLED:
             continue
-        keep = {(j, str(op)) for _, j, op in counted(bonds, g.m, others(i))}
+        keep = {(j, str(op)) for _, j, op in counted(bonds, g.m, others(i, part))}
         kept.setdefault(i, set()).update(keep)
         dropped.setdefault(i, {}).update({(j, str(op)): (j, op) for _, j, op in bonds
                                           if (j, str(op)) not in keep})

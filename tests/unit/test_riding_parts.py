@@ -1,11 +1,14 @@
 """Riding hydrogen atoms on a parent that bonds to the atoms of two or more PARTs (docs/findings/cif-inputs.md, 2.1 and 3): a group in PART n
 counts the bonds to the atoms of PART 0 and PART n, a group in PART 0 those to the atoms of PART 0 and of the lowest PART, and a BIND of
-two PART numbers adds the PART that it links.  Nothing here needs shelxl (tests/shelxl/test_cif_inputs.py compares it)."""
+two PART numbers adds the PART that it links; the groups whose count the PARTs do not change are taken as they were, and the others that
+were not compared are refused; the substituent of X that a CH3 or =CH2 is oriented by.  Nothing here needs shelxl
+(tests/shelxl/test_cif_inputs.py compares it)."""
 import numpy as np
 import pytest
 import smtbx.utils
 
-from takanawa.shelx import bonds, build, hydrogens, insfile, policy
+from takanawa.shelx import bonds, build, hgeom, hydrogens, insfile, policy
+from scitbx.matrix import col
 
 CELL = 12.0
 TETRAHEDRON = [np.array(v) / np.sqrt(3) for v in ((1, 1, 1), (1, -1, -1), (-1, 1, -1), (-1, -1, 1))]
@@ -33,7 +36,7 @@ def text(groups, partners, parent_part=0, binds=()):
              atom("C3", parent_part, np.zeros(3))]
     for g in groups:
         lines += g
-    lines += [atom(name, part, TETRAHEDRON[k], sof_of(part), *distance) for name, part, k, *distance in partners]
+    lines += [atom(name, part, TETRAHEDRON[k] if isinstance(k, int) else k, sof_of(part), *distance) for name, part, k, *distance in partners]
     return "\n".join(lines + ["PART 0", "HKLF 4", "END", ""])
 
 
@@ -222,3 +225,155 @@ def test_prune_leaves_the_bond_of_another_part_that_is_far_alone():
 
 def test_group_part_of_a_group():
     assert bonds.group_part(None, [3]) == 0 and bonds.group_part([0, 0, 0, -2], [3, 4]) == 2
+
+
+# ------------------------------------------------------------------ groups whose count the PARTs do not change, and the groups that were not compared
+
+def rotating(part, names=("H3A", "H3B", "H3C"), m=13, n=7):
+    return ["PART %d" % part, "AFIX %d%d" % (m, n)] + ["%-4s 2 0.5%d 0.56 0.57 %s -1.5" % (h, k, sof_of(part)) for k, h in enumerate(names)] + ["AFIX 0"]
+
+
+@pytest.mark.parametrize("d4a,taken", [(1.60, True), (1.52, False), (1.45, False)])
+def test_a_torsion_angle_is_taken_where_the_bond_it_counts_is_the_nearest_of_the_parent(d4a, taken):
+    """A CH3 of PART 2 counts C2 (PART 0, 1.52 A) and not C4A (PART 1): SHELXL's refinement of the angle agrees with takanawa's where C4A
+    is the farther one, and not where it is as near or nearer (tests/shelxl/test_cif_inputs.py)."""
+    ins = text([rotating(2)], [("C2", 0, 0), ("C4A", 1, 1, d4a)])
+    if taken:
+        build.build(ins)
+        return
+    with pytest.raises(policy.Refused, match=r"AFIX 137.*bond of another PART is as near as the bond that the group counts"):
+        build.build(ins)
+
+
+def test_two_groups_of_one_parent_that_refine_the_same_parameter_are_refused():
+    chain = [("C4A", 1, 0), ("C4B", 2, 1)]
+    with pytest.raises(policy.Refused, match="one parameter fewer than takanawa does for two of them"):
+        build.build(text([rotating(1), rotating(2, ("H4A", "H4B", "H4C"))], chain))
+    # one group that refines the distance, with another that does not: taken
+    build.build(text([group(["H3A", "H3B"], 1, 2), group(["H3C", "H3D"], 2, 2)], [("C2", 0, 0), ("C4A", 1, 1), ("C4B", 2, 2)]))
+    two = [["PART 1", "AFIX 24", "H3A 2 0 0 0 21.0 -1.2", "H3B 2 0 0 0 21.0 -1.2", "AFIX 0"],
+           ["PART 2", "AFIX 24", "H3C 2 0 0 0 21.0 -1.2", "H3D 2 0 0 0 21.0 -1.2", "AFIX 0"]]
+    with pytest.raises(policy.Refused, match="one parameter fewer"):
+        build.build(text(two, [("C2", 0, 0), ("C4A", 1, 1), ("C4B", 2, 2)]))
+    build.build(text(two[:1], [("C2", 0, 0), ("C4A", 1, 1), ("C4B", 2, 2)]))     # the one that refines the distance: taken
+
+
+FAR = 1.95      # 0.55 A beyond the two bonds of an aromatic CH: no group counts it
+
+
+@pytest.mark.parametrize("binds,far", [
+    ([], [("C4A", 1, 2), ("C4B", 2, 3)]),
+    (["BIND 1 2"], [("C4A", 1, 2), ("C4B", 2, 3)]),
+    (["BIND 1 2"], [("C4A", 1, 2), ("C4B", 3, 3)]),          # the PARTs that BIND links are not all those of the parent
+    ([], [("C4A", 1, 2), ("C4B", -1, 3)]),                   # PART 1 and PART -1 of one number
+    (["BIND -1 -2"], [("C4A", -1, 2), ("C4B", -2, 3)]),      # a BIND with negative numbers, and atoms of negative PARTs
+])
+def test_bonds_that_no_part_counts_are_left_alone_whatever_the_parts_and_the_bind(binds, far):
+    """The two bonds of 1.40 A of an aromatic CH are all that the group counts, with every PART in sight and with the BIND: the other
+    atoms of the parent are 1.95 A away.  The group is taken as it was (it was refused where the PARTs or the BIND were ones that takanawa
+    cannot match: they make no difference here)."""
+    chain = [("C2", 0, 0, 1.40), ("C1", 0, 1, 1.40)] + [(name, part, k, FAR) for name, part, k in far]
+    model = build.build(text([group(["H3A"], 0, 4)], chain, binds=binds))
+    assert len(model.afix_groups[0].atoms) == 1
+
+
+def test_the_part_and_the_negative_part_of_one_number_are_refused_where_a_bond_that_counts_is_left_out():
+    chain = [("C2", 0, 0), ("C4A", 1, 1), ("C4B", -1, 2)]
+    with pytest.raises(policy.Refused, match="atoms of PART n and PART -n of one number"):
+        build.build(text([group(["H3A", "H3B"], 0)], chain))
+
+
+def with_followers(partners):
+    """The partners (name, PART, vertex, distance) with a follower <name>S of the same PART each (an =CH2 needs a substituent of X)."""
+    out = []
+    for name, part, k, distance in partners:
+        position = distance * TETRAHEDRON[k]
+        follower = position + 1.5 * (TETRAHEDRON[k] + 0.6 * TETRAHEDRON[(k + 1) % 4]) / np.linalg.norm(TETRAHEDRON[k] + 0.6 * TETRAHEDRON[(k + 1) % 4])
+        length = float(np.linalg.norm(follower))
+        out += [(name, part, k, distance), (name + "S", part, follower / length, length)]
+    return out
+
+
+def test_groups_that_count_different_bonds_of_part_0_are_refused_naming_the_other_group():
+    """=CH2 in PART 1 and PART 2: the bond to C2 (PART 0, 1.42 A) is the nearer for PART 1 (C4A is at 1.50 A) and not for PART 2 (C4B is
+    at 1.35 A): the bond to C2 is in the table of smtbx for both and the group of PART 2 would have two bonds (an InvalidConstraint)."""
+    def ene(part, names):
+        return ["PART %d" % part, "AFIX 93"] + ["%-4s 2 0 0 0 21.0 -1.2" % h for h in names] + ["AFIX 0"]
+    groups = [ene(1, ("H3A", "H3B")), ene(2, ("H3C", "H3D"))]
+
+    def chain(d2, da, db):
+        return with_followers([("C2", 0, 0, d2), ("C4A", 1, 1, da), ("C4B", 2, 2, db)])
+    with pytest.raises(policy.Refused, match=r"AFIX 93, line \d+, PART 2\).*the group of line \d+ counts a bond that this one does not"):
+        build.build(text(groups, chain(1.42, 1.50, 1.35)))
+    build.build(text(groups, chain(1.50, 1.42, 1.35)))       # neither counts C2: taken
+    build.build(text(groups, chain(1.30, 1.42, 1.35)))       # both count C2: taken
+
+
+# ------------------------------------------------------------------ the substituent of X that a group is oriented by
+
+def substituent(name, part, distance, torsion):
+    """The substituent of X (at 1.52 A along the first vertex of the tetrahedron) at `distance` from X, the angle C3-X-substituent of 112
+    degrees and the torsion angle `torsion` (degrees) about the bond C3-X; as a position for `text`."""
+    axis = TETRAHEDRON[0]
+    e1 = np.cross(axis, [0.0, 0.0, 1.0])
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(axis, e1)
+    t, a = np.radians(torsion), np.radians(68.0)
+    direction = np.cos(a) * axis + np.sin(a) * (np.cos(t) * e1 + np.sin(t) * e2)
+    position = 1.52 * axis + distance * direction
+    length = float(np.linalg.norm(position))
+    return (name, part, position / length, length)
+
+
+def x_chain(part, a, b, d_a, d_b, m=3, names=("H3A", "H3B", "H3C"), binds=()):
+    """C3 with the group of AFIX m3 in PART `part`, bonded to X2 (PART 0), which has the substituents C3A (PART a, distance d_a, torsion 170
+    degrees) and C3B (PART b, d_b, 65 degrees)."""
+    partners = [("X2", 0, 0)] + [substituent("C3A", a, d_a, 170.0), substituent("C3B", b, d_b, 65.0)]
+    partners = [(p[0], p[1], p[2], *p[3:]) if len(p) > 3 else p for p in partners]
+    return text([group(list(names), part, m)], partners, binds=binds)
+
+
+def staggering(model, reference):
+    """The torsion angles H-C3-X2-`reference` of the hydrogen atoms of the group, in degrees."""
+    atoms = {a.label: a.index for a in model.ins.atoms}
+    sites = {a.label: col(model.xray_structure.unit_cell().orthogonalize(model.xray_structure.scatterers()[a.index].site))
+             for a in model.ins.atoms}
+    return sorted(round(hgeom.dihedral(sites[h], sites["C3"], sites["X2"], sites[reference])) for h in ("H3A", "H3B", "H3C")), atoms
+
+
+@pytest.mark.parametrize("part,a,b,d_a,d_b,expected", [
+    # the nearest substituent of PART 0 and the PART of the group, not of every PART
+    (1, 1, 2, 1.54, 1.50, ["C3A"]), (1, 2, 1, 1.50, 1.54, ["C3B"]), (2, 1, 2, 1.50, 1.54, ["C3B"]),
+    # a group in PART 0: every substituent, the nearest first
+    (0, 1, 2, 1.54, 1.50, ["C3B", "C3A"]), (0, 2, 1, 1.50, 1.54, ["C3A", "C3B"])])
+def test_the_substituents_of_x_that_a_group_counts_are_those_of_part_0_and_of_its_part(part, a, b, d_a, d_b, expected):
+    model = build.build(x_chain(part, a, b, d_a, d_b))
+    heavy = hydrogens.HeavyAtoms(model)
+    index = {x.label: x.index for x in model.ins.atoms}
+    found = heavy.substituents(index["X2"], next(t[3] for t in heavy.neighbours(index["C3"], 3, part) if t[2] == index["X2"]), index["C3"], part)
+    assert [model.ins.atoms[t[2]].label for t in found] == expected
+
+
+@pytest.mark.parametrize("part,a,b,d_a,d_b,on", [
+    (1, 1, 2, 1.54, 1.50, "C3A"),      # the nearer is C3B of PART 2: the group of PART 1 is staggered on C3A
+    (2, 1, 2, 1.54, 1.50, "C3B"),
+    (0, 1, 2, 1.54, 1.50, "C3B"),      # a group in PART 0 on the nearest of every PART
+    (0, 1, 2, 1.50, 1.54, "C3A")])
+def test_a_ch3_is_staggered_on_a_substituent_of_part_0_or_of_its_part(part, a, b, d_a, d_b, on):
+    model = build.build(x_chain(part, a, b, d_a, d_b))
+    torsions, _ = staggering(model, on)
+    assert torsions == [-60, 60, 180] or torsions == [-60, 60, -180] or sorted(abs(t) for t in torsions) == [60, 60, 180]
+
+
+def test_a_ch3_in_part_1_whose_x_has_a_substituent_in_part_2_only_stops_as_shelxl_does():
+    ins = text([group(["H3A", "H3B", "H3C"], 1, 3)], [("X2", 0, 0), substituent("C3B", 2, 1.50, 65.0)])
+    with pytest.raises(insfile.ShelxMessages, match=r"H3A\^a NOT BONDED TO SUITABLE ATOM FOR AFIX"):
+        build.build(ins)
+    build.build(text([group(["H3A", "H3B", "H3C"], 0, 3)], [("X2", 0, 0), substituent("C3B", 2, 1.50, 65.0)]))
+
+
+def test_the_links_of_bind_add_their_parts_to_the_substituents_of_x():
+    assert bonds.substituent_parts(0, [frozenset((1, 2))]) is None
+    assert bonds.substituent_parts(1, []) == {0, 1, -1}
+    assert bonds.substituent_parts(1, [frozenset((1, 2))]) == {0, 1, -1, 2}
+    assert bonds.substituent_parts(1, [frozenset((2, 3))]) == {0, 1, -1}

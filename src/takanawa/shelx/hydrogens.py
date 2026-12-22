@@ -128,7 +128,7 @@ class HeavyAtoms:
         out.sort(key=lambda t: t[0])
         if m is None:
             return out
-        return bonds.counted(out, m, lambda b: len(self.substituents(b[2], b[3], old_index)))
+        return bonds.counted(out, m, lambda b: len(self.substituents(b[2], b[3], old_index, part)))
 
     def listed(self, old_index, m=None, part=None):
         """The bonds that SHELXL names in the text of a bad group (`BONDS TO`): the ones that `neighbours` counts, and every bond to
@@ -161,14 +161,18 @@ class HeavyAtoms:
                 out.append((self.old[j], op, self.position(self.old[j], op)))
         return out
 
-    def substituents(self, old_index, op, parent):
+    def substituents(self, old_index, op, parent, part=None):
         """(distance, position, index) of the atoms bonded to the neighbour op * x_old_index
-        of `parent`, other than parent itself."""
+        of `parent`, other than parent itself.  With the PART `part` (not 0) of a group of hydrogen atoms on the parent, only the atoms of
+        the PARTs that its orientation is taken from (`bonds.substituent_parts`: docs/findings/cif-inputs.md, 2.1, 6)."""
         k = self.new[old_index]
         parent_k = self.new[parent]
         centre = self.position(old_index, op)
+        allowed = bonds.substituent_parts(part, self.links)
         out = []
         for j, ops in self.table[k].items():
+            if allowed is not None and self.parts[self.old[j]] not in allowed:
+                continue
             for op_j in ops:
                 total = op.multiply(op_j)
                 if j == parent_k and total.is_unit_mx():
@@ -346,6 +350,11 @@ def check_riding_groups(model, heavy=None):
         if g.m in (13, 14) and len(nb) != 1:
             raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % name],
                                 reading=True)
+        if (g.m == 3 and g.n in (3, 4) and g.atoms and nb
+                and not heavy.substituents(nb[0][2], nb[0][3], g.pivot, heavy.group_part(g.atoms))):
+            # a staggered CH3 needs a substituent of X, of PART 0 or of its own PART (a group in PART 1 whose X has the substituent in
+            # PART 2 only has none); SHELXL names the first hydrogen atom
+            raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % display_name(atoms[g.atoms[0]])], reading=True)
     lines = []
     for g in groups:
         nb = found[id(g)]
@@ -359,7 +368,7 @@ def check_riding_groups(model, heavy=None):
         wrong = (len(nb) not in need) if need else False
         if g.m == 9 and not wrong:
             # the plane of =CH2 is that of the atom X bonded to it and a substituent of X
-            wrong = not heavy.substituents(nb[0][2], nb[0][3], g.pivot)
+            wrong = not heavy.substituents(nb[0][2], nb[0][3], g.pivot, heavy.group_part(g.atoms))
         if wrong:
             lines.append(OpenStars("BAD AFIX%4d  CONNECTIVITY OR PART NUMBERS: %s BONDS TO %s"
                                    % (g.mn, name, _names(model, heavy.listed(g.pivot, g.m, heavy.group_part(g.atoms))))))
@@ -397,7 +406,7 @@ def hydroxyl_torsion_site(model, heavy, constraint, length):
     bonded = heavy.neighbours(parent, 8, heavy.group_part(constraint.constrained_site_indices))
     if len(bonded) != 1:
         return None
-    substituents = heavy.substituents(bonded[0][2], bonded[0][3], parent)
+    substituents = heavy.substituents(bonded[0][2], bonded[0][3], parent, heavy.group_part(constraint.constrained_site_indices))
     if not substituents:
         return None
     # the torsion angles are measured from the nearest carbon atom bonded to X, if there is one
@@ -564,7 +573,7 @@ def _canonical_order(model, heavy, c, m, n, positions, given_h0):
     if not nb:
         return None
     bonded = nb[0]
-    subs = heavy.substituents(bonded[2], bonded[3], parent)
+    subs = heavy.substituents(bonded[2], bonded[3], parent, heavy.group_part(c.constrained_site_indices))
     reference = subs[0][1] if subs else None
     if m == 9:
         return hgeom.order_terminal_ch2(carbon, bonded[1], reference, positions)

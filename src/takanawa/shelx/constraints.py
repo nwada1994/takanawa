@@ -124,8 +124,46 @@ class rigid_pivoted_rotatable_group_with_symmetry(rigid_pivoted_rotatable_group)
         _keep_listed(self, {"tors": azimuth, "dist": size})
 
 
+class _nearest_substituent_of_x:
+    """The substituent Z of the atom X bonded to the pivot that a group is oriented by: the nearest, of the atoms of the PARTs that
+    SHELXL takes it from for a group in PART n (`substituent_parts`, set by build with `part_of_atom`; None: of every PART;
+    docs/findings/cif-inputs.md, 2.1, 6)."""
+
+    substituent_parts = None        # the PARTs (signed numbers) the substituent is taken from; None: every
+    part_of_atom = None             # the PART of each atom (signed, as read)
+
+    def nearest_substituent(self, reparametrisation, pivot_neighbour_sites, label):
+        """(k, op) of the substituent, or an InvalidConstraint for `label` (the pivot) if X has none."""
+        xs = reparametrisation.structure
+        uc = xs.unit_cell()
+        scatterers = xs.scatterers()
+        table = reparametrisation.pair_sym_table
+        x_site = pivot_neighbour_sites[0]
+        (j, op_j), = [
+            (j, op) for j, ops in table[self.pivot].items() for op in ops
+            if j not in self.constrained_site_indices
+            and uc.distance(op * scatterers[j].site, x_site) < 1e-6]
+        best = None
+        for k, ops in table[j].items():
+            if scatterers[k].scattering_type in ("H", "D"):
+                continue
+            if self.substituent_parts is not None and self.part_of_atom[k] not in self.substituent_parts:
+                continue
+            for op_k in ops:
+                op = op_j.multiply(op_k)
+                if k == self.pivot and op.is_unit_mx():
+                    continue
+                d = uc.distance(op * scatterers[k].site, x_site)
+                if best is None or d < best[0]:
+                    best = (d, k, op)
+        if best is None:
+            raise smtbx_constraints.InvalidConstraint(
+                smtbx_constraints.bad_connectivity_msg % (self.__class__.__name__, label))
+        return best[1], best[2]
+
+
 class terminal_planar_xh2_sites_nearest_substituent(
-        smtbx_hydrogens.terminal_planar_xh2_sites):
+        _nearest_substituent_of_x, smtbx_hydrogens.terminal_planar_xh2_sites):
     """AFIX 93: =CH2 hydrogens in the plane of the *nearest* substituent Z of
     the atom X bonded to C (SHELXL manual, AFIX m=9).
 
@@ -144,31 +182,8 @@ class terminal_planar_xh2_sites_nearest_substituent(
             raise smtbx_constraints.InvalidConstraint(
                 smtbx_constraints.bad_connectivity_msg % (
                     self.__class__.__name__, pivot_site_param.scatterers[0].label))
-        xs = reparametrisation.structure
-        uc = xs.unit_cell()
-        scatterers = xs.scatterers()
-        table = reparametrisation.pair_sym_table
-        x_site = pivot_neighbour_sites[0]
-        (j, op_j), = [
-            (j, op) for j, ops in table[self.pivot].items() for op in ops
-            if j not in self.constrained_site_indices
-            and uc.distance(op * scatterers[j].site, x_site) < 1e-6]
-        best = None
-        for k, ops in table[j].items():
-            if scatterers[k].scattering_type in ("H", "D"):
-                continue
-            for op_k in ops:
-                op = op_j.multiply(op_k)
-                if k == self.pivot and op.is_unit_mx():
-                    continue
-                d = uc.distance(op * scatterers[k].site, x_site)
-                if best is None or d < best[0]:
-                    best = (d, k, op)
-        if best is None:
-            raise smtbx_constraints.InvalidConstraint(
-                smtbx_constraints.bad_connectivity_msg % (
-                    self.__class__.__name__, pivot_site_param.scatterers[0].label))
-        _, k, op = best
+        k, op = self.nearest_substituent(reparametrisation, pivot_neighbour_sites,
+                                         pivot_site_param.scatterers[0].label)
         substituent = reparametrisation.add_new_site_parameter(k, op)
         return reparametrisation.add(
             smtbx_constraints.terminal_planar_xh2_sites,
@@ -178,6 +193,24 @@ class terminal_planar_xh2_sites_nearest_substituent(
             length=bond_length,
             hydrogen_0=hydrogens[0],
             hydrogen_1=hydrogens[1])
+
+
+class staggered_terminal_tetrahedral_xh3_sites(
+        _nearest_substituent_of_x, smtbx_hydrogens.staggered_terminal_tetrahedral_xh3_sites):
+    """AFIX m=3.  smtbx staggers the CH3 on the nearest substituent of X of any PART; SHELXL takes that of PART 0 and of the PART of the
+    group (and of those a BIND links to it), whichever is the nearer (docs/findings/cif-inputs.md, 2.1, 6).  A group in PART 0 is left
+    to smtbx.  (The class has the name of smtbx's: it is the name that smtbx looks the parameter up by.)"""
+
+    def add_hydrogen_to(self, reparametrisation, bond_length, pivot_site, pivot_neighbour_sites, pivot_site_param,
+                        pivot_neighbour_site_params, pivot_neighbour_substituent_site_params, hydrogens, **kwds):
+        if self.substituent_parts is not None and len(pivot_neighbour_site_params) == 1:
+            k, op = self.nearest_substituent(reparametrisation, pivot_neighbour_sites, pivot_site_param.scatterers[0].label)
+            pivot_neighbour_substituent_site_params = (reparametrisation.add_new_site_parameter(k, op),)
+        return super().add_hydrogen_to(
+            reparametrisation=reparametrisation, bond_length=bond_length, pivot_site=pivot_site,
+            pivot_neighbour_sites=pivot_neighbour_sites, pivot_site_param=pivot_site_param,
+            pivot_neighbour_site_params=pivot_neighbour_site_params,
+            pivot_neighbour_substituent_site_params=pivot_neighbour_substituent_site_params, hydrogens=hydrogens, **kwds)
 
 
 class tertiary_xh_site(smtbx_hydrogens.tertiary_xh_site):
@@ -223,6 +256,7 @@ _REPLACEMENTS = {
     "secondary_xh2_sites": secondary_xh2_sites,
     "terminal_tetrahedral_xh_site": terminal_tetrahedral_xh_site,
     "staggered_terminal_tetrahedral_xh_site": staggered_terminal_tetrahedral_xh_site,
+    "staggered_terminal_tetrahedral_xh3_sites": staggered_terminal_tetrahedral_xh3_sites,
 }
 
 
