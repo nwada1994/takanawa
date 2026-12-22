@@ -329,7 +329,7 @@ def _afix_groups(ins, notes):
     return groups
 
 
-def _riding_hydrogen(group, ins_group, parts=None, pairs=()):
+def _riding_hydrogen(group, ins_group, parts=None, pairs=(), atoms=()):
     name = RIDING_H_CONSTRAINTS[group.m]
     constraint_type = riding_hydrogen_type(name)
     # smtbx says that polyhedral_bh_site (AFIX m = 15) has five constrained sites; it places the
@@ -344,6 +344,8 @@ def _riding_hydrogen(group, ins_group, parts=None, pairs=()):
         # a group in PART n is oriented by a substituent of X of PART 0, PART n or a PART that BIND links to it (hydrogens.HeavyAtoms)
         c.substituent_parts = bonds.substituent_parts(bonds.group_part(parts, group.atoms), pairs)
         c.part_of_atom = parts
+        # the rule that orients a CH3 depends on whether its hydrogen atoms have coordinates (orientation.py)
+        c.no_coordinates = hfix.has_no_coordinates([atoms[i] for i in group.atoms])
     return c
 
 
@@ -462,7 +464,7 @@ def build(res_text, disp_defaults=None):
                 multiplier=atom.riding_u_factor))
         if (k is not None and (groups[k].kind == "riding_h" or groups[k].placed)
                 and atom.index == groups[k].atoms[-1]):
-            c = _riding_hydrogen(groups[k], ins.afix_groups[k], atom_parts, part_pairs)
+            c = _riding_hydrogen(groups[k], ins.afix_groups[k], atom_parts, part_pairs, ins.atoms)
             if c is not None:
                 constraints.append(c)
                 if groups[k].placed:

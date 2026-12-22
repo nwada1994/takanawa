@@ -22,7 +22,7 @@ from cctbx.array_family import flex
 from scitbx.matrix import col
 
 from . import dwcut
-from .shelx import hgeom
+from .shelx import hgeom, orientation
 from .shelx.hydrogens import HeavyAtoms, _canonical_order
 
 COARSE_STEP = 2.0               # degrees of the first scan
@@ -142,7 +142,7 @@ def place(model, fo_sq):
             # smtbx puts the second atom of the rotating group SLOT_STEP degrees after the
             # first about the bond; SHELXL has H2 at -120, so H2 goes to the third place
             bonded = neighbours[0]
-            substituents = heavy.orientation(bonded[2], bonded[3], parent, g.m, heavy.group_part(indices)).substituents
+            substituents = heavy.orientation(bonded[2], bonded[3], parent, orientation.PLACED, heavy.group_part(indices)).substituents
             reference = substituents[0][1] if substituents else hgeom._perpendicular_reference(
                 centre, bonded[1], wanted[0])
             t = [hgeom.dihedral(p, centre, bonded[1], reference) for p in wanted[:2]]

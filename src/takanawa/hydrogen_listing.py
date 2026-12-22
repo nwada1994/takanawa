@@ -16,7 +16,7 @@ import math
 from cctbx import sgtbx
 
 from . import listing
-from .shelx import bonds, orientation
+from .shelx import bonds, hfix, orientation
 
 HEADING = " Idealized hydrogen atom generation before cycle %3d"
 COLUMNS = " Name     x       y       z    AFIX  d(X-H)  shift  Bonded to  Conformation determined by"
@@ -100,7 +100,7 @@ def conformation(graph, ins, group, hydrogen):
             site = op * graph.sites[i]
             found.append((i, ref, (uc.distance(site, x), uc.orthogonalize(site), ins.atoms[i].element.upper() == "C")))
         found = _of_the_group(ins, group, found, substituents_of)
-        chosen = orientation.orient(m, uc.orthogonalize(graph.sites[pivot]), uc.orthogonalize(x), [t[2] for t in found])
+        chosen = orientation.orient(orientation.rule_for(m, hfix.has_no_coordinates([ins.atoms[i] for i in group.atoms])), uc.orthogonalize(graph.sites[pivot]), uc.orthogonalize(x), [t[2] for t in found])
         return found[chosen.order[0]][0] if chosen.order else None
     first = near[0][0]
     if m in NEIGHBOUR_AND_HYDROGEN:

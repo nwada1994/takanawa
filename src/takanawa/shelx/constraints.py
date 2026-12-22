@@ -131,6 +131,7 @@ class _nearest_substituent_of_x:
     docs/findings/cif-inputs.md, 2.1.4)."""
 
     afix_m = None                   # the AFIX m of the group: 3 (CH3) or 9 (=CH2)
+    no_coordinates = False          # the hydrogen atoms of the group have the coordinates 0 0 0 as written (build sets it)
     substituent_parts = None        # the PARTs (signed numbers) the substituent is taken from; None: every
     part_of_atom = None             # the PART of each atom (signed, as read)
 
@@ -167,7 +168,7 @@ class _nearest_substituent_of_x:
                     continue
                 site = op * scatterers[k].site
                 candidates.append((k, op, (uc.distance(site, x_site), uc.orthogonalize(site), scatterers[k].scattering_type.upper() == "C")))
-        chosen = orientation.orient(self.afix_m, parent, x_cartesian, [c[2] for c in candidates])
+        chosen = orientation.orient(orientation.rule_for(self.afix_m, self.no_coordinates), parent, x_cartesian, [c[2] for c in candidates])
         if not chosen.order or chosen.stop:
             raise smtbx_constraints.InvalidConstraint(
                 smtbx_constraints.bad_connectivity_msg % (self.__class__.__name__, label))
