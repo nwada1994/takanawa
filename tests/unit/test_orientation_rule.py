@@ -214,3 +214,121 @@ def test_an_oh_of_no_coordinates_stops_as_a_ch3_does_and_one_with_coordinates_do
     with pytest.raises(insfile.ShelxMessages, match=r"H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"):
         build.build(model_text(oh, [], parent="O"))
     build.build(model_text(["AFIX 83", "H3A 2 0.45 0.56 0.55 11.0 -1.5", "AFIX 0"], [("N", substituent(1.30, 0.9999, "N"))], parent="O"))
+
+
+# ------------------------------------------------------------------ the n of the AFIX (0, 1, 2, 7, 8 as well as 3 and 4)
+
+def with_hfix(text, mn, name):
+    return text.replace("L.S. 0", "HFIX %d %s\nL.S. 0" % (mn, name))
+
+
+def afix_group(m, n):
+    """The group of AFIX mn (a CH3 for m = 3, an OH for m = 8) whose hydrogen atoms have no coordinates."""
+    names = ["H3A", "H3B", "H3C"] if m == 3 else ["H3A"]
+    return ["AFIX %d%d" % (m, n)] + ["%s 2 0 0 0 11.0 -1.5" % name for name in names] + ["AFIX 0"]
+
+
+@pytest.mark.parametrize("n", [0, 1, 2, 7, 8, 3, 4])
+@pytest.mark.parametrize("m,parent", [(3, "C"), (8, "O")])
+@pytest.mark.parametrize("hfix", [False, True])
+def test_a_ch3_and_an_oh_of_no_coordinates_stop_whatever_the_n_of_the_afix(m, parent, n, hfix):
+    """SHELXL puts the group as n = 3 first and stops as it does for AFIX 33 and 83 (AFIX and HFIX 30, 31, 32, 37, 38, 80, 81, 82, 87, 88 on
+    X with a substituent in line, with none: docs/findings/cif-inputs.md, 2.1.4).  A group of n = 7 or 8 was not looked at before and the
+    constraint raised an InvalidConstraint of smtbx at the first placing."""
+    name = "%s3" % parent
+    for substituents, message in (([("N", substituent(1.14, 0.9999, "N"))], r"BAD CONNECTIVITY OR GEOMETRY FOR AFIX: %s BONDS TO X2 N1" % name),
+                                  ([], r"%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % ("H3" if hfix and m == 8 else "H3A"))):
+        ins = model_text([] if hfix else afix_group(m, n), substituents, parent=parent)
+        if hfix:
+            ins = with_hfix(ins, 10 * m + n, name)
+        with pytest.raises(insfile.ShelxMessages, match=message) as caught:
+            build.build(ins)
+        assert caught.value.reading
+
+
+@pytest.mark.parametrize("n", [0, 1, 2, 7, 8])
+def test_a_ch3_of_no_coordinates_with_a_substituent_out_of_line_goes_on_whatever_the_n(n):
+    build.build(model_text(afix_group(3, n), [("N", substituent(1.14, 0.9945, "N"))]))
+    build.build(with_hfix(model_text([], [("C", cis(1.50, "C", 40.0))]), 30 + n, "C3"))
+
+
+@pytest.mark.parametrize("n", [7, 8])
+@pytest.mark.parametrize("substituents", [[("N", substituent(1.30, 0.9999, "N"))], []])
+def test_a_ch3_of_afix_37_and_38_with_coordinates_keeps_its_torsion_angle_and_does_not_stop(n, substituents):
+    """AFIX 37 and 38 with coordinates are rotating groups as AFIX 137 and 138 are: SHELXL goes on where the substituent is in line and where
+    there is none, and puts the hydrogen atoms where AFIX 137 puts them (docs/findings/cif-inputs.md, 2.1.4)."""
+    lines = ["AFIX 3%d" % n] + ["H3%s 2 %.3f 0.560 0.550 11.0 -1.5" % (c, 0.45 + 0.01 * k) for k, c in enumerate("ABC")] + ["AFIX 0"]
+    build.build(model_text(lines, substituents))
+
+
+# ------------------------------------------------------------------ the rules A and B choose the same reference where A does not stop
+
+def random_substituents(rng, count):
+    """Substituents of X at random distances and angles, some of them near the limits of the cosines 0.995 and 0.999."""
+    out = []
+    for _ in range(count):
+        element = rng.choice(["C", "N", "O", "S"])
+        distance = rng.uniform(1.14, 1.85)
+        near = rng.random() < 0.6
+        cosine = rng.choice([0.9930, 0.9945, 0.9955, 0.9975, 0.9985, 0.9995, 0.99995]) if near else None
+        if cosine is None:
+            out.append(cis(distance, element, rng.uniform(0.0, 360.0), rng.uniform(95.0, 170.0)))
+        else:
+            out.append(substituent(distance, cosine, element, rng.uniform(0.0, 360.0)))
+    return out
+
+
+def test_the_rules_of_a_ch3_of_no_coordinates_and_with_coordinates_choose_the_same_reference_where_the_first_does_not_stop():
+    """A group that went on at the first placing (no coordinates: PLACED) must be oriented by the same substituent when it is built again with
+    the coordinates it has then (PLANE: the second run of a .res, and `refine._setup` where the flag is not kept).  They are one rule where
+    the first does not stop (a proof: the reference of PLACED is the nearest, or the carbon of the two nearest where the nearest is beyond
+    0.999 and that carbon has the cosine of 0.995 at most; PLANE takes the first of the nearest with the cosine of 0.999 at most), and the
+    test tries 4000 random sets of substituents."""
+    import random
+    rng = random.Random(20261223)
+    went_on = stopped = 0
+    for _ in range(4000):
+        candidates = random_substituents(rng, rng.choice([1, 2, 3, 4]))
+        placed, plane = orient(PLACED, PARENT, X, candidates), orient(PLANE, PARENT, X, candidates)
+        if placed.stop:
+            stopped += 1
+            continue
+        went_on += 1
+        assert not plane.stop and plane.order == placed.order
+    assert went_on > 500 and stopped > 500
+
+
+# ------------------------------------------------------------------ the geometry moves during the refinement
+
+def moved_to(model, label, position):
+    """Put the atom `label` at `position` (the frame of `model_text`)."""
+    index = next(a.index for a in model.ins.atoms if a.label == label)
+    f = (np.array([CELL / 2] * 3) + np.asarray(position)) / CELL
+    model.xray_structure.scatterers()[index].site = tuple(float(v) for v in f)
+
+
+def rebuilt(model):
+    """What `refine._setup` does at every cycle: the constraints of the model on the structure as it is."""
+    import smtbx.refinement.constraints as smtbx_constraints
+    reparametrisation = smtbx_constraints.reparametrisation(
+        model.xray_structure.deep_copy_scatterers(), model.constraints, model.connectivity_table(), temperature=model.temperature)
+    reparametrisation.linearise()
+    reparametrisation.store()
+
+
+def test_a_ch3_that_went_on_is_built_again_where_its_substituent_has_moved_in_line():
+    """The stops are read from the input (`check_riding_groups`).  A CH3 of no coordinates that went on with the cosine 0.9945 is built at every
+    cycle, and the substituent may come to lie beyond 0.995 then: the constraint takes the reference that SHELXL's rule gives and goes on
+    (it raised an InvalidConstraint before)."""
+    model = build.build(model_text(ch3(), [("N", substituent(1.14, 0.9945, "N"))]))
+    rebuilt(model)
+    for cosine in (0.9955, 0.9975, 0.9995):
+        moved_to(model, "N1", substituent(1.14, cosine, "N")[1])
+        rebuilt(model)
+
+
+def test_a_ch2_and_a_ch3_with_coordinates_are_built_again_where_the_plane_has_moved_in_line_up_to_0_999():
+    group = ["AFIX 93", "H3A 2 0 0 0 11.0 -1.2", "H3B 2 0 0 0 11.0 -1.2", "AFIX 0"]
+    model = build.build(model_text(group, [("N", substituent(1.30, 0.9985, "N")), ("C", cis(1.50, "C", 40.0))]))
+    moved_to(model, "N1", substituent(1.30, 0.9995, "N")[1])
+    rebuilt(model)           # the second substituent is not in line: the plane is that of it

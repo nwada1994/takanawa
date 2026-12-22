@@ -396,11 +396,12 @@ def check_riding_groups(model, heavy=None):
         if g.m in (13, 14) and len(nb) != 1:
             raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % name],
                                 reading=True)
-        if g.m in (3, 8) and g.n in (3, 4) and g.atoms and nb and hfix.has_no_coordinates([atoms[i] for i in g.atoms]):
+        if g.m in (3, 8) and g.atoms and nb and hfix.has_no_coordinates([atoms[i] for i in g.atoms]):
             # a staggered CH3 needs a substituent of X, of PART 0 or of its own PART (a group in PART 1 whose X has the substituent in
             # PART 2 only has none); SHELXL names the first hydrogen atom.  A CH3 and an OH that takanawa places (a group with
             # coordinates keeps them) stop where the substituent that orients them lies in line with the parent and X, with the atoms
-            # of X named after X (`orientation.py`).  A CH3 with coordinates is checked below, as a =CH2 is
+            # of X named after X (`orientation.py`).  Whatever the n of the AFIX (0, 1, 2, 7 and 8 as well as 3 and 4: SHELXL places the
+            # group as n = 3 first, docs/findings/cif-inputs.md 2.1.4).  A CH3 with coordinates is checked below, as a =CH2 is
             oriented = heavy.orientation(nb[0][2], nb[0][3], g.pivot, orientation.PLACED, heavy.group_part(g.atoms))
             if not oriented.substituents or heavy.is_equivalent(nb[0]):
                 # (X that is a symmetry equivalent of an atom has no substituent that SHELXL takes: docs/findings/cif-inputs.md, 2.1.4)
@@ -419,9 +420,9 @@ def check_riding_groups(model, heavy=None):
             continue
         need = {1: (3,), 2: (2,), 4: (2,), 8: (1,), 9: (1,), 15: (4, 5), 16: (1,)}.get(g.m)
         wrong = (len(nb) not in need) if need else False
-        if g.m in (3, 9) and not wrong and nb and not (g.m == 3 and hfix.has_no_coordinates([atoms[i] for i in g.atoms])):
+        if g.m in (3, 9) and not wrong and nb and not (g.m == 3 and (g.n in (7, 8) or hfix.has_no_coordinates([atoms[i] for i in g.atoms]))):
             # the plane of =CH2 (and the staggering of a CH3 with coordinates) is that of the atom X bonded to it and a substituent of X that
-            # is not in line with the parent and X
+            # is not in line with the parent and X.  (A CH3 of n = 7 or 8 with coordinates keeps its torsion angle, as AFIX 137 and 138 do)
             wrong = (not heavy.orientation(nb[0][2], nb[0][3], g.pivot, orientation.PLANE, heavy.group_part(g.atoms)).substituents
                      or heavy.is_equivalent(nb[0]))
         if wrong:
@@ -429,8 +430,9 @@ def check_riding_groups(model, heavy=None):
                                    % (g.mn, name, _names(model, heavy.listed(g.pivot, g.m, heavy.group_part(g.atoms)), heavy))))
     if lines:
         raise ShelxMessages(lines + [TERMINATING])
-    # SHELXL itself fails (a crash, no listing) on HFIX 137 and 147 where the parent is bonded to a symmetry equivalent of X
-    crash = [g for g in groups if id(g) not in skip and g.m in ROTATING_M and g.n in (7, 8) and found[id(g)] and heavy.is_equivalent(found[id(g)][0])
+    # SHELXL itself fails (a crash, no listing, exit code 139) on HFIX 13n and 14n (n = 0, 1, 2, 3, 4, 7, 8: each of the 14 was tried,
+    # docs/findings/cif-inputs.md, 2.1.4) where the parent is bonded to a symmetry equivalent of X
+    crash = [g for g in groups if id(g) not in skip and g.m in ROTATING_M and found[id(g)] and heavy.is_equivalent(found[id(g)][0])
              and any(atoms[i].generated for i in g.atoms)]
     if crash:
         raise Refused(["takanawa has not verified the riding hydrogen atoms of %s (HFIX %d, line %d): the parent is bonded to a symmetry "
@@ -636,7 +638,7 @@ def _canonical_order(model, heavy, c, m, n, positions, given_h0):
     if not nb:
         return None
     bonded = nb[0]
-    rule = orientation.rule_for(m, given_h0 is None)
+    rule = orientation.rule_for(m, given_h0 is None, n)
     subs = heavy.orientation(bonded[2], bonded[3], parent, rule, heavy.group_part(c.constrained_site_indices)).substituents
     reference = subs[0][1] if subs else None
     if m == 9:

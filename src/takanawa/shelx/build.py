@@ -331,6 +331,10 @@ def _afix_groups(ins, notes):
 
 def _riding_hydrogen(group, ins_group, parts=None, pairs=(), atoms=()):
     name = RIDING_H_CONSTRAINTS[group.m]
+    if group.m == 3 and group.n in (7, 8) and not hfix.has_no_coordinates([atoms[i] for i in group.atoms]):
+        # a CH3 of n = 7 or 8 that has coordinates keeps its torsion angle and refines it: SHELXL puts AFIX 37 and 38 where AFIX 137 and 138
+        # are (docs/findings/cif-inputs.md, 2.1.4); the staggered one is for the group that takanawa puts (no coordinates) and for n = 3, 4
+        name = RIDING_H_CONSTRAINTS[13]
     constraint_type = riding_hydrogen_type(name)
     # smtbx says that polyhedral_bh_site (AFIX m = 15) has five constrained sites; it places the
     # one hydrogen atom of the group (hfix.H_PER_GROUP), and a group with that one atom is

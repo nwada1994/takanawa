@@ -32,9 +32,10 @@ PLANE = "plane"
 PLACED = "placed"
 
 
-def rule_for(m, no_coordinates):
-    """The rule (PLANE or PLACED) of a group with the AFIX m whose hydrogen atoms have no coordinates (`no_coordinates`) or have."""
-    return PLACED if m in (8, 13, 14) or (m == 3 and no_coordinates) else PLANE
+def rule_for(m, no_coordinates, n=3):
+    """The rule (PLANE or PLACED) of a group with the AFIX mn whose hydrogen atoms have no coordinates (`no_coordinates`) or have.  A CH3 of
+    n = 7 or 8 that has coordinates is a rotating group, as AFIX 137 and 138 are (`PLACED`)."""
+    return PLACED if m in (8, 13, 14) or (m == 3 and (no_coordinates or n in (7, 8))) else PLANE
 
 
 @dataclass

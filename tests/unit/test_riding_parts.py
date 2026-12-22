@@ -370,6 +370,15 @@ def test_a_ch3_in_part_1_whose_x_has_a_substituent_in_part_2_only_stops_as_shelx
     build.build(text([group(["H3A", "H3B", "H3C"], 0, 3)], [("X2", 0, 0), substituent("C3B", 2, 1.50, 65.0)]))
 
 
+def test_a_group_does_not_count_a_bond_to_an_atom_of_the_part_of_the_other_sign():
+    """SHELXL counts PART 1 and PART -1 as two PARTs: a group in PART 1 counts the bonds to PART 0 and PART 1 and leaves a bond to PART -1
+    out, and the reverse (docs/findings/cif-inputs.md, 2.1, rule 1)."""
+    assert bonds.allowed_parts(1, [0, -1]) == {0, 1}
+    assert bonds.allowed_parts(-1, [0, 1]) == {0, -1}
+    assert bonds.allowed_parts(2, [0, 1, -2]) == {0, 2}
+    assert bonds.allowed_parts(-2, [0, 2, -1]) == {0, -2}
+
+
 def test_the_links_of_bind_add_their_parts_to_the_substituents_of_x():
     """The PARTs of a BIND count with the signs they are written with (shelxl: a group in PART -1 does not take PART 2 for `BIND 1 2`, nor
     a group in PART 1 PART -1)."""
@@ -603,8 +612,10 @@ def test_a_group_with_coordinates_that_keeps_its_torsion_angle_is_taken_where_th
 
 
 @pytest.mark.parametrize("kind", ["inversion", "axis"])
-@pytest.mark.parametrize("hfix", ["HFIX 137 P3", "HFIX 147 P3"])
-def test_hfix_137_and_147_on_a_parent_bonded_to_an_equivalent_of_x_are_refused_where_shelxl_fails(kind, hfix):
+@pytest.mark.parametrize("hfix", ["HFIX %d%d P3" % (m, n) for m in (13, 14) for n in (0, 1, 2, 3, 4, 7, 8)])
+def test_hfix_13n_and_14n_on_a_parent_bonded_to_an_equivalent_of_x_are_refused_where_shelxl_fails(kind, hfix):
+    """SHELXL 2025/1 crashes (exit code 139, no listing) on each of these, with an inversion centre and a two-fold axis
+    (docs/findings/cif-inputs.md, 2.1.4)."""
     ins, _ = image_text(kind, [])
     ins = ins.replace("L.S. 0", hfix + "\nL.S. 0")
     with pytest.raises(policy.Refused, match="SHELXL fails"):
@@ -673,6 +684,14 @@ def test_the_listing_names_the_bonds_and_the_substituent_that_the_group_counts()
     assert columns["H3A"] == ["X2", "C3B^b"]
     columns = conformation_columns(build.build(x_chain(-1, -1, 2, 1.54, 1.50, binds=["BIND -1 2"])))
     assert columns["H3A"] == ["X2", "C3B^b"]
+
+
+def test_the_listing_counts_the_equivalent_of_the_parent_among_the_substituents_of_x_on_a_special_position():
+    """Me2O on a mirror plane: the one substituent of O2 is the equivalent of the parent, and SHELXL's table names it with the parent
+    (docs/findings/cif-inputs.md, 2.1.4)."""
+    ins, _ = me2o(group(["H3A", "H3B", "H3C"], 0, 3))
+    columns = conformation_columns(build.build(ins))
+    assert columns["H3A"] == ["O2", "P3"]
 
 
 def test_the_listing_gives_the_hydrogen_atom_of_a_group_in_part_0_the_part_of_the_bond_it_counts():

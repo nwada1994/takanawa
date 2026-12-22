@@ -169,7 +169,10 @@ class _nearest_substituent_of_x:
                 site = op * scatterers[k].site
                 candidates.append((k, op, (uc.distance(site, x_site), uc.orthogonalize(site), scatterers[k].scattering_type.upper() == "C")))
         chosen = orientation.orient(orientation.rule_for(self.afix_m, self.no_coordinates), parent, x_cartesian, [c[2] for c in candidates])
-        if not chosen.order or chosen.stop:
+        # the stops are those of `hydrogens.check_riding_groups`, which reads them from the input as SHELXL does; the geometry moves during
+        # the refinement, and a group that went on where it started must go on when the substituent comes in line (docs/findings/cif-inputs.md,
+        # 2.1.4).  This is for no reference at all (no substituent; a plane with every substituent in line)
+        if not chosen.order:
             raise smtbx_constraints.InvalidConstraint(
                 smtbx_constraints.bad_connectivity_msg % (self.__class__.__name__, label))
         k, op, _ = candidates[chosen.order[0]]

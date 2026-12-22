@@ -1073,6 +1073,11 @@ ORIENT = [
     ("83", False, [], "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
     ("83", True, [line("N", 1.30)], None),
     ("147", True, [line("N", 1.30), cis("C", 1.80)], None),
+    # a CH3 of n = 7 or 8 with coordinates is a rotating group as AFIX 137 and 138 are: it does not stop, and the H atoms are where AFIX 137 has them
+    ("37", True, [line("N", 1.30)], None),
+    ("37", True, [], None),
+    ("38", True, [line("N", 1.30), cis("C", 1.80)], None),
+    ("38", True, [cis("C", 1.80)], None),
 ]
 
 
@@ -1134,6 +1139,15 @@ IMAGE = [       # (AFIX or HFIX, the group lines, the first line of shelxl's sto
     ("HFIX 33", None, "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
     ("HFIX 83", None, "H3 NOT BONDED TO SUITABLE ATOM FOR AFIX"),
     ("HFIX 93", None, r"BAD AFIX  93  CONNECTIVITY OR PART NUMBERS: P3 BONDS TO C2_\$1"),
+    # the n of the AFIX: SHELXL places the group as n = 3 first and stops as for 33 and 83
+    ("AFIX 30", image_group(30, ["H3A", "H3B", "H3C"]), "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    ("AFIX 37", image_group(37, ["H3A", "H3B", "H3C"]), "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    ("AFIX 80", image_group(80, ["H3A"]), "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    ("AFIX 87", image_group(87, ["H3A"]), "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    ("HFIX 30", None, "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    ("HFIX 37", None, "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    ("HFIX 80", None, "H3 NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    ("HFIX 87", None, "H3 NOT BONDED TO SUITABLE ATOM FOR AFIX"),
 ]
 
 
@@ -1143,13 +1157,68 @@ def test_a_group_on_a_parent_bonded_to_a_symmetry_equivalent_of_x_stops_as_shelx
     """P3 is bonded to the equivalent of C2 (an inversion centre, or a two-fold axis): SHELXL stops on the CH3, the =CH2 and the OH of no
     coordinates, with the equivalent named `C2_$1` where it names the bonds; the same text, atoms and stage here."""
     hfix = name if name.startswith("HFIX") else None
-    ins = image_ins("inversion" if kind == "inversion" else "axis", [] if hfix else lines, "O" if name.endswith("83") else "C",
+    ins = image_ins("inversion" if kind == "inversion" else "axis", [] if hfix else lines, "O" if name.split()[1].startswith("8") else "C",
                     hfix=(hfix + " P3") if hfix else None)
     r = stop.run_both(tmp_path, ins, model_data(ins.replace(hfix + " P3\n", "") if hfix else ins))
     stars = listed_stars(r)
     assert re.match(r"\*\* " + text, stars["shelxl"][0]), stars
     assert stars["takanawa"] == stars["shelxl"]
     assert r["shelxl"]["fcf"] == r["takanawa"]["fcf"]
+
+
+N_STOPS = [     # (AFIX mn, the substituents of X, the stop of shelxl): the group of no coordinates stops for every n as it does for n = 3
+    (30, [line("N", 1.14)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: C3 BONDS TO X2 N1"),
+    (37, [line("N", 1.14)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: C3 BONDS TO X2 N1"),
+    (30, [], "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    (37, [], "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    (80, [line("N", 1.14)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: O3 BONDS TO X2 N1"),
+    (87, [line("N", 1.14)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: O3 BONDS TO X2 N1"),
+    (31, [line("N", 1.14)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: C3 BONDS TO X2 N1"),
+    (32, [line("N", 1.14)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: C3 BONDS TO X2 N1"),
+    (38, [line("N", 1.14)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: C3 BONDS TO X2 N1"),
+    (81, [line("N", 1.14)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: O3 BONDS TO X2 N1"),
+    (82, [line("N", 1.14)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: O3 BONDS TO X2 N1"),
+    (88, [line("N", 1.14)], "BAD CONNECTIVITY OR GEOMETRY FOR AFIX: O3 BONDS TO X2 N1"),
+    (80, [], "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+    (87, [], "H3A NOT BONDED TO SUITABLE ATOM FOR AFIX"),
+]
+
+
+@pytest.mark.parametrize("hfix", [False, True])
+@pytest.mark.parametrize("mn,subs,text", slow_after_first(N_STOPS))
+def test_a_ch3_and_an_oh_of_no_coordinates_stop_for_every_n_of_the_afix_as_they_do_for_n_3(mn, subs, text, hfix, tmp_path):
+    """AFIX and HFIX 30, 31, 32, 37, 38 and 80, 81, 82, 87, 88 (and the n = 3 of the same m) with the substituent of X in line with P and X, or
+    with none: SHELXL puts the group as n = 3 first and stops with the same text, atoms and stage (L.S. 0).  (The constraint of takanawa raised
+    an InvalidConstraint of smtbx for these before, as the stops were looked at for n = 3 and 4 only.)"""
+    parent = "O" if mn // 10 == 8 else "C"
+    ins = orient_ins(subs, str(mn), False, parent, dp=1.43 if parent == "O" else 1.5, hfix=("HFIX %d %s3" % (mn, parent)) if hfix else None)
+    hkl = model_data(ins.replace("HFIX %d %s3\n" % (mn, parent), "") if hfix else ins)
+    if hfix and mn // 10 == 8:
+        text = text.replace("H3A NOT", "H3 NOT")
+    r = stop.run_both(tmp_path, ins, hkl)
+    stars = listed_stars(r)
+    assert stars["shelxl"][0].startswith("** " + text), stars
+    assert stars["takanawa"] == stars["shelxl"]
+    assert r["shelxl"]["fcf"] == r["takanawa"]["fcf"]
+
+
+@pytest.mark.parametrize("kind", ["inversion", pytest.param("axis", marks=pytest.mark.slow)])
+@pytest.mark.parametrize("mn", slow_after_first([130, 131, 132, 133, 134, 137, 138, 140, 141, 142, 143, 144, 147, 148]))
+def test_hfix_13n_and_14n_on_a_parent_bonded_to_an_equivalent_of_x_crash_shelxl_and_are_refused(kind, mn, tmp_path):
+    """SHELXL 2025/1 crashes (exit code 139, no listing) on HFIX 13n and 14n where the parent is bonded to a symmetry equivalent of X (an
+    inversion centre or a two-fold axis; all 14 mn were tried on the inversion centre), as it does not on the AFIX of the same mn
+    with coordinates; takanawa says so and stops."""
+    from takanawa.shelx import policy
+    hfix = "HFIX %d P3" % mn
+    ins = image_ins(kind, [], "O" if mn // 10 == 14 else "C", hfix=hfix)
+    directory = tmp_path / "shelxl"
+    directory.mkdir()
+    (directory / "x.ins").write_text(ins, encoding="latin-1")
+    (directory / "x.hkl").write_text(model_data(ins.replace(hfix + "\n", "")), encoding="latin-1")
+    process = shelxl.run(directory, "x", flags=("-t1",), mem="2g")
+    assert process.returncode == 139 and not (directory / "x.lst").read_text(encoding="latin-1").strip()
+    with pytest.raises(policy.Refused, match="SHELXL fails"):
+        build.build(ins)
 
 
 @pytest.mark.slow
