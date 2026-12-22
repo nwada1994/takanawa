@@ -781,7 +781,17 @@ def test_groups_of_two_parts_that_count_different_bonds_of_part_0_are_refused_wh
 
 # ------------------------------------------------------------------ G: the substituent of X that a group is oriented by
 
-def substituent_chain(group, a, b, dA, dB, hfix=None, binds=(), z=None, only_b=False):
+GHOST_SITES = (np.array([2.6, 3.1, 4.2]), np.array([2.6, 3.1, 4.2]) + 1.52 * np.array([1.0, 0.0, 0.0]),
+               np.array([2.6, 3.1, 4.2]) + 1.52 * np.array([-0.35, 0.94, 0.0]))
+
+
+def chain_site(distance, torsion, angle=112.0):
+    """The site of a substituent of X2 in `substituent_chain`."""
+    p3, x2, ghost = GHOST_SITES
+    return nerf(ghost, p3, x2, distance, angle, torsion)
+
+
+def substituent_chain(group, a, b, dA, dB, hfix=None, binds=(), z=None, only_b=False, torsions=(170.0, 65.0), angle=112.0, parent="C"):
     """P3 (PART 0, the parent of `group`) bonded to X2 (PART 0), which has the substituents C3A (PART a, distance dA) and C3B (PART b, dB),
     at torsion angles of 170 and 65 degrees about the bond P3-X2 (a group that is oriented by the one or the other has its hydrogen atoms
     turned by 105 degrees); `z`: a third substituent of PART 0 at that distance; `only_b`: no C3A."""
@@ -792,19 +802,27 @@ def substituent_chain(group, a, b, dA, dB, hfix=None, binds=(), z=None, only_b=F
     lines = header(list(binds))
     if hfix:
         lines.insert(lines.index("UNIT 14 20 2 2") + 1, hfix)
-    lines.append(atom_line("P3", 1, frac(p3), "11.0", aniso(rng, 0.04)))
+    lines.append(atom_line("P3", 4 if parent == "O" else 1, frac(p3), "11.0", aniso(rng, 0.04)))
     lines += group
     lines.append(atom_line("X2", 1, frac(x2), "11.0", aniso(rng, 0.04)))
     if z:
         lines.append(atom_line("X2Z", 1, frac(nerf(ghost, p3, x2, z, 112.0, 185.0)), "11.0", aniso(rng, 0.04)))
-    for name, part, distance, torsion in (("C3A", a, dA, 170.0), ("C3B", b, dB, 65.0)):
+    for name, part, distance, torsion in (("C3A", a, dA, torsions[0]), ("C3B", b, dB, torsions[1])):
         if name == "C3A" and only_b:
             continue
-        lines += ["PART %d" % part, atom_line(name, 1, frac(nerf(ghost, p3, x2, distance, 112.0, torsion)), PART_SOF[part], aniso(rng, 0.04)), "PART 0"]
+        lines += ["PART %d" % part, atom_line(name, 1, frac(nerf(ghost, p3, x2, distance, angle, torsion)), PART_SOF[part], aniso(rng, 0.04)), "PART 0"]
     return "\n".join(lines + ["HKLF 4", "END", ""])
 
 
-def hydrogens_in(part, m, names):
+def hydrogens_in(part, m, names, sites=None):
+    """The group of AFIX m3 in PART `part`; with `sites` (Cartesian) the hydrogen atoms have their coordinates."""
+    if sites is not None:
+        return (["PART %d" % part, "AFIX %d3" % m] + ["%-4s 2 %9.5f %9.5f %9.5f %s -1.5" % (n, *frac(site), PART_SOF[part])
+                                                       for n, site in zip(names, sites)] + ["AFIX 0", "PART 0"])
+    return _hydrogens_in(part, m, names)
+
+
+def _hydrogens_in(part, m, names):
     return ["PART %d" % part, "AFIX %d3" % m] + ["%-4s 2 0 0 0 %s -1.5" % (n, PART_SOF[part]) for n in names] + ["AFIX 0", "PART 0"]
 
 
@@ -862,3 +880,18 @@ def test_a_group_in_part_n_whose_x_has_a_substituent_in_another_part_only_stops_
     else:
         assert stars["shelxl"][0].startswith("** " + text), stars
         assert r["takanawa"]["fcf"] == r["shelxl"]["fcf"], (r["takanawa"]["fcf"], r["shelxl"]["fcf"])
+
+
+@pytest.mark.parametrize("part,a,b,dA,dB", slow_after_first([(part, a, b, dA, dB) for part in (1, 2) for a, b in ((1, 2), (2, 1))
+                                                              for dA, dB in ((1.50, 1.54), (1.54, 1.50))]))
+def test_a_hydroxyl_group_in_part_n_is_turned_from_a_substituent_of_part_0_or_its_part(part, a, b, dA, dB, tmp_path):
+    """AFIX 83 (no coordinates) on O3, bonded to X2 whose two substituents are in the plane of X2 (trans, C3A, and cis, C3B): the torsion
+    angle is found from the substituent of the PART of the group, 0 or 180 degrees from it, where the number of substituents that decides
+    that the candidates are in the plane counts those of every PART.  L.S. 0 (the data are those of the group at the staggered place)."""
+    kwargs = dict(a=a, b=b, dA=dA, dB=dB, torsions=(180.0, 0.0), angle=120.0, parent="O")
+    own = chain_site(dA if a == part else dB, 180.0 if a == part else 0.0, 120.0)
+    p3, x2, _ = GHOST_SITES
+    site = nerf(own, x2, p3, 0.82, 109.5, 180.0)
+    true = substituent_chain(hydrogens_in(part, 8, ["H3A"], [site]), **kwargs)
+    ins = substituent_chain(hydrogens_in(part, 8, ["H3A"]), **kwargs)
+    agrees(ins, model_data_h(true), tmp_path)

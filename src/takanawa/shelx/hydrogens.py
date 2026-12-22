@@ -406,16 +406,18 @@ def hydroxyl_torsion_site(model, heavy, constraint, length):
     bonded = heavy.neighbours(parent, 8, heavy.group_part(constraint.constrained_site_indices))
     if len(bonded) != 1:
         return None
+    # the torsion angles are measured from the nearest carbon atom bonded to X, if there is one (the nearest atom otherwise): synthetic
+    # environments, and the OH groups of 2244034.  For a group in PART n that atom is one of PART 0 and PART n; the number of the
+    # substituents (two: the candidates are in the plane of X) counts those of every PART (docs/findings/cif-inputs.md, 2.1.4)
     substituents = heavy.substituents(bonded[0][2], bonded[0][3], parent, heavy.group_part(constraint.constrained_site_indices))
     if not substituents:
         return None
-    # the torsion angles are measured from the nearest carbon atom bonded to X, if there is one
-    # (the nearest atom otherwise): synthetic environments, and the OH groups of 2244034
     scatterers = model.xray_structure.scatterers()
     carbons = [s for s in substituents if scatterers[s[2]].scattering_type == "C"]
     centre, x, z = heavy.position(parent), bonded[0][1], (carbons or substituents)[0][1]
     # the candidates in order, the last of which wins a tie and is the one without hydrogen bonds
-    torsions = (0.0, 180.0) if len(substituents) == 2 else (60.0, 180.0, -60.0)
+    every = heavy.substituents(bonded[0][2], bonded[0][3], parent)
+    torsions = (0.0, 180.0) if len(every) == 2 else (60.0, 180.0, -60.0)
     acceptors = [site for index, op, site in heavy.near(parent, 5.5, HBOND_ELEMENTS)
                  if not (index == bonded[0][2] and op == bonded[0][3])]
     best, chosen = None, None

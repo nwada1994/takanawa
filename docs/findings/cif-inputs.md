@@ -104,9 +104,10 @@ CH3（AFIX 33、HFIX 33）は X（親が結合する原子）の置換基の 1 �
 | `BIND 1 2`、群が PART 1 | PART 2 の置換基も使う（一番近い方に一致）。`BIND 1 3`（置換基のある PART に結ばない）は何も変えない |
 | 負の PART（置換基が PART −1、−2、群が PART −1） | 群の PART（−1）の置換基だけ（PART −2 は使わない） |
 | X に PART 0 の置換基もあり、PART 0 のほうが近い／遠い | PART 0 の置換基と群の PART の置換基のうち近い方（遠い PART 0 の置換基より、近い他の PART の置換基は使われない） |
+| OH（AFIX 83、座標なし）、X の置換基が平面（トランス C3A、シス C3B）で PART 1 と 2、群が PART 1 か 2 | 一致（PART の番号 (1,2)、(2,1)、距離 1.50 と 1.54 Å の入れ替え、L.S. 0）。**候補のねじれ角（X の置換基が 2 つなら平面の 0°、180°）を選ぶ数え方は全部の PART の置換基**で、基準の置換基は群の PART の中で一番近い炭素。基準も数も群の PART だけで決めると一致しない。PART 0 の群と PART の無い形は、近い置換基がトランスのとき shelxl と違う（PART に依らない既知の差。D-46） |
 | 群の PART に置換基が無く、他の PART だけにある | CH3 は `** H3A^a NOT BONDED TO SUITABLE ATOM FOR AFIX **`（最初の H の名前。親の名前ではない）、=CH2 は `BAD AFIX  93  CONNECTIVITY OR PART NUMBERS: P3 BONDS TO X2`。PART 0 の群は通る。X に置換基が全く無い CH3 も同じ文（PART 0 でも）。133、143、83、137、147（座標つき）は置換基が無くても止まらない |
 
-**製品**: `bonds.substituent_parts(part, links)`（PART 0 の群は None = 全部、PART n の群は {0, n, −n} と BIND の相手）を `HeavyAtoms.substituents`（`part` を渡す）、`prune` の `others`（=CH2 の相手を選ぶ数え方）、smtbx の制約（`constraints.py` の `staggered_terminal_tetrahedral_xh3_sites`（PART n の群の CH3）と `terminal_planar_xh2_sites_nearest_substituent`（=CH2）に `substituent_parts` と `part_of_atom` を渡して、一番近い許された置換基を選ばせる）が使う。置換基が許されなければ、上の文で止める（`check_riding_groups`）。smtbx の `stagger_on`（置換基を指定する引数）は、この版の cctbx では `for` の後の `raise` が常に実行されるので使えない（`staggered_terminal_tetrahedral_xhn_sites.add_hydrogen_to`）。その代わりに、置換基の候補を渡し直すサブクラスにした。親が PART n の群で、X が PART 0 でない形、置換基の HFIX の初めの向き（HFIX 137 は H が PART 0）、AFIX 83 の座標なしの向き（D-46）は比べていない。
+**製品**: `bonds.substituent_parts(part, links)`（PART 0 の群は None = 全部、PART n の群は {0, n, −n} と BIND の相手）を `HeavyAtoms.substituents`（`part` を渡す）、`prune` の `others`（=CH2 の相手を選ぶ数え方）、smtbx の制約（`constraints.py` の `staggered_terminal_tetrahedral_xh3_sites`（PART n の群の CH3）と `terminal_planar_xh2_sites_nearest_substituent`（=CH2）に `substituent_parts` と `part_of_atom` を渡して、一番近い許された置換基を選ばせる）が使う。置換基が許されなければ、上の文で止める（`check_riding_groups`）。smtbx の `stagger_on`（置換基を指定する引数）は、この版の cctbx では `for` の後の `raise` が常に実行されるので使えない（`staggered_terminal_tetrahedral_xhn_sites.add_hydrogen_to`）。その代わりに、置換基の候補を渡し直すサブクラスにした。親が PART n の群で、X が PART 0 でない形、置換基の HFIX の初めの向き（HFIX 137 は H が PART 0）、AFIX 83 の座標なしの向きは PART 0 の群で D-46 の差があるので比べていない（上の OH の行）。
 
 ### 2.2 ISOR と特殊位置（#3）
 
@@ -207,6 +208,7 @@ L.S. 0（`MORE 3` で全行を出した）の restraint の数を命令ごとに
 | G | CH3（33）と =CH2（93）が PART 0、1、2、X の置換基が PART 1 と 2 で距離 1.50 と 1.54 Å（入れ替え）、L.S. 0 | 基準の外は 0（=CH2 の R1(all) 最後の 1 桁を除く） |
 | G | PART 1 の CH3 で BIND 1 2、BIND 1 3、負の PART、PART 0 の置換基が近い／遠い | 基準の外は 0 |
 | G | HFIX 33、93 | 基準の外は 0 |
+| G | PART 1 と 2 の OH（AFIX 83、座標なし）、X の置換基が平面、8 配置、L.S. 0 | 基準の外は 0 |
 | G | 群の PART に置換基が無い CH3、=CH2（PART 1 と 0） | 文と name.fcf の状態が shelxl と同じ（CH3: `H3A^a NOT BONDED TO SUITABLE ATOM FOR AFIX`、=CH2: `BAD AFIX  93`） |
 | C | SWAT と DFIX 31・DANG 41 の目標が自由変数、使われない FVAR、L.S. 10 | 基準の外は 0（g と U と su を含む） |
 
@@ -229,7 +231,7 @@ D の注意（直し方）: `prune` は群ごとに数え、どの群も数え�
 - shelxl が H の群を PART 0 に置いたとき、相手に PART の番号が一番小さいものを選ぶ理由（番号 1 の特別扱いではなく、番号の小ささ）。規則は m = 1、2、3、4、8、9、13、14、16（n = 3）で確かめた（§2.1）。
 - **ねじれ角・X–H 距離を精密化する群（n = 4、7、8）**: 同じ親の 2 つの群で shelxl のパラメータが 1 つ少なく、数えない他の PART の相手のほうが近いか同じ距離の CH3（137、138）は収束後の位置が違う（§2.1.2。原因は観察で分かったが、smtbx では再現できないので、名指しで止める）。ねじれ角の精密化が最小の手前で止まる理由（微分に使う相手）は shelxl の内部で、調べない。
 - **HFIX 137、AFIX 137（座標なし）のねじれ角の探索**: X の置換基が別々の PART にあっても、PART 0 の群と PART n の群で H の割り当て（H1、H2、H3 のどれか）は shelxl と同じで、位置の差は数 mÅ から 14 mÅ（ねじれ角の探索の刻みの差。PART に依らない既知の差）。
-- **HFIX 83、AFIX 83（座標なし）の位置**: D-46 で比べない（水素結合の探索）。X の置換基の PART は上と同じ規則で扱う。
+- **HFIX 83、AFIX 83（座標なし）の位置**: D-46 で比べない（水素結合の探索）。X の置換基が 2 つのとき、近い置換基がトランスだと、PART の無い形でも shelxl と違う（平面の X で R1 が 0.2684 と 0.2659、wR2 が 0.2108 と 0.1386。PART に依らない）。
 - **座標つきの AFIX 83、137、147 で親の結合が 2 つ**: shelxl は止まらず、takanawa は `BAD CONNECTIVITY OR GEOMETRY FOR AFIX` か `NOT BONDED TO SUITABLE ATOM FOR AFIX` で止まる（PART と無関係な既存の差。shelxl が H のどの相手を使うか比べていない）。
 - 親が 3 つ以上の PART に結合し、BIND が足す PART が親の相手の PART の一部だけの形（例: PART 1・2・3 に結合し `BIND 1 2`）は、shelxl は通すが smtbx の conformer で表せないので止める。負の PART の BIND（`BIND -1 -2`）も同じ。
 - shelxl の `Bond(s) to … ignored in idealizing H-atoms attached to …` の警告（数えない相手がある群）を takanawa が書かない（表示だけ）。
