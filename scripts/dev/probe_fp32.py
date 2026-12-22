@@ -234,7 +234,20 @@ def prepare(case, ls_list, converge=0):
         ins, hkl = build_case(built)
         parsed = insfile.read(ins)
         if any(el.upper() not in {k.upper() for k in parsed.disp} for el in parsed.sfac):
-            disp = compare.learn_disp(ins, hkl, d / "disp", name, mem=SHELXL_MEM)
+            try:
+                disp = compare.learn_disp(ins, hkl, d / "disp", name, mem=SHELXL_MEM)
+            except RuntimeError:
+                # shelxl does not finish the run that writes the CIF (a singular matrix): the values of another case with
+                # the same elements and wavelength
+                disp = None
+                for other in sorted(OUT.glob("*/input.ins")):
+                    text = other.read_text(encoding="latin-1")
+                    known = insfile.read(text)
+                    if known.sfac == parsed.sfac and all(el in known.disp for el in parsed.sfac):
+                        disp = {el: tuple(known.disp[el][:2]) for el in parsed.sfac}
+                        break
+                if disp is None:
+                    raise
             ins = shelxl.with_disp(ins, disp)
         if converge and not raw:
             pre = d / "pre"
@@ -580,9 +593,13 @@ def condition_table(prefixes, variants, ls_list):
         print("| %s | %d | %.2g | %s | %s | %s |" % (name, n, cond, "%.6f" % corr if corr else "-", fails, " | ".join(cells)))
 
 
-GROUPS = [("CCDC (2)", r"^ccdc\d+$"), ("COD deposits", r"^cod\d+$"), ("COD, changed (restraints, EXTI, SWAT, strong, CGLS, twin, free)", r"_(restr|exti|swat|strong|cgls|twin|free)$"),
-          ("COD, from a moved start", r"_perturb$"), ("synthetic 5000 parameters", r"^synth-big"),
-          ("synthetic, shelxl's minimum", r"^synth-(pair|occ|pairocc)[0-9.]+$"), ("synthetic, true start (conditioning)", r"^synth-.*_raw$")]
+GROUPS = [("CCDC の 2 件", r"^ccdc\d+$"), ("COD の deposit", r"^cod\d+$"),
+          ("COD に restraint・EXTI・SWAT・強い反射・CGLS・反転双晶・自由占有率を足した入力", r"_(restr|exti|swat|strong|cgls|twin|free)$"),
+          ("SWAT の模型", r"^swat-"), ("COD から出発点を動かした入力", r"_perturb$"), ("合成の 5000 パラメータ（shelxl の極小から）", r"^synth-big555_conv$"),
+          ("合成の 5000 パラメータ（出発点が極小から遠い）", r"^synth-big555$"),
+          ("合成（shelxl の極小から。原子の対、占有率）", r"^synth-(pair|occ|pairocc)[0-9.]+$"),
+          ("合成（真の構造から。DAMP は既定）", r"^synth-(?!.*damp0)(?!big).*_raw$"),
+          ("合成（真の構造から。DAMP 0、条件数 1e7 まで）", r"damp0_raw$")]
 
 
 def summary(variants, ls_list):
@@ -626,6 +643,24 @@ def variant_dir_of(dirname, n, variant):
 
 # ------------------------------------------------------------------------------------------------------------- timing
 
+def quiet(limit=60.0, wait=25.0):
+    """Wait until the processes of others (everything but this run) use less than `limit` % of one core together; returns (True,
+    that sum) or (False, the last sum) after `wait` seconds.  The VMs of shelxl runs and the tests of other workers show here."""
+    deadline = time.time() + wait
+    while True:
+        out = subprocess.run(["ps", "-Ao", "pid,pcpu,command"], capture_output=True, text=True).stdout.splitlines()[1:]
+        busy = 0.0
+        me = {str(os.getpid()), str(os.getppid())}
+        for line in out:
+            parts = line.split(None, 2)
+            if len(parts) < 3 or parts[0] in me or "/usr/bin/time" in parts[2] or "takanawa" in parts[2] and " m -t" in parts[2]:
+                continue
+            busy += float(parts[1])
+        if busy < limit or time.time() > deadline:
+            return busy < limit, busy
+        time.sleep(5)
+
+
 def timed_run(case, n, variant, threads=8, repeat=1):
     """Wall time and peak memory of `python -m takanawa` with the variant, `repeat` times (the median is printed)."""
     d = variant_dir(case, n, variant)
@@ -637,7 +672,9 @@ def timed_run(case, n, variant, threads=8, repeat=1):
     shutil.copy(case_dir(case) / "input.hkl", d / (name + ".hkl"))
     env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), TAKANAWA_FP32=variant)
     walls, memory = [], []
+    busy = []
     for _ in range(repeat):
+        busy.append(quiet())
         started = time.time()
         out = subprocess.run(["/usr/bin/time", "-l", sys.executable, "-m", "takanawa", name, "-t%d" % threads],
                              cwd=d, env=env, capture_output=True, text=True)
@@ -647,7 +684,8 @@ def timed_run(case, n, variant, threads=8, repeat=1):
                 memory.append(int(line.split()[0]) / 2 ** 30)
     walls.sort()
     return {"case": case, "ls": n, "variant": variant, "threads": threads, "walls": walls, "median": walls[len(walls) // 2],
-            "peak_gib": max(memory) if memory else None}
+            "peak_gib": max(memory) if memory else None, "others_busy": [round(b[1]) for b in busy],
+            "quiet": all(b[0] for b in busy)}
 
 
 def thread_check(case, n, variant, threads_list):
