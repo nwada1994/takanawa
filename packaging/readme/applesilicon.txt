@@ -132,13 +132,13 @@ Python were used to try this, not Olex2.
   result. Use shelxl for those.
 - Examples of what is supported: AFIX and HFIX, restraints (DFIX, SADI, SIMU,
   DELU, RIGU, FLAT, CHIV, SAME and others), PART and FVAR, EXTI, SWAT,
-  inversion twins and the verified forms of general twins (TWIN/BASF),
-  HKLF 5, TWST, ABIN (also with an inversion twin), difference Fourier and Q
-  peaks.
+  twins (TWIN/BASF: the inversion twin and the general laws that SHELXL
+  takes), HKLF 5, TWST, ABIN (also with a twin or HKLF 5 data), difference
+  Fourier and Q peaks.
 - Examples of what is not supported: the CIF of ACTA (no CIF is written; the
   ACTA gives a warning and the run goes on), R_free with HKLF 5 data, FRAG fits
-  (AFIX m > 16), SPEC, MOVE, BUMP, twins of unverified forms, ABIN with HKLF 5
-  or a general twin.
+  (AFIX m > 16), SPEC, MOVE, BUMP, twins of forms that were not compared
+  (components that symmetry makes equal).
 
 
 5. What is inside
