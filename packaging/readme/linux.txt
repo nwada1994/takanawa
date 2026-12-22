@@ -19,7 +19,7 @@ Put the file takanawa wherever you like. Example: ~/bin/takanawa. It needs no
 other file beside it.
 
 takanawa is one file. The first time it is started it unpacks itself (Python,
-cctbx and the rest, about 330 MB) into a folder of your cache
+cctbx and the rest, about 300 MB) into a folder of your cache
 (of $XDG_CACHE_HOME when that is set):
 
     ~/.cache/takanawa/@VERSION@-<letters and digits>

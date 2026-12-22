@@ -395,3 +395,84 @@ spec §11 と D-139 のとおり。各フォルダに、フォルダに入った
 - Windows の実行は CI の中だけ。ランナーの System32 にある Visual C++ の実行時で動いた。Visual C++ の実行時が無い PC での起動は確かめていない（持ち主が人の Windows の機械で試す。README の 1 節は、入れてから試すよう書いた）。
 - THIRD_PARTY の cctbx-base の文には、フォルダに入っていない部品（ANN の `annlib`、CMA-ES の `cma_es`）の文も入る。cctbx-base のパッケージが持つ文をそのまま入れたもの（過剰だが無害。前からの点）。
 - installed の文は、パッケージの中の license の名前（LICENSE・COPYING・NOTICE・OFL と dist-info の licenses 下）で拾う。名前が違う文は入らない。11 節で「setuptools の vendored の文は配布のときに確かめる」としていた点は、この直しで入った（`_vendor/*.dist-info/`）。
+
+## 13. フォルダを小さくする: SQLite と ICU（4 つの OS）、使わない MKL の部品（Windows）（issue #9、ブランチ `feat/smaller-files`、2026-12-22）
+
+`plan-0.4.0.md` 3 節の案 D と A。計算の部品（MKL と CPU 別の部品、OpenBLAS）は替えていない（B・C はしていない）。shelxl は使っていない。入力は COD の CIF だけ。
+
+### 要約
+
+- **実行ファイル（1 個の形）と広げたあとのフォルダは、4 つの OS とも小さくなった。出力は前と同じ（バイト単位。時刻とメモリの行を除く）で、時間も変わらない。**
+
+  | | 実行ファイル 前 → 後（MB） | 広げたあと 前 → 後（MB） | 抜いたもの |
+  |---|---|---|---|
+  | Windows x86_64 | 254.3 → **178.6**（−75.7） | 742.7 → 535.6（−207） | 37 ファイル。ICU 12（49.9 MB）、sqlite3 1（3.3 MB）、MKL の `mkl_vml_*` 6（77.7）・`mkl_tbb_thread` 1（30.9）・`mkl_sequential` 1（25.0）・`mkl_scalapack_*` 2（15.9）・`mkl_blacs_*` 6 と `mkl_cdft_core` 1（2.2）、tbb・tcm・hwloc 6（0.9）、libxml2 1（1.2） |
+  | Linux x86_64 | 121.3 → **104.5**（−16.8） | 343.4 → 299.8（−43.6） | 21 ファイル（リンクも）。ICU と SQLite |
+  | Linux arm64 | 112.1 → **95.1**（−17.0） | 328.0 → 283.4（−44.6） | 同じ |
+  | Mac（Apple Silicon、手元の M1） | 74.8 → **58.7**（−16.1） | 213.3 → 171.7（−41.6） | 同じ（21 ファイル） |
+
+  「前」は同じコミットを `TAKANAWA_KEEP_LEFT_OUT=1`（何も抜かない）で作ったもの。実行ファイルは `ls -l`（1e6 バイト）、広げたあとは `scripts/dev/check_left_out.py` が数えるファイルの大きさの和（リンクを除く）。
+- 抜く一覧は `packaging/left_out.py`（名前の型。大文字小文字は区別しない）。`takanawa.spec` が numpy の hook の集めた `a.binaries`・`a.datas` から外し、組み立てのログに `LEFT OUT <バイト数> <名前>` で 1 行ずつ出す。`sqlite3` を `excludes` に足しただけでは**足りない**: SQLite と ICU は `sqlite3` を import するから入るのではなく、numpy の PyInstaller の hook が「numpy の conda の依存の全部の共有ライブラリ」（python → libsqlite → icu）として集めるため（`readline` と同じ。spec に既にある外し方）。takanawa・cctbx・libtbx は `sqlite3` を import しない（`grep` と、PyInstaller の解析に `excluded module named sqlite3 - imported by …` の行が 1 つも出ないこと）。
+
+### 抜いたものを使っていないことの確かめ
+
+1. **名前**: `scripts/dev/check_left_out.py`（`build.yml`、組み立ての直後）が、フォルダに一覧の名前が 1 つも無いことを見る。
+2. **依存**: フォルダの共有ライブラリ全部（Linux は `objdump -p` の NEEDED、Mac は `otool -L`、Windows は `pefile`）が、抜いた名前を求めていないこと。**これが run 1 で 2 つ見つけた**: Windows の `libxml2.dll` が `icuuc79.dll` を、`tcm.dll` が `hwloc-15.dll` を求める。どちらも tbb（と hwloc）の連れで、tbb・hwloc を抜くと要らなくなるので、`tcm*` と `libxml2*` も一覧に足した（`libxml2` を残すと ICU が残る）。足したあと、抜いた名前を求めるファイルは無い。`--who NAME` で、その名前を求めるファイルを数えられる。
+3. **大きさの上限**: `ci_matrix.py` の `max_mb`（Mac 62、Linux x86_64 109、arm64 100、Windows 186）。実行ファイルがこれ以上なら止める（抜いたものが戻る、または新しい大きなものが入ったときに気付く。ICU を戻すと 16 MB 以上増えるので、上限は実際の大きさの +4〜5% にした）。
+4. **前の実行ファイルとバイト単位で同じ**（run 2、`compare_binary.py --reference <前のフォルダの実行ファイル>`）: `ci_inputs.txt` の 9 入力が 3 つの runner（Windows・Linux x86_64・arm64）で、後が前と**全部 same**（標準出力・.res・.lst・.fcf。時刻とメモリの行を除く。env の版との比べも通った）。Windows にはさらに `ci_inputs_blas.txt` の 4 入力（COD 2020017: 824 パラメータ、13146 反射、Cc + Ir で、COD の中で一番大きい。`1569852`・`2243994`・`2023082` を `L.S.` の代わりに `CGLS 6` にしたもの）と、2020017 の `-t 2`。MKL を一番使うのは大きな正規方程式（`dsyrk`、Cholesky、`dpotri`、scipy の LAPACK）なので、ここに大きな入力を置いた。対称（P-1、C2/c、P2₁/c、P2₁/n）・非対称（P2₁、Pna2₁）・TWIN・HKLF 5（2 領域、3 領域）・ABIN・EXTI・差フーリエ（どの入力も最後に Q ピークを出す）を含む。
+5. **Windows の MKL の部品を env から外した単体試験**（`hide_left_out.py`）: env から抜く名前のライブラリ（37 個。ICU、`mkl_vml_*` など）を別の場所に動かして、`pytest` を回した。**4703 本が通った**（動かす前と同じ数。run 2 と run 3 の両方。run 2 は名前が合えば conda-meta の JSON や hwloc の文書も 554 個動かしたが、通った）。numpy・scipy・cctbx の呼ぶ BLAS・LAPACK を広く通すので、`mkl_vml_*` を MKL が必要とする道（VML の関数）があれば、ここで `Intel MKL FATAL ERROR` で止まる。止まらなかった。
+6. **MKL_THREADING_LAYER**（下）: ユーザーの値が `TBB`・`GNU`・`SEQUENTIAL` でも動く（run 2 の Windows。`compare_binary.py --exe-env`。3 つとも env の版と same）。`MKL_VERBOSE=1` で、環境が `TBB`・`SEQUENTIAL`・`GNU` でも `lp64 intel_thread`（Intel OpenMP の層）が使われているのを見た。
+
+### MKL_THREADING_LAYER を決める所
+
+`packaging/entry.py`（PyInstaller の入口。フォルダの `takanawa.exe` も、1 個の形も、ここを通る）が、Windows だけ、numpy を import する前に `os.environ["MKL_THREADING_LAYER"] = "INTEL"` を決める。**ユーザーが決めていた値は上書きする**: 抜いたあとのフォルダには Intel OpenMP の層（`mkl_intel_thread`、`libiomp5md.dll`）しか無く、`TBB`・`GNU`・`SEQUENTIAL` が求める DLL は無いので、そのまま通すと最初の行列積が `Intel MKL FATAL ERROR: Cannot load mkl_tbb_thread…` で止まる（`INTEL` を決めたのと同じ値なら変わらない）。`MKL_NUM_THREADS`・`OMP_NUM_THREADS`（`-t` が決める）はそのまま効く。起動役（`launcher.c`）では決めない: フォルダの `takanawa.exe` を直接動かす場合（CI の比べ）でも同じにするため。Mac・Linux は MKL ではない（OpenBLAS）ので何もしない。試験は `tests/unit/test_left_out.py`（`entry.py` を `win32` のつもりで動かして、ユーザーの値が 6 通りでも `INTEL` になること、ほかの OS では触らないこと）。
+
+### 時間（前後。`scripts/dev/time_folders.py`: 前と後の実行ファイルを 1 回ずつ交互に動かし、1 回目は数えず、5 回の中央値。環境は compare_binary.py と同じ）
+
+どの入力も出力は前と同じ（`same`）。小: COD 2023221（59 パラメータ、1600 反射）、中: 2023082（571 パラメータ、7772 反射）、大: 2020017（824 パラメータ、13146 反射。2 回の中央値）。秒、前 → 後。
+
+| 環境 | -t | 小 | 中 | 大 |
+|---|---|---|---|---|
+| Windows（run 2）AMD EPYC 9V45 96-Core、4 論理 CPU | 1 | 0.77 → 0.78 | 2.34 → 2.36 | |
+| | 2 | 0.78 → 0.79 | 2.02 → 2.01 | 11.34 → 11.43 |
+| Linux x86_64（run 2）AMD EPYC 9V45、4 CPU | 1 | 0.58 → 0.58 | 1.63 → 1.61 | |
+| | 2 | 0.57 → 0.56 | 1.35 → 1.32 | 6.44 → 6.45 |
+| Linux x86_64（run 1）Intel Xeon Platinum 8573C、4 CPU | 1 | 0.88 → 0.88 | 2.53 → 2.54 | |
+| | 2 | 0.89 → 0.89 | 2.08 → 2.09 | 10.12 → 10.08 |
+| Linux arm64（run 2）4 CPU（この run では機種を記録していない） | 1 | 0.80 → 0.80 | 3.41 → 3.44 | |
+| | 2 | 0.80 → 0.80 | 2.45 → 2.45 | 14.83 → 14.75 |
+| Windows（run 3）AMD EPYC 9V74 80-Core、4 論理 CPU | 1 | 0.93 → 0.95 | 2.87 → 2.87 | |
+| | 2 | 0.94 → 0.94 | 2.35 → 2.35 | 13.52 → 13.34 |
+| Linux arm64（run 3）Arm の CPU part 0xd84、4 CPU | 1 | 0.57 → 0.57 | 3.00 → 3.01 | |
+| | 2 | 0.56 → 0.56 | 2.01 → 2.02 | 13.48 → 13.47 |
+| Mac（Apple M1、手元。1 個の形） | 1 | 0.94 → 0.95 | 2.57 → 2.60 | |
+| | 2 | 0.90 → 0.90 | 2.08 → 2.08 | |
+
+差は 0.2 秒以内で、向きはそろわない（雑音。run ごとにランナーの CPU が違い、同じ構成でも run 2 と run 3 で 20% ほど違う）。**速さは変わらない**。MKL が選ぶ CPU 別の部品（`mkl_avx512`・`mkl_avx10`・`mkl_avx2`・`mkl_mc3`・`mkl_def`）は 1 つも抜いていない。
+
+### 初回の起動と 2 回目からの起動（前後。`check_one_file.py`: 空のキャッシュで 1 回目、続けて 5 回、フォルダの実行ファイルの 5 回。run 3 で、前の実行ファイルにも同じことをした）
+
+| 環境（run 3） | 初回の起動 前 → 後（秒） | 2 回目からの起動 前 → 後（秒） |
+|---|---|---|
+| Windows AMD EPYC 9V74 | 7.16 → 6.68（同じ run の後の step でもう 1 回 5.18） | 0.22 → 0.21（フォルダの実行ファイルは 0.20 → 0.21） |
+| Linux x86_64 AMD EPYC 9V45 | 3.04 → 2.47 | 0.11 → 0.11 |
+| Linux arm64 Arm の CPU part 0xd84 | 2.88 → 2.25 | 0.11 → 0.12 |
+
+初回の起動は、広げる量（ファイルの大きさ）と、ディスクとウイルス対策の読み方で決まるので、Windows は 5〜7 秒の間でばらつく。Linux は広げる量が 13% 少なく、0.6 秒ほど速い。
+
+### run（`gh workflow run build.yml --ref feat/smaller-files`。使ったのは 8 回中 4 回）
+
+| 番号 | run id | 中身 | 結果 |
+|---|---|---|---|
+| 1 | `51019883662` | D と A（抜く一覧に `tcm`・`libxml2` なし）、前後の測り、確かめの steps | Linux 2 つは成功（前後 same）。**Windows は `check_left_out.py` が 2 つ見つけて止まった**（libxml2 → ICU、tcm → hwloc）。上の 2 |
+| 2 | `51023740825` | 一覧に `tcm`・`libxml2` を足した。確かめの失敗で止めずに全部の steps を回した | 3 つとも成功。Windows の確かめは通り、前後の 13 入力が全部 same、単体試験（MKL の部品を外した env）4703 本が通った |
+| 3 | `51027242913` | 上限と `hide_left_out.py` を直した（ライブラリだけ動かす）。初回の起動の前後の測り | 3 つとも成功。Windows の runner は AMD EPYC 9V74（run 1・2 は 9V45）。単体試験（env から 37 個のライブラリを外した）4703 本が通った。前後の 13 入力が全部 same |
+| 4 | @@R4ID@@ | 測りの steps を外した最後の形 | @@R4@@ |
+
+### 分かったこと・残ること
+
+- **libiconv（`iconv.dll`・`charset.dll`、LGPL-2.1）は、libxml2 を抜いたあと、フォルダの誰も求めない**（`check_left_out.py --who iconv.dll`。`iconv.dll` が `charset.dll` を求めるだけ）。抜くと Windows の版に LGPL の部品が無くなり、`NOTICE.txt` の 1 節、`lgpl_sources.py`、release の `…-lgpl-sources.tar.gz`、`ci_matrix.py` の `lgpl`、`release_notes.py` の LGPL の扱いが要らなくなる（約 1.7 MB）。ライセンスの扱いに触れるので、**この作業ではしていない**（持ち主の判断）。
+- `packaging/licenses/common/sqlite-public-domain.txt` と `third_party_licenses.py` の libsqlite の項は、どの OS のフォルダにも SQLite が無くなったので、使われなくなった（残してあっても害は無い）。
+- Windows の ICU は、名前に版の数字があるものと無いもの（`icuuc79.dll` と `icuuc.dll`）が同じ大きさで 2 組入っていた（どちらも `Library\bin`。なぜ 2 組かは調べていない）。
+- **確かめていないこと**: Windows の MKL を、ランナーの AMD EPYC（run 1・2 は 9V45 = Zen 5、run 3 は 9V74 = Zen 4。どちらも AVX-512）でしか動かしていない。AVX2 だけの CPU や Intel の CPU で `mkl_avx2`・`mkl_mc3`・`mkl_def` に行く道は、部品を 1 つも抜いていないので変わらないはずだが、動かしてはいない。`mkl_vml_*` は 4703 本の単体試験と 13 入力で一度も開かれなかった（開かれれば止まる）が、MKL の LAPACK の中で VML を使う関数が takanawa や scipy の道にあれば、別の入力で止まる恐れは残る。そのときの表れ方は `Intel MKL FATAL ERROR: Cannot load mkl_vml_<cpu>.3.dll` で、黙って別の値になることは無い。Mac は Actions では作っていない（手元の M1 の数）。
+- 案 B（AVX-512・AVX10・mc3 の部品を抜く。さらに約 52 MB）は、この作業ではしていない。
