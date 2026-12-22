@@ -300,6 +300,8 @@ BAND_GROUPS = {
     "P6(3)/m": dict(symbol="P 63/m", cell=None, seed=11),
     "Fddd:2": dict(symbol="F d d d :2", cell=None, seed=11),
     "Pa-3": dict(symbol="P a -3", cell=None, seed=11),
+    "Ia-3d": dict(symbol="I a -3 d", cell=None, seed=11),
+    "Fm-3": dict(symbol="F m -3", cell=None, seed=11),
     "I4/m": dict(symbol="I 4/m", cell=None, seed=11),
     "R-3:H": dict(symbol="R -3 :H", cell=None, seed=11),
 }
@@ -321,35 +323,54 @@ def band_classes(s):
     return out
 
 
-def operations(s):
+def operations(s, ops=None):
     """[(k, parity, the 3x3 integer matrix R)] in the order of the symmetry operations of the .ins (SYMM, the identity first) with each
-    followed by its product with the inversion (parity -1): h R is the index that an operation takes h to."""
+    followed by its product with the inversion (parity -1): h R is the index that an operation takes h to.  `ops`: the rt_mx in the
+    order they are written (`written_operations`), otherwise the space group's own list."""
     out = []
-    for k, op in enumerate(s.xs.space_group().smx()):
+    for k, op in enumerate(ops if ops is not None else s.xs.space_group().smx()):
         r = np.array(op.r().num(), dtype=int).reshape(3, 3) // op.r().den()
         out.append((k, +1, r))
         out.append((k, -1, -r))
     return out
 
 
-def reached(s, g, h):
+def reached(s, g, h, ops=None):
     """[(k, parity)] of the operations of the group (rotation parts, in the order of the .ins) that take the index g to h."""
-    return [(k, parity) for k, parity, r in operations(s) if tuple(int(v) for v in np.array(g) @ r) == tuple(h)]
+    return [(k, parity) for k, parity, r in operations(s, ops) if tuple(int(v) for v in np.array(g) @ r) == tuple(h)]
 
 
-def band_run(group, name, d_min, g_of, lines_of="all", ls=0):
+def written_operations(ins_text):
+    """The identity and the SYMM lines of an .ins as rt_mx, in the order they are written."""
+    from cctbx import sgtbx
+    ops = [sgtbx.rt_mx("x,y,z")]
+    for line in ins_text.splitlines():
+        words = line.split(None, 1)
+        if words and words[0].upper() == "SYMM":
+            ops.append(sgtbx.rt_mx("".join(words[1].split()).rstrip(",")))
+    return ops
+
+
+def band_run(group, name, d_min, g_of, ls=0, symm_order=None, hklf=5, written_of=None):
     """Run shelxl (L.S. 0, LIST 4) on the HKLF 5 data with a line for every index of each class and name.fab with one line for each class
-    at `g_of(class number, indices of the class)`.  Returns (s, classes, the index of the .fab line of each class, the rows of the .fcf)."""
+    at `g_of(class number, indices of the class)`.  Returns (s, classes, the index of the .fab line of each class, the rows of the .fcf, the .ins)."""
     from takanawa.dev import fcf_check, shelxl
     s = band_structure(group, d_min)
     classes = band_classes(s)
-    groups = [[(h, 1)] for _, members in classes for h in members]
+    if hklf == 5:
+        groups = [[(h, 1)] for _, members in classes for h in members]
+    else:                                               # HKLF 4: a line for each class, at the index of cctbx's asymmetric unit or `written_of`
+        groups = [[((h if written_of is None else written_of(i, members)), 1)] for i, (h, members) in enumerate(classes)]
     lines = hs.raw_lines(s, groups, lambda b: 1.0, noise=0.0, scale=3000.0)
+    if hklf == 4:
+        lines = [l[:28] for l in lines]
     anchors = [g_of(i, members) for i, (_, members) in enumerate(classes)]
     keep = [0, 1, 2, 3, 4]
     _, omitted = hs.partial_factors(s, keep, anchors)
     fab = hs.fab_text(anchors, omitted, "3I4-2F10.4")
-    ins = hs.subset_ins(s, keep, ls=ls, hklf="HKLF 5", extra_lines=["ABIN"], fvar="%g" % T.K, lists=("LIST 4",))
+    ins = hs.subset_ins(s, keep, ls=ls, hklf="HKLF %d" % hklf, extra_lines=["ABIN"], fvar="%g" % T.K, lists=("LIST 4",))
+    if symm_order is not None:
+        ins = reorder_symm(ins, symm_order)
     directory = OUT / "band" / name
     shelxl_dir = directory / "shelxl"
     shelxl_dir.mkdir(parents=True, exist_ok=True)
@@ -360,10 +381,20 @@ def band_run(group, name, d_min, g_of, lines_of="all", ls=0):
     fcf = shelxl_dir / "x.fcf"
     if not fcf.exists():
         raise RuntimeError("no .fcf: " + result.stdout[-400:])
-    return s, classes, anchors, fcf_check.read(fcf.read_text(encoding="latin-1")).rows
+    return s, classes, anchors, fcf_check.read(fcf.read_text(encoding="latin-1")).rows, ins
 
 
-def observed_conjugates(s, classes, anchors, rows, limit=0.5):
+def reorder_symm(ins, order):
+    """`ins` with its SYMM lines in the order `order` (a list of the numbers 0 .. n-1 of the lines as they are written)."""
+    lines = ins.splitlines()
+    at = [i for i, l in enumerate(lines) if l.split()[:1] == ["SYMM"]]
+    block = [lines[i] for i in at]
+    for i, k in zip(at, order):
+        lines[i] = block[k]
+    return "\n".join(lines) + "\n"
+
+
+def observed_conjugates(s, classes, anchors, rows, limit=0.5, ops=None):
     """[(class number, g, h, p, reached)] for the lines of the .fcf: p is 0 when Fc^2 of shelxl is that of the true A + iB at h
     (|F + A + iB|^2), 1 when it is that of the conjugate, None when the two are not told apart (closer than `limit` in Fc^2) or neither."""
     keep = [0, 1, 2, 3, 4]
@@ -384,7 +415,7 @@ def observed_conjugates(s, classes, anchors, rows, limit=0.5):
             p = 1
         else:
             p = -1                      # neither
-        out.append((i, anchors[i], row.hkl, p, reached(s, anchors[i], row.hkl)))
+        out.append((i, anchors[i], row.hkl, p, reached(s, anchors[i], row.hkl, ops)))
     return out
 
 

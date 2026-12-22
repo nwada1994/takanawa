@@ -132,6 +132,88 @@ def test_a_line_at_any_index_of_a_class_gives_the_true_factor_at_every_index_of_
     assert partial.missing(np.array([h for h, _ in classes])) == []
 
 
+def anomalous_structure(symbol, seed=3, n=4, volume=1500):
+    """`structure` with f'' on every atom: F of the part is not real in a group with a centre."""
+    xs = structure(symbol, seed=seed, n=n, volume=volume)
+    for scatterer in xs.scatterers():
+        scatterer.fp, scatterer.fdp = 0.1, 2.0
+        scatterer.flags.set_use_fp_fdp(True)
+    return xs
+
+
+def written_symm(xs, seed):
+    """The SYMM lines of the group in another order than cctbx's, a part of them as the product with the inversion: [(the line, R, the
+    rotation part the line gives as an index map)]."""
+    rng = random.Random(seed)
+    lines = [op for op in xs.space_group().smx()][1:]
+    rng.shuffle(lines)
+    inversion = sgtbx.rt_mx(sgtbx.rot_mx((-1, 0, 0, 0, -1, 0, 0, 0, -1)), sgtbx.tr_vec((0, 0, 0)))
+    return [(inversion.multiply(op) if rng.random() < 0.5 else op) for op in lines]
+
+
+def last_operation(lines, g, h):
+    """(k, product): the last of the identity and the lines, each with its product with the inversion, that takes the index g to h: the
+    index of the line (the identity is 0) and whether it is the product with the inversion.  Written out in the plainest way."""
+    operations = [sgtbx.rt_mx("x,y,z")] + list(lines)
+    for k in range(len(operations) - 1, -1, -1):
+        rotation = np.array(operations[k].r().num()).reshape(3, 3) // operations[k].r().den()
+        image = tuple(int(v) for v in np.array(g) @ rotation)
+        if image == tuple(h):
+            return k, False
+        if tuple(-v for v in image) == tuple(h):
+            return k, True
+    return None
+
+
+@pytest.mark.parametrize("symbol", GROUPS + ["P 63/m"])
+@pytest.mark.parametrize("seed", [1, 2])
+def test_a_line_is_carried_to_an_index_of_its_class_by_the_last_operation_of_the_ins_that_takes_it_there(symbol, seed):
+    """The part has f'' (F is complex in a group with a centre) and its true F is written at one index of each class.  shelxl carries
+    the line to another index of the class by the last of the identity and the SYMM lines of the .ins, each with its product with the
+    inversion, that takes the one to the other, and the product with the inversion takes the conjugate (the Friedel law of a density; a
+    proper operation and one with the inversion both reach h from g in a zone whose indices a proper operation carries to their opposites,
+    h0l of P2(1)/c, hk0 of Pbca, and in a group with two indices that a 4-fold axis joins, the later in the file decides): the
+    SYMM lines of the .ins in any order, a part of them as the product with the inversion.  HKLF 5 lines (`lines=True`) take the line
+    carried to the index they are written at; merged data (HKLF 4) the line carried to the representative index of the class, and from
+    there to the index of the data by the group (a phase, no conjugate): tests/shelxl/test_abin.py and test_abin_hklf5.py hold shelxl to
+    this."""
+    xs = anomalous_structure(symbol, seed=seed)
+    symmetry = xs.crystal_symmetry()
+    group = symmetry.space_group()
+    lines = written_symm(xs, seed)
+    rng = random.Random(seed)
+    classes = classes_of(xs)
+    chosen = [rng.choice(members) for _, members in classes]
+    truth = f_at(xs, chosen)
+    text = "".join("%d %d %d %.9f %.9f\n" % (*h, z.real, z.imag) for h, z in zip(chosen, truth)) + "0 0 0 0 0\n"
+    indices, values = abin.read(text)
+    partial = abin.PartialFactors(indices, values, symmetry, symm=[op.as_xyz() for op in lines])
+    pairs = [(g, h, members) for g, (_, members) in zip(chosen, classes) for h in members]
+    everything = [h for _, h, _ in pairs]
+    true_at = f_at(xs, everything)
+    got = partial.at(everything, lines=True)
+    flagged = 0
+    for (g, h, _), t, value in zip(pairs, true_at, got):
+        k, product = last_operation(lines, g, h)
+        expected = np.conj(t) if product else t
+        assert value == pytest.approx(expected, abs=1e-5 * max(1.0, abs(t))), (symbol, g, h, k, product)
+        flagged += product and abs(t.imag) > 0.1
+    assert flagged                                                  # the conjugate is seen: B is not 0 where it is taken
+    # merged data: the reflection is at the representative index r of its class, whose line is carried there and then moved to the index
+    # of the data by the group without a conjugate (F(h) and F(r) differ by a phase only), so that |F + A + iB| is the same at every index
+    sg = symmetry.space_group()
+    reps = {h: reflections.representative(h, sg, True) for h in everything}
+    f_part = f_at(xs, everything)
+    f_rep = f_at(xs, [reps[h] for h in everything])
+    merged = partial.at(everything)
+    for (g, h, _), fh, fr, value in zip(pairs, f_part, f_rep, merged):
+        k, product = last_operation(lines, g, reps[h])
+        at_r = np.conj(fr) if product else fr
+        if abs(fr) < 1.0:
+            continue
+        assert value == pytest.approx(at_r * fh / fr, abs=1e-5 * max(1.0, abs(fh))), (symbol, g, h, reps[h])
+
+
 ACENTRIC_GROUPS = ["P 1", "P 21", "C 2", "P 21 21 21", "P n a 21", "P 41 21 2", "R 3 :H", "P 61", "P 21 3"]
 
 

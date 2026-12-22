@@ -675,7 +675,7 @@ def _partial_factors(fab_path, model):
         raise FabOpenStop("CANNOT OPEN FILE %s" % fab_path.name)
     try:
         indices, values = abin.read(fab_path.read_text(encoding="latin-1"))
-        return abin.PartialFactors(indices, values, model.xray_structure.crystal_symmetry())
+        return abin.PartialFactors(indices, values, model.xray_structure.crystal_symmetry(), symm=model.ins.symm)
     except abin.FabError as e:
         raise Stop(str(e)) from None
 
