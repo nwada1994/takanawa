@@ -6,7 +6,7 @@ scripts/build_ptx.sh:
 
     probe_gpu_product.py product --p 515 1529 2442 4884 10000 --n 2048   # random rows: time, TFLOPS, memory, accuracy
     probe_gpu_product.py startup                                         # cuInit, context, the JIT of the PTX (1st, 2nd)
-    probe_gpu_product.py capture --case 2506278 ...                      # real rows: accuracy of the three products
+    probe_gpu_product.py split WORKDIR NAME [-t6]                         # a run of takanawa with the walls of its parts
 
 cuBLAS is used from the conda environment of the CUDA toolchain (CUDA_TOOLS, default .tools/cuda129 of the checkout or of the
 main checkout); the product of takanawa does not need it.  One flop count for every product: n p^2 (a syrk of n rows of p
@@ -229,6 +229,53 @@ def command_startup(args):
     gpu.release()
 
 
+def command_split(args):
+    """Run takanawa (cli.main) in WORKDIR on the input NAME.ins/.hkl there, in this process, with walls of the parts of the cycles
+    (normal_sums, build, the GPU's copy and kernel submissions and waits, the CPU's product).  Set TAKANAWA_GPU_TRIAL=1 for the GPU."""
+    from collections import defaultdict
+    from takanawa import cli, native_rows as nr
+    totals, counts, lock, begin = defaultdict(float), defaultdict(int), threading.Lock(), time.perf_counter()
+
+    def wrap(obj, name, key):
+        original = getattr(obj, name)
+
+        def timed(*a, **k):
+            t = time.perf_counter()
+            try:
+                return original(*a, **k)
+            finally:
+                with lock:
+                    totals[key] += time.perf_counter() - t
+                    counts[key] += 1
+        setattr(obj, name, timed)
+    wrap(nr, "block_product", "thread: block_product (CPU)")
+    wrap(nr, "check_rows", "wall: check_rows")
+    wrap(nr, "reduced_equations", "wall: reduced_equations")
+    wrap(nr, "normal_sums", "wall: normal_sums")
+    wrap(nr, "normal_sums_gpu", "wall: normal_sums_gpu")
+    wrap(nr, "build", "wall: build")
+    wrap(nr.InOrder, "put", "thread: put (the sum in order)")
+    wrap(nr.InOrder, "buffer", "thread: buffer (waiting for a free part)")
+    wrap(nr.Kernel, "rows", "thread: rows")
+    wrap(gpu.Product, "add", "thread: submit a block (copy + kernel)")
+    wrap(gpu.Product, "reuse", "thread: wait for the card (slot in use)")
+    wrap(gpu.Product, "take", "thread: make a slot")
+    wrap(gpu.Product, "finish", "wall: finish (wait + copy back D)")
+    wrap(gpu.Product, "start", "wall: start (D = 0)")
+    wrap(gpu, "product", "wall: gpu.product (the buffers)")
+    wrap(gpu.Device, "__init__", "wall: Device() start-up")
+    os.chdir(args.workdir)
+    sys.argv = ["takanawa", args.name, "-t%d" % args.threads]
+    code = 0
+    try:
+        code = cli.main()
+    except SystemExit as e:
+        code = e.code
+    print("total since import %.2f s (exit %s)" % (time.perf_counter() - begin, code), file=sys.stderr)
+    for key in sorted(totals):
+        print("%9.3f s %6d  %s" % (totals[key], counts[key], key), file=sys.stderr)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -240,10 +287,14 @@ def main():
     product.add_argument("--reference-limit", type=int, default=5000)
     product.add_argument("--ptx")
     startup = sub.add_parser("startup")
+    split = sub.add_parser("split")
+    split.add_argument("workdir")
+    split.add_argument("name")
+    split.add_argument("-t", "--threads", type=int, default=6)
     args = parser.parse_args()
     if getattr(args, "ptx", None):
         gpu.PTX = Path(args.ptx)
-    {"product": command_product, "startup": command_startup}[args.command](args)
+    {"product": command_product, "startup": command_startup, "split": command_split}[args.command](args)
 
 
 if __name__ == "__main__":
