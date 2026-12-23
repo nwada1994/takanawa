@@ -18,8 +18,10 @@ the stage at which it places the group:
 The n of the AFIX does not change the stops: SHELXL places a CH3 or an OH of no coordinates as n = 3 first, so AFIX and HFIX 30, 31, 32,
 33, 34, 37, 38 and 80 to 88 stop alike.  The place where the CH3 of n = 7 or 8 (AFIX and HFIX 37, 38) of no coordinates starts is not that of
 n = 3 where the nearest substituent is no carbon and the second is: TURNING staggers it on the substituent that decides the stop (the first
-carbon of the two nearest, the nearest where neither is a carbon; docs/findings/cif-inputs.md, 2.1.4).  The stops are read once, from the input (`hydrogens.check_riding_groups`); the constraint built at
-every cycle takes the reference of the same rule and does not stop (the two rules choose the same reference where PLACED does not stop).  A
+carbon of the two nearest, the nearest where neither is a carbon; docs/findings/cif-inputs.md, 2.1.4).  The stops are read once, from the
+input (`hydrogens.check_riding_groups`); the constraint built at every cycle takes the reference of the same rule and does not stop (the two
+rules choose the same reference where PLACED does not stop).  Where PLANE has no reference during the cycles (every substituent has come in line:
+`order` is empty), the constraint takes the nearest substituent (`constraints.py`); SHELXL stops there (docs/findings/cif-inputs.md, 2.1.4).  A
 CH3 of n = 7 or 8 that has coordinates (AFIX 37, 38) is a rotating group as AFIX 137 and 138 are: SHELXL does not stop on it, and takanawa
 gives it their constraint (`build._riding_hydrogen`).
 """
@@ -76,8 +78,9 @@ def nearest_first(distances):
 
 
 def orient(rule, parent, x, candidates):
-    """The `Orientation` of the group of the rule (PLANE or PLACED) on the atom at `parent`, bonded to X at `x`.  `candidates`: (distance from X,
-    position, is it a carbon atom) of the substituents of X, in any order (the positions in the same coordinates as `parent` and `x`)."""
+    """The `Orientation` of the group of the rule (PLANE, PLACED or TURNING) on the atom at `parent`, bonded to X at `x`.
+    `candidates`: (distance from X, position, is it a carbon atom) of the substituents of X, in any order (the positions in the same
+    coordinates as `parent` and `x`).  TURNING is PLACED with the reference that decides the stop (`rule_for`)."""
     nearest = nearest_first([c[0] for c in candidates])
     if not nearest:
         return Orientation([], False, [])

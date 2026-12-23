@@ -622,6 +622,15 @@ def test_hfix_13n_and_14n_on_a_parent_bonded_to_an_equivalent_of_x_are_refused_w
         build.build(ins)
 
 
+@pytest.mark.parametrize("kind,hfix", [("ethane", "HFIX 133 C1"), ("ethane", "HFIX 137 C1"), ("peroxide", "HFIX 147 O1")])
+def test_hfix_13n_and_14n_where_x_is_the_equivalent_of_the_parent_itself_are_refused_where_shelxl_fails(kind, hfix):
+    """Ethane about an inversion centre and hydrogen peroxide about a two-fold axis: the parent is bonded to its own equivalent, and SHELXL
+    2025/1 crashes (exit code 139, no listing; tests/shelxl/test_cif_inputs.py), as it does where X is the equivalent of another atom."""
+    from own_image_synth import own_image_ins
+    with pytest.raises(policy.Refused, match="SHELXL fails"):
+        build.build(own_image_ins(kind, hfix))
+
+
 MIRROR = """TITL mirror
 CELL 0.71073 10 11 12 90 95 90
 ZERR 1 0 0 0 0 0 0

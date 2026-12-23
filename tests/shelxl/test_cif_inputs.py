@@ -36,6 +36,7 @@ from takanawa.shelx import build
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_stop_read as stop                                       # noqa: E402
+from own_image_synth import own_image_ins                           # noqa: E402  (tests/)
 
 pytestmark = [pytest.mark.shelxl, pytest.mark.skipif(shelxl.find() is None, reason="shelxl not installed")]
 
@@ -1164,6 +1165,23 @@ def test_a_group_on_a_parent_bonded_to_a_symmetry_equivalent_of_x_stops_as_shelx
     assert re.match(r"\*\* " + text, stars["shelxl"][0]), stars
     assert stars["takanawa"] == stars["shelxl"]
     assert r["shelxl"]["fcf"] == r["takanawa"]["fcf"]
+
+
+@pytest.mark.parametrize("kind,mn", [("ethane", 133), ("ethane", 137), pytest.param("peroxide", 147, marks=pytest.mark.slow)])
+def test_hfix_13n_and_14n_where_x_is_the_equivalent_of_the_parent_itself_crash_shelxl_and_are_refused(kind, mn, tmp_path):
+    """The parent bonded to its own equivalent (the C-C bond of ethane across an inversion centre: HFIX 133 and 137; the O-O bond of hydrogen
+    peroxide on a two-fold axis: HFIX 147): SHELXL 2025/1 crashes (exit code 139, no listing) as it does where X is the equivalent of another
+    atom, and takanawa says so (docs/findings/cif-inputs.md, 2.1.4)."""
+    from takanawa.shelx import policy
+    ins = own_image_ins(kind, "HFIX %d %s1" % (mn, "C" if kind == "ethane" else "O"))
+    directory = tmp_path / "shelxl"
+    directory.mkdir()
+    (directory / "x.ins").write_text(ins, encoding="latin-1")
+    (directory / "x.hkl").write_text(model_data(ins), encoding="latin-1")
+    process = shelxl.run(directory, "x", flags=("-t1",), mem="2g")
+    assert process.returncode == 139 and not (directory / "x.lst").read_text(encoding="latin-1").strip()
+    with pytest.raises(policy.Refused, match="SHELXL fails"):
+        build.build(ins)
 
 
 N_STOPS = [     # (AFIX mn, the substituents of X, the stop of shelxl): the group of no coordinates stops for every n as it does for n = 3
