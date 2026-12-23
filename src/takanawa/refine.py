@@ -731,6 +731,7 @@ class Refinement:
         self._held = {}
         self._kept_factors = fourier.KeptFactors()    # F0 at the observed indices of one structure (fourier_data.py)
         self._fourier_kept = None       # (key, FourierData) of the last _fourier_data_at_scale of a plain refinement
+        self._bijvoet_pairs = None      # (the merged reflections, their number of Friedel pairs): _bijvoet_pairs_of
         self._u_floor = adp.U_FLOOR
         if model.ins is not None:
             from .shelx import restraints as shelx_restraints
@@ -2386,6 +2387,14 @@ class Refinement:
             return float("nan")
         return ratio ** 0.5
 
+    def _bijvoet_pairs_of(self, fo_sq):
+        """The number of Friedel pairs among the merged reflections `fo_sq` (a search that takes 3 ms for 120000 reflections, and the
+        su are asked for 5 times in a cycle): made once for each set."""
+        kept = self._bijvoet_pairs
+        if kept is None or kept[0] is not fo_sq:
+            kept = self._bijvoet_pairs = (fo_sq, fo_sq.n_bijvoet_pairs())
+        return kept[1]
+
     def _n_f_of_su(self):
         """n_F of `su_scale`: the number of the reflections that the su counts.  With R_free these are all the merged
         reflections, the free ones too (docs/findings/rfree.md)."""
@@ -2403,7 +2412,7 @@ class Refinement:
                 self._hklf5_n_f = hklf5_module.n_f(self.hklf5, fo_sq.crystal_symmetry(), component)
             n_f = self._hklf5_n_f
         else:
-            n_f = n - fo_sq.n_bijvoet_pairs() if fo_sq.anomalous_flag() else n
+            n_f = n - self._bijvoet_pairs_of(fo_sq) if fo_sq.anomalous_flag() else n
             if self.twin_components and ins is not None and reflections.twin_laws(ins) is not None:
                 if self._twin_n_f is None:
                     component, stop = reflections.hklf4_twst(ins)
