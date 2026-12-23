@@ -29,6 +29,8 @@ from dataclasses import dataclass
 import numpy as np
 from cctbx import adptbx
 
+from . import native_tables
+
 UNREFINED_FVAR_SU = 9.99999       # the esd SHELXL lists for a free variable no parameter carries
 
 _ATOM_ORDER = {"x": 0, "y": 1, "z": 2, "uiso": 3, "u11": 3, "u22": 4, "u33": 5, "u23": 6, "u13": 7, "u12": 8,
@@ -146,6 +148,52 @@ def correlation_rule(more):
     return 0.5, 24
 
 
+class _DenseCovariance:
+    """The covariance matrix of the cycle as a dense numpy array: what the tables read of it (its diagonal, the product with a
+    vector, the large correlations)."""
+
+    def __init__(self, dense, raw=None):
+        self.dense = dense
+        self.raw = dense if raw is None else raw     # without the signs of `display_scale`
+
+    def diagonal(self):
+        return np.diagonal(self.dense)
+
+    def dot(self, x):
+        return self.dense @ x
+
+    def quadratic(self, x):
+        return float(x @ self.raw @ x)
+
+    def large(self, inverse, limit, inclusive):
+        n = len(inverse)
+        corr = self.dense * inverse[:, None] * inverse[None, :]
+        np.fill_diagonal(corr, 0.0)
+        mask = np.abs(corr) >= limit if inclusive else np.abs(corr) > limit
+        first, second = np.nonzero(np.triu(mask, 1))
+        return first, second, corr[first, second]
+
+
+class _PackedCovariance:
+    """The same from the packed upper triangle, scaled by `factor`, without the dense matrix (the C++ kernel,
+    native_tables.py).  A product with a vector differs from the BLAS's in the order of the additions only."""
+
+    def __init__(self, packed, n, factor):
+        self.packed, self.n, self.factor = packed, n, factor
+
+    def diagonal(self):
+        return self.packed[native_tables.diagonal_positions(self.n)] * self.factor
+
+    def dot(self, x):
+        return native_tables.symmetric_product(self.packed, self.n, self.factor, x)
+
+    def quadratic(self, x):
+        return float(self.dot(x) @ x)
+
+    def large(self, inverse, limit, inclusive):
+        return native_tables.large_correlations(self.packed, self.n, self.factor, inverse, limit, inclusive)
+
+
 def _atom_value(kind, scatterer, unit_cell):
     if kind in ("x", "y", "z"):
         return scatterer.site["xyz".index(kind)]
@@ -170,11 +218,11 @@ def cycle_tables(r, ls, step, linear=None):
     all_names = r._parameter_names()
     all_owners = r._parameter_owner
     if linear is None:
-        dense = np.array(ls.covariance_matrix().matrix_packed_u_as_symmetric().as_numpy_array(), dtype=float)
-        dense *= (r.su_scale() / ls._scale) ** 2
+        packed = ls.covariance_matrix()
         keep = tuple(range(len(all_names)))
         matrix = None
         scale = ls.covariance_scale() * r.su_scale() ** 2
+        factor = (r.su_scale() / ls._scale) ** 2
     else:
         dense, step, keep, matrix, scale = linear
     names = [all_names[k] for k in keep]
@@ -184,11 +232,22 @@ def cycle_tables(r, ls, step, linear=None):
     # torsions of rotating groups (`display_scale`): the listed parameter is `signs` times smtbx's
     lever = getattr(r, "_lever_arm", {})
     signs = np.array([display_scale(label, lever.get(keep[j], 1.0)) for j, (label, _) in enumerate(names)])
-    raw_dense, raw_step = dense, np.asarray(step)       # the free variables are made of parameters that keep their form
-    if np.any(signs != 1.0):
-        dense = dense * np.outer(signs, signs)
-        step = raw_step * signs
-    sd = np.sqrt(np.maximum(np.diagonal(dense), 0.0))
+    covariance = None
+    if linear is None:
+        if native_tables.available() and n * (n + 1) // 2 == packed.size() and not np.any(signs != 1.0):
+            # the matrix stays a packed triangle: no dense copy of it, and the tables read it there
+            covariance = _PackedCovariance(packed.as_numpy_array(), n, factor)
+        else:
+            dense = np.array(packed.matrix_packed_u_as_symmetric().as_numpy_array(), dtype=float)
+            dense *= factor
+    raw_step = np.asarray(step)       # the free variables are made of parameters that keep their form
+    if covariance is None:
+        raw_dense = dense
+        if np.any(signs != 1.0):
+            dense = dense * np.outer(signs, signs)
+            step = raw_step * signs
+        covariance = _DenseCovariance(dense, raw_dense)
+    sd = np.sqrt(np.maximum(covariance.diagonal(), 0.0))
     structure = r.stored_structure()
     unit_cell = structure.unit_cell()
     reciprocal = unit_cell.reciprocal_parameters()[:3]
@@ -212,7 +271,7 @@ def cycle_tables(r, ls, step, linear=None):
         elif label == "FVAR":
             number = int(atom)
             gradient = gradients[number] if matrix is None else matrix.T @ gradients[number]
-            su = math.sqrt(max(float(gradient @ raw_dense @ gradient), 0.0))
+            su = math.sqrt(max(covariance.quadratic(gradient), 0.0))
             rows.append(((1, number, 0), "FVAR", atom, free[number], su, ratio(float(gradient @ raw_step), su), k,
                          float(gradient @ raw_step)))
         else:
@@ -244,7 +303,7 @@ def cycle_tables(r, ls, step, linear=None):
         if number not in carried:
             rows.append(((1, number, 0), "FVAR", str(number), fvar[number - 1], UNREFINED_FVAR_SU, 0.0, None, 0.0))
     # the overall scale factor
-    osf_row, cross, var_scale = _osf(r, ls, dense, step, matrix, scale, signs)
+    osf_row, cross, var_scale = _osf(r, ls, covariance, step, matrix, scale, signs)
     rows.append(((0, 0, 0), "OSF", "", osf_row[0], osf_row[1], osf_row[2], None, osf_row[3]))
     rows.sort(key=lambda row: row[0])
     # the rows that carry the shift in the unit of the value (OSF, FVAR, BASF, EXTI, SWAT) have it as the eighth item
@@ -256,11 +315,11 @@ def cycle_tables(r, ls, step, linear=None):
     correlation = None
     if rule is not None:
         number_of = {row[6]: number for number, row in enumerate(rows, 1) if row[6] is not None}
-        correlation = _correlation(dense, sd, cross, var_scale, number_of, parameters, rule)
+        correlation = _correlation(covariance, sd, cross, var_scale, number_of, parameters, rule)
     return parameters, correlation
 
 
-def _osf(r, ls, dense, step, matrix, scale, signs):
+def _osf(r, ls, covariance, step, matrix, scale, signs):
     """((OSF after the cycle, its esd, its shift/esd), the covariance of the scale factor k with the
     parameters of the table or None, the variance of k or None).  `matrix` takes the reduced parameters of a
     linearly constrained least squares to the independent ones (None: they are the same), `scale` is the factor
@@ -282,7 +341,7 @@ def _osf(r, ls, dense, step, matrix, scale, signs):
         ka = matrix.T @ ka
     ka = ka / signs
     k_new = k_now - float(ka @ step) / yc2
-    projected = dense @ ka
+    projected = covariance.dot(ka)
     variance = scale / yc2 + float(ka @ projected) / yc2 ** 2
     osf = math.sqrt(max(k_new, 0.0))
     su = math.sqrt(max(variance, 0.0)) / (2 * osf) if osf > 0 else 0.0
@@ -290,21 +349,19 @@ def _osf(r, ls, dense, step, matrix, scale, signs):
     return (osf, su, shift, osf - before), -projected / yc2, variance
 
 
-def _correlation(dense, sd, cross, var_k, number_of, parameters, rule):
+def _correlation(covariance, sd, cross, var_k, number_of, parameters, rule):
     """The largest correlation matrix elements: pairs with |r| above the rule's limit, in the order of the
     table (the largest |r| first; equal values in the order of the later parameter and then of the
     earlier one), at most the rule's most.  The later parameter (the larger number) is named first."""
     limit, most = rule
     n = len(sd)
+    if isinstance(covariance, np.ndarray):
+        covariance = _DenseCovariance(covariance)
     inverse = np.divide(1.0, sd, out=np.zeros(n), where=sd > 0)
-    corr = dense * inverse[:, None] * inverse[None, :]
-    np.fill_diagonal(corr, 0.0)
     if limit >= 0.2:
-        mask = np.abs(corr) > limit
+        first, second, values = covariance.large(inverse, limit, False)
     else:
-        mask = np.abs(corr) >= limit - 1e-12
-    first, second = np.nonzero(np.triu(mask, 1))
-    values = corr[first, second]
+        first, second, values = covariance.large(inverse, limit - 1e-12, True)
     numbers = np.array([number_of.get(k, 0) for k in range(n)])
     high = np.maximum(numbers[first], numbers[second])
     low = np.minimum(numbers[first], numbers[second])

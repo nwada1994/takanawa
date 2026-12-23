@@ -512,6 +512,52 @@ TK_API void tk_pack(int64_t n, const double *dense, double *packed) {
     }
 }
 
+// The tables of a cycle (cycle_tables.py) read a covariance matrix kept as a packed upper triangle by rows, scaled by `factor`,
+// without a dense copy of it.  The element is (a * factor) as the dense matrix `dense *= factor` has it.
+//
+// The pairs i < j whose correlation ((a_ij factor) inverse_i) inverse_j is large: |c| > limit, or |c| >= limit with `inclusive`,
+// in the order of the rows.  Their number is returned; the first `capacity` of them are written.
+TK_API int64_t tk_large_correlations(int64_t n, const double *packed, double factor, const double *inverse, double limit,
+                                     int64_t inclusive, int64_t capacity, int32_t *first, int32_t *second, double *value) {
+    int64_t count = 0;
+    for (int64_t i = 0; i < n; i++) {
+        const double *RESTRICT row = packed;
+        const double scale = inverse[i];
+        for (int64_t j = i + 1; j < n; j++) {
+            const double c = ((row[j - i] * factor) * scale) * inverse[j];
+            const double magnitude = fabs(c);
+            if (inclusive ? magnitude >= limit : magnitude > limit) {
+                if (count < capacity) {
+                    first[count] = static_cast<int32_t>(i);
+                    second[count] = static_cast<int32_t>(j);
+                    value[count] = c;
+                }
+                count++;
+            }
+        }
+        packed += n - i;
+    }
+    return count;
+}
+
+// y = A x for the symmetric matrix A of that packed triangle (the elements a * factor): y_i is the sum of the products of the
+// columns before i (in the order of the rows that came first) and then of the sum of the rest of its row.  One thread.
+TK_API void tk_symmetric_product(int64_t n, const double *packed, double factor, const double *x, double *y) {
+    for (int64_t i = 0; i < n; i++) y[i] = 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        const double *RESTRICT row = packed;
+        const double xi = x[i];
+        double sum = (row[0] * factor) * xi;
+        for (int64_t j = i + 1; j < n; j++) {
+            const double a = row[j - i] * factor;
+            sum += a * x[j];
+            y[j] += a * xi;
+        }
+        y[i] += sum;
+        packed += n - i;
+    }
+}
+
 // sum += part, both row-major n x n, the upper triangle only.
 TK_API void tk_add_upper(int64_t n, const double *part, double *sum) {
     for (int64_t i = 0; i < n; i++) {
