@@ -35,6 +35,7 @@ from takanawa.dev import compare, shelxl
 from takanawa.shelx import build
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_hklf5 as hklf5                                          # noqa: E402
 import test_stop_read as stop                                       # noqa: E402
 from own_image_synth import own_image_ins                           # noqa: E402  (tests/)
 
@@ -235,11 +236,12 @@ def special(kind, isor, atoms, cycles=0):
 POLAR = re.compile(r"^\S+ [xyz]( su)?$")
 
 
-def agrees(ins, hkl, tmp_path, polar=0, many=30):
+def agrees(ins, hkl, tmp_path, polar=0, many=30, known=()):
     """The comparison of takanawa with shelxl on the input: nothing out of the criteria of spec section 2 (`polar`: so many items of the
-    coordinate along the polar axis and its su, which differ as they do without the option, I-9)."""
+    coordinate along the polar axis and its su, which differ as they do without the option, I-9; `known`: the items that may differ, as
+    in test_hklf5.excused)."""
     result = compare.compare(ins, hkl, tmp_path, name="x", mem="2g")
-    failures = [row for row in result.failures if not (polar and POLAR.match(row.item))]
+    failures = [row for row in result.failures if not (polar and POLAR.match(row.item)) and not hklf5.excused(row, known)]
     assert not failures, compare.format_comparison(result)
     assert len([row for row in result.failures if POLAR.match(row.item)]) <= polar, compare.format_comparison(result)
     assert sum(row.ok is not None for row in result.rows) > many
@@ -596,7 +598,9 @@ def test_bind_adds_the_linked_part_to_the_bonds_of_a_group_as_in_shelxl(name, tm
     """`BIND 1 2` makes a CH2 group on a parent with one bond to PART 1 and one to PART 2 a group of two bonds (a BAD AFIX without it);
     a CH or an aromatic CH counts the linked PART too.  The link is not carried on through a third PART."""
     neigh, groups, binds = BIND_CASES[name]
-    agrees(rig(neigh, groups, extra=binds), model_data(rig(neigh, [])), tmp_path)
+    # (R1(all) of this input is 0.25065122 in takanawa, 1.2e-6 above the edge of 0.2507: the arm64 SHELXL prints 0.2507, the x86_64 one 0.2506)
+    known = {r"^R1\(all\)$": 1.1e-4} if name == "ch2-0-no-bond" and shelxl.x86() else ()
+    agrees(rig(neigh, groups, extra=binds), model_data(rig(neigh, [])), tmp_path, known=known)
 
 
 @pytest.mark.slow

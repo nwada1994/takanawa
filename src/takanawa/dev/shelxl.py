@@ -13,6 +13,7 @@ Nothing here analyses the shelxl binary: only its output files are read.
 from __future__ import annotations
 
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -78,6 +79,14 @@ def run(directory, name, flags=(), mem=None, timeout=None):
         return subprocess.run([exe, name, *flags], cwd=directory, env=env,
                               stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, timeout=timeout)
+
+
+def x86():
+    """Is the shelxl of this machine the x86_64 SHELXL 2025/1 of a Linux machine (platform.machine())?  On the Mac it is the arm64 one, in
+    a virtual machine.  The two print the last digit of a statistic differently now and then, sum in another order, stop in another
+    place of a conjugate gradient run or of the search of a weight, and end with another exit code when they crash
+    (docs/findings/shelxl-x86.md); a test that must allow for the one only asks this."""
+    return platform.machine().lower() in ("x86_64", "amd64")
 
 
 # exit codes of a shelxl that crashed: 139 is 128 + SIGSEGV, what the launcher on the Mac gives; the x86_64 SHELXL 2025/1 of a Linux machine

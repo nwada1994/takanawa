@@ -489,13 +489,15 @@ B_GROUPS = [("P 1 21/c 1", t.CELL), ("C 1 2/c 1", None), ("R -3 :H", None), ("P 
 def known_for_group(symbol):
     """The options of `agree` for the differences that are not ABIN's, in the groups of B_GROUPS: the header of the .fcf of the I- and F-centred
     groups lists the operators in another form; the Fo'^2 of one weak reflection of P2(1) (|F0| 2.96) in LIST 6 divides by a printed |F0|
-    (0.3 sigma).  The lines of the absolute structure of a group with no centre are not among them: the classical Flack x and Parsons x of
+    (0.3 sigma; 0.7 sigma against the x86_64 SHELXL).  The lines of the absolute structure of a group with no centre are not among them: the classical Flack x and Parsons x of
     both programs are the same, with f'' in the part that name.fab has too (the structure factor at -h is F(-h) + the conjugate of A + iB at
     h, and Parsons' fit takes 10 steps from the slope 0: docs/findings/absolute-structure.md, 0.4.0)."""
     from cctbx import sgtbx
     if sgtbx.space_group_info(symbol).group().is_centric():
         return dict(known_fcf={"header": {"symmetry": None}} if symbol.startswith(("I", "F")) else None)
-    return dict(known_fcf={"fo2": 0.35} if symbol == "P 1 21 1" else None)
+    # (the Fo'^2 of three reflections of P2(1) differ from takanawa's by 0.3 sigma at most from the arm64 SHELXL's, and by 0.7 sigma at most
+    # from the x86_64 one's, which has them 0.4 sigma above the arm64 one's)
+    return dict(known_fcf={"fo2": 0.7 if shelxl.x86() else 0.35} if symbol == "P 1 21 1" else None)
 
 
 @pytest.mark.slow
