@@ -60,10 +60,12 @@ def twin_of(model):
 
 
 # a general twin in a group with no centre takes the search of the torsion angle as SHELXL's only where no atom has an anomalous
-# dispersion f'' above this (e/atom): with Cl (0.70, Cu radiation), F and O the angle is SHELXL's to 0.015 A, and without any f'' to 0.001 A
-# at Cu (1.27, Mo radiation) it is 0.1 to 0.45 A off (nine other ways of dividing the observation with f'' were tried: docs/findings/twin.md, 0.4.0).
-# The limit lies between the two and is a choice
-MAX_FDP_OF_A_TWIN = 1.0
+# dispersion f'' above this (e/atom).  The largest f'' of the forms compared that agree is 0.70 (Cl at Cu radiation, P1, COD 2244034: the
+# hydrogen atoms are SHELXL's to 0.007 A, and also with f'' of 0, 1.27 and 3 for it); above that nothing was compared.  f'' does not tell
+# the forms that disagree: COD 2243994 (Pna2(1), law `1 0 1 0 -1 0 0 0 -1`, BASF 0.45) is 0.4 A (CH3) and 0.13 A (OH) from SHELXL's with
+# the f'' of Cu (1.27) and with every f'' from 0 to 1.27 as well, and 0.4 A with the f'' of Fe (0.85), so the limit is that of the forms
+# compared, not a measured boundary (docs/findings/twin.md, 0.4.0)
+MAX_FDP_OF_A_TWIN = 0.71
 
 
 def is_general_twin(model):
@@ -88,8 +90,9 @@ def twin_refusal(model):
         return None
     return ("takanawa does not place the hydrogen atoms of CH3 and OH groups without coordinates (HFIX 137, 147, ...) with a difference "
             "map in a TWIN other than the inversion twin when the group has no centre of symmetry and an atom has an anomalous "
-            "dispersion f'' above %g (%s, %g): SHELXL's angle was 0.1 to 0.45 A from takanawa's in the forms compared "
-            "(docs/findings/twin.md)" % (MAX_FDP_OF_A_TWIN, scatterers[worst].label, scatterers[worst].fdp))
+            "dispersion f'' above %g (%s, %g): the forms compared that agree with SHELXL have f'' of 0.70 or less, and one with "
+            "f'' of Cu (1.27) was 0.1 to 0.45 A from SHELXL's (docs/findings/twin.md)" % (MAX_FDP_OF_A_TWIN, scatterers[worst].label,
+                                                                                        scatterers[worst].fdp))
 
 
 def first_component_share(model, fo_sq, xs, f1, twin):

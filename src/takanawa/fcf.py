@@ -488,8 +488,8 @@ def document(refinement, ins, name, list_code, vector_length=VECTOR_LENGTH):
             a = swat_module.multipliers(
                 swat_module.s_squared(xs.unit_cell(), reps, True), *swat.values)[0]
             magnitudes = list(abs(full) * a) + list(abs(mates) * a)
-        # (a class of a general twin has the mean of |F0| of its members as its Fc: members whose first component is absent are written under the
-        # index of a component and have the line's F0, Refinement.fourier_f0)
+        # (a class of a general twin has the |F0| and the phase of its last member's line (in the order of this file), where that member's
+        # first component is absent and it is written under the index of a component: Refinement.class_f0, fourier_data.build)
         amplitudes = np.abs(zero)
         for hkl, fo, sig, z, amplitude, multiplier in zip(reps, data.fo_sq, data.sigma, zero, amplitudes, a):
             rows.append(Reflection(hkl=hkl, f_sq_meas=float(fo), f_sq_sigma=float(sig),

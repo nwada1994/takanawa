@@ -602,6 +602,51 @@ def test_a_measurement_whose_first_component_is_absent_is_written_as_shelxl_writ
     assert not wrong.ok, fcf_check.format_report(wrong)
 
 
+@pytest.mark.parametrize('c', [200, 400, pytest.param(1000, marks=pytest.mark.slow)])
+def test_the_blocks_of_list_4_have_as_many_lines_as_the_maximum_vector_length_of_the_command_line(tmp_path, c):
+    """shelxl's -c (a multiple of 8: -c300 is `Bad command line`) less 1 is the size of the blocks of the rows of a general twin's LIST 4
+    (-c200: 199, -c400: 399, -c1000: 999, -c2000: 1999 on COD 2108645, whose blocks of any other size give another order).  The command
+    line's flag reaches the blocks (job.run), and the blocks of the default size are not those of another -c."""
+    ins, hkl = _absent_input('b21_three')
+    ins = _ls0(tmp_path, ins, hkl, 'b21_three').replace('HKLF 4', 'LIST 4\nHKLF 4')
+    folders = {}
+    for program in ('shelxl', 'takanawa'):
+        folders[program] = tmp_path / program
+        folders[program].mkdir()
+        (folders[program] / 'a.ins').write_text(ins)
+        (folders[program] / 'a.hkl').write_text(hkl)
+    assert shelxl.run(folders['shelxl'], 'a', flags=('-t1', '-c%d' % c), mem='2g').returncode == 0
+    assert job.run(str(folders['takanawa'] / 'a'), threads=1, stream=io.StringIO(), flags={'c': c}) == 0
+    reference = (folders['shelxl'] / 'a.fcf').read_text()
+    report = fcf_check.compare(reference, (folders['takanawa'] / 'a.fcf').read_text(), 'b21_three', ties=True)
+    assert report.ok, fcf_check.format_report(report)
+    refined = job.refine_files(folders['takanawa'] / 'a.ins', strict=True)
+    other = fcf.write(fcf.document(refined.refinement, insfile.read(ins), 'a', 4, fcf.VECTOR_LENGTH))
+    assert not fcf_check.compare(reference, other, 'b21_three', ties=True).ok
+
+
+def test_a_list_4_with_rows_under_one_index_in_a_block_is_named_in_a_warning(tmp_path):
+    """The order of the rows that are written under the same index in a block is not found (`fcf._by_written`): the run says so, once, with
+    the number of the rows; a twin with no such row (every measurement under its own index) has no such line."""
+    ins, hkl = _absent_input('b21_three')
+    ins = ins.replace('HKLF 4', 'LIST 4\nHKLF 4')
+    (tmp_path / 'a.ins').write_text(ins)
+    (tmp_path / 'a.hkl').write_text(hkl)
+    stream = io.StringIO()
+    assert job.run(str(tmp_path / 'a'), threads=1, stream=stream) == 0
+    text = stream.getvalue()
+    refined = job.refine_files(tmp_path / 'a.ins', strict=True)
+    document = fcf.document(refined.refinement, insfile.read(ins), 'a', 4)
+    assert document.tied_rows > 0
+    assert text.count('Warning: LIST 4 of a general twin has %d rows written under the same index' % document.tied_rows) == 1
+    plain_ins, plain_hkl, _ = ti.make('C 1 2/c 1', 9, (1, 0, 1, 0, -1, 0, 0, 0, -1), 2, cycles=2)
+    (tmp_path / 'b.ins').write_text(plain_ins.replace('HKLF 4', 'LIST 4\nHKLF 4'))
+    (tmp_path / 'b.hkl').write_text(plain_hkl)
+    stream = io.StringIO()
+    assert job.run(str(tmp_path / 'b'), threads=1, stream=stream) == 0
+    assert 'written under the same index' not in stream.getvalue()
+
+
 def test_the_rows_of_the_same_index_in_a_block_may_come_in_any_order_in_the_comparison():
     rows = ['   1   0   0         10.00         11.00          1.00 o', '   1   0   0         20.00         21.00          1.00 o',
             '   2   0   0         30.00         31.00          1.00 o', '   1   0   0         40.00         41.00          1.00 o']
@@ -771,22 +816,45 @@ def test_the_torsion_angle_of_the_ch3_groups_of_a_deposited_twin_is_shelxls(tmp_
     assert len(distances) > 5 and max(distances.values()) < 0.03, distances
 
 
+POLAR_LAW = (0, 0, 1, 0, 1, 0, 1, 0, 0)         # (l, k, h): the exchange of a and c of Pna2(1), which does not keep the metric of the cell
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize('basf', [0.3, 0.45])
-def test_the_torsion_angle_in_a_polar_twin_without_anomalous_dispersion_is_shelxls(tmp_path, basf):
-    """COD 2243994 (Pna2(1), two CH3 and one OH) without f' and f'': the hydrogen atoms agree to the fifth decimal.  With the dispersion of
-    Cu (f'' 1.27) they do not (the next test)."""
-    ins, hkl = ti.hfix_twin(HFIX_DATA, '2243994.cif', HFIX_LAW, 2, [1 - basf, basf], no_dispersion=True)
+@pytest.mark.parametrize('disp', [{'all': (0.0, 0.0)}, {'Cu': (0.2636, 0.5)}], ids=['no_dispersion', 'cu_0.5'])
+def test_the_torsion_angle_in_a_polar_group_is_shelxls(tmp_path, basf, disp):
+    """COD 2243994 (Pna2(1), two CH3 and one OH) in a twin with the exchange of a and c: the hydrogen atoms are shelxl's to 0.03 A (0.002 A
+    at most with these laws in the experiments), without f' and f'' and with f'' of 0.5 for Cu.  (The test of this name before
+    put its DISP lines after TWIN, where shelxl stops with `DISP MUST COME BETWEEN SFAC AND UNIT`: it compared nothing.)"""
+    kwargs = {'no_dispersion': True} if 'all' in disp else {'disp': disp}
+    ins, hkl = ti.hfix_twin(HFIX_DATA, '2243994.cif', POLAR_LAW, 2, [1 - basf, basf], **kwargs)
     result = compare.compare(ins, hkl, tmp_path, name='x', mem='2g')
-    assert not [row for row in result.failures if re.match(r'^H\S* [xyz]$', row.item)], compare.format_comparison(result)
+    assert 'shelxl finished' not in {row.item for row in result.failures}, compare.format_comparison(result)
+    cell = insfile.read((tmp_path / 'shelxl' / 'x.res').read_text(encoding='latin-1')).cell
+    distances = _hydrogen_distances(result, cell)
+    assert len(distances) > 20 and max(distances.values()) < 0.03, distances
 
 
-def test_a_general_twin_with_cu_dispersion_in_a_group_with_no_centre_is_not_searched_for_the_torsion(tmp_path):
-    """shelxl's angle was 0.1 to 0.45 A from takanawa's here (nine other ways to divide the observation were tried), so the input is named."""
-    ins, hkl = ti.hfix_twin(HFIX_DATA, '2243994.cif', HFIX_LAW, 2, [0.55, 0.45])
-    from takanawa.dev import cifref
-    ins = shelxl.with_disp(ins, {'Cu': (0.2636, 1.2651), 'C': (0.0033, 0.0016), 'N': (0.0061, 0.0033), 'O': (0.0106, 0.0060), 'H': (0, 0)})
+@pytest.mark.slow
+@pytest.mark.xfail(strict=True, reason='COD 2243994 with the law `1 0 1 0 -1 0 0 0 -1` and BASF 0.45: the CH3 of the hydrogen atoms is 0.4 A and the OH '
+                   '0.13 A from shelxl\'s, with or without f\'\' (cause not found: docs/findings/twin.md, 0.4.0); where this passes, the refusal on f\'\' '
+                   'is to be reconsidered')
+def test_the_torsion_angle_in_a_polar_group_with_the_law_of_a_monoclinic_twin_is_shelxls(tmp_path):
+    ins, hkl = ti.hfix_twin(HFIX_DATA, '2243994.cif', HFIX_LAW, 2, [0.55, 0.45], no_dispersion=True)
+    result = compare.compare(ins, hkl, tmp_path, name='x', mem='2g')
+    cell = insfile.read((tmp_path / 'shelxl' / 'x.res').read_text(encoding='latin-1')).cell
+    distances = _hydrogen_distances(result, cell)
+    assert len(distances) > 20 and max(distances.values()) < 0.03, distances
+
+
+@pytest.mark.parametrize('fdp, refused', [(0.70, False), (0.72, True)])
+def test_a_general_twin_with_a_dispersion_above_the_forms_compared_in_a_group_with_no_centre_is_not_searched_for_the_torsion(tmp_path, fdp, refused):
+    """The limit is the largest f'' of the forms compared that agree (0.70); the refusal names the atom and its f''."""
+    ins, hkl = ti.hfix_twin(HFIX_DATA, '2243994.cif', HFIX_LAW, 2, [0.55, 0.45], disp={'Cu': (0.2636, fdp)})
     (tmp_path / 'a.ins').write_text(ins)
     (tmp_path / 'a.hkl').write_text(hkl)
-    with pytest.raises(policy.Refused, match=r"f'' above 1 \(CU1, 1.2651\)"):
-        job.refine_files(tmp_path / 'a.ins', strict=True)
+    if refused:
+        with pytest.raises(policy.Refused, match=r"f'' above 0.71 \(CU1, %g\)" % fdp):
+            job.refine_files(tmp_path / 'a.ins', strict=True)
+    else:
+        assert job.refine_files(tmp_path / 'a.ins', strict=True).refinement is not None
