@@ -81,6 +81,15 @@ def dsyrk():
     return found
 
 
+def ssyrk():
+    """cblas_ssyrk with its argument types, or None."""
+    found = function("cblas_ssyrk")
+    if found is not None:
+        number, pointer, real = ctypes.c_int, ctypes.c_void_p, ctypes.c_float
+        found.argtypes = [number] * 5 + [real, pointer, number, real, pointer, number]
+    return found
+
+
 @contextlib.contextmanager
 def threads(count):
     """The BLAS with `count` threads inside the block."""

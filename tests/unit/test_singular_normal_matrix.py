@@ -132,6 +132,7 @@ def assert_matches(actual, expected):
 
 
 def test_an_ordinary_refinement_matches_the_unmodified_engine(tmp_path, monkeypatch):
+    monkeypatch.setenv("TAKANAWA_DOUBLE", "1")      # the double route against the unmodified engine to 1e-9 (single.py)
     from test_build import RES
     from test_job import write_hkl
     from takanawa.shelx import build

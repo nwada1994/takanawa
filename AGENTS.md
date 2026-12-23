@@ -30,12 +30,14 @@ SHELXL 互換の小分子の精密化プログラム（計算は cctbx/smtbx）�
 - 出どころを公開できないデータ・コード・内部情報は使わない。CCDC のデータから出した値（座標、U、su、統計量、Q ピーク、表の行など）は、文書・試験・コメントに書かない（番号で構造を指すのはよい。持ち主、2026-12-09）。
 - 小さな単位でコミットし、main にマージしたら push する。コミットの最後に、書いたエージェントの `Co-Authored-By` の行を付ける。
 - マージ済みの作業者のブランチ（`<topic>` と、作業者の worktree のための一時のブランチ）と worktree は、持ち主に聞かずに消してよい。マージしていないもの、変更の残っているものは、消す前に聞く。
+- 値を倍精度の許し（1e-7 より小さい）で固定する試験は `TAKANAWA_DOUBLE=1`（monkeypatch.setenv）で回し、理由を試験に書く。単精度の道は `tests/unit/test_single_product.py` と `test_native_paths.py`（と、2 通りの許しで回す `tests/test_blas3_product.py`）が見る。
 
 ## コマンド
 
 ```sh
 env/bin/python -m pytest                 # 単体 + 回帰（tests/data があれば）+ shelxl との比べ合わせ（shelxl があれば）
 env/bin/python -m pytest -m slow         # 遅い回帰
+TAKANAWA_DOUBLE=1 env/bin/python -m pytest   # the double route everywhere (takanawa makes the normal equations in single precision by default)
 env/bin/python scripts/compare_shelxl.py tests/data/cod/2243923.cif --cycles 10   # shelxl と比べる（tests/shelxl/test_cod.py と同じ形）
 scripts/build_binary.sh                  # bin/one_file/<platform>/takanawa（配る 1 個のファイル。中に詰める bin/takanawa_<platform>/ も残る。その OS の上で）
 env/bin/gh workflow run build.yml -f draft_release=true   # 4 つの OS の実行ファイルと LGPL のソースを、下書きの release v<版> に置く（D-141。持ち主が見て Publish する。macOS のランナーは高いので、起こす回数を絞る）

@@ -11,6 +11,7 @@ blocks, and what a block gives does not depend on the thread that makes it.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import itertools
 import os
@@ -23,7 +24,7 @@ from cctbx import xray
 from cctbx.array_family import flex
 from smtbx.refinement import least_squares
 
-from . import blas, fork_blocks
+from . import blas, fork_blocks, single
 from . import swat as swat_module
 
 try:
@@ -31,7 +32,7 @@ try:
 except ImportError:
     CPU_FEATURES = {}
 
-VERSION = 4                 # of the interface (tk_version): a library of another version is not used
+VERSION = 7                 # of the interface (tk_version): a library of another version is not used
 SUFFIXES = {"darwin": ".dylib", "win32": ".dll"}
 SPARE_BYTES = 2 ** 28       # the parts of the normal matrix that may wait for their turn
 P = ctypes.c_void_p
@@ -67,13 +68,14 @@ def _load():
         if os.environ.get("TAKANAWA_REQUIRE_NATIVE"):
             raise ImportError("the C++ kernel is not beside native_rows.py (scripts/build_native.sh)")
         return None
-    lib.tk_rows.argtypes = [P, I, P, P, P, P, P, P, P, P, P]
-    lib.tk_weigh.argtypes = [I, I, P, P, P, P, P, P]
+    lib.tk_rows.argtypes = lib.tk_rows_single.argtypes = [P, I, P, P, P, P, P, P, P, P, P]
+    lib.tk_weigh.argtypes = lib.tk_weigh_float.argtypes = [I, I, P, P, P, P, P, P]
     lib.tk_reduce.argtypes = [I, P, P, P, ctypes.c_double, ctypes.c_double, ctypes.c_double, P]
-    lib.tk_pack.argtypes = lib.tk_unpack.argtypes = lib.tk_add_upper.argtypes = [I, P, P]
-    for function in (lib.tk_weigh, lib.tk_reduce, lib.tk_pack, lib.tk_unpack, lib.tk_add_upper):
+    lib.tk_pack.argtypes = lib.tk_unpack.argtypes = lib.tk_add_upper.argtypes = lib.tk_add_upper_float.argtypes = [I, P, P]
+    for function in (lib.tk_weigh, lib.tk_weigh_float, lib.tk_reduce, lib.tk_pack, lib.tk_unpack, lib.tk_add_upper,
+                     lib.tk_add_upper_float):
         function.restype = None
-    lib.tk_rows.restype = ctypes.c_int
+    lib.tk_rows.restype = lib.tk_rows_single.restype = ctypes.c_int
     lib.tk_source.restype = ctypes.c_char_p
     return lib
 
@@ -133,6 +135,10 @@ class Structure:
         self.weight = np.array([s.weight_without_occupancy() for s in xs.scatterers()])[self.order]
 
 
+class FloatRange(Exception):
+    """The rows of a block do not fit float32 (a very negative U): the caller makes the block again in double."""
+
+
 class Kernel:
     """The kernel for one state of the structure and its Jacobian."""
 
@@ -182,13 +188,19 @@ class Kernel:
 
     def rows(self, start, end, design=None, add=None, target=None, factor=None):
         """(F, I) of the lines start:end, and their rows dI/dp in `design`: line i in row i - start, or, with `target`
-        and `factor` (arrays over the lines start:end), factor[i] times it added to row target[i]."""
+        and `factor` (arrays over the lines start:end), factor[i] times it added to row target[i].  A float32 `design` gets
+        the rows made in single precision (single.py; F and I are then float values too), or FloatRange is raised when a
+        value leaves float's range."""
         s, n = self.s, end - start
         f = np.empty(n, dtype=complex)
         i = np.empty(n)
-        if LIB.tk_rows(ctypes.addressof(self.model), n, _address(s.hkl[start:end]), _address(s.f0[start:end]),
-                       _address(s.d_star_sq[start:end]), _address(None if add is None else add[start:end]),
-                       f.ctypes.data, i.ctypes.data, _address(design), _address(target), _address(factor)):
+        arguments = (ctypes.addressof(self.model), n, _address(s.hkl[start:end]), _address(s.f0[start:end]),
+                     _address(s.d_star_sq[start:end]), _address(None if add is None else add[start:end]),
+                     f.ctypes.data, i.ctypes.data, _address(design), _address(target), _address(factor))
+        code = (LIB.tk_rows_single if design is not None and design.dtype == np.float32 else LIB.tk_rows)(*arguments)
+        if code == 2:
+            raise FloatRange(n)
+        if code:
             raise MemoryError("no memory for the rows of %d reflections" % n)
         return f, i
 
@@ -304,46 +316,110 @@ def intensities(kernel, n_reflections, workers, add=None, block=1024):
     return f, i
 
 
-def threads_that_fit(threads, p, block):
+def threads_that_fit(threads, p, block, float32=False):
     """`threads`, or as many as have their rows and their part of the normal matrix in the memory that takanawa may take
-    (fork_blocks.memory_limit: half of the physical memory)."""
+    (fork_blocks.memory_limit: half of the physical memory).  `float32`: the rows and the parts are float32 (the sum is
+    double either way)."""
     limit = fork_blocks.memory_limit()
     if limit is not None:
-        while threads > 1 and 8 * p * ((threads + 2) * p + threads * block) > limit:
+        row, part = (4, 4) if float32 else (8, 8)
+        while threads > 1 and p * (8 * p + (threads + 1) * part * p + threads * row * block) > limit:
             threads -= 1
     return threads
 
 
-def normal_sums(p, fo, make_rows, workers, block):
+def normal_sums(p, fo, make_rows, workers, block, float32=False):
     """(normal, yo_grad, yc_grad): sum w g g^T, sum w fo g and sum w c g over the measurements, where
-    `make_rows(start, end, design)` writes the rows g of start:end into `design` and returns (w, c)."""
+    `make_rows(start, end, design)` writes the rows g of start:end into `design` and returns (w, c).  `float32`: the rows
+    and the product of each block are float32 (single.py); the sums over the blocks are double either way."""
     n = len(fo)
     normal, yo, yc = np.zeros((p, p)), np.zeros(p), np.zeros(p)
     blocks = (n + block - 1) // block
+    kind = np.float32 if float32 else float
 
     def add_part(part):
-        LIB.tk_add_upper(p, part[0].ctypes.data, normal.ctypes.data)
+        """The matrix of a part is float32 (a block of float rows) or double (a block made again in double: part[3])."""
+        matrix = part[0] if part[3] is None else part[3]
+        (LIB.tk_add_upper_float if matrix.dtype == np.float32 else LIB.tk_add_upper)(p, matrix.ctypes.data,
+                                                                                    normal.ctypes.data)
+        part[3] = None
         np.add(yo, part[1], out=yo)
         np.add(yc, part[2], out=yc)
-    threads = threads_that_fit(max(1, min(workers, blocks)), p, block)
+    threads = threads_that_fit(max(1, min(workers, blocks)), p, block, float32)
     spare = threads if 8 * p * p * threads < SPARE_BYTES else 1
-    order = InOrder(add_part, lambda: (np.empty((p, p)), np.empty(p), np.empty(p)), threads + spare)
+    order = InOrder(add_part, lambda: [np.empty((p, p), dtype=kind), np.empty(p), np.empty(p), None], threads + spare)
 
     def work(b, state):
         start, end = b * block, min((b + 1) * block, n)
         if "design" not in state:
-            state["design"] = np.empty((block, p))
+            state["design"] = np.empty((block, p), dtype=kind)
         design = state["design"][:end - start]
-        w, c = make_rows(start, end, design)
+        try:
+            # (the columns of EXTI, SWAT and BASF that overflow float32 are inf, and the sums of the build are made again in
+            # double then, `build`: no warning of the numbers that this build throws away)
+            with np.errstate(over="ignore", invalid="ignore") if float32 else contextlib.nullcontext():
+                w, c = make_rows(start, end, design)
+        except FloatRange:
+            single.LOG.debug("the rows of %d reflections left float's range: this block again in double", end - start)
+            design = np.zeros((end - start, p))
+            w, c = make_rows(start, end, design)
         part = order.buffer(b)
         part[1].fill(0.0)
         part[2].fill(0.0)
-        LIB.tk_weigh(end - start, p, _address(w), _address(fo[start:end]), _address(c), design.ctypes.data,
-                     part[1].ctypes.data, part[2].ctypes.data)
-        syrk(design, part[0])
+        block_product(design, w, fo[start:end], c, part)
         order.put(b, part)
     run_blocks(work, blocks, threads, order.stop)
     return normal, yo, yc
+
+
+def sample_ranges(n, size=8, count=12):
+    """The reflections (ranges start:end) whose float rows are compared with double ones: all of them where there are few, else
+    `count` ranges of `size` spread over the data (many short ones, so that they do not all lie in one zone of the lattice)."""
+    if n <= count * size:
+        return [(0, n)]
+    starts = [int((i + 0.5) / count * (n - size)) for i in range(count)]
+    return [(start, start + size) for start in starts]
+
+
+def check_rows(make_rows, n, p):
+    """single.LostColumn when a column of the rows in float is mostly noise (single.require_digits): the rows of a sample of the
+    reflections are made in float and in double, and the sums of squares of the differences and of the double rows are asked
+    of.  The sample is a few hundred reflections: its double rows take a thousandth or less of the build."""
+    error, signal = np.zeros(p), np.zeros(p)
+    for start, end in sample_ranges(n):
+        rows32, rows64 = np.empty((end - start, p), dtype=np.float32), np.empty((end - start, p))
+        try:
+            with np.errstate(over="ignore", invalid="ignore"):
+                make_rows(start, end, rows32)
+        except FloatRange:
+            continue                # the blocks beyond float's range are made again in double one by one (normal_sums)
+        if not np.isfinite(rows32).all():
+            continue                # and the sums that are not finite (build)
+        make_rows(start, end, rows64)
+        difference = rows32.astype(float) - rows64
+        error += np.einsum("ij,ij->j", difference, difference)
+        signal += np.einsum("ij,ij->j", rows64, rows64)
+    single.require_digits(error, signal, "the rows of a sample of the reflections")
+
+
+def block_product(design, w, fo, c, part):
+    """The part of one block of rows in `part` = [matrix, yo, yc, matrix in double or None]: the upper triangle of the sum of
+    w g g^T into the matrix (all of it is written), and w fo g and w c g added to yo and yc, for the rows g of `design` (their
+    sqrt(w) multiples stay in it).  A float32 `design` gives the float32 product (`ssyrk`) in the float32 matrix; a double
+    `design` into the matrix if that is double, and otherwise (a block of a single-precision run that was made again in
+    double) into a double matrix that is `part[3]`.  The one place where the product of a block of rows is made (a GPU's
+    would take it)."""
+    n, p = design.shape
+    if design.dtype == np.float32:
+        LIB.tk_weigh_float(n, p, _address(w), _address(fo), _address(c), design.ctypes.data, part[1].ctypes.data,
+                           part[2].ctypes.data)
+        blas.ssyrk()(101, 121, 112, p, n, 1.0, design.ctypes.data, p, 0.0, part[0].ctypes.data, p)
+    else:
+        LIB.tk_weigh(n, p, _address(w), _address(fo), _address(c), design.ctypes.data, part[1].ctypes.data,
+                     part[2].ctypes.data)
+        if part[0].dtype == np.float32:
+            part[3] = np.empty((p, p))
+        syrk(design, part[0] if part[3] is None else part[3])
 
 
 def syrk(design, out):
@@ -544,6 +620,9 @@ def build(ls, objective_only):
     else:
         scale = ls.scale_factor()
     kernel = _kernel(ls, not objective_only)
+    # the rows and the product in single precision (single.py), except for the matrix of the final su
+    float32 = (not objective_only and ls.single is not None and ls.single.on and not ls.for_final_su
+               and blas.ssyrk() is not None)
     lines, fo, sigma = ls.native["lines"], ls.native["fo"], ls.native["sigma"]
     workers = fork_blocks.SETTINGS.workers
     n = lines.n
@@ -600,8 +679,18 @@ def build(ls, objective_only):
             correction.chain(start, end, mixed[start:end], m[start:end], design)
             weights[start:end] = weigh(start, end, calculated[start:end], m[start:end])
             return weights[start:end], calculated[start:end]
+        if float32:
+            ls.built_single = True      # for `Refinement.cycle`, where the check below can make the cycle double
         with blas.threads(1):
-            ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n))
+            if float32:
+                check_rows(make_rows, n, kernel.n_rows)
+            ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), float32)
+            if float32 and not all(np.isfinite(part).all() for part in ls.native_sums):
+                single.LOG.debug("the sums are not finite in single precision: made again in double")
+                float32 = False
+                ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n))
+    if not objective_only:
+        ls.built_single = float32
     if lines.hklf5 is not None and not np.all(np.isfinite(calculated)):
         ls.refuse_not_finite(calculated)
     ls.reset()
@@ -638,4 +727,10 @@ def reduced_equations(ls):
     rhs = k * (yo - k * yc) + grad_k * (yoyc - k * yc2)
     packed = np.empty(p * (p + 1) // 2)
     LIB.tk_reduce(p, normal.ctypes.data, yc.ctypes.data, grad_k.ctypes.data, k, yc2, norm, packed.ctypes.data)
+    if ls.built_single:
+        # a column that is (nearly) parallel to the scale factor's (all the occupancies tied to a free variable, ...) is
+        # left with the noise of the float product after the elimination, which D-50's floor takes for a value
+        rows = np.arange(p)
+        single.require_identified(packed[rows * p - rows * (rows - 1) // 2], k * k * np.diagonal(normal) / norm,
+                                  "after the scale factor was taken out")
     return flex.double(packed), flex.double(rhs / norm)

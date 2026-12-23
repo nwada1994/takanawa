@@ -31,7 +31,7 @@ from scitbx.lstbx import normal_eqns_solving
 from smtbx.refinement import constraints, least_squares
 from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
 
-from . import adp, blas, cycle_tables, dwcut, extinction, inverse, lapack, listing, native_rows, origin, reflections, restraints
+from . import adp, blas, cycle_tables, dwcut, extinction, inverse, lapack, listing, native_rows, origin, reflections, restraints, single
 from . import hklf5 as hklf5_module
 from . import swat as swat_module
 from . import fourier_data as fourier
@@ -250,9 +250,14 @@ def _stable_least_squares(*args, **kwargs):
     # restraint equations, followed by origin fixing and regularization.
     class StableLeastSquares(least_squares.crystallographic_ls_class()):
         _factor = _lapack_step = None       # LAPACK's, of the last `solve`
+        single = None                       # single.Single of the refinement (Refinement._setup)
+        built_single = False                # the last normal matrix was made in single precision
+        for_final_su = False                # the matrix of the final su: double (single.py)
 
         def build_up(self, objective_only=False):
             self._factor = self._lapack_step = None
+            if not objective_only:
+                self.built_single = False
             correction = self.dw_correction
             if correction is not None:
                 if (self.f_mask is not None
@@ -524,6 +529,7 @@ class Refinement:
         # R_free (rfree.FreeSet): `fo_sq` is the work set, and `free.free` the reflections left out of it
         self.free = free
         self._native = {}       # what native_rows keeps over the builds of this refinement
+        self.single = single.Single(damping)    # whether the normal matrices of the cycles are single precision
         self.extinction = extinction
         self.swat = swat
         # HKLF 5 (hklf5.Hklf5Set, step T-1a): `fo_sq` is the set's measurements, whose indices may repeat, so
@@ -702,6 +708,8 @@ class Refinement:
         self._lever_arm = {}            # independent parameter of a torsion or of a riding group's distance -> the factor to SHELXL's
         self._linear_tables = None  # see _linear_step()
         self._last_cycle = None     # (least-squares object, Jacobian, su scale) of the last cycle (full_covariance)
+        self._start_of_cycle = None     # the parameters at the start of the last cycle, while its matrix is single precision
+        self._last_cycle_double = None  # `_last_cycle` with the matrix made again in double (`_last_cycle_in_double`)
         self.covariance_of_last_cycle = False   # the esds of the listing are those of the last cycle (full_covariance)
         self._osf_listed = None     # the OSF of the last cycle, as the parameter table lists it (cycle_tables.py)
         self._iso_parameter = None  # {atom: its place among the independent parameters}
@@ -785,6 +793,7 @@ class Refinement:
                                            if self.origin_rows_in_matrix else oop.null()))
         self.ls.wavelength = self.model.wavelength
         self.ls.native = self._native
+        self.ls.single = self.single
         if self.abin_f is not None:
             self.ls.abin_f = self.abin_f
             self.ls.abin = self.abin
@@ -1048,6 +1057,90 @@ class Refinement:
                      for row in getattr(getattr(self.ls, name, None), "display_rows", ()))
 
     def cycle(self):
+        """One cycle.  When the normal matrix of a cycle was made in single precision and has no Cholesky factor, or has a
+        column that kept too little of its diagonal (single.LostColumn), the cycle is made again in double, and so are the
+        cycles after it (single.py); when double fails too, the run stops as it always did."""
+        # the state that the matrix of the last cycle can be made again from, in double, if the su have to come from it
+        # (and what was made from the one of the cycle before is not the last cycle's any more)
+        self._last_cycle_double = None
+        self._start_of_cycle = self._parameters() if self.single.on else None
+        try:
+            return self._cycle()
+        except (RuntimeError, np.linalg.LinAlgError, single.LostColumn) as error:
+            if not (self.single.on and getattr(self.ls, "built_single", False)):
+                raise
+            if isinstance(error, single.LostColumn):
+                reason = "cycle %d, %s" % (len(self.cycles) + 1, error)
+            elif _cholesky_failure(error) or isinstance(error, np.linalg.LinAlgError):
+                reason = "no Cholesky factor of the normal matrix of cycle %d" % (len(self.cycles) + 1)
+            else:
+                raise
+        self.single.give_up(reason)
+        self._start_of_cycle = None
+        return self._cycle()
+
+    def _parameters(self):
+        """What a cycle changes and the next one's matrix is made from: the scatterers, the U held back, the scale factor, EXTI,
+        BASF, SWAT and the free variables that only restraints use (`_put_back` returns to it)."""
+        return {"scatterers": self.model.xray_structure.scatterers().deep_copy(), "held": dict(self._held),
+                "scale": self.scale, "cycle_scale": self.cycle_scale,
+                "extinction": None if self.extinction is None else self.extinction.value,
+                "basf": [component.value for component in self.basf_fractions],
+                "swat": None if self.swat is None else self.swat.values,
+                "scalars": {n: scalar.value for n, scalar in self.target_scalars.items()}}
+
+    def _put_back(self, state):
+        """The parameters of `_parameters`.  What SWAT and the free variables hold of the reparametrisation (its parameters)
+        is the caller's to bind again."""
+        live = self.model.xray_structure.scatterers()
+        for i, scatterer in enumerate(state["scatterers"]):
+            live[i] = scatterer
+        self._held.clear()
+        self._held.update(state["held"])
+        self.scale, self.cycle_scale = state["scale"], state["cycle_scale"]
+        if self.extinction is not None:
+            self.extinction.value = state["extinction"]
+        for component, value in zip(self.basf_fractions, state["basf"]):
+            component.value = value
+        if self.swat is not None:
+            self.swat.initial, self.swat.parameters = state["swat"], [None, None]
+        for n, scalar in self.target_scalars.items():
+            scalar.initial, scalar.parameter = state["scalars"][n], None
+
+    def _last_cycle_in_double(self):
+        """`_last_cycle` (least-squares object, Jacobian, su scale) with the normal matrix in double.  The su of the last
+        cycle (where the matrix of the final structure has no factor) must not come from a single-precision matrix
+        (single.py): when the cycle was single, its matrix is made again, in double, for the parameters at its start, and
+        the parameters, the least-squares objects and the reparametrisation are put back as they were."""
+        ls, jacobian, scale = self._last_cycle
+        if not getattr(ls, "built_single", False) or self._start_of_cycle is None:
+            return self._last_cycle
+        if self._last_cycle_double is None:
+            after = self._parameters()
+            kept = {name: getattr(self, name) for name in ("ls", "reparametrisation", "_covariance_ls", "_full_covariance",
+                                                           "_linear_transform", "_linear_keep")}
+            bound = (None if self.swat is None else self.swat.parameters, self.swat is not None and self.swat.clamp,
+                     {n: scalar.parameter for n, scalar in self.target_scalars.items()})
+            single.LOG.debug("the matrix of the last cycle is made again in double for its su")
+            try:
+                self._put_back(self._start_of_cycle)
+                if self.swat is not None:
+                    self.swat.clamp = False
+                self._setup()
+                self._set_weighting()
+                self._build_covariance_of(self.ls)
+                self._last_cycle_double = (self.ls, jacobian, scale)
+            finally:
+                self._put_back(after)
+                for name, value in kept.items():
+                    setattr(self, name, value)
+                if self.swat is not None:
+                    self.swat.parameters, self.swat.clamp = bound[0], bound[1]
+                for n, scalar in self.target_scalars.items():
+                    scalar.parameter = bound[2][n]
+        return self._last_cycle_double
+
+    def _cycle(self):
         t0 = time.perf_counter()
         swat_g_before = None
         if self.swat is not None:
@@ -1305,8 +1398,16 @@ class Refinement:
         packed = ls.normal_matrix_packed_u()
         normal = np.asarray(packed.matrix_packed_u_as_symmetric().as_numpy_array())
         rhs = np.asarray(ls.opposite_of_gradient().as_numpy_array())
+        built_single = getattr(ls, "built_single", False)
+        if built_single:
+            # the diagonal after the constraints against what the float noise of the columns that they add up is
+            # (single.require_identified)
+            roots = np.sqrt(np.maximum(np.diag(normal), 0))
+            noise = (np.abs(self._linear_transform.matrix).T @ roots) ** 2
         normal, rhs = self._linear_transform.normal_equations(normal, rhs)
         diagonal = np.diag(normal)
+        if built_single:
+            single.require_identified(diagonal, noise, "after the linear constraints")
         if diagonal.size and np.max(diagonal) > 0:
             floor = np.max(diagonal) * np.finfo(float).eps * diagonal.size
             for i in np.flatnonzero(diagonal < floor):
@@ -2019,7 +2120,7 @@ class Refinement:
             except RuntimeError as error:
                 if not _cholesky_failure(error) or self._last_cycle is None or self._linear_transform is not None:
                     raise
-                ls, jac, scale = self._last_cycle
+                ls, jac, scale = self._last_cycle_in_double()
                 self._full_covariance = ls.covariance_matrix(jacobian_transpose=jac) * scale ** 2
                 self.covariance_of_last_cycle = True
         return self._full_covariance
@@ -2030,7 +2131,8 @@ class Refinement:
             else self.ls
 
     def _build_covariance_of(self, ls):
-        if not getattr(ls, "matrix_built", False):
+        if not getattr(ls, "matrix_built", False) or getattr(ls, "built_single", False):
+            ls.for_final_su = True      # its rows and product are double (single.py)
             ls.build_up()
         if not getattr(ls, "covariance_damped", False):
             if self._linear_transform is None:
@@ -2052,8 +2154,8 @@ class Refinement:
         except RuntimeError as error:
             if not _cholesky_failure(error) or self._last_cycle is None or self._linear_transform is not None:
                 raise
-            cov = self._last_cycle[0].covariance_matrix().matrix_packed_u_as_symmetric().as_numpy_array()
-            scale = self._last_cycle[2]
+            ls, _, scale = self._last_cycle_in_double()
+            cov = ls.covariance_matrix().matrix_packed_u_as_symmetric().as_numpy_array()
             self.covariance_of_last_cycle = True
         return {n: math.sqrt(max(float(row @ cov @ row), 0)) * scale
                 for n, row in self.free_variable_gradients().items()}

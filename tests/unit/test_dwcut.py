@@ -168,7 +168,8 @@ END
     return Refinement(model, fo, may_parallelise=False)
 
 
-def test_objective_scale_weights_and_all_equations_use_the_corrected_fc():
+def test_objective_scale_weights_and_all_equations_use_the_corrected_fc(monkeypatch):
+    monkeypatch.setenv("TAKANAWA_DOUBLE", "1")      # Fc^2 to 3e-14 (single.py's float rows give 1e-7)
     r = refinement()
     r.ls.build_up()
     ls = r.ls
