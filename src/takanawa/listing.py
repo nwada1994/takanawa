@@ -80,12 +80,13 @@ def command_line(name, flags, threads):
     """' Command line parameters: name -a50000 -b3000 -c624 -g0 -m0 -tN': the flags in SHELXL's
     order with its default for each one not given, -a at least 50000 (SHELXL raised -a1000 to
     50000), and -t the number of threads in use (SHELXL's default is the number of processors).
-    The paragraph of explanations that follows in SHELXL is not written."""
+    The paragraph of explanations that follows in SHELXL is not written.  takanawa's own `--gpu` ends the line when it was given."""
     given = dict(flags or {})
     values = [("a", max(given.get("a", 50000), 50000)), ("b", given.get("b", 3000)),
               ("c", given.get("c", 624)), ("g", given.get("g", 0)), ("m", given.get("m", 0)),
               ("t", threads)]
-    return " Command line parameters: " + " ".join([name] + ["-%s%d" % item for item in values])
+    return " Command line parameters: " + " ".join([name] + ["-%s%d" % item for item in values]
+                                                   + (["--gpu"] if given.get("gpu") else []))
 
 
 def running(threads, processors):

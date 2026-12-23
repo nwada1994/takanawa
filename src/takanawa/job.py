@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import __version__, abin, adp, atom_listing, cellsummary, cycle_tables, fcf, fork_blocks, fourier, geometry_listing, grids, hklf5, hydrogen_listing, listing, listing_values, peaks_listing, reflections, restraint_summary, rfree, rms, torsion, variance, weighting
+from . import __version__, abin, adp, atom_listing, cellsummary, cycle_tables, fcf, fork_blocks, fourier, geometry_listing, gpu, grids, hklf5, hydrogen_listing, listing, listing_values, peaks_listing, reflections, restraint_summary, rfree, rms, torsion, variance, weighting
 from . import swat as swat_module
 
 gl = geometry_listing       # the tables of the geometry (CONF, RTAB, MPLA, HTAB)
@@ -151,6 +151,13 @@ class Listing:
         for text in self._early:
             self.stdout_only(text)
         self._early.clear()
+
+    def lst_note(self, text):
+        """A line of takanawa's own in name.lst only, apart from the lines around it: at least two blank lines before it and
+        two after (the `GPU:` line, which stands above the first cycle)."""
+        self._blank = max(self._blank, 2)
+        self.lst_only(text)
+        self._blank = 2
 
     def lst_stars(self, message):
         """A ' ** ... ** ' line in name.lst only (shelxl writes some warnings there alone)."""
@@ -2304,6 +2311,14 @@ def run(name, threads=None, stream=None, flags=None):
     out = Listing(lst_path, stream)
     # the workers of the normal equations (fork_blocks): -t of them, one for each core without -t
     fork_blocks.configure(threads or os.cpu_count() or 1, flush=(out.flush,))
+    # `--gpu` (or TAKANAWA_GPU=always, for the tests): the card is opened in a thread of its own while the input is read; what
+    # the run says of it is one line of name.lst (the GPU's name, or that a small structure is left to the CPU) or one warning
+    # on the screen and in name.lst (a card that cannot be used, or that failed): above the first cycle, where it is decided
+    wanted = bool((flags or {}).get("gpu")) or gpu.environment_always()
+    gpu.configure(wanted, gpu.environment_always(), inform=lambda text: out.lst_note(" " + text),
+                  warn=lambda text: out.stars("Warning: " + text))
+    if wanted:
+        gpu.begin()
     # shelxl closes the run with its 'finished' box, except when it cannot open
     # the .ins or the .hkl
     closing = True
@@ -2455,6 +2470,7 @@ def run(name, threads=None, stream=None, flags=None):
         return 0
     finally:
         fork_blocks.configure()
+        gpu.finish()
         out.flush_early()
         if closing:
             # no 'Please cite' paragraph between the profile and the frame (spec §9.3)

@@ -1,6 +1,6 @@
 """Command line, as shelxl's:
 
-    takanawa name [-a<n>] [-b<n>] [-c<n>] [-g<n>] [-m<n>] [-t<n>]
+    takanawa name [-a<n>] [-b<n>] [-c<n>] [-g<n>] [-m<n>] [-t<n>] [--gpu]
     takanawa --setup-olex2 [folder]
     takanawa --remove-olex2 [folder]
 
@@ -8,6 +8,11 @@ reads name.ins and name.hkl and writes name.res and name.lst.  The flags are
 shelxl's and may come before or after the name; -t sets the number of
 threads, the others are accepted and ignored.  An unknown flag is a bad
 command line (exit code 1, as shelxl); a second name replaces the first.
+
+--gpu is takanawa's own (spec D-156): the product of the normal equations is made
+on an NVIDIA GPU where there is one that can be used, and on the CPU otherwise.
+It is spelled so only (not --GPU, not --gpu=1); written twice it is the same as
+once.  It comes before or after the name as the flags do.
 
 --setup-olex2 and --remove-olex2 (Windows, macOS, Linux; olex2.py) stand alone
 and give the usage with the exit code 1 when anything else comes with them but
@@ -27,13 +32,17 @@ FLAG = re.compile(r"^-([abcgmt])(\d+)$")
 USAGE = """\
  takanawa %s - SHELXL-compatible refinement on cctbx/smtbx
 
- usage: takanawa name [-a<n>] [-b<n>] [-c<n>] [-g<n>] [-m<n>] [-t<n>]
+ usage: takanawa name [-a<n>] [-b<n>] [-c<n>] [-g<n>] [-m<n>] [-t<n>] [--gpu]
         takanawa --setup-olex2 [folder of Olex2]
         takanawa --remove-olex2 [folder of Olex2]
 
  Reads name.ins and name.hkl and writes name.res and name.lst, as shelxl.
  -t sets the number of threads; -a, -b, -c, -g and -m are shelxl's flags,
  accepted and ignored.
+ --gpu makes the product of the normal equations on an NVIDIA GPU (Linux and
+ Windows, a card of the GTX 10 generation or newer; a structure that is too
+ small for it, and a computer without such a card, are left to the CPU, with a
+ line in name.lst).
  --setup-olex2 adds takanawa to the refinement programs of the Olex2 that it
  finds, or of the one in the folder given (put takanawa on the PATH, as
  shelxl); --remove-olex2 takes it out again.
@@ -53,10 +62,12 @@ def _beside_the_executable():
 
 
 def parse(argv):
-    """(name or None, {flag letter: value})."""
+    """(name or None, {flag letter: value}); `--gpu` is `flags["gpu"] = True`."""
     name, flags = None, {}
     for arg in argv:
-        if arg.startswith("-"):
+        if arg == "--gpu":
+            flags["gpu"] = True
+        elif arg.startswith("-"):
             m = FLAG.match(arg)
             if m is None:
                 raise BadCommandLine(arg)

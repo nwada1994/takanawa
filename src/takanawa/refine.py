@@ -31,7 +31,7 @@ from scitbx.lstbx import normal_eqns_solving
 from smtbx.refinement import constraints, least_squares
 from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
 
-from . import adp, blas, cycle_tables, dwcut, extinction, inverse, lapack, listing, native_rows, origin, reflections, restraints, single
+from . import adp, blas, cycle_tables, dwcut, extinction, gpu, inverse, lapack, listing, native_rows, origin, reflections, restraints, single
 from . import hklf5 as hklf5_module
 from . import swat as swat_module
 from . import fourier_data as fourier
@@ -2138,6 +2138,8 @@ class Refinement:
         should_stop() after each (True ends the run after that cycle, as name.fin
         does for shelxl: docs/findings/stop-fin.md).  With ANIS and `L.S. n nrf` (nrf > 0) the atoms are made anisotropic
         before the cycle number nrf + 1, or before the final calculation if the cycles end first."""
+        # for `--gpu`: how many cycles, and whether any sum will be made in single precision at all (gpu.begin_cycles)
+        gpu.begin_cycles(n_cycles, self.single.reason, native_rows.LIB is not None and blas.ssyrk() is not None)
         for number in range(1, n_cycles + 1):
             if self._anis_due(len(self.cycles)):
                 self.apply_delayed_anis()
@@ -2148,6 +2150,7 @@ class Refinement:
                 callback(c)
             if should_stop is not None and should_stop():
                 break
+        gpu.end_cycles(self.single.reason)
         if self._anis_due(len(self.cycles)):
             self.apply_delayed_anis()
         return self.cycles

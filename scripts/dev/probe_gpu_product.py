@@ -246,7 +246,7 @@ def command_startup(args):
 
 def command_split(args):
     """Run takanawa (cli.main) in WORKDIR on the input NAME.ins/.hkl there, in this process, with walls of the parts of the cycles
-    (normal_sums, build, the GPU's copy and kernel submissions and waits, the CPU's product).  Set TAKANAWA_GPU_TRIAL=1 for the GPU."""
+    (normal_sums, build, the GPU's copy and kernel submissions and waits, the CPU's product).  Set TAKANAWA_GPU=always for the GPU (as `takanawa --gpu`, and a small structure too)."""
     from collections import defaultdict
     from takanawa import cli, native_rows as nr
     totals, counts, lock, begin = defaultdict(float), defaultdict(int), threading.Lock(), time.perf_counter()

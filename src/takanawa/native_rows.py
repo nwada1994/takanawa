@@ -24,7 +24,7 @@ from cctbx import xray
 from cctbx.array_family import flex
 from smtbx.refinement import least_squares
 
-from . import blas, fork_blocks, single
+from . import blas, fork_blocks, gpu, single
 from . import twin as twin_module
 from . import swat as swat_module
 
@@ -332,21 +332,18 @@ def threads_that_fit(threads, p, block, float32=False):
     return threads
 
 
-def gpu_trial():
-    """Whether the environment asks for the product on the GPU (TAKANAWA_GPU_TRIAL, the trial of docs/findings/gpu.md; there is
-    no command-line option yet)."""
-    return os.environ.get("TAKANAWA_GPU_TRIAL", "") not in ("", "0")
-
-
 def normal_sums(p, fo, make_rows, workers, block, float32=False):
     """(normal, yo_grad, yc_grad): sum w g g^T, sum w fo g and sum w c g over the measurements, where
     `make_rows(start, end, design)` writes the rows g of start:end into `design` and returns (w, c).  `float32`: the rows
-    and the product of each block are float32 (single.py); the sums over the blocks are double either way.  With
-    TAKANAWA_GPU_TRIAL the product of the float32 blocks and the sum over the blocks are made on the GPU (`normal_sums_gpu`)."""
-    if float32 and gpu_trial():
-        sums = normal_sums_gpu(p, fo, make_rows, workers, block)
-        if sums is not None:
-            return sums
+    and the product of each block are float32 (single.py); the sums over the blocks are double either way.  With `--gpu` (gpu.py)
+    the product of the float32 blocks and the sum over the blocks are made on the GPU (`normal_sums_gpu`) when the card can be
+    used and the structure is not too small for it (`gpu.choose`); without it nothing of the GPU is looked at."""
+    if float32:
+        made = gpu.choose(p, len(fo), block, workers)
+        if made is not None:
+            sums = normal_sums_gpu(made, p, fo, make_rows, workers, block)
+            if sums is not None:
+                return sums
     n = len(fo)
     normal, yo, yc = np.zeros((p, p)), np.zeros(p), np.zeros(p)
     blocks = (n + block - 1) // block
@@ -398,22 +395,20 @@ class GpuPart:
         self.double = None
 
 
-def normal_sums_gpu(p, fo, make_rows, workers, block):
-    """`normal_sums` for float32 rows with the product of each block, and the sum over the blocks, made by the GPU (gpu.py,
-    native/product.cu), or None when the GPU cannot be used (the caller goes on with the CPU).  The threads write the rows of
+def normal_sums_gpu(product, p, fo, make_rows, workers, block):
+    """`normal_sums` for float32 rows with the product of each block, and the sum over the blocks, made by the GPU (`product`:
+    gpu.py, native/product.cu), or None when the card fails (the caller goes on with the CPU).  The threads write the rows of
     their block into page-locked memory (the slots of `gpu.Product`); the blocks are submitted to the card in the order of the
     blocks (`InOrder`): the copy, then the kernel that adds the block's product to the sum D, in double, in that order.  A block
     that was made again in double is added to D as it is.  yo and yc are summed here in double, in the order of the blocks, as
-    on the CPU.  A failure of the driver gives everything back and ends in None."""
-    from . import gpu
+    on the CPU.  A failure of the driver gives everything back, is told to the user once (`gpu.failed`) and ends in None."""
     n = len(fo)
     blocks = (n + block - 1) // block
     threads = threads_that_fit(max(1, min(workers, blocks)), p, block, True)
     try:
-        product = gpu.product(p, block)
         product.start()
     except gpu.GpuError as e:
-        single.LOG.debug("the GPU is not used: %s", e)
+        gpu.failed(e)
         return None
     yo, yc = np.zeros(p), np.zeros(p)
 
@@ -455,9 +450,7 @@ def normal_sums_gpu(p, fo, make_rows, workers, block):
         normal = np.empty((p, p))
         product.finish(normal)
     except gpu.GpuError as e:
-        single.LOG.debug("the GPU failed, the CPU makes the product: %s", e)
-        gpu.release()
-        gpu.disable(str(e))
+        gpu.failed(e)
         return None
     except BaseException:
         product.abandon()
