@@ -26,7 +26,7 @@ from cctbx import miller
 from cctbx.array_family import flex
 
 from . import dwcut
-from .reflections import index_array, miller_indices
+from .reflections import index_array, miller_indices, unique_rows
 
 
 # shelxl leaves a Friedel class out of the Fourier data (and of LIST 6) when its
@@ -195,17 +195,7 @@ def classes(indices, symmetry):
     Friedel opposites in one class."""
     if not isinstance(indices, flex.miller_index):
         indices = miller_indices(indices)
-    keys = index_array(miller.set(symmetry, indices, anomalous_flag=False).map_to_asu().indices())
-    if not len(keys):
-        return keys, np.zeros(0, dtype=np.int64)
-    # the rows are sorted by (h, k, l) as np.unique(axis=0) does, on one integer made of the three
-    low = keys.min(axis=0)
-    span = keys.max(axis=0) - low + 1
-    key = (keys[:, 0] - low[0]) * (span[1] * span[2]) + (keys[:, 1] - low[1]) * span[2] + (keys[:, 2] - low[2])
-    unique_key, inverse = np.unique(key, return_inverse=True)
-    unique = np.stack([unique_key // (span[1] * span[2]) + low[0], unique_key // span[2] % span[1] + low[1],
-                       unique_key % span[2] + low[2]], axis=1)
-    return unique, np.asarray(inverse).reshape(-1)
+    return unique_rows(miller.set(symmetry, indices, anomalous_flag=False).map_to_asu().indices(), return_inverse=True)
 
 
 def build(indices, symmetry, fo_sq, sigmas, fc_sq, f0, k, extinction_multipliers=None, skip_unusable=False, last_rank=None):

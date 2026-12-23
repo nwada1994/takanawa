@@ -168,6 +168,23 @@ def miller_indices(indices):
     return flex.miller_index(*(flex.int(np.ascontiguousarray(array[:, k], dtype=np.int32)) for k in range(3)))
 
 
+def unique_rows(rows, return_inverse=False):
+    """np.unique(rows, axis=0, return_inverse=...) of an integer array n x 3 (or a flex.miller_index): the distinct rows in the
+    order of (h, k, l), made on one integer of the three (the unique of rows sorts them as bytes of a structured type, which is
+    ten times slower)."""
+    rows = index_array(rows)
+    if not len(rows):
+        return (rows, np.zeros(0, dtype=np.int64)) if return_inverse else rows
+    low = rows.min(axis=0)
+    span = rows.max(axis=0) - low + 1
+    key = (rows[:, 0] - low[0]) * (span[1] * span[2]) + (rows[:, 1] - low[1]) * span[2] + (rows[:, 2] - low[2])
+    found = np.unique(key, return_inverse=return_inverse)
+    unique_key = found[0] if return_inverse else found
+    unique = np.stack([unique_key // (span[1] * span[2]) + low[0], unique_key // span[2] % span[1] + low[1],
+                       unique_key % span[2] + low[2]], axis=1)
+    return (unique, np.asarray(found[1]).reshape(-1)) if return_inverse else unique
+
+
 def representative_tuples(indices, space_group, friedel):
     """`representative` of every index of `indices` (see `index_array`), as a list of tuples of ints: the same as a loop of
     `representative`, made at once (`representatives`)."""
@@ -573,7 +590,7 @@ def reflection_statistics(fo, noncentrosymmetric_lattice, full_d=None):
     found_point = _counts(d, d_min, limit)
     if anomalous:
         unique = miller.set(cs, fo.indices(), anomalous_flag=False).map_to_asu()
-        laue_indices = np.unique(index_array(unique.indices()), axis=0)
+        laue_indices = unique_rows(unique.indices())
         laue_set = miller.set(cs, miller_indices(laue_indices), anomalous_flag=False)
         laue_d = np.asarray(laue_set.d_spacings().data().as_numpy_array())
         found_laue = _counts(laue_d, d_min, limit)
@@ -697,7 +714,7 @@ def hklf4_twst(ins):
 def laue_count(reflection_set):
     """The number of the unique reflections of a miller set with the Friedel opposites taken as one (the Laue group)."""
     unique = miller.set(reflection_set.crystal_symmetry(), reflection_set.indices(), anomalous_flag=False).map_to_asu()
-    return len(np.unique(np.array(list(unique.indices()), dtype=np.int64).reshape(-1, 3), axis=0))
+    return len(unique_rows(unique.indices()))
 
 
 def twin_statistics_set(fo, ins, component):
@@ -729,8 +746,8 @@ def twin_statistics_set(fo, ins, component):
     # (the absence is that of the index before it is rounded, which matters for a matrix with numbers that are not integers)
     present = ~twin_module.absent_real(cs.space_group(), np.concatenate([exact for _, exact in parts]))
     unique = lines.select(flex.bool(present.tolist())).map_to_asu()
-    rows = np.unique(np.array(list(unique.indices()), dtype=np.int64).reshape(-1, 3), axis=0)
-    return miller.set(cs, flex.miller_index([tuple(int(v) for v in h) for h in rows]), anomalous_flag=anomalous)
+    rows = unique_rows(unique.indices())
+    return miller.set(cs, miller_indices(rows), anomalous_flag=anomalous)
 
 
 def _remove_absent_composites(array, laws):

@@ -180,3 +180,14 @@ def test_the_representatives_of_a_miller_index_array_are_those_of_a_loop(symbol,
     assert reflections.representative_tuples(reflections.miller_indices(h), group, friedel) == expected
     assert reflections.representative_tuples(h, group, friedel) == expected
     assert reflections.representative_tuples(h.tolist(), group, friedel) == expected
+
+
+@pytest.mark.parametrize("n", [0, 1, 5, 4000])
+def test_the_unique_rows_are_those_of_np_unique_with_axis_0(n):
+    import numpy as np
+    rows = np.random.default_rng(8).integers(-12, 13, size=(n, 3))
+    unique, inverse = reflections.unique_rows(rows, return_inverse=True)
+    expected, expected_inverse = np.unique(rows, axis=0, return_inverse=True)
+    assert unique.shape == expected.shape and (unique == expected).all()
+    assert (inverse == np.asarray(expected_inverse).reshape(-1)).all()
+    assert (reflections.unique_rows(reflections.miller_indices(rows)) == expected).all()
