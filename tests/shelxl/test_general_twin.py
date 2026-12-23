@@ -265,6 +265,21 @@ def _outside(result, axis=None, allowed=4):
     return [row for row in rows if row not in shown]
 
 
+def test_a_matrix_of_four_decimals_whose_indices_are_a_ten_thousandth_from_a_half_agrees_with_shelxl(tmp_path):
+    """`0.1667` x 3 = 0.5001: the index is a ten-thousandth from a half, 60 times what shelxl's single precision errs by (1.5e-6), so it is
+    rounded away from zero in both programs and the input is not stopped as a tie (twin.TIE_DISTANCE is 1e-5).  P-1, L.S. 5."""
+    from takanawa import twin
+    matrix = (1, 0, 0, 0, 1, 0, 0.1667, 0, 1)
+    cell = ti.groups_synth.make('P -1', 501, special=False)[0]
+    ins, hkl, _ = ti.make('P -1', 501, matrix, 2, fractions=[0.6, 0.4], cycles=5, cell=cell)
+    h = np.array([[int(line[i:i + 4]) for i in (0, 4, 8)] for line in hkl.splitlines()[:-1]])
+    near = twin.component_indices(h, np.array(matrix, dtype=float).reshape(3, 3))[1]
+    assert np.count_nonzero(np.abs(np.abs(near - np.floor(near)) - 0.5) < 1.5e-4) > 10        # (indices that are 1e-4 from a half are in the data)
+    assert twin.noisy_ties(h, [np.array(matrix, dtype=float).reshape(3, 3)]) == 0
+    result = compare.compare(ins, hkl, tmp_path, mem='2g')
+    assert not _outside(result), compare.format_comparison(result)
+
+
 @pytest.mark.parametrize('name', FAST + [pytest.param(n, marks=pytest.mark.slow) for n in SLOW])
 def test_the_refinement_agrees_with_shelxl(tmp_path, name):
     ins, hkl, info, law, n = _case(name, cycles=30)
