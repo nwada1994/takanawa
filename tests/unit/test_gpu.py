@@ -390,15 +390,19 @@ def test_without_a_driver_the_thread_is_not_started_and_the_reason_is_known(monk
 # ---- what the plan decides and says
 
 def test_the_small_structure_line_and_its_threshold(fake):
-    """W = cycles x n x p^2 below 1.5e11 x threads / 6 is small (the card does not pay for its start)."""
-    assert gpu.is_small(10, 20000, 515, 6)          # 5.3e10
-    assert not gpu.is_small(10, 100000, 1529, 6)    # 2.3e12
-    assert gpu.is_small(10, 10000, 1000, 6) and not gpu.is_small(10, 10000, 1000, 3)     # fewer threads: the line is lower
-    assert not gpu.is_small(10, 15000, 1000, 6) and gpu.is_small(10, 14999, 1000, 6)     # 1.5e11 at 6 threads
+    """W = cycles x n x p x (p + 1700) below 1.2e11 x (threads / 6)^0.6 is small (the card does not pay for its start): the
+    structures of docs/findings/gpu.md that were measured, on each side of the line."""
+    assert gpu.is_small(10, 7726, 515, 6)           # 8.9e10: the card loses 0.03 s (measured)
+    assert not gpu.is_small(10, 7726, 515, 2) and not gpu.is_small(10, 7726, 515, 1)      # fewer threads: the line is lower
+    assert gpu.is_small(10, 4420, 344, 6) and gpu.is_small(10, 4420, 344, 1)               # 3.1e10 (a loss of 0.11 s and 0.00 s)
+    assert not gpu.is_small(10, 30485, 1529, 6) and not gpu.is_small(10, 100000, 1529, 6)  # 1.5e12 and more: the card gains seconds
+    assert gpu.is_small(10, 4000, 1000, 6) and not gpu.is_small(10, 5000, 1000, 6)          # 1.2e11 at 6 threads (p + 1700 = 2700)
+    line = gpu.SMALL * (1 / 6) ** gpu.THREADS_EXPONENT / (10 * 1000 * 2700)               # the number of measurements at one thread
+    assert gpu.is_small(10, int(line) - 5, 1000, 1) and not gpu.is_small(10, int(line) + 5, 1000, 1)
     say = Say().configure()
     gpu.PLAN.cycles = 10
-    assert gpu.choose(515, 20000, 2048, 6) is None
-    assert say.informed == [" ".join(["GPU: not used, the CPU is faster for a structure of this size"])]
+    assert gpu.choose(515, 8000, 2048, 6) is None
+    assert say.informed == [gpu.SMALL_LINE]
     assert gpu.choose(2442, 200000, 2048, 6) is None        # (decided: not asked again; the CPU is the run's)
     assert say.informed == [gpu.SMALL_LINE]
 

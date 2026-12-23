@@ -48,9 +48,12 @@ USED = collections.Counter()        # what this process made on the card: sums, 
 # driver r525").  An older driver answers CUDA_ERROR_UNSUPPORTED_PTX_VERSION.
 PTX_DRIVER = {"8.0": 525}
 WAIT_LIMIT = 60.0       # seconds that a wait for the card may take (a block takes milliseconds); then the card is given up
-# The structure is too small for the card when W = cycles x measurements x p^2 is below this, times threads / 6 (the CPU's
-# product takes W / 5.9e11 s on 6 threads and the start of the card costs 0.12 s: docs/findings/gpu.md, "Break-even")
-SMALL = 1.5e11
+# The structure is too small for the card when W = cycles x n x p x (p + ROWS) is below SMALL x (threads / 6)^0.6: what the card saves
+# the CPU (the rows of the normal equations, ~ n p, and their product, ~ n p^2: 1.34e-12 W seconds on 6 threads) does not pay for its
+# fixed cost of 0.15 s (the start, the first copies, the sum back).  Measured on a GTX 1080 Ti and a Ryzen 5 3500: docs/findings/gpu.md
+SMALL = 1.2e11
+ROWS = 1700             # the rows cost as much as the product of a block with p + 1700 columns, per row of the data
+THREADS_EXPONENT = 0.6  # the CPU's time that the card saves, against the number of threads (the part that is not threaded does not shrink)
 HEADROOM = 256 * 2 ** 20            # free memory that is left on the card besides what the product asks for
 LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x800
 EARLY_STAGE = None      # what `begin` starts at the start of a run: None (nothing: `plan` does it), "driver" (cuInit) or "card"
@@ -953,9 +956,9 @@ def _give_up(text):
 
 def is_small(cycles, n, p, workers):
     """Whether the card would be slower than the CPU for `cycles` sums of n measurements and p parameters, with `workers`
-    threads on the CPU: the CPU's product takes W / (0.98e11 x threads) seconds, W = cycles x n x p^2, and the start of the card
-    0.12 s (SMALL, measured on a GTX 1080 Ti and a Ryzen 5 3500: docs/findings/gpu.md)."""
-    return cycles * n * p * p < SMALL * max(workers, 1) / 6
+    threads on the CPU: the rows and the product that the card saves the CPU take 1.34e-12 W s on 6 threads (W = cycles n p (p +
+    ROWS)) and the start and the copies of the card 0.15 s (SMALL, THREADS_EXPONENT: docs/findings/gpu.md)."""
+    return cycles * n * p * (p + ROWS) < SMALL * (max(workers, 1) / 6) ** THREADS_EXPONENT
 
 
 def plan(n_cycles, double_reason, native, p, n, workers):
