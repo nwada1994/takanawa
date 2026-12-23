@@ -513,18 +513,22 @@ TK_API void tk_pack(int64_t n, const double *dense, double *packed) {
 }
 
 // The tables of a cycle (cycle_tables.py) read a covariance matrix kept as a packed upper triangle by rows, scaled by `factor`,
-// without a dense copy of it.  The element is (a * factor) as the dense matrix `dense *= factor` has it.
+// without a dense copy of it.  The element is (a * factor) as the dense matrix `dense *= factor` has it, and with `scales`
+// (not NULL) (a * factor) * (scales_i * scales_j), as that matrix times np.outer(scales, scales) has it.
 //
 // The pairs i < j whose correlation ((a_ij factor) inverse_i) inverse_j is large: |c| > limit, or |c| >= limit with `inclusive`,
 // in the order of the rows.  Their number is returned; the first `capacity` of them are written.
-TK_API int64_t tk_large_correlations(int64_t n, const double *packed, double factor, const double *inverse, double limit,
-                                     int64_t inclusive, int64_t capacity, int32_t *first, int32_t *second, double *value) {
+TK_API int64_t tk_large_correlations(int64_t n, const double *packed, double factor, const double *scales, const double *inverse,
+                                     double limit, int64_t inclusive, int64_t capacity, int32_t *first, int32_t *second,
+                                     double *value) {
     int64_t count = 0;
     for (int64_t i = 0; i < n; i++) {
         const double *RESTRICT row = packed;
-        const double scale = inverse[i];
+        const double inverse_i = inverse[i];
         for (int64_t j = i + 1; j < n; j++) {
-            const double c = ((row[j - i] * factor) * scale) * inverse[j];
+            double a = row[j - i] * factor;
+            if (scales) a *= scales[i] * scales[j];
+            const double c = (a * inverse_i) * inverse[j];
             const double magnitude = fabs(c);
             if (inclusive ? magnitude >= limit : magnitude > limit) {
                 if (count < capacity) {
@@ -540,16 +544,20 @@ TK_API int64_t tk_large_correlations(int64_t n, const double *packed, double fac
     return count;
 }
 
-// y = A x for the symmetric matrix A of that packed triangle (the elements a * factor): y_i is the sum of the products of the
+// y = A x for the symmetric matrix A of that packed triangle (the elements as above): y_i is the sum of the products of the
 // columns before i (in the order of the rows that came first) and then of the sum of the rest of its row.  One thread.
-TK_API void tk_symmetric_product(int64_t n, const double *packed, double factor, const double *x, double *y) {
+TK_API void tk_symmetric_product(int64_t n, const double *packed, double factor, const double *scales, const double *x,
+                                 double *y) {
     for (int64_t i = 0; i < n; i++) y[i] = 0.0;
     for (int64_t i = 0; i < n; i++) {
         const double *RESTRICT row = packed;
         const double xi = x[i];
-        double sum = (row[0] * factor) * xi;
+        double d = row[0] * factor;
+        if (scales) d *= scales[i] * scales[i];
+        double sum = d * xi;
         for (int64_t j = i + 1; j < n; j++) {
-            const double a = row[j - i] * factor;
+            double a = row[j - i] * factor;
+            if (scales) a *= scales[i] * scales[j];
             sum += a * x[j];
             y[j] += a * xi;
         }

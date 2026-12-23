@@ -25,9 +25,11 @@ def packed_matrix(n, seed):
     return np.concatenate(rows), dense
 
 
-def numpy_pairs(dense, factor, inverse, limit, inclusive):
+def numpy_pairs(dense, factor, inverse, limit, inclusive, scales=None):
     """The dense form of cycle_tables._DenseCovariance.large: numpy's `corr` and its mask above the diagonal."""
     scaled = dense * factor
+    if scales is not None:
+        scaled = scaled * np.outer(scales, scales)
     return cycle_tables._DenseCovariance(scaled).large(inverse, limit, inclusive)
 
 
@@ -39,15 +41,22 @@ def test_the_positions_of_the_diagonal_in_the_packed_triangle():
 @needs
 @pytest.mark.parametrize("n,seed", [(1, 0), (2, 1), (7, 2), (60, 3), (203, 4)])
 @pytest.mark.parametrize("limit,inclusive", [(0.5, False), (0.25, False), (0.1 - 1e-12, True)])
-def test_the_large_correlations_are_those_of_the_dense_matrix_in_the_same_bits(n, seed, limit, inclusive):
+@pytest.mark.parametrize("scaled", [False, True])
+def test_the_large_correlations_are_those_of_the_dense_matrix_in_the_same_bits(n, seed, limit, inclusive, scaled):
     packed, dense = packed_matrix(n, seed)
     factor = 1.0000123
-    sd = np.sqrt(np.diagonal(dense * factor))
+    scales = np.random.default_rng(seed + 5).choice([1.0, -1.0, 0.8123, -1.7, 1.3333333], size=n) if scaled else None
+    full = dense * factor
+    if scaled:
+        full = full * np.outer(scales, scales)
+    sd = np.sqrt(np.diagonal(full))
     inverse = np.divide(1.0, sd, out=np.zeros(n), where=sd > 0)
-    first, second, value = numpy_pairs(dense, factor, inverse, limit, inclusive)
-    got = native_tables.large_correlations(packed, n, factor, inverse, limit, inclusive, capacity=3)
+    first, second, value = numpy_pairs(dense, factor, inverse, limit, inclusive, scales)
+    got = native_tables.large_correlations(packed, n, factor, inverse, limit, inclusive, scales, capacity=3)
     assert len(got[0]) == len(first)
     assert (got[0] == first).all() and (got[1] == second).all() and (got[2] == value).all()
+    diagonal = cycle_tables._PackedCovariance(packed, n, factor, scales).diagonal()
+    assert (diagonal == np.diagonal(full)).all()
 
 
 @needs
@@ -61,12 +70,16 @@ def test_the_correlations_grow_the_buffer_that_was_too_small():
 
 @needs
 @pytest.mark.parametrize("n,seed", [(1, 0), (5, 1), (130, 2), (517, 3)])
-def test_the_symmetric_product_is_the_dense_product_to_the_order_of_the_additions(n, seed):
+@pytest.mark.parametrize("scaled", [False, True])
+def test_the_symmetric_product_is_the_dense_product_to_the_order_of_the_additions(n, seed, scaled):
     packed, dense = packed_matrix(n, seed)
     x = np.random.default_rng(seed + 10).normal(size=n)
-    y = native_tables.symmetric_product(packed, n, 1.7, x)
-    expected = (dense * 1.7) @ x
-    assert np.abs(y - expected).max() <= 1e-13 * np.abs(dense * 1.7).sum(axis=1).max() * np.abs(x).max()
+    scales = np.random.default_rng(seed + 5).choice([1.0, -1.0, 0.8123, -1.7], size=n) if scaled else None
+    y = native_tables.symmetric_product(packed, n, 1.7, x, scales)
+    full = dense * 1.7
+    if scaled:
+        full = full * np.outer(scales, scales)
+    assert np.abs(y - full @ x).max() <= 1e-13 * np.abs(full).sum(axis=1).max() * np.abs(x).max()
 
 
 def refinement(cod_id):
@@ -79,7 +92,7 @@ def refinement(cod_id):
 
 
 @needs
-@pytest.mark.parametrize("cod_id", ["2243923", "2023249"])
+@pytest.mark.parametrize("cod_id", ["2243923", "2023249", "1571068"])      # (1571068 has rotating methyl groups: tors rows)
 def test_the_tables_of_a_cycle_do_not_depend_on_the_route_of_the_covariance_matrix(cod_id, monkeypatch):
     """The packed route and the dense one list the same rows and the same correlations; the OSF row and its correlations
     (made with a product of the matrix with a vector) agree to the last digits."""

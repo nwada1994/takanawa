@@ -30,9 +30,9 @@ def _functions():
             large = getattr(lib, "tk_large_correlations", None)
             product = getattr(lib, "tk_symmetric_product", None)
             if large is not None and product is not None:
-                large.argtypes = [_I, _P, _D, _P, _D, _I, _I, _P, _P, _P]
+                large.argtypes = [_I, _P, _D, _P, _P, _D, _I, _I, _P, _P, _P]
                 large.restype = _I
-                product.argtypes = [_I, _P, _D, _P, _P]
+                product.argtypes = [_I, _P, _D, _P, _P, _P]
                 product.restype = None
                 found = (large, product)
         _declared = found or ()
@@ -49,31 +49,37 @@ def diagonal_positions(n):
     return i * n - i * (i - 1) // 2
 
 
-def large_correlations(packed, n, factor, inverse, limit, inclusive, capacity=4096):
+def _address(array):
+    return None if array is None else array.ctypes.data
+
+
+def large_correlations(packed, n, factor, inverse, limit, inclusive, scales=None, capacity=4096):
     """(first, second, value) of the pairs i < j whose correlation ((a_ij factor) inverse_i) inverse_j has |c| > limit (or >= with
     `inclusive`), in the order of the rows: the elements of numpy's `corr` that its mask keeps above the diagonal, in the same
-    bits (the same two products)."""
+    bits (the same products; with `scales` the matrix is times np.outer(scales, scales) first)."""
     large = _functions()[0]
     packed = np.ascontiguousarray(packed, dtype=float)
     inverse = np.ascontiguousarray(inverse, dtype=float)
+    scales = None if scales is None else np.ascontiguousarray(scales, dtype=float)
     while True:
         first = np.empty(capacity, dtype=np.int32)
         second = np.empty(capacity, dtype=np.int32)
         value = np.empty(capacity, dtype=float)
-        count = large(n, packed.ctypes.data, factor, inverse.ctypes.data, limit, int(inclusive), capacity,
+        count = large(n, packed.ctypes.data, factor, _address(scales), inverse.ctypes.data, limit, int(inclusive), capacity,
                       first.ctypes.data, second.ctypes.data, value.ctypes.data)
         if count <= capacity:
             return first[:count].astype(np.int64), second[:count].astype(np.int64), value[:count]
         capacity = count
 
 
-def symmetric_product(packed, n, factor, x):
-    """A x for the symmetric matrix A of the packed triangle, scaled by `factor`."""
+def symmetric_product(packed, n, factor, x, scales=None):
+    """A x for the symmetric matrix A of the packed triangle, scaled by `factor` (and by np.outer(scales, scales))."""
     product = _functions()[1]
     packed = np.ascontiguousarray(packed, dtype=float)
     x = np.ascontiguousarray(x, dtype=float)
+    scales = None if scales is None else np.ascontiguousarray(scales, dtype=float)
     y = np.empty(n)
-    product(n, packed.ctypes.data, factor, x.ctypes.data, y.ctypes.data)
+    product(n, packed.ctypes.data, factor, _address(scales), x.ctypes.data, y.ctypes.data)
     return y
 
 

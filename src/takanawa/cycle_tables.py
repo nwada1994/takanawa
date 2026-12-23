@@ -176,22 +176,26 @@ class _DenseCovariance:
 
 class _PackedCovariance:
     """The same from the packed upper triangle, scaled by `factor`, without the dense matrix (the C++ kernel,
-    native_tables.py).  A product with a vector differs from the BLAS's in the order of the additions only."""
+    native_tables.py).  `signs` (the scales of display_scale) are those of the dense matrix times np.outer(signs, signs), which
+    the diagonal, the product with the vector of the OSF and the correlations see, and the quadratic form of a free variable
+    does not (`raw_dense`).  A product with a vector differs from the BLAS's in the order of the additions only."""
 
-    def __init__(self, packed, n, factor):
+    def __init__(self, packed, n, factor, signs=None):
         self.packed, self.n, self.factor = packed, n, factor
+        self.signs = None if signs is None or not np.any(signs != 1.0) else np.asarray(signs, dtype=float)
 
     def diagonal(self):
-        return self.packed[native_tables.diagonal_positions(self.n)] * self.factor
+        diagonal = self.packed[native_tables.diagonal_positions(self.n)] * self.factor
+        return diagonal if self.signs is None else diagonal * (self.signs * self.signs)
 
     def dot(self, x):
-        return native_tables.symmetric_product(self.packed, self.n, self.factor, x)
+        return native_tables.symmetric_product(self.packed, self.n, self.factor, x, self.signs)
 
     def quadratic(self, x):
-        return float(self.dot(x) @ x)
+        return float(native_tables.symmetric_product(self.packed, self.n, self.factor, x) @ x)
 
     def large(self, inverse, limit, inclusive):
-        return native_tables.large_correlations(self.packed, self.n, self.factor, inverse, limit, inclusive)
+        return native_tables.large_correlations(self.packed, self.n, self.factor, inverse, limit, inclusive, self.signs)
 
 
 def _atom_value(kind, scatterer, unit_cell):
@@ -234,13 +238,15 @@ def cycle_tables(r, ls, step, linear=None):
     signs = np.array([display_scale(label, lever.get(keep[j], 1.0)) for j, (label, _) in enumerate(names)])
     covariance = None
     if linear is None:
-        if native_tables.available() and n * (n + 1) // 2 == packed.size() and not np.any(signs != 1.0):
+        if native_tables.available() and n * (n + 1) // 2 == packed.size():
             # the matrix stays a packed triangle: no dense copy of it, and the tables read it there
-            covariance = _PackedCovariance(packed.as_numpy_array(), n, factor)
+            covariance = _PackedCovariance(packed.as_numpy_array(), n, factor, signs)
         else:
             dense = np.array(packed.matrix_packed_u_as_symmetric().as_numpy_array(), dtype=float)
             dense *= factor
     raw_step = np.asarray(step)       # the free variables are made of parameters that keep their form
+    if covariance is not None and np.any(signs != 1.0):
+        step = raw_step * signs
     if covariance is None:
         raw_dense = dense
         if np.any(signs != 1.0):
