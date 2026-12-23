@@ -3,20 +3,27 @@
 `gpu.py` makes the product of the blocks of rows on the card and sums it there; the rows themselves (F, the derivatives of
 |F|^2, the Jacobian, the weights; native/rows.cpp) came from the CPU, about 3 GB for a cycle of a structure of 6600 parameters.
 Here the card makes them from the atoms (native/rows.cu, rows.ptx): per cycle only the atoms, the sparse Jacobian and a few
-numbers go to the card, and what comes back is D (the sum of the products), yo, yc (the right-hand side) and one number per
-reflection (the calculated intensity, the weight, ...).  The product kernel of product.cu then reads the rows where the
-kernels of rows.cu left them.
+numbers go to the card (about 1 MB), and what comes back is D (the sum of the products), yo, yc (the right-hand side) and one
+number per reflection (the calculated intensity, the weight, ...).
 
-The rows are made as the CPU makes them (`tk_rows_single`): float, the integer turns of the phase taken off in integers
-(fixed-point coordinates of 64 bits), the sums over the atoms of a type in double.  The weights, yo, yc and the correction of the
-extinction and of SWAT are made on the card too.  What the card does not take (a twin, HKLF 5, the Debye-Waller correction, a
-group with a rotation that is not made of integers) goes the way it went (`unsupported`: the rows on the CPU, the product on the
-card).  Everything is in the order of the blocks and the order of every sum is fixed in the kernels (the sums are the same on every
-card, in every run and with every `-t`), and a block whose values leave float's range makes the card raise a flag, on which the
-sum of the cycle is made again the way it was made before.
+For each block of reflections (at most 2048) the kernels of rows.cu make F and the derivatives of |F|^2 with respect to the parameters
+of the atoms (`BLOCK` floats for each atom: the derivatives of one reflection are a row of `grad`), the columns of the rows by the
+Jacobian (`gather_form`: for each independent parameter the entries of the sparse Jacobian in the order of the full columns, which are
+the places in `grad`), the correction of the extinction or of SWAT, the weights, and yo and yc; the product kernel of product.cu then
+reads the rows where the gather left them and adds their product to D.  The rows of a block are made in a stream of their own
+(`Rows.stream`) while the product of the block before it is made in the stream of the product (two sets of the rows, and an event
+for each: `ready`, `done`), so the time of the rows is in the shadow of the product's.
+
+The rows are made as the CPU makes them (`tk_rows_single`): in float, the integer turns of the phase taken off in integers
+(fixed-point coordinates of 32 bits, `fixed_point`), the sums over the atoms of a type in double.  What the card does not take (a twin,
+HKLF 5, the Debye-Waller correction, a group of more than 24 operations or with a rotation that is not made of integers) goes the way it
+went (`unsupported`: the rows on the CPU, the product on the card).  Everything is in the order of the blocks and the order of every sum
+is fixed in the kernels (the sums are the same on every card, in every run and with every `-t`).  A block whose values leave float's
+range makes the card raise a flag, on which the sum of the cycle is made again the way it was made before.
 
 `native_rows.build` calls `begin` (once per cycle, after `gpu.choose`); `Rows.sample` gives the rows of some reflections for
-`check_rows` (the rows that the card made are the ones compared with double ones), `Rows.sums` the sums of the cycle.
+`check_rows` (the rows that the card made are the ones compared with double ones), `Rows.sums` the sums of the cycle.  Only the thread
+that calls `build` uses the card here (the rows need no threads of the CPU), so `-t` does not matter to the sums.
 """
 
 from __future__ import annotations
@@ -24,13 +31,12 @@ from __future__ import annotations
 import ctypes
 import logging
 import time
-import weakref
 from pathlib import Path
 
 import numpy as np
 
 from . import gpu
-from .gpu import GpuError, _c_int, _c_size, _c_void, _dev_ptr
+from .gpu import GpuError, _c_int, _c_void, _dev_ptr
 
 LOG = logging.getLogger("takanawa.gpu")
 
@@ -87,7 +93,6 @@ def attach(device):
             drv.cuModuleUnload(module)
         return
     device.rows_kernels = (module, *functions)
-    device.rows_jit_seconds = None
 
 
 def detach(device):
@@ -252,11 +257,6 @@ class Rows:
         pointer = self.device.alloc(nbytes)
         self.pointers.append(pointer)
         return pointer
-
-    def memory(self):
-        """The bytes that the card holds for the rows."""
-        return sum((self.fixed.capacity, self.cycle_data.capacity, 4 * min(self.block, self.n) * (self.stride + self.p),
-                    48 * self.n + 32 * self.n + 8 * self.p * (2 + 2 * self.segments)))
 
     def close(self):
         if self.closed:

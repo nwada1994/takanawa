@@ -8,6 +8,8 @@ the .ins is changed to `L.S. 1`):
     probe_gpu_rows.py compare WORKDIR NAME     # the rows of a sample of reflections (card, CPU float32, double), the sums of the
                                                # first cycle (the matrix, yo, yc, the weights and Fc^2) against the double ones
     probe_gpu_rows.py split WORKDIR NAME [-t6] # a run with `--gpu`: the walls of the parts, the card's own times (kernels)
+    probe_gpu_rows.py bench WORKDIR NAME       # the first cycle on the card again and again: the time of each kernel
+    probe_gpu_rows.py memory --p 4884          # a random structure of that size: the memory that the card holds, the time of a cycle
 
 The data of CCDC are used in memory only: nothing that is made of them is written out.
 """
@@ -187,6 +189,56 @@ def command_bench(args):
         pass
 
 
+def command_memory(args):
+    """A random structure of P anisotropic atoms (9 parameters each, one operation, no constraint) and N reflections, made up in memory,
+    through gpu_rows.Rows on the card: the memory that the card holds (cuMemGetInfo), the time of a cycle and of its kernels.  The
+    numbers mean nothing (the rows are made of random atoms); the sizes are those of a structure with p parameters."""
+    from types import SimpleNamespace as NS
+    from takanawa import gpu, gpu_rows
+    rng = np.random.default_rng(1)
+    atoms = args.p // 9
+    p, n = 9 * atoms, args.n or 15 * args.p
+    types = 4
+    n_ops = args.ops
+    keep = {"x": rng.random(atoms), "y": rng.random(atoms), "z": rng.random(atoms),
+            "u": np.ascontiguousarray(rng.uniform(0.01, 0.05, size=(6, atoms)) * np.array([[1], [1], [1], [0.1], [0.1], [0.1]])),
+            "u_iso": np.zeros(atoms), "occ": np.ones(atoms), "weight": np.ones(atoms),
+            "type_start": np.linspace(0, atoms, types + 1).astype(np.int64), "fp": np.zeros(types), "fdp": np.full(types, 0.1),
+            "c_site": (9 * np.arange(atoms)).astype(np.int32), "c_uiso": np.full(atoms, -1, dtype=np.int32),
+            "c_uaniso": (9 * np.arange(atoms) + 3).astype(np.int32), "c_occ": np.full(atoms, -1, dtype=np.int32),
+            "jac_start": np.arange(p + 1, dtype=np.int64), "jac_row": np.arange(p, dtype=np.int32), "jac_value": np.ones(p)}
+    kernel = NS(n_rows=p, n_grad=p, model=NS(n_atoms=atoms, any_iso=0), keep=keep)
+    hkl = rng.integers(-30, 31, size=(n, 3)).astype(np.int32)
+    d_star = rng.uniform(0.0, 0.4, size=n)
+    structure = NS(hkl=hkl, d_star_sq=d_star, f0=np.ascontiguousarray(np.exp(-10 * d_star)[:, None] * rng.uniform(5, 20, size=types)),
+                   rot=np.array([np.eye(3).reshape(-1)] + [np.diag([-1.0, -1.0, 1.0]).reshape(-1)] * (n_ops - 1))[:n_ops],
+                   trans=np.zeros((n_ops, 3)), t_inv=np.zeros(3), centric=0, n_ltr=1, fp=keep["fp"], fdp=keep["fdp"])
+    fo, sigma = rng.uniform(1, 100, size=n), rng.uniform(1, 3, size=n)
+    block = min(2048, max(256, -(-n // 16)))
+    dev = gpu.device()
+    free_before, total = dev.memory()
+    product = gpu.product(p, block)
+    free_product, _ = dev.memory()
+    rows = gpu_rows.Rows(product, structure, fo, sigma, None, kernel, block)
+    rows.profile = {}
+    correction = NS(extinction=None, swat=None)
+    rows.prepare(kernel, 1.0, 0.1, 0.0, correction)
+    free_after, _ = dev.memory()
+    print("p = %d (%d atoms, %d operations), n = %d, blocks of %d rows" % (p, atoms, n_ops, n, block))
+    print("card: D and the buffers of the product %.0f MiB, the rows %.0f MiB, with the context of 160 MiB or so: %.0f MiB used of %.0f" % (
+        (free_before - free_product) / 2 ** 20, (free_product - free_after) / 2 ** 20, (total - free_after) / 2 ** 20, total / 2 ** 20))
+    walls = []
+    for _ in range(args.repeat):
+        started = time.perf_counter()
+        rows.sums()
+        walls.append(time.perf_counter() - started)
+    print("a cycle: median %.1f ms (min %.1f); the card's own times per cycle: %s" % (
+        1000 * sorted(walls)[len(walls) // 2], 1000 * min(walls),
+        {k: round(1000 * v / args.repeat, 1) for k, v in rows.profile.items()}))
+    rows.close()
+    gpu.release()
+
+
 def command_split(args):
     from takanawa import cli, gpu, gpu_rows, native_rows as nr
     totals, counts, begin = defaultdict(float), defaultdict(int), time.perf_counter()
@@ -250,6 +302,12 @@ def main():
     b.add_argument("name")
     b.add_argument("--repeat", type=int, default=10)
     b.set_defaults(function=command_bench)
+    m = sub.add_parser("memory")
+    m.add_argument("--p", type=int, required=True)
+    m.add_argument("--n", type=int, default=0)
+    m.add_argument("--ops", type=int, default=2)
+    m.add_argument("--repeat", type=int, default=3)
+    m.set_defaults(function=command_memory)
     s = sub.add_parser("split")
     s.add_argument("workdir")
     s.add_argument("name")
