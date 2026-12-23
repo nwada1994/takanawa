@@ -362,10 +362,9 @@ def test_by_default_nothing_of_the_card_is_started_before_the_structure_is_known
 def test_the_driver_can_be_started_early_and_the_context_waits_for_the_structure(fake):
     gpu.configure(True)
     gpu.begin("driver")
-    gpu._thread.join(timeout=5)
-    assert not gpu._thread.is_alive() is False or True
-    time.sleep(0.2)
-    assert fake.count("cuInit") == 1 and fake.count("cuDevicePrimaryCtxRetain") == 0       # (the thread waits for `plan`)
+    time.sleep(0.3)
+    assert gpu._thread.is_alive()                                       # (it waits for `plan`)
+    assert fake.count("cuInit") == 1 and fake.count("cuDevicePrimaryCtxRetain") == 0
     gpu.plan(10, None, True, 67, 1051, 6)                    # small: the thread ends without a context
     assert not gpu._thread.is_alive() and fake.count("cuDevicePrimaryCtxRetain") == 0
     gpu.configure(True)
