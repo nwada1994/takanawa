@@ -352,9 +352,9 @@ def test_by_default_nothing_of_the_card_is_started_before_the_structure_is_known
     assert fake.count("cuInit") == 0 and gpu._thread is None and say.informed == [gpu.SMALL_LINE]
     say = Say().configure()
     gpu.begin()
-    gpu.plan(10, None, True, 2442, 89240, 6)
+    gpu.plan(10, None, True, 2442, 90000, 6)
     assert gpu._thread is not None
-    made = gpu.choose(2442, 89240, 2048, 6)
+    made = gpu.choose(2442, 90000, 2048, 6)
     assert made is not None and fake.count("cuInit") == 1 and fake.retained[0] == 1
     assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"]
 
@@ -369,8 +369,8 @@ def test_the_driver_can_be_started_early_and_the_context_waits_for_the_structure
     assert not gpu._thread.is_alive() and fake.count("cuDevicePrimaryCtxRetain") == 0
     gpu.configure(True)
     gpu.begin("driver")
-    gpu.plan(10, None, True, 2442, 89240, 6)
-    assert gpu.choose(2442, 89240, 2048, 6) is not None
+    gpu.plan(10, None, True, 2442, 90000, 6)
+    assert gpu.choose(2442, 90000, 2048, 6) is not None
     assert fake.retained[0] == 1 and fake.count("cuInit") == 1
 
 
