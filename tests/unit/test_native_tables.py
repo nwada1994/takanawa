@@ -172,7 +172,10 @@ def test_what_stands_after_the_line_of_zeros_is_not_read_and_a_missing_one_ends_
 @pytest.mark.parametrize("text", [
     "",                                                              # nothing
     "   0   0   0    0.00    0.00\n",                                # no data
-    "   1   2   3   12.50    0.50   1\n   0   0   0    0.00    0.00\n",          # a batch number
+    "   1   2   3   12.50    0.50   1\n   0   0   0    0.00    0.00\n",          # another width in the file (28 and 32 mixed)
+    "   1   2   3   12.50    0.50   x\n   0   0   0    0.00    0.00   1\n",          # a batch number that is no number
+    "   1   2   3   12.50    0.50   1x\n   0   0   0    0.00    0.00   1x\n",         # a width of 33
+    "   1   2   3   12.50    0.50 1 2\n   0   0   0    0.00    0.00   1\n",          # a blank inside the batch number
     "   1   2   3   12.50    0.50\r\n   0   0   0    0.00    0.00\r\n",          # carriage returns
     "   1   2   3   12.50    0.50\n   1   2\n   0   0   0    0.00    0.00\n",    # a short line
     "   1   2   3  1250      0.50\n   0   0   0    0.00    0.00\n",              # no point
@@ -224,3 +227,24 @@ def test_the_su_of_the_free_variables_do_not_depend_on_the_route_of_the_covarian
     assert packed_route.keys() == dense_route.keys()
     for number in packed_route:
         assert packed_route[number] == pytest.approx(dense_route[number], rel=1e-12)
+
+
+@needs_hklf
+def test_the_lines_with_a_batch_number_are_read_as_iotbx_reads_them():
+    rng = np.random.default_rng(12)
+    rows = [(int(a), int(b), int(c), float(f), float(abs(f)) / 9) for a, b, c, f in zip(
+        rng.integers(-9, 10, 3000), rng.integers(-9, 10, 3000), rng.integers(1, 10, 3000), np.round(rng.normal(size=3000) * 300, 2))]
+    batches = rng.choice(["   1", "   2", "  -1", "    ", "  12", "-100", "   0"], size=len(rows))
+    text = "\n".join("%4d%4d%4d%8.2f%8.2f%s" % (*row, batch) for row, batch in zip(rows, batches)) + "\n   0   0   0    0.00    0.00   1\n"
+    got = native_tables.read_hklf4(text)
+    truth = iotbx_numbers(text)
+    assert got is not None and len(got[1]) == len(rows)
+    for a, b in zip(got, truth):
+        assert np.array_equal(a, b)
+    # and the whole of the reader: the same array as through iotbx
+    from cctbx import crystal
+
+    from takanawa import reflections
+    cs = crystal.symmetry(unit_cell=(10, 12, 14, 90, 100, 90), space_group_symbol="P 1 21/c 1")
+    with_kernel = reflections.read_hklf4(text, cs)
+    assert list(with_kernel.indices()) == [tuple(int(v) for v in row) for row in truth[0]]

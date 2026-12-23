@@ -566,8 +566,9 @@ TK_API void tk_symmetric_product(int64_t n, const double *packed, double factor,
     }
 }
 
-// The lines of an HKLF 4 file as iotbx reads them (its Fortran emulation, `(3i4,2f8.0)`): `   1   2   3  123.45   12.34` of exactly
-// 28 characters and a line feed, up to the line of 0 0 0.  A number is not the nearest double to its text: fable's
+// The lines of an HKLF 4 file as iotbx reads them (its Fortran emulation, `(3i4,2f8.0,i4,f8.4)`): `   1   2   3  123.45   12.34` of
+// exactly `width` = 28 characters, or 32 with the number of the batch (an integer or blanks) after them, and a line feed, up to
+// the line of 0 0 0.  A number is not the nearest double to its text: fable's
 // string_to_double adds the digits (the first that is not 0 times 1, each next one times 1e-1, 1e-2, ...) and then multiplies
 // or divides by a power of ten made of 1e1, 1e2, 1e4, ...; with `use_fma` each sum is one fused multiply-add, as the C++ of
 // iotbx is where the compiler fused it (arm64).  Returns the number of lines read, or -1 where a line is not of that form (the
@@ -648,16 +649,23 @@ bool fixed_double(const char *f, int width, bool use_fma, double *value) {
 }  // namespace
 
 TK_API int64_t tk_read_hklf(const char *text, int64_t length, int64_t capacity, int32_t *hkl, double *data, double *sigma,
-                            int64_t use_fma) {
+                            int64_t use_fma, int64_t width) {
+    if (width != 28 && width != 32) return -1;
     int64_t n = 0;
-    for (int64_t pos = 0; pos < length; pos += 29) {
-        if (pos + 28 > length || (pos + 28 < length && text[pos + 28] != '\n')) return -1;
+    for (int64_t pos = 0; pos < length; pos += width + 1) {
+        if (pos + width > length || (pos + width < length && text[pos + width] != '\n')) return -1;
         const char *line = text + pos;
         int32_t h[3];
         for (int k = 0; k < 3; k++)
             if (!fixed_int(line + 4 * k, 4, h + k)) return -1;
         double fo, so;
         if (!fixed_double(line + 12, 8, use_fma != 0, &fo) || !fixed_double(line + 20, 8, use_fma != 0, &so)) return -1;
+        if (width == 32) {
+            int32_t batch;
+            bool blank = true;
+            for (int k = 28; k < 32; k++) blank = blank && line[k] == ' ';
+            if (!blank && !fixed_int(line + 28, 4, &batch)) return -1;
+        }
         if (h[0] == 0 && h[1] == 0 && h[2] == 0) return n;
         if (n >= capacity) return -2;
         hkl[3 * n] = h[0];

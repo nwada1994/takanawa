@@ -92,16 +92,16 @@ def _hklf_function():
     lib = native_rows.LIB
     function = getattr(lib, "tk_read_hklf", None) if lib is not None else None
     if function is not None:
-        function.argtypes = [ctypes.c_char_p, _I, _I, _P, _P, _P, _I]
+        function.argtypes = [ctypes.c_char_p, _I, _I, _P, _P, _P, _I, _I]
         function.restype = _I
     return function
 
 
-def _read_with(function, raw, use_fma):
-    capacity = len(raw) // 29 + 1
+def _read_with(function, raw, use_fma, width=28):
+    capacity = len(raw) // (width + 1) + 1
     hkl = np.empty((capacity, 3), dtype=np.int32)
     data, sigma = np.empty(capacity), np.empty(capacity)
-    count = function(raw, len(raw), capacity, hkl.ctypes.data, data.ctypes.data, sigma.ctypes.data, int(use_fma))
+    count = function(raw, len(raw), capacity, hkl.ctypes.data, data.ctypes.data, sigma.ctypes.data, int(use_fma), width)
     return None if count <= 0 else (hkl[:count], data[:count], sigma[:count])
 
 
@@ -140,15 +140,17 @@ def _calibrated():
 
 def read_hklf4(text):
     """(indices (n x 3 int32), Fo^2, sigma) of the lines of an HKLF 4 text of the form `   1   2   3  123.45   12.34` (exactly 28
-    characters) up to the line of 0 0 0, made as iotbx makes them (same bits), or None where the kernel does not have the
-    function, does not make iotbx's numbers on this machine, or a line is not of that form: iotbx reads those."""
+    characters, or 32 with a batch number after them) up to the line of 0 0 0, made as iotbx makes them (same bits), or None where
+    the kernel does not have the function, does not make iotbx's numbers on this machine, or a line is not of that form: iotbx
+    reads those."""
     try:
         raw = text.encode("latin-1")
     except UnicodeEncodeError:
         return None
-    if not raw or raw[28:29] != b"\n":
+    width = raw.find(b"\n")
+    if width not in (28, 32):
         return None
     calibrated = _calibrated()
     if calibrated is None:
         return None
-    return _read_with(calibrated[0], raw, calibrated[1])
+    return _read_with(calibrated[0], raw, calibrated[1], width)
