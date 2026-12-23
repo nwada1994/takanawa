@@ -232,7 +232,7 @@ def with_u(ins, label, u):
 ])
 def test_a_negative_ueq_under_a_riding_u_stops_the_run_at_the_input_as_in_shelxl(u, stops, tmp_path):
     ins, hkl = npd.base("2023085")                  # C12 carries AFIX 23 hydrogens, U = -1.2 Ueq
-    out = npd.run_both(npd.with_cycles(with_u(ins, "C12", u), 2), hkl, tmp_path, old_fcf="old\n")
+    out = npd.run_both(npd.with_cycles(with_u(ins, "C12", u), 2), hkl, tmp_path, old_fcf="old\n", shelxl_may_stop=stops)
     for program in ("shelxl", "takanawa"):
         stdout, lst, res = out[program]
         if stops:
