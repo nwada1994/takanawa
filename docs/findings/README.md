@@ -164,6 +164,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 - [`differential-stage34b.md`](differential-stage34b.md): A second differential test with 14 more synthetic inputs for the stage 3 and 4 features. (step 29, D-115)
 - [`regression-results.md`](regression-results.md): Results of the regression tests on the reference structures, before and after refinement.
 - [`shelxl-memory.md`](shelxl-memory.md): Memory use of the virtual machine that runs SHELXL, and what the default size means for real runs.
+- [`shelxl-x86.md`](shelxl-x86.md): The 59 tests that failed on a Linux x86_64 machine and passed on the Mac, sorted by cause (the exit code of a crash, made-up data that differed at the edge of the resolution, the ties at 2 sigma, and the places where the x86_64 and arm64 SHELXL differ on the same input), and the comparison tools that now raise where SHELXL stopped. (2026-12-23)
 - [`silent-input-audit.md`](silent-input-audit.md): The first audit of inputs that takanawa accepts but that give different results from SHELXL. (D-13)
 - [`silent-input-audit-2.md`](silent-input-audit-2.md): The second audit of restraint input paths that differ silently from SHELXL. (step 19-3a)
 - [`silent-input-audit-3.md`](silent-input-audit-3.md): The third audit of stage 3 and 4 input paths that differ silently from SHELXL. (step 29)
