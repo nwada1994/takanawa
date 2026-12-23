@@ -262,3 +262,96 @@ def test_the_lines_of_a_matrix_that_changes_the_spacing_are_not_calculated_witho
     with pytest.raises(NotImplementedError, match='metric of the lattice'):
         # (the kernel is used where there is one; the fallback is what an atom held at a floor of the exponent takes)
         fourier_data.component_factors([(1, 0, 0)], [(0, 1, 0)], xs.crystal_symmetry(), xs, held={0: -1.0}, absent=np.array([False]))
+
+
+# ---- a measurement whose first component is absent (docs/findings/twin.md, 0.4.0) --------------------------------------------------------
+
+def test_a_measurement_whose_own_index_is_absent_is_written_under_the_index_of_the_first_component_that_is_present():
+    g = group('C 1 2/c 1')
+    law = np.array([[1, 0, 1], [0, -1, 0], [0, 0, -1]])
+    written, lines = twin.written_indices(g, [[1, 2, 1], [2, 0, 0], [0, 1, 0]], [law])
+    # (1, 2, 1): h + k odd, absent; the second component (2, -2, -1) is present.  (2, 0, 0): its own.  (0, 1, 0) and its component (0, -1, 0): absent
+    assert written.tolist() == [[2, -2, -1], [2, 0, 0], [0, 1, 0]]
+    assert lines.tolist() == [1, 2, 0]
+
+
+def test_the_first_component_that_is_present_is_the_one_a_measurement_is_written_under():
+    g = group('I 1 2 1')
+    laws = [np.array([[0, 1, 0], [0, 0, 1], [1, 1, 1]]), np.array([[0, 0, 1], [1, 1, 1], [1, 2, 2]])]
+    own = np.array([[0, 0, 1]])
+    (first,), _ = (twin.component_indices(own, laws[0])[0], None)
+    (second,), _ = (twin.component_indices(own, laws[1])[0], None)
+    assert not g.is_sys_absent(tuple(int(v) for v in first)) and not g.is_sys_absent(tuple(int(v) for v in second))
+    written, lines = twin.written_indices(g, own, laws)
+    assert written.tolist() == [first.tolist()] and lines.tolist() == [2]
+
+
+def test_the_rows_of_list_4_are_in_blocks_of_623_lines_each_in_the_order_of_the_written_indices():
+    from takanawa import fcf
+    own = [(0, 0, 1), (0, 0, 2), (0, 0, 3), (0, 0, 4)]
+    written = [(7, 0, 7), (1, 0, 5), (1, 0, 4), (9, 0, 9)]
+    # 400 + 200 lines fit in a block, the next 300 do not: [A B], then [C D]; B is written under l = 5 and A under l = 7
+    assert fcf.listed_order(own, written, np.array([400, 200, 300, 100])).tolist() == [1, 0, 2, 3]
+    # 400 | 250 + 300 = 550, and 100 more does not fit | 100: [A], [B C], [D], and C is written under l = 4, B under l = 5
+    assert fcf.listed_order(own, written, np.array([400, 250, 300, 100])).tolist() == [0, 2, 1, 3]
+    # one block holds all: sorted by the written index (l, k, h)
+    assert fcf.listed_order(own, written, np.array([1, 1, 1, 1])).tolist() == [2, 1, 0, 3]
+    # nothing is written under another index: the order of the representatives, however the lines are counted
+    assert fcf.listed_order(own, own, np.array([700, 700, 700, 700])).tolist() == [0, 1, 2, 3]
+    # rows under the same index stay in the order of their representatives
+    assert fcf.listed_order(own, [(1, 0, 1)] * 4, np.array([1, 1, 1, 1])).tolist() == [0, 1, 2, 3]
+
+
+def test_a_tie_of_a_matrix_with_numbers_that_are_not_multiples_of_1_16_is_named_and_one_of_halves_is_not():
+    hkl = np.array([[1, 1, 0], [3, -2, 1], [2, 0, 0]])
+    decimal = np.array([[1, 0, 0], [0, 1, 0], [0.7, 0.8, 1]])           # 0.7 + 0.8 = 1.5 and 2.1 - 1.6 + 1 = 1.5, noise of the last digit
+    halves = np.array([[1, 0, 0], [0, 1, 0], [0.5, 0, 1]])              # exact in every precision: (1, 1, 0) makes 0.5
+    assert twin.noisy_ties(hkl, [decimal]) == 2
+    assert twin.noisy_ties(hkl, [halves]) == 0
+    assert twin.noisy_ties(hkl, [np.eye(3, dtype=int)]) == 0
+
+
+def test_a_twin_with_decimal_ties_is_refused_and_one_with_halves_is_not(tmp_path):
+    from takanawa import job
+    from takanawa.shelx import policy
+    cell = ti.groups_synth.make('P -1', 501, special=False)[0]
+    ins, hkl, _ = ti.make('P -1', 501, (1, 0, 0, 0, 1, 0, 0.7, 0.8, 1), 2, fractions=[0.6, 0.4], cycles=3, cell=cell)
+    (tmp_path / 'a.ins').write_text(ins)
+    (tmp_path / 'a.hkl').write_text(hkl)
+    with pytest.raises(policy.Refused, match=r'multiples of 1/16 makes \d+ component indices within 0.0001 of a half'):
+        job.refine_files(tmp_path / 'a.ins', strict=True)
+    ins, hkl, _ = ti.make('P -1', 501, (1, 0, 0, 0, 1, 0, 0.5, 0, 1), 2, fractions=[0.6, 0.4], cycles=3, cell=cell)
+    (tmp_path / 'b.ins').write_text(ins)
+    (tmp_path / 'b.hkl').write_text(hkl)
+    job.refine_files(tmp_path / 'b.ins', strict=True)
+
+
+def test_a_matrix_that_is_the_identity_for_the_data_is_a_component_that_the_first_one_cannot_be_told_from(tmp_path):
+    from takanawa import job
+    from takanawa.shelx import policy
+    cell = ti.groups_synth.make('P 1 21/c 1', 321, special=False)[0]
+    ins, hkl, _ = ti.make('P 1 21/c 1', 321, (1, 0, 0, 0, 1, 0, 0, 0, 1.0001), 2, fractions=[0.6, 0.4], cycles=3, cell=cell)
+    (tmp_path / 'a.ins').write_text(ins)
+    (tmp_path / 'a.hkl').write_text(hkl)
+    with pytest.raises(policy.Refused, match='TWIN components 1 and 2 are related by a symmetry operation'):
+        job.refine_files(tmp_path / 'a.ins', strict=True)
+    assert twin.acts_as_integers(np.array([[1, 2, 3], [4, 5, 6]]), np.diag([1, 1, 1.0001]))
+    assert not twin.acts_as_integers(np.array([[1, 2, 3], [4, 5, 6000]]), np.diag([1, 1, 1.0001]))
+
+
+def test_the_observation_of_a_twin_is_divided_by_the_share_of_the_first_component():
+    from takanawa import reflections, torsion
+    from takanawa.shelx import build
+    ins, hkl, _ = ti.make('P 1 21/c 1', 304, (1, 0, 1, 0, -1, 0, 0, 0, -1), 2, fractions=[0.55, 0.45], cycles=0)
+    model = build.build(ins)
+    raw = reflections.read_hklf4(hkl, build.crystal_symmetry(model.ins))
+    fo, _ = reflections.prepare(raw, model.wavelength, reflections.options_for(model))
+    xs = model.xray_structure
+    f1 = np.array(fourier_data.structure_factors(fo.indices(), xs.crystal_symmetry(), xs, parts='F')[0])
+    matrices, fractions = torsion.twin_of(model)
+    assert len(matrices) == 2 and abs(sum(fractions) - 1.0) < 1e-12
+    share = torsion.first_component_share(model, fo, xs, f1, (matrices, fractions))
+    assert 0.0 < share.mean() < 1.0
+    # no second component: all of the intensity is the first one's
+    alone = torsion.first_component_share(model, fo, xs, f1, (matrices, [1.0, 0.0]))
+    assert np.allclose(alone[np.abs(f1) > 0], 1.0)

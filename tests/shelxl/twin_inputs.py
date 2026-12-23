@@ -407,3 +407,29 @@ def without_hydrogen(res_text, hkl_text, layout="3I4-2F10.4"):
     f = np.asarray(ms.structure_factors_from_scatterers(xs_h, algorithm="direct").f_calc().data())
     import hklf5_synth as hs
     return "\n".join(kept), hs.fab_text([tuple(int(v) for v in h) for h in indices], f, layout)
+
+
+# ---- the torsion angle of CH3 and OH groups in a twin (HFIX 137, 147 without coordinates) -------------------------------------------
+
+def hfix_twin(directory, cif, matrix, n, fractions, seed=5, d_min=0.9, cycles=0, no_dispersion=False):
+    """(ins, hkl) of a twin of a COD structure with hydrogen atoms (tests/data/cod, CC0): the data are the mixture of the components of the
+    deposited model, hydrogen atoms at their deposited places included, at the scale of its osf (the fractions of all the components,
+    the first included), and the model is the deposit without its hydrogen atoms and with one HFIX line for each of its AFIX groups (what
+    `hinputs.stripped` makes), so that both programs find the torsion angle of the CH3 and OH groups from the difference map of
+    the twin.  `no_dispersion`: DISP 0 0 0 for every element (no f' and f'')."""
+    import re
+    import hinputs
+    from takanawa.dev import cifref, shelxl
+    from takanawa.shelx import insfile
+    deposit = cifref.read_deposit(directory / cif)
+    complete = shelxl.edited(deposit.res_text, drop={"ACTA", "LIST", "MERG", "FMAP", "PLAN", "BOND", "CONF", "HTAB", "MORE"}, ls_cycles=0)
+    osf = insfile.read(complete).fvar[0]
+    twin = "TWIN " + " ".join("%g" % v for v in matrix) + (" %d" % n if n != 2 else "")
+    basf = "BASF " + " ".join("%.4f" % f for f in fractions[1:])
+    complete = complete.replace("FVAR", twin + "\n" + basf + "\nFVAR", 1)
+    hkl = hkl_for(complete, matrix, n, fractions, seed, d_min=d_min, noise=True, anomalous=True, absolute=osf ** 2)
+    stripped, _, _ = hinputs.stripped(cif[:-4], ls_cycles=cycles, directory=directory)
+    stripped = re.sub(r"(?m)^(TWIN|BASF).*\n", "", stripped).replace("FVAR", twin + "\n" + basf + "\nFVAR", 1)
+    if no_dispersion:
+        stripped = stripped.replace("FVAR", "\n".join("DISP $%s 0 0 0" % e for e in insfile.read(stripped).sfac) + "\nFVAR", 1)
+    return stripped, hkl

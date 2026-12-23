@@ -423,12 +423,18 @@ COD_TWINS = {
     '2022987': ('P21/c', '1 0 0 0 -1 0 0 0 -1', 'H atoms, BASF, Cl'),
     '2020921': ('P21/c', '1 0 1 0 -1 0 0 0 -1', '50 restraints, a disordered chain with a free variable of occupancy'),
     '2312546': ('P-1', '-1 0 0 -1 1 0 0 0 -1 2', 'H atoms, BASF, 76000 lines'),
+    # (11.6 MB, not in git: TAKANAWA_COD_DIR names the folder that has it.  B centring, three components and EXTI: 22000 of its 43677 measurements
+    # have an own index that the centring extinguishes, and shelxl writes them under the index of the second or the third component)
+    '2108645': ('B 1 21 1', '0 0 1 0 1 0 -1 0 -1 3', '3 components, B centring, EXTI, a first component that is absent for half of the data'),
 }
 COD_DIR = Path(__file__).resolve().parents[1] / 'data' / 'cod' / 'twin'
 # the rows outside the criteria that the deposit has (recorded): the su of the two atoms O42 and O62 of the disordered chain, which are
 # 3 to 17 % larger in takanawa at L.S. 15 (the other 1020 rows agree), and the 5th decimal of the occupancies 0.834 and 0.166 (the free
 # variable 3, written 0.83400 by shelxl and 0.83401 by takanawa at L.S. 0), which _outside lets pass as the last printed digit
 COD_KNOWN = {'2020921': (r'^(O42|O62) .* su$', 0.2)}
+# the rows that differ by the last printed digit that _outside lets pass, by structure and cycles (measured: 32 for COD 2020921 at L.S. 0, the
+# occupancies and the coordinates of its hydrogen atoms; none for the others, two more are allowed)
+COD_DISPLAY = {('2020921', 0): 34}
 
 
 @pytest.mark.slow
@@ -436,16 +442,20 @@ COD_KNOWN = {'2020921': (r'^(O42|O62) .* su$', 0.2)}
 @pytest.mark.parametrize('cod', sorted(COD_TWINS))
 def test_cod_twins_agree_with_shelxl(tmp_path, cod, cycles):
     from takanawa.dev import cifref
-    path = COD_DIR / ('%s.cif' % cod)
-    if not path.exists():
-        pytest.skip('%s is not in tests/data/cod/twin' % cod)
+    import os
+    path = next((d / ('%s.cif' % cod) for d in (COD_DIR, Path(os.environ.get('TAKANAWA_COD_DIR', '/nonexistent'))) if (d / ('%s.cif' % cod)).exists()), None)
+    if path is None:
+        pytest.skip('%s is not in tests/data/cod/twin (nor in $TAKANAWA_COD_DIR)' % cod)
     deposit = cifref.read_deposit(path)
     ins = shelxl.edited(deposit.res_text, drop={'ACTA'}, ls_cycles=cycles)
     result = compare.compare(ins, deposit.hkl_text, tmp_path, name=cod, mem='2g')
-    failures = _outside(result, allowed=40)
+    failures = _outside(result, allowed=COD_DISPLAY.get((cod, cycles), 2))
     if cod in COD_KNOWN:
-        pattern, _ = COD_KNOWN[cod]
-        failures = [row for row in failures if not re.match(pattern, row.item)]
+        pattern, limit = COD_KNOWN[cod]
+        known = [row for row in failures if re.match(pattern, row.item)]
+        # (an su of the atoms of the disordered chain: 3 to 17 % larger in takanawa, none beyond the limit)
+        assert all(abs(float(row.shelxl) - float(row.takanawa)) <= limit * abs(float(row.shelxl)) for row in known), compare.format_comparison(result)
+        failures = [row for row in failures if row not in known]
     assert not failures, compare.format_comparison(result)
 
 
@@ -462,3 +472,246 @@ def test_the_options_of_the_data_agree_with_shelxl(tmp_path, name, extra):
     ins, hkl, _ = ti.make(symbol, seed + 100, law, n, fractions=list(fractions), cycles=30, extra=extra)
     result = compare.compare(ins, hkl, tmp_path, mem='2g')
     assert not _outside(result), compare.format_comparison(result)
+
+
+# ---- a measurement whose first component is a systematic absence (docs/findings/twin.md, 0.4.0, `the first component is absent`) -----------
+#
+# The data of a twin in a centred lattice, or with a glide plane or a screw axis, have measurements whose own index the space group extinguishes
+# and another component makes present (the data of COD 2108645 are half such).  shelxl writes the measurement under the index that the first
+# component that is present makes of it, calculates its F0 at that component's line, puts it in the Fourier class of that index, and has the
+# rows of LIST 4 in blocks of 623 lines; the order of rows with the same index in a block is not found (fcf_check `ties`).
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/dev'))
+import groups_synth                        # noqa: E402
+
+# name: (space group, law, n, seed, fractions, the cell is made from the group alone: the law does not generate a finite group with it).
+ABSENT = {
+    'c2c_two': (*LAWS['c2c_two'], False),                                                   # C centring
+    'b21_three': ('Hall: B 2yb', (0, 0, 1, 0, 1, 0, -1, 0, -1), 3, 401, (0.4, 0.25, 0.35), False),   # B centring, three components (COD 2108645's)
+    'rm3_obrev': (*LAWS['rm3_obrev'], False),                                               # R centring, centrosymmetric
+    'r3_obrev': (*LAWS['r3_obrev'], False),                                                 # R centring, polar
+    'i2_three': ('I 1 2 1', (0, 1, 0, 0, 0, 1, 1, 1, 1), 3, 411, (0.4, 0.3, 0.3), True),    # I centring, a matrix that does not keep the metric
+    'p21c_glide': ('P 1 21/c 1', (1, 0, 0, 0, 1, 0, 1, 0, 1), 2, 415, (0.55, 0.45), True),  # the c glide
+    'p212121_screw': ('P 21 21 21', (1, 0, 0, 0, 1, 0, 1, 0, 1), 2, 416, (0.6, 0.4), True),  # the screw axes (a few rows)
+}
+ABSENT_POLAR = {'b21_three': 'y', 'r3_obrev': 'z', 'i2_three': 'y'}
+ABSENT_FAST = ['c2c_two']
+
+
+def _absent_input(name, cycles=2, **kw):
+    symbol, law, n, seed, fractions, own_cell = ABSENT[name]
+    if own_cell:
+        kw['cell'] = groups_synth.make(symbol, seed, special=False)[0]
+    ins, hkl, info = ti.make(symbol, seed, law, n, fractions=list(fractions), cycles=cycles, absent=True, **kw)
+    return ins, hkl
+
+
+def _own_absent(ins, hkl):
+    """The number of measurements of the data whose own index is a systematic absence, and of all of them."""
+    from takanawa.shelx import build
+    group = build.build(ins).xray_structure.space_group()
+    rows = [tuple(int(line[i:i + 4]) for i in (0, 4, 8)) for line in hkl.splitlines()[:-1]]
+    return sum(group.is_sys_absent(h) for h in rows), len(rows)
+
+
+def _ls0(tmp_path, ins, hkl, name, extra=()):
+    ins = ins.replace('FVAR 1.0', 'FVAR %.5f' % _osf(tmp_path, ins, hkl))
+    return re.sub(r'L\.S\. \d+', 'L.S. 0', ins).replace('HKLF 4', '\n'.join(list(extra) + ['HKLF 4']))
+
+
+def _fcf_of_both(tmp_path, ins, hkl, code):
+    """(shelxl's .fcf, takanawa's) of the input at L.S. 0 with LIST `code`."""
+    text = ins.replace('HKLF 4', 'LIST %d\nHKLF 4' % code)
+    folders = {}
+    for program in ('shelxl', 'takanawa'):
+        folders[program] = tmp_path / ('%s%d' % (program, code))
+        folders[program].mkdir()
+        (folders[program] / 'a.ins').write_text(text)
+        (folders[program] / 'a.hkl').write_text(hkl)
+    assert shelxl.run(folders['shelxl'], 'a', flags=('-t1',), mem='2g').returncode == 0
+    refined = job.refine_files(folders['takanawa'] / 'a.ins', strict=True)
+    return (folders['shelxl'] / 'a.fcf').read_text(), lambda: fcf.write(fcf.document(refined.refinement, insfile.read(text), 'a', code))
+
+
+@pytest.mark.parametrize('code', [4, 6])
+@pytest.mark.parametrize('name', [pytest.param(n, marks=() if n in ABSENT_FAST else pytest.mark.slow) for n in ABSENT])
+def test_a_measurement_whose_first_component_is_absent_is_written_as_shelxl_writes_it(tmp_path, monkeypatch, name, code):
+    """L.S. 0 and LIST 4 or 6: the index, the order (blocks of 623 lines), Fc^2 (F = 0 for the absent first component), the Fourier classes, Fo'^2, |F0|
+    and the phase of every row, and the header (the resolution is that of the measurements) are shelxl's; without the rule (every measurement
+    under its own index, the first component's F as it is) they are not."""
+    ins, hkl = _absent_input(name)
+    absent, count = _own_absent(ins, hkl)
+    assert absent >= (4 if name == 'p212121_screw' else 0.1 * count)
+    reference, written = _fcf_of_both(tmp_path, _ls0(tmp_path, ins, hkl, name), hkl, code)
+    report = fcf_check.compare(reference, written(), name, ties=True)
+    assert report.ok, fcf_check.format_report(report)
+    monkeypatch.setattr(fcf, 'written_indices', lambda refinement, reps: ([tuple(int(v) for v in h) for h in reps], np.ones(len(reps), dtype=int)))
+    wrong = fcf_check.compare(reference, written(), name, ties=True)
+    assert not wrong.ok, fcf_check.format_report(wrong)
+
+
+def test_the_rows_of_the_same_index_in_a_block_may_come_in_any_order_in_the_comparison():
+    rows = ['   1   0   0         10.00         11.00          1.00 o', '   1   0   0         20.00         21.00          1.00 o',
+            '   2   0   0         30.00         31.00          1.00 o', '   1   0   0         40.00         41.00          1.00 o']
+    head = '#\n# x\n#\ndata_a\n_shelx_refln_list_code          4\n\nloop_\n _refln_index_h\n _refln_index_k\n _refln_index_l\n'
+    head += ' _refln_F_squared_calc\n _refln_F_squared_meas\n _refln_F_squared_sigma\n _refln_observed_status\n'
+    one = fcf_check.read(head + '\n'.join(rows) + '\n')
+    other = fcf_check.read(head + '\n'.join([rows[1], rows[0], rows[2], rows[3]]) + '\n')
+    assert [r.values['fo2'] for r in one.rows] != [r.values['fo2'] for r in other.rows]
+    assert [r.values['fo2'] for r in fcf_check.tie_sorted(one).rows] == [r.values['fo2'] for r in fcf_check.tie_sorted(other).rows]
+    # (only the rows of one index change places: the rows of another index are where they were)
+    assert [r.hkl for r in fcf_check.tie_sorted(other).rows] == [r.hkl for r in other.rows]
+
+
+@pytest.mark.parametrize('cycles', [0, 20])
+@pytest.mark.parametrize('name', [pytest.param(n, marks=() if n in ABSENT_FAST else pytest.mark.slow) for n in ABSENT])
+def test_the_refinement_of_data_with_absent_first_components_agrees_with_shelxl(tmp_path, name, cycles):
+    """L.S. 0 and 20: the statistics with R1 after merging and the number of its reflections, the parameters with su (a polar axis free)."""
+    ins, hkl = _absent_input(name, cycles=max(cycles, 2))
+    if cycles == 0:
+        ins = _ls0(tmp_path, ins, hkl, name)
+    result = compare.compare(ins, hkl, tmp_path / 'compare', mem='2g')
+    other = _outside(result, ABSENT_POLAR.get(name))
+    assert not other, compare.format_comparison(result)
+    rows = {row.item: row for row in result.rows}
+    assert rows['R1 after merging'].ok and rows['reflections after merging'].ok, compare.format_comparison(result)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('name', ['c2c_two', 'rm3_obrev', 'i2_three', 'b21_three'])
+def test_the_difference_map_of_data_with_absent_first_components_is_shelxls(tmp_path, name):
+    """A model that lacks an atom, L.S. 0, on the grid that shelxl chose (the grid of its own choice is a fit that is not shelxl's for some groups
+    such as R-3): the 20 Q peaks, the highest peak and the deepest hole.  The F0 of a class is its last member's and the grid is that of the
+    measurements' resolution."""
+    from takanawa.dev import fourier_check
+    from takanawa.shelx import build
+    ins, hkl = _absent_input(name, omit_atom=3)
+    ins = _ls0(tmp_path, ins, hkl, name, extra=())
+    ins = ins.replace('FVAR', 'FMAP 2\nPLAN 20\nFVAR', 1)
+    probe = tmp_path / 'grid'
+    probe.mkdir()
+    (probe / 'a.ins').write_text(ins)
+    (probe / 'a.hkl').write_text(hkl)
+    assert shelxl.run(probe, 'a', flags=('-t1',), mem='2g').returncode == 0
+    grid = fourier_check.grid_instructions((probe / 'a.lst').read_text(encoding='latin-1'))
+    assert grid is not None
+    result = compare.compare(fourier_check.with_grid(ins, grid), hkl, tmp_path / 'compare', mem='2g')
+    assert not _outside(result, ABSENT_POLAR.get(name)), compare.format_comparison(result)
+    shelxl_res = (tmp_path / 'compare' / 'shelxl' / 'cmp.res').read_text(encoding='latin-1')
+    takanawa_res = (tmp_path / 'compare' / 'takanawa' / 'cmp.res').read_text(encoding='latin-1')
+    xs = build.build((tmp_path / 'compare' / 'takanawa' / 'cmp.ins').read_text()).xray_structure
+    peaks = fourier_check.compare_peak_lists(fourier_check.q_lines(shelxl_res), fourier_check.q_lines(takanawa_res), xs, count=20)
+    assert len(peaks.pairs) >= 18 and not peaks.misordered and peaks.max_d_height <= 0.02, fourier_check.format_list(name, peaks)
+    assert fourier_check.rem_peak(shelxl_res) == fourier_check.rem_peak(takanawa_res)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('name', ['c2c_two', 'b21_three', 'rm3_obrev'])
+@pytest.mark.parametrize('what', ['EXTI 0.002', 'MERG 3'])
+def test_exti_and_merg_3_with_absent_first_components_agree_with_shelxl(tmp_path, name, what):
+    ins, hkl = _absent_input(name, cycles=20, extra=[what])
+    result = compare.compare(ins, hkl, tmp_path, mem='2g')
+    assert not _outside(result, ABSENT_POLAR.get(name)), compare.format_comparison(result)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('name', ['c2c_two', 'b21_three', 'rm3_obrev'])
+@pytest.mark.parametrize('twst', ['TWST 0', 'TWST 2', 'TWST 1'])
+def test_reflection_statistics_of_data_with_absent_first_components_are_shelxls(tmp_path, name, twst):
+    """The counts of `Reflection statistics` for the first component alone, all components and the second (TWST 1, 0, 2): the unique
+    reflections found and possible.  (With the matrix of `i2_three`, which makes indices of d = 0.3 A, the number of those possible differs
+    by 4 at the limit of the data, as the empirical margin does elsewhere: not compared.)"""
+    from takanawa.dev import listing_check, listing_reflections_check as lrc
+    ins, hkl = _absent_input(name, cycles=3, extra=[twst])
+    out = listing_check.run_both(ins, hkl, tmp_path, 'x', mem='2g')
+    assert lrc.block(out['shelxl'][1]) and lrc.differences(out['shelxl'][1], out['takanawa'][1]) == []
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('name', ['c2c_two', 'rm3_obrev', 'p21c_glide'])
+def test_r_free_with_absent_first_components_agrees_with_shelxl(tmp_path, monkeypatch, name):
+    """`L.S. 6 -10` and LIST 4: which reflections are free (counted in the order of the representatives, not of the written indices), R1(Free),
+    Nfree, the .fcf with the status x, the table of the most disagreeable reflections, the lines of name.lst."""
+    import test_rfree as tr
+    original = fcf_check.compare
+    monkeypatch.setattr(fcf_check, 'compare', lambda a, b, name='case', ties=True: original(a, b, name, ties=True))
+    ins, hkl = _absent_input(name, cycles=6)
+    tr.synthetic_free(tmp_path, ins.replace('HKLF 4', 'LIST 4\nHKLF 4'), hkl.rstrip('\n').split('\n'), m=10,
+                      known_check={'Flack x': None, 'Parsons x': None, 'absolute structure block': None})
+
+
+@pytest.mark.parametrize('name, start', [('c2c_two', '-0.2'), pytest.param('b21_three', '-0.1 0.3', marks=pytest.mark.slow)])
+def test_a_negative_mixed_intensity_is_written_as_0_00_in_list_4_and_the_rest_agrees(tmp_path, name, start):
+    """BASF below 0 makes a negative mixed Fc^2 where a component with a larger fraction is weak: shelxl writes 0.00 in LIST 4 (as for HKLF 5 data), and
+    LIST 6 (a member with a mixed intensity that is not positive is not one of its class's), the statistics and the table are those of the clipped
+    intensity."""
+    ins, hkl = _absent_input(name)
+    ins = re.sub(r'BASF .*', 'BASF ' + start, ins)
+    ins = _ls0(tmp_path, ins, hkl, name)
+    reference, written = _fcf_of_both(tmp_path, ins, hkl, 4)
+    assert len(re.findall(r'(?m)^\s*-?\d+\s+-?\d+\s+-?\d+\s+0\.00\s', reference)) > 20
+    text = written()
+    assert not re.search(r'(?m)^\s*-?\d+\s+-?\d+\s+-?\d+\s+-\d', text)
+    report = fcf_check.compare(reference, text, name, ties=True)
+    assert report.ok, fcf_check.format_report(report)
+    result = compare.compare(ins, hkl, tmp_path / 'compare', mem='2g')
+    assert not _outside(result, ABSENT_POLAR.get(name)), compare.format_comparison(result)
+
+
+# ---- the torsion angle of CH3 and OH groups without coordinates (HFIX 137, 147) in a general twin ---------------------------------------
+#
+# takanawa searches the angle in the difference density of the model without the hydrogen atoms: the coefficients are those of the plain
+# search (docs/findings/hfix-initial-map.md) with the observation divided by the first component's share of the mixed intensity (Fo' of the
+# Fourier data; `torsion.first_component_share`).  With the observation of the twin itself the angle was 0.04 A from shelxl's and more.
+
+HFIX_DATA = Path(__file__).resolve().parents[1] / 'data' / 'cod'
+HFIX_LAW = (1, 0, 1, 0, -1, 0, 0, 0, -1)
+SEARCHED = 0.10         # A, the criterion of the torsion angle found from the difference density (tests/shelxl/test_hfix_cod.py)
+
+
+def _hydrogen_distances(result, unit_cell):
+    """{name: A} between shelxl's and takanawa's hydrogen atoms (the rows `H.. x`, `y`, `z` of the comparison)."""
+    from cctbx import uctbx
+    sites = {}
+    for row in result.rows:
+        match = re.match(r'^(H\S*) ([xyz])$', row.item)
+        if match and row.shelxl is not None and row.takanawa is not None:
+            sites.setdefault(match.group(1), {})[match.group(2)] = (float(row.shelxl), float(row.takanawa))
+    cell = uctbx.unit_cell(unit_cell)
+    return {name: cell.distance(tuple(v[k][0] for k in 'xyz'), tuple(v[k][1] for k in 'xyz')) for name, v in sites.items() if len(v) == 3}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('basf', [0.3, 0.45])
+@pytest.mark.parametrize('cod, kind, directory', [('1569379.cif', 'CH3 (P2(1)/c)', 'extra'), ('2244034.cif', 'OH (P1)', '')])
+def test_the_torsion_angle_of_ch3_and_oh_in_a_general_twin_is_shelxls(tmp_path, cod, kind, directory, basf):
+    """The data are the mixture of the components of the deposited model (the true angles in it) at 0.3 or 0.45; both programs find the angle
+    of the groups of the model without hydrogen atoms: the hydrogen atoms are shelxl's to 0.03 A (to 0.015 A at most where the
+    angle is the same; the criterion of the plain search is 0.1 A), the statistics are not compared."""
+    ins, hkl = ti.hfix_twin(HFIX_DATA / directory, cod, HFIX_LAW, 2, [1 - basf, basf])
+    result = compare.compare(ins, hkl, tmp_path, name='x', mem='2g')
+    cell = insfile.read((tmp_path / 'shelxl' / 'x.res').read_text(encoding='latin-1')).cell
+    distances = _hydrogen_distances(result, cell)
+    assert len(distances) > 5 and max(distances.values()) < 0.03, distances
+    assert sum(1 for d in distances.values() if d > 0.001) >= 1
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('basf', [0.3, 0.45])
+def test_the_torsion_angle_in_a_polar_twin_without_anomalous_dispersion_is_shelxls(tmp_path, basf):
+    """COD 2243994 (Pna2(1), two CH3 and one OH) without f' and f'': the hydrogen atoms agree to the fifth decimal.  With the dispersion of
+    Cu (f'' 1.27) they do not (the next test)."""
+    ins, hkl = ti.hfix_twin(HFIX_DATA, '2243994.cif', HFIX_LAW, 2, [1 - basf, basf], no_dispersion=True)
+    result = compare.compare(ins, hkl, tmp_path, name='x', mem='2g')
+    assert not [row for row in result.failures if re.match(r'^H\S* [xyz]$', row.item)], compare.format_comparison(result)
+
+
+def test_a_general_twin_with_cu_dispersion_in_a_group_with_no_centre_is_not_searched_for_the_torsion(tmp_path):
+    """shelxl's angle was 0.1 to 0.45 A from takanawa's here (eight ways to divide the observation were tried), so the input is named."""
+    ins, hkl = ti.hfix_twin(HFIX_DATA, '2243994.cif', HFIX_LAW, 2, [0.55, 0.45])
+    from takanawa.dev import cifref
+    ins = shelxl.with_disp(ins, {'Cu': (0.2636, 1.2651), 'C': (0.0033, 0.0016), 'N': (0.0061, 0.0033), 'O': (0.0106, 0.0060), 'H': (0, 0)})
+    (tmp_path / 'a.ins').write_text(ins)
+    (tmp_path / 'a.hkl').write_text(hkl)
+    with pytest.raises(policy.Refused, match=r"f'' above 1 \(CU1, 1.2651\)"):
+        job.refine_files(tmp_path / 'a.ins', strict=True)

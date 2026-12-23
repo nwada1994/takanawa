@@ -1972,7 +1972,8 @@ class Refinement:
         f0 = self.fourier_f0(fo, indices)
         if self.extinction is None:
             return fourier.build(indices, fo.crystal_symmetry(), fo.data(), fo.sigmas(),
-                                 ls.fc_sq.data(), f0, scale, skip_unusable=self.hklf5 is not None, last_rank=self.fourier_rank())
+                                 ls.fc_sq.data(), f0, scale, skip_unusable=self.hklf5 is not None or self.twin_law_rows is not None,
+                                 last_rank=self.fourier_rank())
         if self.basf_fractions:
             raw = np.asarray(ls.fc_sq.data(), dtype=float) / ls.extinction_multipliers
         else:
@@ -1981,7 +1982,7 @@ class Refinement:
         multipliers = [self.extinction.compute(h, float(value), False)[0]
                        for h, value in zip(fo.indices(), raw)]
         return fourier.build(indices, fo.crystal_symmetry(), fo.data(), fo.sigmas(),
-                             raw, f0, scale, extinction_multipliers=multipliers, skip_unusable=self.hklf5 is not None,
+                             raw, f0, scale, extinction_multipliers=multipliers, skip_unusable=self.hklf5 is not None or self.twin_law_rows is not None,
                              last_rank=self.fourier_rank())
 
     def r1_after_friedel_merging(self):

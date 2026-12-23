@@ -733,7 +733,8 @@ def fourier_data_at(refinement, k_res):
     return fourier_data.build(
         indices, fo.crystal_symmetry(), fo.data(), fo.sigmas(), ls.fc_sq.data(),
         refinement.fourier_f0(fo, indices),
-        one_pass_scale(refinement, k_res), skip_unusable=refinement.hklf5 is not None, last_rank=refinement.fourier_rank())
+        one_pass_scale(refinement, k_res), skip_unusable=refinement.hklf5 is not None or refinement.twin_law_rows is not None,
+        last_rank=refinement.fourier_rank())
 
 
 def difference_map(refinement, setting, k_res=None):

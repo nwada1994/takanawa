@@ -203,7 +203,7 @@ def classes(indices, symmetry):
 def build(indices, symmetry, fo_sq, sigmas, fc_sq, f0, k, extinction_multipliers=None, skip_unusable=False, last_rank=None):
     """The Fourier data of the reflections, all arrays in the order of
     `indices` (miller indices): Fo^2 and sigma as read (merged), |F|^2 with
-    f'', |F0| with f'' = 0, and the scale factor k.  `skip_unusable` (HKLF 5 data): a measurement whose |F|^2 (the mixed
+    f'', |F0| with f'' = 0, and the scale factor k.  `skip_unusable` (HKLF 5 data, and a general twin, whose BASF below 0 can make a mixed intensity negative): a measurement whose |F|^2 (the mixed
     intensity, which is not positive for a first domain with a negative scale) is below ZERO_F^2 is not one of its
     class's: it has no weight in the mean of Fo'^2 and none in sigma' (SHELXL does the same, docs/findings/
     hklf5-abin-twst.md, `T-1b fix`); with HKLF 4 data it keeps Fo'^2 = Fo^2/k as before.  `extinction_multipliers` (EXTI): SHELXL merges
