@@ -127,3 +127,17 @@ def test_symm_with_a_leading_point_five_reads_the_translation():
     assert fcf.format_operator(fcf.parse_operator(".5+X, -Y, 0.5-Z")) == "x+1/2, -y, -z+1/2"
     assert fcf.format_operator(fcf.parse_operator("-X,0.5+Y,0.5-Z")) == "-x, y+1/2, -z+1/2"
     assert fcf.format_operator(fcf.parse_operator("1/2+X,-Y,1/2-Z")) == "x+1/2, -y, -z+1/2"
+
+
+def test_the_squared_amplitudes_are_those_of_abs_one_by_one_to_the_last_bit_of_the_amplitude():
+    """The array abs() of a complex array can differ from the abs() of one number in the last bit; the hypot of the real and
+    imaginary parts does not.  The square is a product, where abs(F) ** 2 of one number takes the libm's pow."""
+    import numpy as np
+    z = np.random.default_rng(0).normal(size=20000) * 300 + 1j * np.random.default_rng(1).normal(size=20000) * 300
+    amplitude = np.array([abs(v) for v in z])
+    assert np.array_equal(np.hypot(z.real, z.imag), amplitude)
+    expected = np.array([float(abs(v) ** 2) for v in z])
+    got = fcf.squared_amplitudes(z)
+    assert np.array_equal(got, amplitude * amplitude)
+    assert np.abs(got / expected - 1).max() <= 2.3e-16
+    assert fcf.squared_amplitudes([]).shape == (0,)

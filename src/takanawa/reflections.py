@@ -174,6 +174,12 @@ def representative_tuples(indices, space_group, friedel):
     return [tuple(row) for row in representatives(index_array(indices), space_group, friedel).tolist()]
 
 
+def representative_rows(indices, space_group, friedel):
+    """(the representatives as an integer array n x 3, the same as a list of tuples of ints), see `representative_tuples`."""
+    rows = representatives(index_array(indices), space_group, friedel)
+    return rows, [tuple(row) for row in rows.tolist()]
+
+
 SIGMA_ZERO = 0.1       # shelxl's sigma for a reflection read with sigma 0 (D-32)
 LIST_LIMIT = 50        # `Why rejected (first 50 of each listed)`, `Inconsistent equivalents (first 50 only)`
 # an equivalent is inconsistent when the esd of its mean (the internal sigma) exceeds this many times
