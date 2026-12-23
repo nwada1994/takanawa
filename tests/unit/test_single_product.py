@@ -529,3 +529,34 @@ def test_a_column_that_overflows_float32_gives_no_warning_and_the_sums_are_made_
         r.ls.build_up()
     assert "not finite" in caplog.text and not r.ls.built_single
     assert np.isfinite(np.asarray(r.ls.normal_matrix_packed_u())).all()
+
+
+@needs
+def test_the_columns_after_linear_constraints_are_asked_for_too_and_a_lost_one_makes_the_cycle_double(tmp_path, monkeypatch, caplog):
+    """U11 of CO1 is a free variable's (a linear constraint of the U): the matrix of the independent parameters is T^T N T, and
+    a column that the constraints leave nothing of is float noise as one that the scale factor leaves nothing of is."""
+    from test_linear_constraints import _bounds_refinement
+    monkeypatch.delenv("TAKANAWA_DOUBLE", raising=False)
+    original = single.require_identified
+    asked = []
+
+    def record(after, before, what):
+        asked.append(what)
+        original(after, before, what)
+    monkeypatch.setattr(single, "require_identified", record)
+    r = _bounds_refinement(tmp_path, "31.0", "0.04", limse=15)
+    assert r._linear_transform is not None
+    r.run(2)
+    assert r.single.on and "after the linear constraints" in asked and "after the scale factor was taken out" in asked
+    (tmp_path / "b").mkdir()
+
+    def lose(after, before, what):
+        if what == "after the linear constraints":
+            raise single.LostColumn("%s: a made-up column" % what)
+        original(after, before, what)
+    monkeypatch.setattr(single, "require_identified", lose)
+    r = _bounds_refinement(tmp_path / "b", "31.0", "0.04", limse=15)
+    with caplog.at_level(logging.DEBUG, logger="takanawa.single"):
+        r.run(2)
+    assert len(r.cycles) == 2 and not r.single.on and "after the linear constraints" in r.single.reason
+    assert "double precision from now on" in caplog.text
