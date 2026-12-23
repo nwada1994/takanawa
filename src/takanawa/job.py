@@ -106,6 +106,7 @@ class Listing:
         self._blank = 0
         self._extra = 0             # one blank line more than the gap of the next line (extra_blank)
         self._last = ""             # the last line written to name.lst
+        self._borrowed = 0          # blank lines that a note (`lst_note`) took from the gap of the next heading
         self._early = []            # the warnings of the reading that the terminal has after `Read instructions and data`
 
     def line(self, text=""):
@@ -126,8 +127,10 @@ class Listing:
         self._last = text
 
     def gap(self, n):
-        """n blank lines before the next line of name.lst (whatever blank lines waited, `extra_blank` stays)."""
-        self._blank = n
+        """n blank lines before the next line of name.lst (whatever blank lines waited, `extra_blank` stays), less the one that a
+        note (`lst_note`) took."""
+        self._blank = max(n - self._borrowed, 0)
+        self._borrowed = 0
 
     def extra_blank(self):
         """One blank line more before the next line of name.lst, whatever `gap` asks for: SHELXL's tables of
@@ -151,6 +154,15 @@ class Listing:
         for text in self._early:
             self.stdout_only(text)
         self._early.clear()
+
+    def lst_note(self, text):
+        """A line of takanawa's own in name.lst only that is no warning (the `GPU:` line): a paragraph of its own, with a blank line
+        before it (written now, ahead of the waiting blank lines) and a blank line after it, which is one of the blank lines of the
+        heading that comes next (`gap`): the blank lines between the two lines that shelxl writes next to each other stay as many as
+        shelxl's, which the format checks count (listing_format_check)."""
+        self.apart_from_lines_above()
+        self.lst_warning(text)
+        self._borrowed = 1
 
     def lst_stars(self, message):
         """A ' ** ... ** ' line in name.lst only (shelxl writes some warnings there alone)."""
@@ -2313,9 +2325,7 @@ def run(name, threads=None, stream=None, flags=None):
     # small structure is left to the CPU) or one warning on the screen and in name.lst (a card that cannot be used, or that failed):
     # above the first cycle, where it is decided
     wanted = bool((flags or {}).get("gpu")) or gpu.environment_always()
-    # (the line of the .lst stands right under the line before it, with the blank lines of the next heading after it, as takanawa's
-    # warnings do: the blank lines between the two lines that shelxl writes next to each other stay as many as shelxl's)
-    gpu.configure(wanted, gpu.environment_always(), inform=lambda text: out.lst_warning(" " + text),
+    gpu.configure(wanted, gpu.environment_always(), inform=lambda text: out.lst_note(" " + text),
                   warn=lambda text: out.stars("Warning: " + text))
     if wanted:
         gpu.begin(gpu.EARLY_STAGE)

@@ -46,7 +46,11 @@ def scaled_error(x, reference):
 
 @pytest.fixture(autouse=True)
 def plan(monkeypatch):
-    """What `--gpu` asks for is not left over from a test to the next, and the environment is not asking for the GPU."""
+    """What `--gpu` asks for is not left over from a test to the next, and the environment is not asking for the GPU.  (With
+    TAKANAWA_GPU=always in the environment, the whole suite on the card, a test that runs a refinement without `job.run` leaves the
+    thread that opens the card behind: it is ended, and the card given back, before the test.)"""
+    gpu.cancel_start()
+    gpu.release()
     monkeypatch.delenv("TAKANAWA_GPU", raising=False)
     monkeypatch.setattr(gpu, "PLAN", gpu.Plan())
     yield
