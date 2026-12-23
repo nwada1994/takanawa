@@ -379,6 +379,28 @@ def test_only_the_observation_of_a_general_twin_is_divided_by_the_share_of_the_f
     assert bool(calls) is general
 
 
+def test_a_measurement_whose_first_component_is_absent_has_no_coefficient_in_the_search_for_the_torsion_angle():
+    """C-centred, the law (h + l, -k, -l): a measurement whose own index the centring extinguishes stays for its second component, and
+    its first component has F = 0 (Fo' is 0 by the share).  The structure factor of cctbx at such an index is not 0 (the sum leaves out the
+    centring translation), so a coefficient eps w (Fo' - |Fc|) would be a large negative term; it is 0 (SHELXL's table of the search is
+    0 for such data, docs/findings/twin.md, 0.4.0)."""
+    from takanawa import dwcut, reflections, torsion
+    from takanawa.shelx import build
+    ins, hkl, _ = ti.make('C 1 2/c 1', 307, (1, 0, 1, 0, -1, 0, 0, 0, -1), 2, fractions=[0.6, 0.4], cycles=0, absent=True)
+    model = build.build(ins)
+    raw = reflections.read_hklf4(hkl, build.crystal_symmetry(model.ins))
+    fo, _ = reflections.prepare(raw, model.wavelength, reflections.options_for(model))
+    xs = model.xray_structure
+    own = np.array(list(fo.indices()), dtype=np.int64).reshape(-1, 3)
+    absent = twin.absent_real(xs.space_group(), own)
+    assert absent.sum() > 20
+    assert np.abs(np.array(dwcut.structure_factors(fo, xs).data())[absent]).max() > 1.0
+    h, coefficients = torsion.difference_coefficients(model, fo, {0})
+    extinct = twin.absent_real(xs.space_group(), h)
+    assert extinct.any() and not np.abs(coefficients[extinct]).any()
+    assert np.abs(coefficients[~extinct]).max() > 0
+
+
 def test_the_smallest_d_of_the_components_is_that_of_the_indices_that_the_matrices_make():
     """a = 9, b = 11: the exchange of h and k makes (2, 1, 1) of (1, 2, 1), whose d is smaller than that of the measurement."""
     exchange = np.array([[0, 1, 0], [1, 0, 0], [0, 0, 1]])

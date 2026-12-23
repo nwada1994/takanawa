@@ -922,3 +922,59 @@ def test_the_torsion_angle_with_a_law_that_does_not_keep_the_point_group_is_shel
     distances = _hydrogen_distances(result, cell)
     assert len(distances) > 10 and max(distances.values()) < 0.02, distances
     assert not _keeps_point_group(tmp_path, law)
+
+
+# ---- the same where the first component of a measurement is absent (centred lattices) ----------------------------------------------------
+
+def _absent_measurements(tmp_path, hkl):
+    """The number of the measurements of `hkl` whose own index the space group extinguishes (shelxl's .res of the comparison)."""
+    from takanawa.shelx import build
+    group = build.build((tmp_path / 'shelxl' / 'x.res').read_text(encoding='latin-1')).xray_structure.space_group()
+    rows = np.array([[int(line[i:i + 4]) for i in (0, 4, 8)] for line in hkl.splitlines()[:-1]])
+    return int(np.count_nonzero(twin_module.absent_real(group, rows)))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize('basf', [0.3, 0.45])
+@pytest.mark.parametrize('cod, directory, law, keeps', [
+    ('2022833.cif', 'extra', HFIX_LAW, True),                                   # I2/a: 629 of 2035 measurements have an absent first component
+    ('2023221.cif', 'stage4', HFIX_LAW, True),                                  # C2/c
+    ('2023221.cif', 'stage4', (1, 1, 0, 0, -1, 0, 0, 0, -1), False),
+    ('2243923.cif', '', HFIX_LAW, False)])                                      # R-3 (hexagonal axes)
+def test_the_torsion_angle_with_measurements_whose_first_component_is_absent_is_shelxls(tmp_path, cod, directory, law, keeps, basf):
+    """The CH3 groups of COD 2022833 (I2/a), 2023221 (C2/c) and 2243923 (R-3) in a twin whose data have the measurements that the centring
+    extinguishes where the second component is present (a third of them): the first component of such a measurement has F = 0, so its Fo' is
+    0 and so is its Fc, and it has no coefficient in the search (SHELXL's table of the search is 0 for data made from the model without
+    hydrogen atoms, as it is with these measurements; takanawa took the sum of cctbx and of the kernel, which does not vanish for a
+    centring, as |Fc| and the coefficient was eps w (0 - |Fc|): the CH3 group of COD 2022833 was 0.22 A, that of COD 2023221 0.89 A from
+    shelxl's).  The hydrogen atoms are shelxl's to 0.02 A (0.012 A at most), with a law that keeps the point group of the space group and
+    with one that does not.  The data have no noise: with noise shelxl's own estimate of the scale of the data differs from the FVAR (COD
+    2022811 in C2/m, whose FVAR is 0.19 and whose data are mostly within their sigma, is 0.2 A from shelxl's; docs/findings/twin.md, 0.4.0)."""
+    ins, hkl = ti.hfix_twin(HFIX_DATA / directory, cod, law, 2, [1 - basf, basf], no_dispersion=True, absent=True, noise=False)
+    result = compare.compare(ins, hkl, tmp_path, name='x', mem='2g')
+    assert 'shelxl finished' not in {row.item for row in result.failures}, compare.format_comparison(result)
+    cell = insfile.read((tmp_path / 'shelxl' / 'x.res').read_text(encoding='latin-1')).cell
+    distances = _hydrogen_distances(result, cell)
+    assert len(distances) >= 5 and max(distances.values()) < 0.02, distances
+    assert _keeps_point_group(tmp_path, law) is keeps
+    assert _absent_measurements(tmp_path, hkl) > 0.2 * (len(hkl.splitlines()) - 1)
+
+
+@pytest.mark.slow
+def test_the_torsion_angle_of_the_ch3_groups_of_a_deposited_twin_with_absent_first_components_is_shelxls(tmp_path):
+    """COD 2108645 (B centring, three components, the first absent for half of the 43677 measurements; the deposit's own data, its hydrogen
+    atoms taken out and HFIX put in): the six CH3 groups of the six molecules are within the criterion of the plain search, 0.10 A (the
+    largest difference is 0.083 A, in two groups whose maximum is flat; four are within 0.026 A); with the coefficient of the absent
+    measurements as it was, four were beyond it (up to 1.2 A)."""
+    import os
+    import hinputs
+    folder = Path(os.environ.get('TAKANAWA_COD_DIR', '/nonexistent'))
+    if not (folder / '2108645.cif').exists():
+        pytest.skip('2108645 is not in $TAKANAWA_COD_DIR')
+    ins, hkl, groups = hinputs.stripped('2108645', ls_cycles=0, directory=folder)
+    assert sum(1 for g in groups if g[0] == 137) == 6
+    result = compare.compare(ins, hkl, tmp_path, name='2108645', mem='2g')
+    cell = insfile.read((tmp_path / 'shelxl' / '2108645.res').read_text(encoding='latin-1')).cell
+    distances = _hydrogen_distances(result, cell)
+    methyl = {name: d for name, d in distances.items() if name.startswith('H17')}
+    assert len(methyl) == 18 and max(methyl.values()) < SEARCHED, methyl
