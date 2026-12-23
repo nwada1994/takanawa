@@ -394,6 +394,26 @@ class SimilarAdp:
     record: object
 
 
+def _pairs_within(xs, refs, limit):
+    """The pairs (a, b) of `refs` (a before b, in the order of `combinations`) of two atoms whose distance, in the coordinates as
+    they are (no symmetry), is at most `limit`.  The distances are made a block of atoms at a time, not for every pair in Python."""
+    n = len(refs)
+    if n < 2:
+        return
+    index = np.array([ref.index for ref in refs])
+    sites = np.asarray(xs.scatterers().extract_sites().as_double().as_numpy_array()).reshape(-1, 3)[index]
+    orth = np.array(xs.unit_cell().orthogonalization_matrix()).reshape(3, 3)
+    block = max(1, (1 << 21) // n)
+    for start in range(0, n - 1, block):
+        end = min(start + block, n - 1)
+        cart = (sites[start:end, None, :] - sites[None, :, :]) @ orth.T
+        close = np.sqrt(np.einsum("ijk,ijk->ij", cart, cart)) <= limit
+        close &= np.arange(n)[None, :] > np.arange(start, end)[:, None]
+        close &= index[start:end, None] != index[None, :]
+        for i, j in zip(*np.nonzero(close)):
+            yield refs[start + i], refs[j]
+
+
 def compile_similar_adp(ins, xs):
     """Compile verified SIMU/ISOR selections in the input coordinate frame."""
     from .shelx import connectivity
@@ -463,14 +483,12 @@ def compile_similar_adp(ins, xs):
                     raise insfile.ShelxError(instruction.record,
                         f'Unverified {instruction.keyword} special position for {atom}')
             if instruction.keyword == 'SIMU':
-                for a, b in combinations(refs, 2):
-                    if a.index == b.index:
-                        continue
-                    distance = np.linalg.norm(np.array(xs.unit_cell().orthogonalize(
-                        tuple(np.array(xs.scatterers()[a.index].site)-np.array(xs.scatterers()[b.index].site)))))
-                    if distance > cutoff + 1e-8:
-                        continue
-                    sigma = st if graph.terminal(a.index) or graph.terminal(b.index) else s
+                terminal = {}
+                for a, b in _pairs_within(xs, refs, cutoff + 1e-8):
+                    for atom in (a.index, b.index):
+                        if atom not in terminal:
+                            terminal[atom] = graph.terminal(atom)
+                    sigma = st if terminal[a.index] or terminal[b.index] else s
                     key = ('SIMU', min(a.index, b.index), max(a.index, b.index))
                     item = SimilarAdp('SIMU', (a, b), sigma, instruction.record)
                     if key not in selected_rows or sigma < selected_rows[key].sigma:
@@ -728,7 +746,7 @@ def _written_pair_key(pair):
 
 def merge_equivalent_distances(groups):
     """Merge transitively overlapping groups of equal sigma for SADI and SAME."""
-    merged = []
+    merged = []             # (group, the written keys of its pairs)
     for group in groups:
         pairs = dict((_written_pair_key(p), p) for p in group.pairs)
         if not pairs:
@@ -737,16 +755,15 @@ def merge_equivalent_distances(groups):
         changed = True
         while changed:
             changed = False
-            for i, other in enumerate(merged):
-                if i not in matches and other.sigma == group.sigma and any(
-                        _written_pair_key(p) in pairs for p in other.pairs):
+            for i, (other, keys) in enumerate(merged):
+                if i not in matches and other.sigma == group.sigma and any(key in pairs for key in keys):
                     matches.append(i)
-                    pairs.update((_written_pair_key(p), p) for p in other.pairs)
+                    pairs.update(zip(keys, other.pairs))
                     changed = True
         for i in sorted(matches, reverse=True):
             merged.pop(i)
-        merged.append(EquivalentDistances(tuple(pairs.values()), group.sigma, group.record))
-    return tuple(merged)
+        merged.append((EquivalentDistances(tuple(pairs.values()), group.sigma, group.record), list(pairs)))
+    return tuple(group for group, _ in merged)
 
 
 def same_correspondences(ins, instruction, resolver):
