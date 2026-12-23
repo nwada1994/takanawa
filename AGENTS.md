@@ -22,6 +22,7 @@ SHELXL 互換の小分子の精密化プログラム（計算は cctbx/smtbx）�
 - shelxl を動かして挙動を調べてよい。`/usr/local/bin/shelxl` は SHELXL 2025/1 を apple/container の中で動かす起動スクリプト。入力を作業用のディレクトリに写して動かす。**バイナリの解析もコードの流用もしない。** SHELXL のコードに由来すると書かれた cctbx のコードを頼るときは、持ち主に聞く。
 - shelxl の内部の数表（f'/f''、共有結合半径など）を、何度も回してまとめて取り出さない。表が要るときは元の文献から取る。takanawa が shelxl の文言をまねるのは、.lst と標準出力の見出し・値の行・表・警告の行（spec §9.2、§9.3、D-87）で、説明の文の段落（`Error/esd is calculated …` や重みの説明など）は写さない。観察したことは `docs/findings/` に書く。
 - **shelxl は同時に 2 本まで**（作業者 1 本につき 1 本）。1 回ごとに VM を作る。起動スクリプトの既定の 12 GB は VM の上限で、Mac 側で実際に使うのは 0.2〜0.8 GB（`docs/findings/shelxl-memory.md`）。`takanawa.dev.shelxl.run` は鍵ファイル 2 つ（`~/.cache/takanawa/shelxl.lock` と `shelxl.lock.1`）のどちらかを取って通す。直接叩くときも、どちらかの鍵を取る。比べ合わせでは `-t1`（spec §2）と `SHELXL_MEM=2g` で足りる。
+- **時間のかかる試験は Linux の機械で回す**（持ち主、2026-12-23）。x86_64 の SHELXL 2025/1 がそのまま動き、起動が 0.003 秒（Mac は VM のため 1.8 秒）。`scripts/dev/full_tests.sh <ログの頭>` が、既定の試験と `-m slow` を 6 プロセスで続けて回す（shelxl は同時に 6 本まで。`TAKANAWA_SHELXL_SLOTS`）。Mac と Linux の SHELXL は最後の桁が違うことがある。
 - shelxl が `No such file or directory` などで起動しないとき（Mac の再起動のあと）は、`~/.local/container/bin/container system start --disable-kernel-install` で apple/container のサービスを起こす。
 - git に入れないもの: shelxl の出力、CCDC のデータ（`tests/data` の CIF とそこから出したもの）、`bin/`、`out/`。
 - 実行ファイルに、copyleft の部品と出どころの不確かなデータを入れない（spec §11）。依存を足すときは、実行ファイルに入るもののライセンスを確かめる。
