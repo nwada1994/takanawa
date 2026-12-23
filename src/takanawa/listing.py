@@ -407,9 +407,11 @@ def read_instructions():
 PARTIAL_FACTORS_LISTED = 20
 
 
-def partial_factors_missing(hkl):
-    """' No partial structure factors A and B for reflection h k l' for one class of the data."""
-    return " No partial structure factors A and B for reflection%4d%4d%4d" % tuple(hkl)
+def partial_factors_missing(hkl, component=1):
+    """' No partial structure factors A and B for reflection h k l' for one class of the data; for a line of HKLF 5 data whose
+    batch number is 2 or more (a measurement of that domain, or a component) it ends with ' (twin component n)'."""
+    line = " No partial structure factors A and B for reflection%4d%4d%4d" % tuple(hkl)
+    return line + " (twin component %2d)" % component if component > 1 else line
 
 
 def absences(violations, bad_equivalents):

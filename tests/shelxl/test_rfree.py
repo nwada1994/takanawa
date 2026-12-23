@@ -309,9 +309,9 @@ def test_abin_with_r_free_has_no_a_plus_ib_for_the_free_reflections(tmp_path):
 
 
 # P2(1) and P2(1)2(1)2(1) with an anomalous scatterer (f'' in the .fab: B different from 0), LIST 4: Parsons' x of a model whose free
-# reflections lack A + iB is far from 0 (0.19 where the data have none of it) and is that of shelxl to 0.002 for m = 3, 5 and 20 in P2(1), P2(1)2(1)2(1)
-# and P1; at m = 10 it differs by 0.011 (0.7 su) in P2(1) and 0.007 in P2(1)2(1)2(1), and by one quotient in P1 (3195 and 3196), where shelxl's own
-# .fcf gives takanawa's value: the Fc^2 of shelxl's quotients are not quite those of its .fcf (docs/findings/rfree.md, section 1.5)
+# reflections lack A + iB is far from 0 (0.19 where the data have none of it) and is that of shelxl's, for m = 3, 5, 10 and 20 in P2(1),
+# P2(1)2(1)2(1) and P1.  (Before the fit took 10 steps from the slope 0, as shelxl's does, m = 10 differed by 0.011 in P2(1) and 0.007 in
+# P2(1)2(1)2(1) and by one quotient in P1, and shelxl's own .fcf gave takanawa's value: docs/findings/rfree.md, section 1.5.)
 ABIN_FREE_GROUPS = [("P 1 21 1", 5), ("P 21 21 21", 20)]
 
 
@@ -321,13 +321,41 @@ ABIN_FREE_GROUPS = [("P 1 21 1", 5), ("P 21 21 21", 20)]
 def test_abin_with_r_free_in_a_group_without_a_centre(tmp_path, symbol, seed, m):
     """LIST 4, ABIN and L.S. 6 -m in a group without a centre (the one centrosymmetric ABIN run had LIST 6 only): the free reflections have no
     A + iB in R1(Free), the .fcf and the table; the classical Flack x (the reflections of the refinement) and Parsons' x (all of them, the free ones
-    without A + iB) are shelxl's, Parsons' x within the 0.012 that m = 10 has.  The warning says that R1(Free) is no measure of the model."""
+    without A + iB) are shelxl's.  The warning says that R1(Free) is no measure of the model."""
     s = ab.synth(symbol, seed=seed, d_min=1.0, cell=None, anomalous=True)
     ins, lines, fab = ab.case(s, ls=6, keep=(0, 1, 2, 3, 4), lists=("LIST 4",))
     known = {r"^\S+ [xyz]( su)?$": 2e-5} if symbol == "P 1 21 1" else ()
-    out, _ = synthetic_free(tmp_path, ins, lines, m, fab, variance=False, known=known, known_check={"Parsons x": 0.012})
-    parsons = lambda text: float(re.search(r"Flack x =\s+(-?\d\.\d+)\(\d+\) from \d+ selected quotients", text).group(1))
-    assert abs(parsons(out["shelxl"][0]) - parsons(out["takanawa"][0])) <= (0.012 if m == 10 else 0.0015) and parsons(out["takanawa"][0]) > 0.1
+    out, _ = synthetic_free(tmp_path, ins, lines, m, fab, variance=False, known=known)
+    parsons = lambda text: re.search(r"Flack x =\s+(-?\d\.\d+\(\d+\)) from \d+ selected quotients", text).group(1)
+    assert parsons(out["shelxl"][0]) == parsons(out["takanawa"][0]) and float(parsons(out["takanawa"][0]).split("(")[0]) > 0.1
+    assert rfree.ABIN_WARNING in out["takanawa"][0]
+
+
+# f'' on both sides (the model has an S atom, name.fab another: ab.BOTH_SIDES) with R_free in a group without a centre (and without a polar
+# axis, whose origin differs from shelxl's with ABIN: docs/findings/sponge-combinations.md): B is not 0, and A + iB at -h of the part is not the
+# conjugate of that at h, so that the inverted structure of the classical Flack x (the conjugate at h, docs/findings/absolute-structure.md, 0.4.0)
+# and the free reflections of the .fcf (no A + iB) are both in the comparison.  L.S. 0 keeps the parameters the same in both programs: the data
+# of this input do not fit the model (A + iB at -h is not that of the data's part, GooF 4), so that at L.S. 6 the minimum is shallow and the
+# parameters differ by 1e-4 in the small groups (the Fc^2 of the .fcf by up to 0.4 sigma, R1 by a unit of its fourth digit; the .fcf of the
+# same parameters agrees to 0.004 sigma)
+ABIN_FREE_BOTH_SIDES = [("P 21 21 21", 0), ("P 41 21 2", 0), ("P 21 3", 0), ("P 21 21 21", 6)]
+
+
+@slow
+@pytest.mark.parametrize("symbol, ls", ABIN_FREE_BOTH_SIDES, ids=["%s L.S. %d" % g for g in ABIN_FREE_BOTH_SIDES])
+@pytest.mark.parametrize("m", [3, 10])
+def test_abin_with_r_free_and_f_double_prime_on_both_sides(tmp_path, symbol, ls, m):
+    """LIST 4, ABIN and L.S. n -m with f'' in the model and in name.fab: R1(Free) and Nfree, the .fcf (the free reflections have no A + iB),
+    the classical Flack x (the reflections of the refinement) and Parsons' x (all of them) are shelxl's; Sigma-A is not compared (35 to 318 free
+    reflections, where the shells that are not shelxl's give 0.02: docs/findings/rfree.md, section 1.8)."""
+    s = ab.synth(symbol, seed=11, d_min=1.1, cell=None, **ab.BOTH_SIDES)
+    ins, lines, fab = ab.case(s, ls=ls, lists=("LIST 4",))
+    # (at L.S. 0 the table of the most disagreeable reflections takes the scale of the least squares, not the input's, where the two differ by 10 % as
+    # here: the warning of takanawa that says so)
+    out, _ = synthetic_free(tmp_path, ins, lines, m, fab, variance=False, table=ls > 0,
+                            known_check={"Sigma-A": None, "R1 after merging": 1.1e-4})
+    flack = lambda text: re.findall(r"Flack x =\s+(-?\d\.\d+\(\d+\)) (?:by classical fit|from \d+ selected quotients)", text)
+    assert flack(out["shelxl"][0]) == flack(out["takanawa"][0]) and len(flack(out["shelxl"][0])) == 2
     assert rfree.ABIN_WARNING in out["takanawa"][0]
 
 
@@ -340,6 +368,64 @@ def test_abin_and_an_inversion_twin_with_r_free(tmp_path):
     out, _ = synthetic_free(tmp_path, ins, lines, 10, fab, variance=False, known_check={"Flack x": None, "Parsons x": None})
     value = lambda text: float(re.search(r"R1\(Free\) = (\S+)", text).group(1))
     assert abs(value(out["shelxl"][0]) - value(out["takanawa"][0])) < 1e-4
+
+
+@slow
+@pytest.mark.parametrize("symbol", ["P 21 21 21", "P 41 21 2", "P 21 3"])
+@pytest.mark.parametrize("m", [3, 10])
+def test_abin_and_an_inversion_twin_with_r_free_and_f_double_prime_on_both_sides(tmp_path, symbol, m):
+    """TWIN, BASF and ABIN with f'' in the model and in name.fab (BOTH_SIDES: A + iB at -h of the part is not the conjugate of that at h), R_free:
+    the second component of a measurement has F(-h) + the conjugate of A + iB at h (the least squares and the .fcf alike), the free reflections have
+    neither A + iB (docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 6): R1(Free), Nfree and the .fcf are shelxl's (no Flack x is written for the twin)."""
+    s = ab.synth(symbol, seed=11, d_min=1.1, cell=None, **ab.BOTH_SIDES)
+    ins, lines, fab = ab.case(s, ls=6, extra=["ABIN", "TWIN", "BASF 0.2"], lists=("LIST 4",), twin=0.3)
+    synthetic_free(tmp_path, ins, lines, m, fab, variance=False,
+                   known_check={"Flack x": None, "Parsons x": None, "Sigma-A": None, "R1 after merging": 1.1e-4})
+
+
+@slow
+@pytest.mark.parametrize("twin", [False, True], ids=["no twin", "inversion twin"])
+@pytest.mark.parametrize("which", ["free", "work", "free and work"])
+def test_the_classes_without_a_line_are_asked_for_by_the_reflections_of_the_refinement_only(tmp_path, twin, which):
+    """name.fab lacks the lines of classes that only reflections of one kind are in (the zones, where h and -h are one reflection of the group):
+    `free` ones that R_free leaves out, `work` ones that it keeps.  shelxl asks for the lines of the classes of the work reflections, as it does
+    without R_free, and not for those of the classes that only free reflections are in (they are calculated without A + iB): the stop, the count
+    (two lines for each class with an inversion twin, the second component's first) and the names are shelxl's, and a file that lacks the lines of
+    free reflections alone gives a complete run (docs/findings/rfree.md)."""
+    from takanawa import reflections
+    s = ab.synth("P 21 21 21", 20, anomalous=True, cell=None, d_min=1.3)
+    extra = ["ABIN", "TWIN", "BASF 0.2"] if twin else ["ABIN"]
+    ins, lines, fab = ab.case(s, ls=1, extra=extra, lists=("LIST 4",), noise=0.0, twin=0.3 if twin else 0.0)
+    ins = rfree_of(ins, 10)
+    complete = ab.run_both(tmp_path / "complete", ins, lines, fab)
+    assert "TERMINATED" not in complete["shelxl"][0] and "TERMINATED" not in complete["takanawa"][0]
+    rows = fcf_check.read((tmp_path / "complete" / "shelxl" / "cmp.fcf").read_text(encoding="latin-1")).rows
+    sg = s.xs.space_group()
+    classes = {}
+    for row in rows:
+        classes.setdefault(reflections.representative(row.hkl, sg, friedel=True), set()).add(row.status)
+    alone = {c: kinds.pop() for c, kinds in classes.items() if len(kinds) == 1}
+    wanted = {"free": ["x"], "work": ["o"], "free and work": ["x", "o"]}[which]
+    dropped = {c for status in wanted for c in [c for c, k in sorted(alone.items(), key=lambda i: i[0][::-1]) if k == status][:3]}
+    assert len(dropped) == 3 * len(wanted), "the data have too few classes of that kind"
+    kept = [r for r in fab.splitlines()[:-1] if reflections.representative(tuple(int(v) for v in r.split()[:3]), sg, friedel=True) not in dropped]
+    short = "\n".join(kept) + "\n0 0 0 0 0\n"
+    out = ab.run_both(tmp_path / "short", ins, lines, short)
+    if which == "free":
+        # no stop, and what the run gives is what it gave with the complete file (each program's own: R1, wR2, GooF, R1(Free) and Nfree)
+        numbers = lambda text: [l for l in text.splitlines() if l.strip().startswith(("R1", "wR2", "GooF", "Nfree"))]
+        for program in ("shelxl", "takanawa"):
+            assert "TERMINATED" not in out[program][0] and numbers(out[program][1]) == numbers(complete[program][1]) != [], program
+        return
+    assert ab.stars_and_lines(out["shelxl"][0]) == ab.stars_and_lines(out["takanawa"][0])
+    assert ab.stars_and_lines(out["shelxl"][1]) == ab.stars_and_lines(out["takanawa"][1])
+    shown = ab.stars_and_lines(out["shelxl"][0])
+    assert any("TERMINATED BECAUSE %d PARTIAL" % (3 * (2 if twin else 1)) in l for l in shown), shown
+    report = lfc.check(out["shelxl"][0], out["shelxl"][1], out["takanawa"][0], out["takanawa"][1], "cmp")
+    assert not [p for p in report.pairs if not p.ok], lfc.format_report(report)
+    res_s, res_t = ((tmp_path / "short" / who / "cmp.res").read_text(encoding="latin-1").splitlines() for who in ("shelxl", "takanawa"))
+    keep = lambda text: [l for l in text if not l.strip().startswith(("cmp.res", "created by"))]
+    assert keep(res_s) == keep(res_t) != []
 
 
 @slow
