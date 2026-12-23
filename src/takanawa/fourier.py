@@ -423,6 +423,7 @@ class FourierResult:
     grid: Grid
     peaks: list = field(default_factory=list)   # the QPeak list of the .res (peak_list)
     sigma: float = 0.0                          # the 1-sigma level (sigma_level)
+    maxima: dict | None = field(default=None, repr=False, compare=False)   # {sign: the refined maxima} (extrema), for peak_list
 
 
 @dataclass
@@ -538,10 +539,10 @@ def extrema(values, grid, xs, density=None):
     if min(values.shape) < 3:
         return None
     out = []
+    refined = {}
     for sign in (1, -1):
         v = sign * values
-        candidates = (_refine(v, grid, tuple(node), sign)
-                      for node in local_maxima(v, NEIGHBOURS))
+        candidates = refined[sign] = [_refine(v, grid, tuple(node), sign) for node in local_maxima(v, NEIGHBOURS)]
         peak = max(candidates, key=lambda p: sign * p.height, default=None)
         # A flat or monotone box may have no local maximum; keep the existing
         # interior-node behaviour rather than suppressing its two output lines.
@@ -551,7 +552,9 @@ def extrema(values, grid, xs, density=None):
         near = nearest_atom(frac, xs)
         out.append(Extremum(height, frac, near[0] if near else None,
                             near[1].upper() if near else None))
-    return FourierResult(highest=out[0], deepest=out[1], grid=grid)
+    result = FourierResult(highest=out[0], deepest=out[1], grid=grid)
+    result.maxima = refined         # the refined maxima of each sign: the Q peaks start from them (peak_list)
+    return result
 
 
 # ------------------------------------------------------------------ the Q peaks
@@ -653,7 +656,7 @@ def near_atom_copy(frac, xs):
     return tuple(float(x) for x in copy), float(length[row]), scatterers[atom].label
 
 
-def peak_list(values, grid, xs, count, density=None, signed=False):
+def peak_list(values, grid, xs, count, density=None, signed=False, maxima=None):
     """The Q peaks of the density `values` on `grid` (density_on_grid), at most `count`,
     highest first: by the height itself, so that a negative maximum comes after every
     positive one; by the size of the height when `signed` adds the holes (FMAP with a
@@ -665,7 +668,9 @@ def peak_list(values, grid, xs, count, density=None, signed=False):
     in a cell with an angle of 110 degrees or more, min_atom_distance_sq);
     peaks that are one (MERGE_DISTANCE) are listed once, by the highest; and the
     position written is the copy that lies nearest to an atom (near_atom_copy),
-    as the .res of shelxl has it (docs/findings/qpeaks.md)."""
+    as the .res of shelxl has it (docs/findings/qpeaks.md).
+
+    `maxima`: the refined maxima of each sign, {sign: [Peak]}, where extrema() made them from the same `values` and `grid`."""
     space_group, unit_cell = xs.space_group(), xs.unit_cell()
     limit = min_atom_distance_sq(unit_cell)
     order = (lambda h: -abs(h)) if signed else (lambda h: -h)
@@ -673,6 +678,9 @@ def peak_list(values, grid, xs, count, density=None, signed=False):
     for sign in ((1, -1) if signed else (1,)):
         v = sign * values
         if min(v.shape) < 3:
+            continue
+        if maxima is not None and sign in maxima:
+            candidates += maxima[sign]
             continue
         candidates += [_refine(v, grid, tuple(int(i) for i in node), sign)
                        for node in local_maxima(v, NEIGHBOURS)]
@@ -791,6 +799,6 @@ def difference_map(refinement, setting, k_res=None):
     display = output_structure(model)
     result = extrema(values, grid, display, density)
     if result is not None:
-        result.peaks = peak_list(values, grid, display, setting.peaks, density, setting.signed)
+        result.peaks = peak_list(values, grid, display, setting.peaks, density, setting.signed, maxima=result.maxima)
         result.sigma = sigma_level(values)
     return result
