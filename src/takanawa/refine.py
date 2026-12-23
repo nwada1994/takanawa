@@ -31,7 +31,7 @@ from scitbx.lstbx import normal_eqns_solving
 from smtbx.refinement import constraints, least_squares
 from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
 
-from . import adp, blas, cycle_tables, dwcut, extinction, inverse, lapack, listing, native_rows, origin, reflections, restraints, single
+from . import adp, blas, cycle_tables, dwcut, extinction, inverse, lapack, listing, native_rows, native_tables, origin, reflections, restraints, single
 from . import hklf5 as hklf5_module
 from . import swat as swat_module
 from . import fourier_data as fourier
@@ -2294,15 +2294,24 @@ class Refinement:
         self.build_covariance()
         scale = self.su_scale()
         try:
-            cov = self.covariance_ls().covariance_matrix().matrix_packed_u_as_symmetric().as_numpy_array()
+            packed = self.covariance_ls().covariance_matrix()
         except RuntimeError as error:
             if not _cholesky_failure(error) or self._last_cycle is None or self._linear_transform is not None:
                 raise
             ls, _, scale = self._last_cycle_in_double()
-            cov = ls.covariance_matrix().matrix_packed_u_as_symmetric().as_numpy_array()
+            packed = ls.covariance_matrix()
             self.covariance_of_last_cycle = True
-        return {n: math.sqrt(max(float(row @ cov @ row), 0)) * scale
-                for n, row in self.free_variable_gradients().items()}
+        size = packed.size()
+        order = (math.isqrt(8 * size + 1) - 1) // 2
+        if native_tables.available() and order * (order + 1) // 2 == size:
+            # the packed triangle is read where it is (the dense matrix of 6611 parameters is 350 MB); the product with a
+            # vector differs from the BLAS's in the order of the additions only
+            values = packed.as_numpy_array()
+            return {number: math.sqrt(max(float(native_tables.symmetric_product(values, order, 1.0, row) @ row), 0)) * scale
+                    for number, row in self.free_variable_gradients().items()}
+        cov = packed.matrix_packed_u_as_symmetric().as_numpy_array()
+        return {number: math.sqrt(max(float(row @ cov @ row), 0)) * scale
+                for number, row in self.free_variable_gradients().items()}
 
     def fvar(self):
         """The FVAR values to write: the overall scale factor osf (Fo^2 = osf^2
