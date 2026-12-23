@@ -467,6 +467,16 @@ def _statistics(result, lst, tk):
     ties = two_sigma_ties(observed.data(), observed.sigmas())
     rows.append(Row("reflections", lst.n_all, s.n_all, "equal",
                     lst.n_all == s.n_all, summary=True))
+    if lst.r1_merged is not None:
+        # R1 over the Friedel classes of the Fourier data (`R1 = ... after merging for Fourier`) and their number: where a measurement of a
+        # twin is written under the index of another component the classes are those of the written indices (docs/findings/twin.md, 0.4.0)
+        try:
+            merged, n_merged = tk.refinement.r1_after_friedel_merging()
+        except Exception:      # noqa: BLE001 - a run with no Fourier data is judged by the rows that it has
+            merged = n_merged = None
+        rows.append(Row("R1 after merging", lst.r1_merged, None if merged is None else round(merged, 4), "4 digits",
+                        merged is not None and _round_equal(lst.r1_merged, merged, 4), summary=True))
+        rows.append(Row("reflections after merging", lst.n_merged, n_merged, "equal", lst.n_merged == n_merged, summary=True))
     rows.append(Row("reflections Fo>4sig", lst.n_gt, s.n_gt,
                     "equal" if not ties else "+0..%d (ties at 2 sigma)" % ties,
                     lst.n_gt is not None and fo4sig_agrees(lst.n_gt, s.n_gt, ties),

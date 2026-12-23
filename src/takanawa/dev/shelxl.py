@@ -93,6 +93,8 @@ class Listing:
     n_gt: int | None = None
     r1_all: float | None = None
     n_all: int | None = None
+    r1_merged: float | None = None      # `R1 = ... for n unique reflections after merging for Fourier`
+    n_merged: int | None = None
     wr2: float | None = None
     goof: float | None = None
     restrained_goof: float | None = None
@@ -162,6 +164,9 @@ def read_listing(text):
         if m:
             out.r1_gt, out.n_gt = float(m.group(1)), int(m.group(2))
             out.r1_all, out.n_all = float(m.group(3)), int(m.group(4))
+        m = re.search(r"R1 =\s*(%s) for\s+(\d+) unique reflections after merging for Fourier" % _NUM, line)
+        if m:
+            out.r1_merged, out.n_merged = float(m.group(1)), int(m.group(2))
         m = re.search(r"Mean shift/esd =\s*(%s)\s+Maximum =\s*(%s)" % (_NUM, _NUM), line)
         if m:
             out.max_shift_over_su = abs(float(m.group(2)))
