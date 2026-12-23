@@ -48,22 +48,28 @@ WARPS = 8                       # reflections (warps) of a block of tk_rows_f
 ALIGN = 256
 HEADROOM = 64 * 2 ** 20
 CUDA_ERROR_OUT_OF_MEMORY = 2
-MAX_OPS = 24                    # (TK_MAX_OPS: the 192 operations of Fm-3m make 24 without the inversion and the centring)
+MAX_LINES = 32                  # lines of a measurement (TK_MAX_LINES)
+MAX_SCALES = 16                 # scales: the domains of a twin (TK_MAX_SCALES)
+MAX_FRACTIONS = 8               # refined fractions
+MAX_OPS = 16                    # (TK_MAX_OPS: the operations of the group without the inversion and the centring; Fm-3m has 24)
 
 
 class Params(ctypes.Structure):
     """RowsParams of rows.cu, field by field."""
     _fields_ = ([(name, _dev_ptr) for name in (
-        "hkl", "d_star_sq", "f0", "fo", "sigma", "add", "k1", "k2", "k3", "x", "y", "z", "u", "u_iso", "occ", "weight",
-        "type_start", "fp", "fdp", "c_site", "c_uiso", "c_uaniso", "c_occ", "aniso", "rot", "trans")]
+        "hkl", "d_star_sq", "f0", "fo", "sigma", "add", "k1", "k2", "k3", "line_start", "line_kind", "label_rel", "line_absent",
+        "x", "y", "z", "u", "u_iso", "occ", "weight", "type_start", "fp", "fdp", "c_site", "c_uiso", "c_uaniso", "c_occ", "aniso",
+        "rot", "trans")]
                 + [("t_inv", ctypes.c_uint32 * 4)]
                 + [(name, _dev_ptr) for name in (
                     "j_ptr", "j_col", "j_val", "j_heavy", "heavy_row", "grad", "heavy", "rows", "yo", "yc", "y_part", "info",
-                    "calc", "mixed", "mult", "weights", "flag")]
+                    "calc", "mixed", "mult", "weights", "flag", "frac")]
+                + [("scales", ctypes.c_double * 16)]
                 + [(name, ctypes.c_double) for name in ("scale", "a", "b", "x_ext")]
                 + [(name, _c_int) for name in (
                     "n_atoms", "n_atoms_pad", "n_ops", "n_types", "centric", "n_ltr", "any_iso", "mode", "n_grad", "n_rows",
-                    "start", "count", "weigh", "column1", "column2", "n_segments", "n_heavy", "pad_")])
+                    "start", "count", "weigh", "column1", "column2", "n_segments", "n_heavy", "n_scales", "n_frac")]
+                + [("frac_k", _c_int * 8), ("frac_col", _c_int * 8), ("pad_", _c_int * 2)])
 
 
 def attach(device):
@@ -180,16 +186,23 @@ class Packed:
         self.pointer = self.capacity = 0
 
 
-def unsupported(ls, lines, kernel, structure):
+def unsupported(ls, lines, kernel, structure, scales=None, refined=()):
     """Why the rows of this refinement are not made on the card (None when they are): the data that the kernels of rows.cu do not
     take."""
     if getattr(ls, "dw_correction", None) is not None:
         return "the Debye-Waller correction"
     if not lines.single:
-        return "a twin or HKLF 5 data"
+        if np.diff(lines.offsets).max() > MAX_LINES:
+            return "a measurement of more than %d lines" % MAX_LINES
+        if scales is not None and len(scales) > MAX_SCALES:
+            return "more than %d domains" % MAX_SCALES
+        if len(refined) > MAX_FRACTIONS:
+            return "more than %d refined fractions" % MAX_FRACTIONS
     if kernel.n_rows <= 0 or kernel.n_grad <= 0:
         return "no parameters"
-    if len(structure.rot) > MAX_OPS or not np.array_equal(structure.rot, np.rint(structure.rot)):
+    if len(structure.rot) > MAX_OPS:
+        return "a group of more than %d operations" % MAX_OPS
+    if not np.array_equal(structure.rot, np.rint(structure.rot)):
         return "a symmetry operation that is not made of integers"
     if len(structure.fp) > 64 or kernel.model.n_atoms == 0:
         return "the number of atoms or of scattering types"
@@ -200,13 +213,14 @@ class Rows:
     """The rows of one refinement on the card: what is the same in every cycle (the reflections, the symmetry), the buffers,
     and the kernels' parameters.  Kept in the refinement's dictionary (native_rows) from cycle to cycle."""
 
-    def __init__(self, product, structure, fo, sigma, add, kernel, block):
+    def __init__(self, product, structure, fo, sigma, add, kernel, block, lines):
         d = self.device = product.device
         self.product = product
         self.p, self.n_grad, self.n, self.block = kernel.n_rows, kernel.n_grad, len(fo), block
         self.structure, self.closed, self.fo = structure, False, fo
         self.fixed, self.cycle_data = Packed(d), Packed(d)
         self.heavy_buffer, self.heavy_capacity = 0, 0
+        self.frac_buffer, self.frac_capacity = 0, 0
         self.stream, self.ready, self.done = _c_void(), [], []
         self.host_pointer = 0       # page-locked memory for D (it comes back at 12 GB/s, and a new array of 50 MB takes page faults)
         self.pointers = []          # what is on the card besides the packed arrays
@@ -215,11 +229,19 @@ class Rows:
         try:
             s, n = structure, self.n
             ns = len(s.rot)
+            self.multi = not lines.single
+            self.n_lines = len(s.hkl)
+            self.frac_buffer, self.frac_capacity = 0, 0
             arrays = {"hkl": np.ascontiguousarray(s.hkl, dtype=np.int32), "d_star_sq": np.ascontiguousarray(s.d_star_sq),
                       "f0": np.ascontiguousarray(s.f0), "fo": np.ascontiguousarray(fo), "sigma": np.ascontiguousarray(sigma),
                       "rot": np.rint(s.rot).astype(np.int32).reshape(-1), "trans": fixed_point(s.trans).reshape(-1),
                       "add": np.zeros(2, dtype=np.float32) if add is None else
-                      np.ascontiguousarray(np.stack([add.real, add.imag], axis=1), dtype=np.float32)}
+                      np.ascontiguousarray(np.stack([add.real, add.imag], axis=1), dtype=np.float32),
+                      "line_start": np.ascontiguousarray(lines.offsets, dtype=np.int32) if self.multi else np.zeros(1, np.int32),
+                      "line_kind": np.ascontiguousarray(lines.kind, dtype=np.int32),
+                      "label_rel": np.ascontiguousarray(lines.label - lines.offsets[:-1], dtype=np.int32),
+                      "line_absent": np.zeros(1, np.uint8) if lines.absent is None else lines.absent.astype(np.uint8)}
+            self.has_absent = lines.absent is not None
             self.fixed.put(arrays)
             self.has_add = add is not None
             self.t_inv = fixed_point(s.t_inv)
@@ -300,7 +322,7 @@ class Rows:
 
     # ---- one cycle
 
-    def prepare(self, kernel, scale, a, b, correction):
+    def prepare(self, kernel, scale, a, b, correction, scales=None, refined=()):
         """Copy what changes from cycle to cycle to the card: the atoms, the Jacobian, the correction's arrays, the numbers."""
         started = time.perf_counter()
         keep, s, d = kernel.keep, self.structure, self.device
@@ -331,9 +353,24 @@ class Rows:
         self.cycle_data.put(arrays)
         at, fixed = self.cycle_data.at, self.fixed.at
         p = self.params
-        for name in ("hkl", "d_star_sq", "f0", "fo", "sigma", "rot", "trans"):
+        for name in ("hkl", "d_star_sq", "f0", "fo", "sigma", "rot", "trans", "line_kind", "label_rel"):
             setattr(p, name, fixed[name])
         p.add = fixed["add"] if self.has_add else 0
+        p.line_start = fixed["line_start"] if self.multi else 0
+        p.line_absent = fixed["line_absent"] if self.has_absent else 0
+        scales = np.ones(1) if scales is None else np.asarray(scales, dtype=float)
+        p.n_scales, p.n_frac = len(scales), len(refined)
+        for q, value in enumerate(scales):
+            p.scales[q] = float(value)
+        for q, (k, column) in enumerate(refined):
+            p.frac_k[q], p.frac_col[q] = int(k), int(column)
+        need = 8 * self.n * max(p.n_frac, 1)
+        if need > self.frac_capacity:
+            if self.frac_buffer:
+                d.free(self.frac_buffer)
+                self.pointers.remove(self.frac_buffer)
+            self.frac_buffer, self.frac_capacity = self._alloc(need), need
+        p.frac = self.frac_buffer
         for name in ("x", "y", "z", "u", "u_iso", "occ", "weight", "type_start", "fp", "fdp", "c_site", "c_uiso", "c_uaniso",
                      "c_occ", "aniso", "j_ptr", "j_col", "j_val", "j_heavy", "heavy_row", "k1", "k2", "k3"):
             setattr(p, name, at[name])
@@ -474,12 +511,12 @@ class Rows:
             pass
 
 
-def begin(product, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block):
+def begin(product, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block, scales=None, refined=()):
     """The Rows to make the rows of this cycle on the card, with the cycle's data copied, or None where they are made the other way
     (the reason is in the DEBUG log of takanawa.gpu).  GpuError is raised when the card fails."""
     device = product.device
     structure = ls.native["structure"]
-    reason = unsupported(ls, lines, kernel, structure)
+    reason = unsupported(ls, lines, kernel, structure, scales, refined)
     if reason is None and getattr(device, "rows_kernels", None) is None:
         reason = "the kernel of the rows is not on this card"
     if reason is None and ls.native.get("gpu_rows_refused"):
@@ -490,7 +527,7 @@ def begin(product, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, b
     kept = ls.native.get("gpu_rows")
     if kept is not None and (kept.closed or kept.product is not product or kept.p != kernel.n_rows
                              or kept.n_grad != kernel.n_grad or kept.structure is not structure or kept.block != block
-                             or kept.has_add != (add is not None)):
+                             or kept.has_add != (add is not None) or kept.multi != (not lines.single)):
         kept.close()
         kept = ls.native["gpu_rows"] = None
     if kept is None:
@@ -502,12 +539,12 @@ def begin(product, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, b
             LOG.debug("the rows are not made on the card: %s", ls.native["gpu_rows_refused"])
             return None
         try:
-            kept = ls.native["gpu_rows"] = Rows(product, structure, fo, sigma, add, kernel, block)
+            kept = ls.native["gpu_rows"] = Rows(product, structure, fo, sigma, add, kernel, block, lines)
         except GpuError as e:
             if e.code != CUDA_ERROR_OUT_OF_MEMORY:
                 raise
             ls.native["gpu_rows_refused"] = str(e)           # (what was made of the buffers is given back: Rows.close)
             LOG.debug("the rows are not made on the card: %s", e)
             return None
-    kept.prepare(kernel, scale, a, b, correction)
+    kept.prepare(kernel, scale, a, b, correction, scales, refined)
     return kept

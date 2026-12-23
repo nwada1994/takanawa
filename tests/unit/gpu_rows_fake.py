@@ -54,21 +54,48 @@ def f_and_derivatives(p):
     for name, value in keep.items():
         assert value.flags.c_contiguous, name
         setattr(model, name, value.ctypes.data)
-    hkl = np.ascontiguousarray(array(p.hkl, i32, 3 * (start + count)).reshape(-1, 3)[start:start + count])
-    f0 = np.ascontiguousarray(array(p.f0, f64, (start + count) * nt).reshape(-1, nt)[start:start + count])
-    d_star = np.ascontiguousarray(array(p.d_star_sq, f64, start + count)[start:start + count])
+    # the lines of the measurements (one each, or as many as line_start says)
+    if p.line_start:
+        line_start = array(p.line_start, i32, start + count + 1).astype(np.int64)
+        l0, l1 = int(line_start[start]), int(line_start[start + count])
+        lengths = np.diff(line_start[start:start + count + 1])
+    else:
+        l0, l1, lengths = start, start + count, np.ones(count, dtype=np.int64)
+    owner = np.repeat(np.arange(count), lengths)
+    hkl = np.ascontiguousarray(array(p.hkl, i32, 3 * l1).reshape(-1, 3)[l0:l1])
+    f0 = np.ascontiguousarray(array(p.f0, f64, l1 * nt).reshape(-1, nt)[l0:l1])
+    d_star = np.ascontiguousarray(array(p.d_star_sq, f64, l1)[l0:l1])
     add = None
     if p.add:
-        add = np.ascontiguousarray(array(p.add, f32, 2 * (start + count)).reshape(-1, 2)[start:start + count].astype(float))
-    f, intensity = np.empty(count, dtype=complex), np.empty(count)
+        add = np.ascontiguousarray(array(p.add, f32, 2 * l1).reshape(-1, 2)[l0:l1].astype(float))
+    kind = array(p.line_kind, i32, l1)[l0:l1].astype(np.int64) if p.line_start else np.zeros(l1 - l0, dtype=np.int64)
+    absent = array(p.line_absent, ctypes.c_uint8, l1)[l0:l1].astype(bool) if p.line_absent else np.zeros(l1 - l0, dtype=bool)
+    scales = np.array(list(p.scales)[:p.n_scales])
+    target = factor = None
+    if p.line_start:
+        target = np.ascontiguousarray(owner, dtype=np.int64)
+        factor = np.ascontiguousarray(np.where(absent, 0.0, scales[kind]))
+    f, intensity_lines = np.empty(l1 - l0, dtype=complex), np.empty(l1 - l0)
     design = np.zeros((count, stride))
-    code = native_rows.LIB.tk_rows(ctypes.addressof(model), count, hkl.ctypes.data, f0.ctypes.data, d_star.ctypes.data,
-                                   None if add is None else add.ctypes.data, f.ctypes.data, intensity.ctypes.data,
-                                   design.ctypes.data, None, None)
+    code = native_rows.LIB.tk_rows(ctypes.addressof(model), l1 - l0, hkl.ctypes.data, f0.ctypes.data, d_star.ctypes.data,
+                                   None if add is None else add.ctypes.data, f.ctypes.data, intensity_lines.ctypes.data,
+                                   design.ctypes.data, None if target is None else target.ctypes.data,
+                                   None if factor is None else factor.ctypes.data)
     assert code == 0
     array(p.grad, f32, count * stride)[:] = design.astype(np.float32).reshape(-1)
-    # what the card makes of I (float) for the least squares
-    intensity = intensity.astype(np.float32).astype(float)
+    intensity_lines = intensity_lines.astype(np.float32).astype(float)
+    intensity_lines[absent] = 0.0
+    sums = np.bincount(owner * p.n_scales + kind, weights=intensity_lines, minlength=count * p.n_scales).reshape(count, p.n_scales)
+    intensity = sums @ scales
+    if p.n_frac:
+        starts = np.concatenate([[0], np.cumsum(lengths)])[:-1]
+        label = array(p.label_rel, i32, start + count)[start:start + count].astype(np.int64)
+        kinds = array(p.line_kind, i32, l1)[l0:l1].astype(np.int64)
+        first = np.where(kinds[starts + label] == 0, intensity_lines[starts + label], sums[:, 0])
+        values = array(p.frac, f64, (start + count) * p.n_frac).reshape(-1, p.n_frac)
+        for q in range(p.n_frac):
+            values[start:start + count, q] = sums[:, p.frac_k[q]] - first
+    # what the card makes of the intensity (the sum of its lines, double) for the least squares
     fo, sigma = array(p.fo, f64, start + count)[start:start + count], array(p.sigma, f64, start + count)[start:start + count]
     m, scale, extra1, extra2 = np.ones(count), np.ones(count), np.zeros(count), np.zeros(count)
     if p.mode == 1:
@@ -115,6 +142,12 @@ def gather(p):
         v[:, r] = g[:, columns[entries]] @ values[entries]
     v = v.astype(np.float32)
     info = array(p.info + ROW_INFO.itemsize * p.start, ctypes.c_uint8, ROW_INFO.itemsize * count).view(ROW_INFO)
+    if p.n_frac:        # the columns of the fractions
+        values = array(p.frac, f64, (p.start + count) * p.n_frac).reshape(-1, p.n_frac)[p.start:p.start + count]
+        d = v.astype(float)
+        for q in range(p.n_frac):
+            d[:, p.frac_col[q]] += values[:, q]
+        v = d.astype(np.float32)
     if p.mode:
         d = v.astype(float) * info["scale"][:, None]
         if p.column1 >= 0:

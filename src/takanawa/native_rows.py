@@ -830,7 +830,7 @@ def build(ls, objective_only):
                 product = gpu.choose(kernel.n_rows, n, block, workers)
                 if product is not None:
                     try:
-                        card = gpu_rows.begin(product, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block)
+                        card = gpu_rows.begin(product, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block, scales, refined)
                     except gpu.GpuError as e:
                         gpu.failed(e)
                         product = None

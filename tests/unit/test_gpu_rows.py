@@ -10,7 +10,7 @@ import ctypes
 
 import numpy as np
 import pytest
-from test_fork_blocks import PATHS, _model_of, refinement_of
+from test_fork_blocks import PATHS, _model_of, hklf5_structure, refinement_of      # noqa: F401 (a fixture)
 from test_native_paths import state, with_abin
 
 import gpu_fake
@@ -23,8 +23,8 @@ needs_cpu_kernel = pytest.mark.skipif(native_rows.LIB is None or blas.ssyrk() is
 pytestmark = needs_cpu_kernel
 
 # the paths whose rows the card makes, and those that it does not (the card then does the product of the rows of the CPU)
-ON_THE_CARD = ["plain", "exti", "swat", "abin", "abin+exti"]
-NOT_ON_THE_CARD = ["dw", "twin1"]
+ON_THE_CARD = ["plain", "exti", "swat", "abin", "abin+exti", "twin1", "exti+twin1"]
+NOT_ON_THE_CARD = ["dw", "dw+exti"]
 
 
 @pytest.fixture(autouse=True)
@@ -133,6 +133,17 @@ def test_the_jacobian_by_independent_parameter_makes_the_cpus_columns_from_the_b
     assert (np.diff(pointers) <= gpu_rows.LIGHT).all() or kind == "plain"      # (the riding hydrogens: few entries)
 
 
+@pytest.mark.parametrize("cod_id", ["2023298", "2023092", "2023478"])
+def test_hklf5_rows_on_the_card_are_the_normal_equations_of_the_cpu(card, monkeypatch, hklf5_structure, cod_id):      # noqa: F811
+    r = hklf5_structure[cod_id]
+    expected = state(r, True)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    before = fresh_counts()
+    got = state(r, True)
+    assert fresh_counts()["rows sums"] - before["rows sums"] >= 1, "the card did not make the rows"
+    close_to(got, expected)
+
+
 def test_what_the_card_does_not_take_has_its_reason():
     r = refinement("dw")
     r._setup()
@@ -146,7 +157,8 @@ def test_what_the_card_does_not_take_has_its_reason():
     r._setup()
     r.ls.build_up()
     kernel = native_rows._kernel(r.ls, True)
-    assert "twin" in gpu_rows.unsupported(r.ls, r.ls.native["lines"], kernel, r.ls.native["structure"])
+    assert gpu_rows.unsupported(r.ls, r.ls.native["lines"], kernel, r.ls.native["structure"]) is None
+    assert "more than 16 domains" in gpu_rows.unsupported(r.ls, r.ls.native["lines"], kernel, r.ls.native["structure"], np.ones(17))
     r = refinement("plain")
     r._setup()
     r.ls.build_up()
@@ -154,12 +166,26 @@ def test_what_the_card_does_not_take_has_its_reason():
     assert gpu_rows.unsupported(r.ls, r.ls.native["lines"], kernel, r.ls.native["structure"]) is None
 
 
+def test_a_group_of_more_operations_than_the_kernel_takes_and_a_rotation_that_is_not_integer_are_left_to_the_cpu():
+    from types import SimpleNamespace as NS
+    ls, lines = NS(dw_correction=None), NS(single=True)
+    kernel = NS(n_rows=10, n_grad=12, model=NS(n_atoms=3))
+    ok = NS(rot=np.tile(np.eye(3).reshape(1, 9), (4, 1)), fp=np.zeros(2))
+    assert gpu_rows.unsupported(ls, lines, kernel, ok) is None
+    many = NS(rot=np.tile(np.eye(3).reshape(1, 9), (gpu_rows.MAX_OPS + 1, 1)), fp=np.zeros(2))
+    assert "more than 16 operations" in gpu_rows.unsupported(ls, lines, kernel, many)
+    half = NS(rot=np.full((2, 9), 0.5), fp=np.zeros(2))
+    assert "not made of integers" in gpu_rows.unsupported(ls, lines, kernel, half)
+    assert "no parameters" in gpu_rows.unsupported(ls, lines, NS(n_rows=0, n_grad=0, model=NS(n_atoms=3)), ok)
+    assert "Debye-Waller" in gpu_rows.unsupported(NS(dw_correction=object()), lines, kernel, ok)
+
+
 def test_the_launch_arguments_are_what_the_kernels_are_compiled_to_read():
-    """RowsParams of rows.cu: the sizes that the ptxas of the PTX reports (784 bytes of constant bank with the 320 of the driver's own
-    are 464 of arguments), and the places of the integers that the kernels count by."""
+    """RowsParams of rows.cu: the sizes that the ptxas of the PTX reports (1032 bytes of constant bank with the 320 of the driver's own
+    are 712 of arguments), and the places of the integers that the kernels count by."""
     names = [name for name, _ in gpu_rows.Params._fields_]
     assert names.index("n_atoms") > names.index("x_ext") and names.index("flag") < names.index("scale")
-    assert ctypes.sizeof(gpu_rows.Params) == 464 and ctypes.sizeof(gpu_rows.Params) % 8 == 0
+    assert ctypes.sizeof(gpu_rows.Params) == 712 and ctypes.sizeof(gpu_rows.Params) % 8 == 0
     assert ctypes.sizeof(gpu_rows.Params().t_inv) == 16
 
 
