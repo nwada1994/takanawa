@@ -112,15 +112,23 @@ In Olex2 (Windows, macOS, Linux), put takanawa on your PATH as you would shelxl,
 finds, by adding a part, between two marks, to `etc/scripts/customScripts.py` (which Olex2 does not update) and writing a
 small script in your own data folder; a copy of the old `customScripts.py` stays beside it. Restart Olex2.
 `takanawa --remove-olex2` takes it out again (a structure saved with takanawa as its refinement program cannot read its
-settings in an Olex2 without it). `takanawa --setup-olex2 /path/to/Olex2` (on macOS, the `olex2.app`) names an Olex2 that
+settings in an Olex2 without it; and Olex2 keeps the program chosen last as that of new structures, so before taking
+takanawa out choose ShelXL or olex2.refine in Olex2 and close it, or, if it is out already, choose ShelXL once: otherwise
+opening a new structure ends with `KeyError: 'takanawa'`; the command says so when `user.phil` of Olex2 still has takanawa,
+and does not change it). `takanawa --setup-olex2 /path/to/Olex2` (on macOS, the `olex2.app`) names an Olex2 that
 is not found. Where the file cannot be written: Windows asks for the rights of an administrator; macOS and Linux print the
 `sudo` line to run; a signed macOS application is left as it is. Olex2 starts a program by its file name from its own PATH,
 so an Olex2 that was not started from a shell (macOS, from the Finder) is also given the path of the file that ran the
 command. Use the one file of takanawa in Olex2 (not pip or conda): Olex2 starts a program with a `PYTHONHOME`,
 `LIBTBX_BUILD` and library path of its own, which the one file takes away. On macOS and Linux Olex2 does not start a takanawa whose path has a space
-in it. `--remove-olex2 <folder>` also takes the script away, unless another Olex2 in the usual places has the part.
-takanawa still writes no CIF. The commands were tried only with folders made like the three distributions of
-Olex2 1.5 and stand-ins for its Python, not in Olex2 itself (`docs/findings/olex2.md` has the steps for trying them).
+in it. `--remove-olex2 <folder>` also takes the script away, unless another Olex2 in the usual places has the part. A copy of
+`customScripts.py` is not made again when a copy with the same content is there.
+takanawa still writes no CIF. If the box Client in the Refine part of Olex2 is ticked, Olex2 may stop with `Failed to
+start the refinement` before it starts takanawa (any program): untick it. Olex2 does not hand its Threads setting to
+takanawa (only to shelxl, xl, shelxt and xt), so takanawa uses all the processors; to set the number, write `-t8` in the
+Command line field of the settings of the method (L.S. or CGLS). The commands were tried in Olex2 1.5 on Windows; on macOS
+and Linux only with folders made like the distributions of Olex2 1.5 and stand-ins for its Python, not in Olex2 itself
+(`docs/findings/olex2.md` has the steps for trying them).
 
 In a script, do not rely on the exit code: as with shelxl it is 0 even when the run stops with an error. Errors and
 warnings are lines of the form `** ... **` on the standard output, and those that begin with `** Warning:` do not stop

@@ -21,6 +21,11 @@ says which line is wrong and writes nothing); does not change a signed macOS app
 itself again with the rights of an administrator only on Windows (UAC).  Elsewhere it gives the line to run with `sudo`, and what
 runs under sudo writes `customScripts.py` and nothing else (the script is the user's, not root's).
 
+`--remove-olex2` also reads the settings of the user in Olex2 (`user.phil` of its data folders): Olex2 keeps the program chosen last
+as that of new structures, also after takanawa is out, and a new structure then ends with `KeyError: 'takanawa'`.  Where the file
+still says takanawa the command tells where and what to do; it never writes the file.  A copy of customScripts.py is not made
+where a copy with the same bytes is there.
+
 Nothing here imports the calculation (cctbx and the rest): the command works in a fraction of a second.
 """
 
@@ -52,8 +57,8 @@ WINDOWS, MACOS, LINUX = "windows", "macos", "linux"
 # what the end of the command says (the restart and the CIF)
 FINISH = ("Restart Olex2 to see takanawa among its refinement programs.  takanawa writes no CIF: make the CIF with "
           "shelxl (an ACTA in the .ins gives a warning, and the refinement goes on).")
-# (tried with Olex2 1.5 on Windows: Refine, the box Client, user.refinement.client_mode; its client mode tries to reach a server of
-# its own twice, a second apart, and stops with this message before it starts any program)
+# (Olex2 1.5 on Windows: with the box Client, user.refinement.client_mode, it tries twice, a second apart, to reach a server of
+# its own, and stops with this message before it starts the program, whatever the program is: docs/findings/olex2.md, 5)
 CLIENT = ("If the box Client (in the Refine part of Olex2) is ticked, Olex2 may stop with `Failed to start the refinement` "
           "before it starts takanawa: untick it.")
 REMOVED = ("Restart Olex2.  Olex2 remembers the refinement program that it was closed with, for new structures: if that is "
