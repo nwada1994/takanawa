@@ -672,6 +672,9 @@ def twin_statistics_set(fo, ins, component):
         return fo.select(flex.bool((~absent).tolist())) if absent.any() else fo
     laws = twin[0] if component is None else [twin[0][component - 1]]
     indices = np.array(list(fo.indices()), dtype=np.int64).reshape(-1, 3)
+    # (the matrices act on the representative of the class, the largest (l, k, h): where a matrix does not keep the point group the index
+    # that it makes depends on which equivalent it is given, and the least squares and the .fcf give it that one)
+    indices = representatives(indices, fo.space_group(), not fo.anomalous_flag())
     parts = [twin_module.component_indices(indices, law) for law in laws]
     made = np.concatenate([rounded for rounded, _ in parts])
     cs = fo.crystal_symmetry()

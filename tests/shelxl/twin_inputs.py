@@ -289,14 +289,15 @@ K = 0.99                # the scale of the data and the osf of the model (tests/
 
 
 def abin_case(symbol, seed, matrix, n, fractions, keep=(0, 1, 2, 3, 4), anomalous=False, cycles=0, d_min=1.0, extra=(), noise=True,
-              classes="components", lists=("LIST 4",), layout="3I4-2F10.4", both_sides=False, start=None, fixed=False):
+              classes="components", lists=("LIST 4",), layout="3I4-2F10.4", both_sides=False, start=None, fixed=False, absent=False):
     """(ins, hkl text, fab text, info) of a twin whose model has the atoms `keep` and whose other atoms are in name.fab.
 
     The data are K^2 sum_j x_j |F_keep(L_j h) + F_omit(L_j h)|^2 over the components j (the lines of the complete structure; an index
     that the symmetry extinguishes has no intensity), with noise; name.fab has A + iB of the omitted atoms at one index of each class
     (the cctbx asymmetric unit's): `classes` "components" for the classes of every component of every reflection, "data" for the
     classes of the reflections themselves.  `anomalous`: S has f'' (hklf5_synth); `both_sides`: the atoms of both the model and
-    the .fab are S, so that the conjugate of A + iB matters where B is not 0 (tests/shelxl/test_abin.py, BOTH_SIDES)."""
+    the .fab are S, so that the conjugate of A + iB matters where B is not 0 (tests/shelxl/test_abin.py, BOTH_SIDES).  `absent`: the
+    data have the measurements whose own index the space group extinguishes where another component is present (`hkl_for`)."""
     import random
     import hklf5_synth as hs
     from cctbx import miller
@@ -310,10 +311,15 @@ def abin_case(symbol, seed, matrix, n, fractions, keep=(0, 1, 2, 3, 4), anomalou
                          elements={0: "S", 5: "S"} if both_sides else ({0: "S", 5: "N", 6: "O"} if anomalous else None))
     laws = component_laws(matrix, n)
     sg = synth.xs.space_group()
-    indices = np.array(synth.indices, dtype=np.int64).reshape(-1, 3)
+    indices = np.array(classes_with_absent(synth.xs, d_min) if absent else synth.indices, dtype=np.int64).reshape(-1, 3)
     made = [twin_module.component_indices(indices, law) for law in laws]
     components = [rounded for rounded, _ in made]
     present = [~twin_module.absent_real(sg, exact) for _, exact in made]
+    if absent:
+        some = np.any(present, axis=0)
+        indices = indices[some]
+        components = [c[some] for c in components]
+        present = [ok[some] for ok in present]
     cs = synth.xs.crystal_symmetry()
     flat = np.concatenate(components)
     friedel_apart = not sg.is_centric()
