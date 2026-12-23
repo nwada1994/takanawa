@@ -53,6 +53,13 @@ def _address(array):
     return None if array is None else array.ctypes.data
 
 
+def _check_lengths(packed, n, vectors):
+    """The kernel does not look at the lengths: a wrong one is an error here, as it is in numpy's own product."""
+    if packed.size != n * (n + 1) // 2 or any(v is not None and v.size != n for v in vectors):
+        raise ValueError("a packed triangle of %d elements and vectors of %s for %d parameters"
+                         % (packed.size, [v.size for v in vectors if v is not None], n))
+
+
 def large_correlations(packed, n, factor, inverse, limit, inclusive, scales=None, capacity=4096):
     """(first, second, value) of the pairs i < j whose correlation ((a_ij factor) inverse_i) inverse_j has |c| > limit (or >= with
     `inclusive`), in the order of the rows: the elements of numpy's `corr` that its mask keeps above the diagonal, in the same
@@ -61,6 +68,7 @@ def large_correlations(packed, n, factor, inverse, limit, inclusive, scales=None
     packed = np.ascontiguousarray(packed, dtype=float)
     inverse = np.ascontiguousarray(inverse, dtype=float)
     scales = None if scales is None else np.ascontiguousarray(scales, dtype=float)
+    _check_lengths(packed, n, (inverse, scales))
     while True:
         first = np.empty(capacity, dtype=np.int32)
         second = np.empty(capacity, dtype=np.int32)
@@ -78,6 +86,7 @@ def symmetric_product(packed, n, factor, x, scales=None):
     packed = np.ascontiguousarray(packed, dtype=float)
     x = np.ascontiguousarray(x, dtype=float)
     scales = None if scales is None else np.ascontiguousarray(scales, dtype=float)
+    _check_lengths(packed, n, (x, scales))
     y = np.empty(n)
     product(n, packed.ctypes.data, factor, _address(scales), x.ctypes.data, y.ctypes.data)
     return y

@@ -376,12 +376,11 @@ def calculated_intensities(refinement, fo, abin=True):
 
 
 def squared_amplitudes(factors):
-    """|F|^2 of an array of complex structure factors: hypot(re, im) squared, as abs(F) ** 2 of each is made one by one, to
-    the last bit of the amplitude (the square is the product, where Python's `** 2` takes the libm's pow, which differs
-    from it in the last bit for one number in a thousand)."""
+    """|F|^2 of an array of complex structure factors: the bits of abs(F) ** 2 made one by one (hypot(re, im), and
+    the pow of the libm, which differs from the product in the last bit for one number in a thousand)."""
     factors = np.asarray(factors, dtype=complex)
     amplitude = np.hypot(factors.real, factors.imag)
-    return amplitude * amplitude
+    return np.float_power(amplitude, 2.0)
 
 
 def written_indices(refinement, reps):

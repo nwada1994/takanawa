@@ -135,6 +135,24 @@ def iotbx_numbers(text):
     return np.array(list(reader.indices())), reader.data().as_numpy_array(), reader.sigmas().as_numpy_array()
 
 
+@needs
+def test_a_wrong_length_is_an_error_and_not_a_read_outside_the_array():
+    packed = np.arange(1.0, 7.0)                                       # 3 parameters
+    for call in (lambda: native_tables.symmetric_product(packed, 3, 1.0, np.ones(4)),
+                 lambda: native_tables.symmetric_product(packed, 4, 1.0, np.ones(4)),
+                 lambda: native_tables.symmetric_product(packed, 3, 1.0, np.ones(3), scales=np.ones(2)),
+                 lambda: native_tables.large_correlations(packed, 3, 1.0, np.ones(2), 0.5, False)):
+        with pytest.raises(ValueError):
+            call()
+
+
+def test_the_reader_of_the_kernel_is_used_where_the_kernel_has_it():
+    """Without this the tests below would be skipped in silence where the reader does not make iotbx's numbers."""
+    if native_tables._hklf_function() is None:
+        pytest.skip("the kernel has no tk_read_hklf")
+    assert native_tables._calibrated() is not None
+
+
 needs_hklf = pytest.mark.skipif(native_tables._calibrated() is None,
                                 reason="the kernel has no tk_read_hklf, or does not make iotbx's numbers on this machine")
 
