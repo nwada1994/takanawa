@@ -1800,7 +1800,7 @@ class Refinement:
         # starred, as SHELXL does (job.py; docs/findings/differential-stage34-fixes.md)
         d = np.asarray(fo.d_spacings().data().as_numpy_array())
         indices = fo.indices()
-        if self.twin_law_rows is not None:
+        if getattr(self, "twin_law_rows", None) is not None:
             # a general twin: the index of the .fcf, which is that of a component for a measurement whose first component is absent
             # (the table is written under it: fcf.written_indices)
             from . import fcf

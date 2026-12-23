@@ -538,6 +538,9 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     if not twst_stop:
         _empty(fcf_file)
     if model.torsion_groups and hklf5_set is None:
+        reason = torsion.twin_refusal(model) if strict else None
+        if reason is not None:
+            raise policy.Refused([reason])
         torsion.place(model, fo_sq)         # the torsion angle of the HFIX 137, 147 groups
     for h in report.omit_hkl_not_found:
         # shelxl matches only the representative (spec §7, D-24); of HKLF 5 data only the index of a line as written
@@ -632,7 +635,19 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
         from .reflections import representatives
         base = representatives(np.array(list(fo_sq.indices()), dtype=np.int64).reshape(-1, 3), fo_sq.space_group(),
                                not fo_sq.anomalous_flag())
-        count = twin_module.uncertain_lines(fo_sq.space_group(), base, twin_law_rows)
+        matrix, number = policy.general_twin(ins)
+        pair = twin_module.equivalent_components(model.xray_structure.space_group(), matrix, number, base)
+        if pair is not None:
+            raise policy.Refused(["TWIN components %d and %d are related by a symmetry operation of the space group, so they have "
+                                  "the same intensities and BASF cannot be determined (SHELXL's values there are not verified)"
+                                  % pair])
+        # (counted on the merged data before the reflections whose every component is absent are left out, the free ones among them)
+        ties = report.noisy_twin_ties
+        if ties:
+            raise policy.Refused(["TWIN with a matrix whose numbers are not integers or multiples of 1/16 makes %d component indices within "
+                                  "%g of a half (x.5): whether SHELXL rounds them up or down depends on the last digit of its single "
+                                  "precision, which was not found (docs/findings/twin.md)" % (ties, twin_module.TIE_DISTANCE)])
+        count = report.uncertain_twin_lines
         if count:
             raise policy.Refused(["TWIN with a matrix whose numbers are not integers makes %d component indices on a plane or "
                                   "axis of the systematic absences that are neither integers nor halves: what SHELXL does "
@@ -1795,7 +1810,7 @@ def _final(out, result, tables=None):
                 listing_values.most_disagreeable_rows(listing_values.listing_level(ins)), with_free_flag=True):
             # the index is that of the .fcf: the largest (l, k, h) of the class; of HKLF 5 data the index of
             # the measurement as it is written (nothing is merged; step T-1a)
-            if refinement.hklf5 is None and refinement.twin_law_rows is None:
+            if refinement.hklf5 is None and getattr(refinement, "twin_law_rows", None) is None:
                 hkl = fcf.representative(hkl, sg, friedel=friedel)
             out.lst_only(listing.worst_row(hkl, fo_sq, abs(fc_sq), error_esd, fc_rel, d, starred=fc_sq < 0 or is_free))
     # shelxl writes the BOND tables before the FMAP and GRID lines, and a failure of the tables

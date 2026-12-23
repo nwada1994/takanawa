@@ -496,9 +496,10 @@ def document(refinement, ins, name, list_code):
         for fo, status in _observation_sets(refinement):
             reps, intensity, multiplier, full, a = calculated_intensities(refinement, fo, abin=status == "o")
             magnitudes += list(abs(full) * a)
+            # (a negative mixed intensity, of a twin with a BASF below 0, is written as 0.00, as for HKLF 5 data: docs/findings/twin.md, 0.4.0)
             written, lines = written_indices(refinement, reps)
             for hkl, own, count, value, sig, i, m in zip(written, reps, lines, fo.data(), fo.sigmas(), intensity, multiplier):
-                rows.append(Reflection(hkl=hkl, order=own, lines=int(count), f_sq_calc=float(i), f_sq_meas=float(value) / (k * m),
+                rows.append(Reflection(hkl=hkl, order=own, lines=int(count), f_sq_calc=max(float(i), 0.0), f_sq_meas=float(value) / (k * m),
                                        f_sq_sigma=float(sig) / (k * m), status=status))
     components = getattr(refinement, "twin_components", ())
     if refinement.hklf5 is not None:

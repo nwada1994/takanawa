@@ -65,6 +65,11 @@ class Report:
     # violations' (docs/findings/listing-basics.md)
     n_absence_violations: int = 0
     n_merged: int = 0
+    # a general twin (reflections of the merged data before the ones whose every component is a systematic absence are left out, and
+    # so the free reflections of R_free too): the lines that a matrix with numbers that are not integers makes in a way that is not verified
+    # (twin.uncertain_lines) and those within twin.TIE_DISTANCE of a half (twin.noisy_ties)
+    uncertain_twin_lines: int = 0
+    noisy_twin_ties: int = 0
     r_int: float | None = None
     n_omitted_hkl: int = 0
     # sum sigma / sum I of the merged reflections, with the intensities as OMIT s leaves them (_r_sigma)
@@ -424,6 +429,11 @@ def prepare(raw, wavelength, options=None):
         report.r_int = merging.r_int()
         array = merging.array()
     if options.twin_composite:
+        if options.twin_laws:
+            from . import twin as twin_module
+            reps = representatives(np.array(list(array.indices()), dtype=np.int64).reshape(-1, 3), array.space_group(), not array.anomalous_flag())
+            report.uncertain_twin_lines = twin_module.uncertain_lines(array.space_group(), reps, options.twin_laws[1:])
+            report.noisy_twin_ties = twin_module.noisy_ties(reps, options.twin_laws[1:])
         array = _remove_absent_composites(array, options.twin_laws)
     report.n_merged = array.size()
     report.r_sigma = _r_sigma(array, options.omit_s)

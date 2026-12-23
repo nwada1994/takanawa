@@ -467,7 +467,7 @@ def _statistics(result, lst, tk):
     ties = two_sigma_ties(observed.data(), observed.sigmas())
     rows.append(Row("reflections", lst.n_all, s.n_all, "equal",
                     lst.n_all == s.n_all, summary=True))
-    if lst.r1_merged is not None:
+    if getattr(lst, "r1_merged", None) is not None:
         # R1 over the Friedel classes of the Fourier data (`R1 = ... after merging for Fourier`) and their number: where a measurement of a
         # twin is written under the index of another component the classes are those of the written indices (docs/findings/twin.md, 0.4.0)
         try:

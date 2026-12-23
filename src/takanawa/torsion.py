@@ -40,9 +40,83 @@ def relative_sigma_weights(intensities, sigmas):
     return ratio * ratio
 
 
+def twin_of(model):
+    """(the matrices of the components in SHELXL's order, the first the identity; their fractions, the first one 1 - the sum of the
+    others) of the TWIN of the model's instructions (the inversion twin's too), or None without a TWIN or where its numbers are not read
+    (the policy refuses those).  A TWIN without BASF has equal fractions (0.5 of the inversion twin)."""
+    from . import reflections
+    ins = getattr(model, "ins", None)
+    laws = None if ins is None else reflections.twin_laws(ins)
+    if laws is None:
+        return None
+    matrices, n = laws
+    after = {id(record) for record in ins.after_hklf}
+    basf = [float(w.replace("D", "E").replace("d", "e")) for record in ins.by_keyword("BASF") if id(record) not in after
+            for w in record.words]
+    count = len(matrices)
+    if len(basf) != count - 1:
+        basf = [1.0 / count] * (count - 1)
+    return matrices, [1.0 - sum(basf)] + basf
+
+
+# a general twin in a group with no centre takes the search of the torsion angle as SHELXL's only where no atom has an anomalous
+# dispersion f'' above this (e/atom): with Cl (0.70, Cu radiation), F and O the angle is SHELXL's to 0.015 A, and without any f'' to 0.001 A
+# at Cu (1.27, Mo radiation) it is 0.1 to 0.45 A off (eight ways of dividing the observation with f'' were tried: docs/findings/twin.md, 0.4.0).
+# The limit lies between the two and is a choice
+MAX_FDP_OF_A_TWIN = 1.0
+
+
+def twin_refusal(model):
+    """Why the torsion angles of CH3 and OH groups without coordinates cannot be searched in a general twin as SHELXL searches them (the
+    sentence of the refusal), or None: a TWIN other than the inversion twin, a group with no centre and an atom with f'' above
+    MAX_FDP_OF_A_TWIN."""
+    from .shelx import policy
+    ins = getattr(model, "ins", None)
+    if ins is None or twin_of(model) is None or not policy.is_general_twin(ins):
+        return None
+    xs = model.xray_structure
+    if xs.space_group().is_centric():
+        return None
+    scatterers = xs.scatterers()
+    worst = max(range(scatterers.size()), key=lambda i: scatterers[i].fdp)
+    if scatterers[worst].fdp <= MAX_FDP_OF_A_TWIN:
+        return None
+    return ("takanawa does not place the hydrogen atoms of CH3 and OH groups without coordinates (HFIX 137, 147, ...) with a difference "
+            "map in a TWIN other than the inversion twin when the group has no centre of symmetry and an atom has an anomalous "
+            "dispersion f'' above %g (%s, %g): SHELXL's angle was 0.1 to 0.45 A from takanawa's in the forms compared "
+            "(docs/findings/twin.md)" % (MAX_FDP_OF_A_TWIN, scatterers[worst].label, scatterers[worst].fdp))
+
+
+def first_component_share(model, fo_sq, xs, f1, twin):
+    """|F1|^2 / (the mixed intensity) of each merged reflection of `fo_sq` for the structure `xs` (the model without the atoms that are
+    searched for), F1 the structure factor `f1` of the first component and the mixed intensity the sum of the components' |F|^2 with
+    their fractions: the share of the first component in the intensity, which divides the twin's observation into its components
+    (Fo' of the Fourier data, docs/findings/twin.md, 0.4.0).  The lines of the components are those of the least squares (the index
+    that the matrix makes of the representative of the class, F = 0 for an index that the symmetry extinguishes, the form factors of
+    the measured index)."""
+    from . import fourier_data, twin as twin_module
+    from .reflections import representatives
+    matrices, fractions = twin
+    cs = xs.crystal_symmetry()
+    sg = xs.space_group()
+    own = np.array(list(fo_sq.indices()), dtype=np.int64).reshape(-1, 3)
+    reps = representatives(own, sg, not fo_sq.anomalous_flag())
+    first = np.abs(np.where(twin_module.absent_real(sg, reps), 0.0, f1)) ** 2
+    mixed = fractions[0] * first
+    for fraction, law in zip(fractions[1:], matrices[1:]):
+        rounded, exact = twin_module.component_indices(reps, law)
+        lines = fourier_data.component_factors([tuple(int(v) for v in h) for h in rounded], [tuple(int(v) for v in h) for h in reps], cs, xs,
+                                               abin=False, absent=twin_module.absent_real(sg, exact))
+        mixed = mixed + fraction * np.abs(np.asarray(lines)) ** 2
+    share = np.ones(len(reps))
+    np.divide(first, mixed, out=share, where=mixed > 0)
+    return share
+
+
 def difference_coefficients(model, fo_sq, atoms_out):
     """(h of every index of P1 as floats, complex coefficients) of the difference
-    synthesis of the model without the atoms `atoms_out`."""
+    synthesis of the model without the atoms `atoms_out`.  With a TWIN the observation is divided into the first component's share of
+    the mixed intensity that the model gives (`first_component_share`), as the Fourier data of a twin are."""
     xs = model.xray_structure
     keep = flex.bool([i not in atoms_out for i in range(xs.scatterers().size())])
     fc = dwcut.structure_factors(fo_sq, xs.select(keep))
@@ -51,6 +125,9 @@ def difference_coefficients(model, fo_sq, atoms_out):
     osf = model.free_variables[0] if model.free_variables else 1.0
     osf = osf if osf > 0 else 1.0
     fo = np.sqrt(np.maximum(np.array(fo_sq.data()), 0.0)) / osf
+    twin = twin_of(model)
+    if twin is not None:
+        fo = fo * np.sqrt(first_component_share(model, fo_sq, xs.select(keep), fc_data, twin))
     weight = relative_sigma_weights(fo_sq.data(), fo_sq.sigmas())
     # epsilon counts rotations that leave h unchanged.  It excludes centring
     # translations and does not identify h with -h.

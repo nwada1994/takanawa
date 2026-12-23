@@ -123,7 +123,7 @@ def classes_with_absent(xs, d_min, anomalous=True):
     return sorted({tuple(int(v) for v in row) for row in classes.indices()}, key=lambda row: (row[2], row[1], row[0]))
 
 
-def hkl_for(ins, matrix, n, fractions, seed, d_min=1.0, scale=3000.0, noise=True, anomalous=True, absent=False):
+def hkl_for(ins, matrix, n, fractions, seed, d_min=1.0, scale=3000.0, noise=True, anomalous=True, absent=False, absolute=None):
     """The HKLF 4 text: `fractions` are the fractions of all the components (the first included; they sum to 1).  `absent`: the indices that
     the space group extinguishes are in the data too, where some component is present (a measurement of a twin whose first component
     is absent: the data of a real twin in a centred lattice have them; the others are left out, as a data reduction does)."""
@@ -148,7 +148,7 @@ def hkl_for(ins, matrix, n, fractions, seed, d_min=1.0, scale=3000.0, noise=True
         present = ~twin_module.absent_real(group, exact)
         some_present |= present
         mixed += fraction * np.abs(np.asarray(factors)) ** 2 * present
-    mixed *= scale / mixed.max()
+    mixed *= scale / mixed.max() if absolute is None else absolute
     h, mixed = h[some_present], mixed[some_present]
     rng = random.Random(seed)
     lines = []
@@ -234,7 +234,8 @@ def with_lines(ins, lines):
     return ins.replace("FVAR 1.0", "\n".join(lines) + "\nFVAR 1.0", 1)
 
 
-INSTRUCTIONS = ("plain", "dfix", "dang", "sadi", "flat", "delu", "simu", "rigu", "isor", "eadp", "sump", "damp", "occ", "part", "exti", "twst")
+INSTRUCTIONS = ("plain", "dfix", "dang", "sadi", "flat", "delu", "simu", "rigu", "isor", "eadp", "sump", "damp", "occ", "part", "exti", "twst",
+                "exyz", "chiv")
 
 
 def with_instruction(ins, name, n, seed=1):
@@ -271,6 +272,29 @@ def with_instruction(ins, name, n, seed=1):
         return with_lines(ins, ["EXTI 0.003"])
     if name == "twst":
         return with_lines(ins, ["TWST 1"])
+    if name == "exyz":
+        # a mixed site: the atom a5 (sof 0.6, FVAR 2) and a new atom N99 (the rest) on its site, the coordinates and U shared
+        ins = ins.replace("FVAR 1.0", "FVAR 1.0 0.6", 1)
+        match = re.search(r"^(%s) (\d+) (\S+) (\S+) (\S+) 11\.00000 (\S+)$" % a5, ins, flags=re.M)
+        other = re.search(r"^%s (\d+) " % a6, ins, flags=re.M).group(1)
+        ins = ins.replace(match.group(0), "%s %s %s %s %s 21.00000 %s\nN99 %s %s %s %s -21.00000 %s" % (
+            a5, match.group(2), match.group(3), match.group(4), match.group(5), match.group(6),
+            other, match.group(3), match.group(4), match.group(5), match.group(6)), 1)
+        return with_lines(ins, ["EXYZ %s N99" % a5, "EADP %s N99" % a5])
+    if name == "chiv":
+        # a chiral centre: the atom a2 with three neighbours 1.52 A from it in a tetrahedral arrangement, CHIV on it
+        cell = [float(x) for x in [l for l in ins.split("\n") if l.startswith("CELL")][0].split()[2:8]]
+        unit_cell = uctbx.unit_cell(cell)
+        line = re.search(r"^%s (\d+) (\S+) (\S+) (\S+) " % a2, ins, flags=re.M)
+        site = unit_cell.orthogonalize([float(line.group(i)) for i in (2, 3, 4)])
+        sfac = line.group(1)
+        offsets = [(0.88, 0.88, 0.88), (0.88, -0.88, -0.88), (-0.88, 0.88, -0.88)]
+        new = []
+        for k, offset in enumerate(offsets, 1):
+            frac = unit_cell.fractionalize([c + o for c, o in zip(site, offset)])
+            new.append("C9%d %s %.5f %.5f %.5f 11.00000 0.03" % (k, sfac, *frac))
+        ins = ins.replace("HKLF 4", "\n".join(new) + "\nHKLF 4", 1)
+        return with_lines(ins, ["CHIV 1.0 0.1 %s" % a2])
     if name in ("occ", "part"):
         ins = ins.replace("FVAR 1.0", "FVAR 1.0 0.6", 1)
         sof = lambda text, atom, value: re.sub(r"^(%s \d+ \S+ \S+ \S+ )11\.00000" % atom, r"\g<1>%s" % value, text, flags=re.M)

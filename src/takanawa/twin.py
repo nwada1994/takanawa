@@ -8,18 +8,18 @@ from cctbx import sgtbx, xray
 EPS = 1e-6
 
 
-def nint(x):
+def nint(x, tolerance=0.0):
     """The nearest integer, ties away from zero (Fortran's NINT, which shelxl rounds the indices of a component with:
-    docs/findings/twin.md, 0.4.0)."""
+    docs/findings/twin.md, 0.4.0).  `tolerance`: a value within it below a tie is a tie."""
     x = np.asarray(x, dtype=float)
-    return np.sign(x) * np.floor(np.abs(x) + 0.5)
+    return np.sign(x) * np.floor(np.abs(x) + 0.5 + tolerance)
 
 
 def component_indices(hkl, law):
     """(the indices of the component that the matrix `law` (3 x 3, the rows as the TWIN instruction has them) makes of the
     reflections `hkl`, rounded; the same before the rounding): `law @ h`."""
     exact = np.asarray(hkl, dtype=float) @ np.asarray(law, dtype=float).T
-    return nint(exact).astype(np.int64), exact
+    return nint(exact, EPS).astype(np.int64), exact
 
 
 def absent_real(group, indices):
@@ -79,6 +79,32 @@ def uncertain_lines(group, hkl, law_rows):
     return count
 
 
+# a matrix whose numbers are all multiples of 1/16 makes the indices that it makes exactly, in single and in double precision: the tie of
+# x.5 is exact and shelxl rounds it away from zero
+EXACT_DENOMINATOR = 16
+# the distance from x.5 within which the index that a matrix with other numbers makes may be rounded either way by shelxl (the last
+# digit of its single precision decides: with the matrix `1 0 0 0 1 0 0.7 0.8 1`, 17 of the 166 lines whose index is a tie of decimal
+# arithmetic were rounded towards zero and the rest away from it, and no order of the sums or the way of rounding in single precision gave
+# those 17; docs/findings/twin.md, 0.4.0)
+TIE_DISTANCE = 1e-4
+
+
+def noisy_ties(hkl, law_rows):
+    """The number of lines (a measurement and one of its components, the matrices being `law_rows`) with an index that is within
+    TIE_DISTANCE of a half, for a matrix with numbers that are not integers nor multiples of 1/16: shelxl rounds such an index up or
+    down by what the last digit of its single precision is, which was not found; where the numbers are multiples of 1/16 the tie is
+    exact and rounded away from zero (verified)."""
+    count = 0
+    for law in law_rows:
+        law = np.asarray(law, dtype=float)
+        if np.all(np.abs(law * EXACT_DENOMINATOR - np.rint(law * EXACT_DENOMINATOR)) < 1e-9):
+            continue
+        _, exact = component_indices(hkl, law)
+        near = np.abs(np.abs(exact - np.floor(exact)) - 0.5) < TIE_DISTANCE
+        count += int(np.count_nonzero(np.any(near, axis=1)))
+    return count
+
+
 def needs_kernel(unit_cell, group, law_rows):
     """The reason why the components of this twin need takanawa's C++ kernel (None where cctbx's own route gives shelxl's
     numbers: matrices of integers that keep the metric of the lattice and a lattice with no centring).  cctbx's route takes the
@@ -131,10 +157,20 @@ def point_group(group):
     return matrices
 
 
-def equivalent_components(group, matrix, n):
+def acts_as_integers(hkl, law):
+    """Whether the matrix `law` makes of every index of `hkl` (n x 3 integers) the index that the nearest matrix of integers makes (a
+    `1.0001` is a 1 for the indices of the data)."""
+    law = np.asarray(law, dtype=float)
+    return bool(np.array_equal(component_indices(hkl, law)[0], component_indices(hkl, np.rint(law))[0]))
+
+
+def equivalent_components(group, matrix, n, hkl=None):
     """(i, j), 1 <= i < j, of two components whose intensities are the same for every reflection (the law of one is the law of
-    the other times an operation of the point group, so BASF cannot tell them apart), or None."""
+    the other times an operation of the point group, so BASF cannot tell them apart), or None.  `hkl` (n x 3, the indices of the
+    data): a matrix whose numbers are not integers but makes the indices that integers make of them is one of integers."""
     laws = [np.eye(3)] + [np.asarray(law, dtype=float) for law in law_rows(matrix, n)]
+    if hkl is not None:
+        laws = [np.rint(law) if acts_as_integers(hkl, law) else law for law in laws]
     operations = point_group(group)
     for j in range(len(laws)):
         for i in range(j):

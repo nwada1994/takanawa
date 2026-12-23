@@ -360,17 +360,6 @@ def syrk(design, out):
     function(101, 121, 112, p, n, 1.0, design.ctypes.data, p, 0.0, out.ctypes.data, p)      # row-major, upper, A^T A
 
 
-def centring_absent(group, hkl):
-    """A boolean array over the rows of `hkl`: the index is extinguished by the centring of `group` (None for a primitive lattice).
-    The structure factor of such an index is 0 (a line of a twin can have one: an index that a twin law makes of a measurement);
-    the kernel has cctbx's factor, the number of centring translations whatever the index."""
-    translations = np.array([t.as_double() for t in group.ltr()], dtype=float).reshape(-1, 3)
-    if len(translations) <= 1:
-        return None
-    total = np.exp(2j * np.pi * (np.asarray(hkl, dtype=float) @ translations.T)).sum(axis=1)
-    return np.abs(total) < 0.5 * len(translations)
-
-
 class Lines:
     """The lines whose intensities a measurement is the sum of: the reflection itself; with TWIN also the index that each
     twin law makes of it; with HKLF 5 the lines of its group.  Line l belongs to the measurement `owner[l]` and has the
