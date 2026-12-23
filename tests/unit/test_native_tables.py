@@ -105,3 +105,93 @@ def test_the_tables_of_a_cycle_do_not_depend_on_the_route_of_the_covariance_matr
         assert len(a.correlation.elements) == len(b.correlation.elements)
         for (r1, n1, m1), (r2, n2, m2) in zip(a.correlation.elements, b.correlation.elements):
             assert (n1, m1) == (n2, m2) and r1 == pytest.approx(r2, rel=1e-11)
+
+
+# ---- the reading of an HKLF 4 file by the kernel
+
+def hkl_text(rows, end=True):
+    lines = ["%4d%4d%4d%8.2f%8.2f" % row for row in rows]
+    return "\n".join(lines + (["   0   0   0    0.00    0.00"] if end else [])) + "\n"
+
+
+def iotbx_numbers(text):
+    import io
+
+    import iotbx.shelx.hklf
+    reader = iotbx.shelx.hklf.reader(file_object=io.StringIO(text))
+    return np.array(list(reader.indices())), reader.data().as_numpy_array(), reader.sigmas().as_numpy_array()
+
+
+needs_hklf = pytest.mark.skipif(native_tables._calibrated() is None,
+                                reason="the kernel has no tk_read_hklf, or does not make iotbx's numbers on this machine")
+
+
+@needs_hklf
+def test_the_numbers_of_the_hklf_lines_are_the_ones_iotbx_makes_in_every_bit():
+    rng = np.random.default_rng(11)
+    m = np.concatenate([rng.integers(-999999, 9999999, 60000), rng.integers(-99, 100, 2000), rng.integers(-99999, 99999, 5000) * 100,
+                        [0, -0, 1, -1, 99999999 // 10, -(99999999 // 100)]])
+    rows = [(int(a) % 31 - 15, int(a) % 17 - 8, int(a) % 13 + 1, x / 100.0, abs(x) / 77.0) for a, x in enumerate(m)
+            if len("%8.2f%8.2f" % (x / 100.0, abs(x) / 77.0)) == 16]
+    text = hkl_text(rows)
+    got = native_tables.read_hklf4(text)
+    truth = iotbx_numbers(text)
+    assert got is not None and len(got[1]) == len(rows)
+    for a, b in zip(got, truth):
+        assert np.array_equal(a, b)
+    # the plain number the text says is not what iotbx makes of it (7.16 is 7.159999999999999 on x86_64): the kernel follows iotbx
+    assert len(got[1]) > 1000
+
+
+@needs_hklf
+def test_what_stands_after_the_line_of_zeros_is_not_read_and_a_missing_one_ends_at_the_end():
+    rows = [(1, 2, 3, 12.5, 0.5), (-1, 0, 4, -3.25, 1.0)]
+    text = hkl_text(rows) + "_computing_structure_solution     'SHELXT 2018/2 (Sheldrick, 2018)'\nEND\n"
+    got = native_tables.read_hklf4(text)
+    assert got[0].tolist() == [[1, 2, 3], [-1, 0, 4]] and got[1].tolist() == [12.5, -3.25] and got[2].tolist() == [0.5, 1.0]
+    without = native_tables.read_hklf4(hkl_text(rows, end=False))
+    assert without[0].tolist() == [[1, 2, 3], [-1, 0, 4]]
+    unfinished = hkl_text(rows, end=False)[:-1]                 # the last line has no line feed
+    assert native_tables.read_hklf4(unfinished)[1].tolist() == [12.5, -3.25]
+
+
+@needs_hklf
+@pytest.mark.parametrize("text", [
+    "",                                                              # nothing
+    "   0   0   0    0.00    0.00\n",                                # no data
+    "   1   2   3   12.50    0.50   1\n   0   0   0    0.00    0.00\n",          # a batch number
+    "   1   2   3   12.50    0.50\r\n   0   0   0    0.00    0.00\r\n",          # carriage returns
+    "   1   2   3   12.50    0.50\n   1   2\n   0   0   0    0.00    0.00\n",    # a short line
+    "   1   2   3  1250      0.50\n   0   0   0    0.00    0.00\n",              # no point
+    "   1   2   3   12.50     .50\n   0   0   0    0.00    0.00\n",              # no digit in front of the point
+    "   1   2   3  +12.50    0.50\n   0   0   0    0.00    0.00\n",              # a plus
+    "   1   2 x3   12.50    0.50\n   0   0   0    0.00    0.00\n",                # a letter
+    "   1   2   3   1 2.50    0.50\n   0   0   0    0.00    0.00\n",              # a blank inside
+    "   1   2   3   12.5E    0.50\n   0   0   0    0.00    0.00\n",
+])
+def test_a_line_that_is_not_of_the_simple_form_is_left_to_iotbx(text):
+    assert native_tables.read_hklf4(text) is None
+
+
+@needs_hklf
+def test_the_line_of_zeros_may_be_the_last_without_a_line_feed():
+    got = native_tables.read_hklf4("   1   2   3   12.50    0.50\n   0   0   0    0.00    0.00")
+    assert got[0].tolist() == [[1, 2, 3]]
+
+
+def test_read_hklf4_gives_the_same_array_with_and_without_the_kernel(monkeypatch):
+    from cctbx import crystal
+    from takanawa import reflections
+    cs = crystal.symmetry(unit_cell=(10, 12, 14, 90, 100, 90), space_group_symbol="P 1 21/c 1")
+    rng = np.random.default_rng(3)
+    rows = [(int(a), int(b), int(c), float(f), float(abs(f)) / 9) for a, b, c, f in zip(
+        rng.integers(-9, 10, 800), rng.integers(-9, 10, 800), rng.integers(1, 10, 800), np.round(rng.normal(size=800) * 300, 2))]
+    text = hkl_text(rows) + "junk after the end\n"
+    with_kernel = reflections.read_hklf4(text, cs)
+    monkeypatch.setattr(native_tables, "read_hklf4", lambda text: None)
+    without = reflections.read_hklf4(text, cs)
+    assert list(with_kernel.indices()) == list(without.indices())
+    assert np.array_equal(with_kernel.data().as_numpy_array(), without.data().as_numpy_array())
+    assert np.array_equal(with_kernel.sigmas().as_numpy_array(), without.sigmas().as_numpy_array())
+    assert with_kernel.anomalous_flag() == without.anomalous_flag() and with_kernel.is_xray_intensity_array()
+    assert [str(x) for x in with_kernel.info().labels] == [str(x) for x in without.info().labels]

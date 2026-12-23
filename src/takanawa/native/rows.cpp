@@ -558,6 +558,101 @@ TK_API void tk_symmetric_product(int64_t n, const double *packed, double factor,
     }
 }
 
+// The lines of an HKLF 4 file as iotbx reads them (its Fortran emulation, `(3i4,2f8.0)`): `   1   2   3  123.45   12.34` of exactly
+// 28 characters and a line feed, up to the line of 0 0 0.  A number is not the nearest double to its text: fable's
+// string_to_double adds the digits (the first that is not 0 times 1, each next one times 1e-1, 1e-2, ...) and then multiplies
+// or divides by a power of ten made of 1e1, 1e2, 1e4, ...; with `use_fma` each sum is one fused multiply-add, as the C++ of
+// iotbx is where the compiler fused it (arm64).  Returns the number of lines read, or -1 where a line is not of that form (the
+// caller then asks iotbx), or -2 where `capacity` is too small.
+namespace {
+const double TENTHS[17] = {1e0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15, 1e-16};
+const double TENS[4] = {1e1, 1e2, 1e4, 1e8};
+
+// blanks, a minus, digits (4 characters)
+bool fixed_int(const char *f, int width, int32_t *value) {
+    int i = 0;
+    while (i < width && f[i] == ' ') i++;
+    bool negative = false;
+    if (i < width && f[i] == '-') { negative = true; i++; }
+    if (i >= width) return false;
+    int32_t v = 0;
+    for (; i < width; i++) {
+        if (f[i] < '0' || f[i] > '9') return false;
+        v = v * 10 + (f[i] - '0');
+    }
+    *value = negative ? -v : v;
+    return true;
+}
+
+// blanks, a minus, digits, a point, digits (8 characters)
+bool fixed_double(const char *f, int width, bool use_fma, double *value) {
+    int i = 0;
+    while (i < width && f[i] == ' ') i++;
+    bool negative = false;
+    if (i < width && f[i] == '-') { negative = true; i++; }
+    double result = 0;
+    bool had_dot = false, had_19 = false, had_digit_before_dot = false;
+    int rexp = -1, dexp = 0, points = 0;
+    for (; i < width; i++) {
+        const char c = f[i];
+        if (c == '.') {
+            if (!had_digit_before_dot || ++points > 1) return false;
+            had_dot = true;
+            continue;
+        }
+        if (c < '0' || c > '9') return false;
+        if (!had_dot) had_digit_before_dot = true;
+        const int d = c - '0';
+        if (d != 0) {
+            had_19 = true;
+            if (dexp <= 16) result = use_fma ? fma(static_cast<double>(d), TENTHS[dexp], result) : result + d * TENTHS[dexp];
+        }
+        if (had_19) {
+            if (!had_dot) rexp++;
+            dexp++;
+        } else if (had_dot) {
+            rexp--;
+        }
+    }
+    if (points != 1) return false;
+    if (negative) result *= -1;
+    int exp_int = rexp;
+    const bool shrink = exp_int < 0;
+    if (shrink) exp_int = -exp_int;
+    double scale = 1;
+    for (int bit = 0; exp_int != 0 && bit < 4; bit++) {
+        if (exp_int & 1) scale *= TENS[bit];
+        exp_int >>= 1;
+    }
+    if (exp_int != 0) return false;
+    *value = shrink ? result / scale : result * scale;
+    return true;
+}
+}  // namespace
+
+TK_API int64_t tk_read_hklf(const char *text, int64_t length, int64_t capacity, int32_t *hkl, double *data, double *sigma,
+                            int64_t use_fma) {
+    int64_t n = 0;
+    for (int64_t pos = 0; pos < length; pos += 29) {
+        if (pos + 28 > length || (pos + 28 < length && text[pos + 28] != '\n')) return -1;
+        const char *line = text + pos;
+        int32_t h[3];
+        for (int k = 0; k < 3; k++)
+            if (!fixed_int(line + 4 * k, 4, h + k)) return -1;
+        double fo, so;
+        if (!fixed_double(line + 12, 8, use_fma != 0, &fo) || !fixed_double(line + 20, 8, use_fma != 0, &so)) return -1;
+        if (h[0] == 0 && h[1] == 0 && h[2] == 0) return n;
+        if (n >= capacity) return -2;
+        hkl[3 * n] = h[0];
+        hkl[3 * n + 1] = h[1];
+        hkl[3 * n + 2] = h[2];
+        data[n] = fo;
+        sigma[n] = so;
+        n++;
+    }
+    return n;
+}
+
 // sum += part, both row-major n x n, the upper triangle only.
 TK_API void tk_add_upper(int64_t n, const double *part, double *sum) {
     for (int64_t i = 0; i < n; i++) {

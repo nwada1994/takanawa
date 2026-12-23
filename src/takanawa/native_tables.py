@@ -1,6 +1,7 @@
-"""The C++ kernel's functions for the tables of a cycle (cycle_tables.py), declared apart from native_rows.py.
+"""The C++ kernel's functions for the work outside the cycles (the tables of a cycle, cycle_tables.py; the reading of an HKLF 4
+file, reflections.py), declared apart from native_rows.py.
 
-They read the covariance matrix as a packed upper triangle by rows (a numpy array of n (n + 1) / 2 doubles), so that the
+The tables read the covariance matrix as a packed upper triangle by rows (a numpy array of n (n + 1) / 2 doubles), so that the
 dense matrix, which takes about n^2 x 8 bytes (350 MB for 6611 parameters) and several passes over it, is not made.  A
 kernel built before they were added, or none, gives `available()` False and the caller keeps the dense matrix.
 """
@@ -74,3 +75,71 @@ def symmetric_product(packed, n, factor, x):
     y = np.empty(n)
     product(n, packed.ctypes.data, factor, x.ctypes.data, y.ctypes.data)
     return y
+
+
+# ---- the reading of an HKLF 4 file (tk_read_hklf) -----------------------------------------------------------------
+
+_hklf_reader = None         # (function, use_fma) once calibrated, () where it cannot be used
+
+
+def _hklf_function():
+    lib = native_rows.LIB
+    function = getattr(lib, "tk_read_hklf", None) if lib is not None else None
+    if function is not None:
+        function.argtypes = [ctypes.c_char_p, _I, _I, _P, _P, _P, _I]
+        function.restype = _I
+    return function
+
+
+def _read_with(function, raw, use_fma):
+    capacity = len(raw) // 29 + 1
+    hkl = np.empty((capacity, 3), dtype=np.int32)
+    data, sigma = np.empty(capacity), np.empty(capacity)
+    count = function(raw, len(raw), capacity, hkl.ctypes.data, data.ctypes.data, sigma.ctypes.data, int(use_fma))
+    return None if count <= 0 else (hkl[:count], data[:count], sigma[:count])
+
+
+def _calibrated():
+    """(tk_read_hklf, use_fma): iotbx's C++ may have its sums of digits fused into one multiply-add by the compiler (arm64) or
+    not (x86_64), so that its numbers differ in the last bit; the kernel is asked to make the same ones with a text of 500
+    lines, which iotbx reads here, and is used only if one of its two forms gives the same bits."""
+    global _hklf_reader
+    if _hklf_reader is None:
+        _hklf_reader = ()
+        function = _hklf_function()
+        if function is not None:
+            import io
+
+            import iotbx.shelx.hklf
+
+            rng = np.random.default_rng(20261224)
+            mantissa = np.concatenate([rng.integers(-99999999, 99999999, 500) // 10 ** rng.integers(0, 7, 500),
+                                       [0, 1, -1, 5, -5, 99999999, -9999999, 10, 100, 1000, 12345, -12345, 7]])
+            lines = ["%4d%4d%4d%8.2f%8.2f" % (i % 11 - 5, i % 7 - 3, i % 5 + 1, m / 100.0, abs(m) / 300.0) for i, m in enumerate(mantissa)]
+            lines = [line for line in lines if len(line) == 28]
+            text = "\n".join(lines) + "\n   0   0   0    0.00    0.00\n"
+            reader = iotbx.shelx.hklf.reader(file_object=io.StringIO(text))
+            truth = (reader.data().as_numpy_array(), reader.sigmas().as_numpy_array())
+            raw = text.encode("latin-1")
+            for use_fma in (False, True):
+                read = _read_with(function, raw, use_fma)
+                if read is not None and np.array_equal(read[1], truth[0]) and np.array_equal(read[2], truth[1]):
+                    _hklf_reader = (function, use_fma)
+                    break
+    return _hklf_reader or None
+
+
+def read_hklf4(text):
+    """(indices (n x 3 int32), Fo^2, sigma) of the lines of an HKLF 4 text of the form `   1   2   3  123.45   12.34` (exactly 28
+    characters) up to the line of 0 0 0, made as iotbx makes them (same bits), or None where the kernel does not have the
+    function, does not make iotbx's numbers on this machine, or a line is not of that form: iotbx reads those."""
+    try:
+        raw = text.encode("latin-1")
+    except UnicodeEncodeError:
+        return None
+    if not raw or raw[28:29] != b"\n":
+        return None
+    calibrated = _calibrated()
+    if calibrated is None:
+        return None
+    return _read_with(calibrated[0], raw, calibrated[1])

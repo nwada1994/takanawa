@@ -274,6 +274,15 @@ class NoData(ValueError):
 
 def read_hklf4(text, crystal_symmetry):
     """Unmerged Fo^2 with sigmas, as written in the file (indices not mapped)."""
+    from . import native_tables
+    fast = native_tables.read_hklf4(text)
+    if fast is not None:
+        # (the lines of 28 characters that SHELX writes, made by the C++ kernel into the numbers iotbx makes of them)
+        indices, data, sigmas = fast
+        miller_set = miller.set(crystal_symmetry=crystal_symmetry, indices=miller_indices(indices), anomalous_flag=True)
+        array = miller.array(miller_set=miller_set, data=flex.double(data), sigmas=flex.double(sigmas)).set_info(
+            miller.array_info(source_type="shelx_hklf", labels=["obs", "sigmas"]))
+        return array.set_observation_type_xray_intensity()
     try:
         reader = iotbx.shelx.hklf.reader(file_object=io.StringIO(text))
         array = reader.as_miller_arrays(crystal_symmetry=crystal_symmetry,
