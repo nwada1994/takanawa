@@ -248,3 +248,110 @@ def test_the_lines_with_a_batch_number_are_read_as_iotbx_reads_them():
     cs = crystal.symmetry(unit_cell=(10, 12, 14, 90, 100, 90), space_group_symbol="P 1 21/c 1")
     with_kernel = reflections.read_hklf4(text, cs)
     assert list(with_kernel.indices()) == [tuple(int(v) for v in row) for row in truth[0]]
+
+
+def odd_lines(count, seed):
+    """Lines of 28 characters whose fields are what the writers of .hkl files make of them, and also what they should not: a point
+    in front, behind or nowhere, blanks inside, signs, an exponent, a tab, nines and zeros, a field that fills its columns."""
+    rng = np.random.default_rng(seed)
+    chars = np.array(list(" -0123456789.0123456789 EeDd+\t"))
+    digits = np.array(list("0123456789"))
+
+    def field(n):
+        kind = int(rng.integers(0, 6))
+        if kind == 0:
+            return "".join(rng.choice(chars, size=n))
+        number = "".join(rng.choice(digits, size=int(rng.integers(1, n + 1))))
+        if kind == 1 and len(number) < n:
+            at = int(rng.integers(0, len(number) + 1))
+            number = number[:at] + "." + number[at:]
+        elif kind == 2 and len(number) < n - 1:
+            number = "-" + number[:1] + "." + number[1:]
+        elif kind == 3 and len(number) < n:
+            number += "."
+        elif kind == 4:
+            number = "0." + number[:n - 2]
+        elif kind == 5 and rng.integers(0, 2):
+            number = number.replace("0", "9")
+        number = number[:n]
+        return number.rjust(n) if rng.integers(0, 8) else number.ljust(n)
+
+    return ["".join(("%4d" % v) if rng.integers(0, 12) else field(4) for v in rng.integers(-15, 16, 3)) + field(8) + field(8)
+            for _ in range(count)]
+
+
+@needs_hklf
+def test_the_lines_that_the_kernel_takes_are_read_as_iotbx_reads_them_whatever_their_fields_look_like():
+    """Each line alone (with the line of zeros): the kernel leaves it to iotbx or makes the same bits (also a minus zero) and the
+    same indices; the lines that it takes are a part of them (about one in five of these)."""
+    end = "   0   0   0    0.00    0.00\n"
+    taken, differences = 0, []
+    pending = []
+    for line in odd_lines(20000, 5):
+        got = native_tables.read_hklf4(line + "\n" + end)
+        if got is not None:
+            pending.append((line, got))
+    taken = len(pending)
+    # iotbx reads the taken lines in blocks (a block that it cannot read, or reads differently, is asked line by line)
+    for start in range(0, taken, 500):
+        block = pending[start:start + 500]
+        try:
+            truth = iotbx_numbers("\n".join(line for line, _ in block) + "\n" + end)
+        except RuntimeError:
+            truth = None
+        if truth is not None and len(truth[1]) == len(block):
+            mine = [np.concatenate([got[k] for _, got in block]) for k in range(3)]
+            if (np.array_equal(mine[0], truth[0]) and np.array_equal(mine[1].view(np.int64), truth[1].view(np.int64))
+                    and np.array_equal(mine[2].view(np.int64), truth[2].view(np.int64))):
+                continue
+        for line, got in block:
+            truth = iotbx_numbers(line + "\n" + end)
+            if not (np.array_equal(got[0], truth[0]) and np.array_equal(got[1].view(np.int64), truth[1].view(np.int64))
+                    and np.array_equal(got[2].view(np.int64), truth[2].view(np.int64))):
+                differences.append(line)
+    assert taken > 1000
+    assert not differences, differences[:5]
+
+
+@needs_hklf
+@pytest.mark.parametrize("text", [
+    "   1   2   3   12.50    0.50\n   0   0   0    0.00    0.00\n",
+    "   1   2   3   12.50    0.50\n   1   2   3   12.50    0.50\n   0   0   0    0.00    0.00\nthe rest is not read\n   1   2   3\n",
+    "   1   2   3   12.50    0.50\n   1   2   3   12.50    0.50",          # no line of zeros, no line feed at the end
+    "   1   2   3   12.50    0.50\n   1   2   3   12.50    0.50\n",
+    "   1   2   3   12.50    0.50\n   1   2   3   12.50    0.50\n\n",         # a blank line at the end
+    "   1   2   3   12.50    0.50\n   0   0   0    0.00    0.00\r\n",
+    "   1   2   3   12.50    0.50\r\n   1   2   3   12.50    0.50\r\n   0   0   0    0.00    0.00\r\n",
+    "   1   2   3   12.50    0.50\n   1   2   3   12.5",                        # cut in the middle of a line
+    "   1   2   3   12.50    0.50\n   1   2   3   12.50    0.5",
+    "   1   2   3   12.50    0.50\n   1   2   3   12.50    0.50\n   1   2",
+    "   1   2   3   12.50    0.50\n   1   2   3   12.50    0.50   \n   0   0   0    0.00    0.00\n",
+    "   1   2   3 1250.        0.50\n   0   0   0    0.00    0.00\n",
+    "   1   2   3  -12.50   -0.50\n  -1  -2  -3 -999999.  9999999\n   0   0   0    0.00    0.00\n",
+    "   1   2   3  12.5E+1    0.50\n   0   0   0    0.00    0.00\n",
+    "   1   2   3  1.0E+400    0.50\n   0   0   0    0.00    0.00\n",
+    "   1   2   3   12.50    0.50  -1\n   1   2   4   12.50    0.50  -2\n   0   0   0    0.00    0.00   0\n",     # HKLF 5 numbers
+    "   1   2   3   12.50    0.50  -1\n   1   2   4   12.50    0.50   1\n   1   2   5   12.50    0.50    \n   0   0   0    0.00    0.00   0\n",
+    "   1   2   3   12.50    0.50\n   1   2   3   12.50    0.50  -1\n   0   0   0    0.00    0.00\n",             # 28 and 32 mixed
+    "   1   2   3   12.50    0.50  -1\n   1   2   3   12.50    0.50\n   0   0   0    0.00    0.00\n",
+    "   1   2   3   12.50    0.50\n\t  1   2   4   12.50    0.50\n   0   0   0    0.00    0.00\n",
+    "   0   0   0    0.00    0.00\n",
+    "",
+    "\n",
+    "\n   1   2   3   12.50    0.50\n",
+])
+def test_the_whole_reader_gives_the_array_or_the_error_iotbx_gives(monkeypatch, text):
+    from cctbx import crystal
+    cs = crystal.symmetry(unit_cell=(10, 12, 14, 90, 100, 90), space_group_symbol="P 1 21/c 1")
+
+    def read():
+        try:
+            array = reflections.read_hklf4(text, cs)
+        except Exception as e:
+            return type(e), str(e)
+        return (list(array.indices()), array.data().as_numpy_array().view(np.int64).tolist(),
+                array.sigmas().as_numpy_array().view(np.int64).tolist(), array.anomalous_flag(), array.is_xray_intensity_array())
+
+    with_kernel = read()
+    monkeypatch.setattr(native_tables, "read_hklf4", lambda text: None)
+    assert with_kernel == read()
