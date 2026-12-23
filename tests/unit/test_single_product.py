@@ -641,7 +641,7 @@ def test_the_sample_of_the_rows_is_in_the_data_whatever_its_size():
     for n in (1, 3, 96, 97, 387, 100000):
         for start, end in native_rows.sample_ranges(n):
             assert 0 <= start < end <= n
-    assert native_rows.sample_ranges(96) == [(0, 96)] and len(native_rows.sample_ranges(100000)) == 3
+    assert native_rows.sample_ranges(96) == [(0, 96)] and len(native_rows.sample_ranges(100000)) == 12
 
 
 @needs

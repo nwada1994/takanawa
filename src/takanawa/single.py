@@ -24,7 +24,7 @@ The safeguards, which keep the results of shelxl's criteria (§2):
   S atom at the centre of a structure without anomalous scattering, the coordinate along the polar axis of P2_1 where one atom
   has all the intensity) is made again in double too, and so are the cycles after it: the float rows of a sample of the
   reflections are compared with double ones (`native_rows.check_rows`, `require_digits`), and a column with a relative error of
-  1e-3 or more (5e-7 or less where the column is a derivative, 1e7 or more where it is noise) makes it double.  The noise has a
+  1e-3 or more (2.3e-6 or less in the structures looked at, 1e7 or more where it is noise) makes it double.  The noise has a
   diagonal of about 1e-15 of the largest, which D-50's floor (eps64 n max diag) does not take out where there are few parameters,
   and the elimination of the scale factor does not see it (the column is noise before it too);
 - a block of rows whose values leave float's range, and sums that are not finite, are made again in double

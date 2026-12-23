@@ -372,12 +372,13 @@ def normal_sums(p, fo, make_rows, workers, block, float32=False):
     return normal, yo, yc
 
 
-def sample_ranges(n, size=32):
+def sample_ranges(n, size=8, count=12):
     """The reflections (ranges start:end) whose float rows are compared with double ones: all of them where there are few, else
-    three ranges of `size` at a tenth, a half and nine tenths of the way through the data."""
-    if n <= 3 * size:
+    `count` ranges of `size` spread over the data (many short ones, so that they do not all lie in one zone of the lattice)."""
+    if n <= count * size:
         return [(0, n)]
-    return [(int(f * (n - size)), int(f * (n - size)) + size) for f in (0.1, 0.5, 0.9)]
+    starts = [int((i + 0.5) / count * (n - size)) for i in range(count)]
+    return [(start, start + size) for start in starts]
 
 
 def check_rows(make_rows, n, p):
@@ -391,9 +392,9 @@ def check_rows(make_rows, n, p):
             with np.errstate(over="ignore", invalid="ignore"):
                 make_rows(start, end, rows32)
         except FloatRange:
-            return                  # the blocks beyond float's range are made again in double one by one (normal_sums)
+            continue                # the blocks beyond float's range are made again in double one by one (normal_sums)
         if not np.isfinite(rows32).all():
-            return                  # and the sums that are not finite (build)
+            continue                # and the sums that are not finite (build)
         make_rows(start, end, rows64)
         difference = rows32.astype(float) - rows64
         error += np.einsum("ij,ij->j", difference, difference)
