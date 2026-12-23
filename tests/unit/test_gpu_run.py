@@ -63,7 +63,7 @@ def same_res(a, b):
 
 def steady(text):
     """The lines of a listing or a screen that are the same from run to run (no time, no memory, no command line)."""
-    return [line for line in text.splitlines() if not VARYING.search(line)]
+    return [line for line in text.splitlines() if line.strip() and not VARYING.search(line)]
 
 
 def test_without_gpu_nothing_of_it_is_in_the_output_and_the_driver_is_not_looked_at(tmp_path, monkeypatch):

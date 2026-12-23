@@ -494,7 +494,7 @@ def test_the_card_that_fails_at_the_start_leaves_the_cpu_result_as_it_was(monkey
 
 
 @needs_cpu_kernel
-@pytest.mark.parametrize("name, after, code", [("cuMemAlloc_v2", 3, 2), ("cuMemHostAlloc", 2, 2), ("cuLaunchKernel", 3, 719),
+@pytest.mark.parametrize("name, after, code", [("cuMemAlloc_v2", 1, 2), ("cuMemHostAlloc", 0, 2), ("cuLaunchKernel", 3, 719),
                                                ("cuMemcpyHtoDAsync_v2", 4, 719), ("cuEventRecord", 7, 719),
                                                ("cuMemcpyDtoH_v2", 0, 719)])
 def test_a_failure_in_the_middle_of_a_sum_is_the_cpu_result_and_one_line(monkeypatch, fake, name, after, code):
@@ -514,6 +514,28 @@ def test_a_failure_in_the_middle_of_a_sum_is_the_cpu_result_and_one_line(monkeyp
     assert say.warned[0].endswith("; the CPU does the rest of the work")
     assert fake.bytes_held() == 0 and gpu._device is None
     assert gpu.unavailable() is not None and gpu.unavailable() in say.warned[0]       # not tried again in this process
+
+
+@needs_cpu_kernel
+def test_no_memory_for_the_scratch_of_a_block_made_again_in_double_is_the_cpu_result(monkeypatch, fake):
+    """The sum D and the first slot are made (two allocations of the card), and then a block leaves float's range: the card has
+    no memory for its double product (the third allocation fails): the card is given back and the sum is the CPU's, bit for bit.
+    One thread, so that the allocations are in this order whatever the machine does."""
+    fo, base = synthetic(900, 90)
+
+    def make_rows(start, end, design):
+        if start == 300 and design.dtype == np.float32:
+            raise native_rows.FloatRange(end - start)
+        return base(start, end, design)
+    expected = cpu_sums(90, fo, make_rows, 1, 100)
+    fake.fail("cuMemAlloc_v2", after=2, code=2)
+    say = Say().configure(always=True)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    got = native_rows.normal_sums(90, fo, make_rows, 1, 100, True)
+    for a, b in zip(got, expected):
+        assert a.tobytes() == b.tobytes()
+    assert len(say.warned) == 1 and "cuMemAlloc" in say.warned[0] and "out of memory" in say.warned[0]
+    assert fake.bytes_held() == 0
 
 
 @needs_cpu_kernel
@@ -633,7 +655,7 @@ def test_an_exception_in_a_block_gives_the_card_back_in_a_usable_state(monkeypat
 
 @needs_gpu
 @needs_cpu_kernel
-@pytest.mark.parametrize("name, after", [("cuMemAlloc_v2", 3), ("cuLaunchKernel", 4), ("cuMemHostAlloc", 2)])
+@pytest.mark.parametrize("name, after", [("cuMemAlloc_v2", 1), ("cuLaunchKernel", 4), ("cuMemHostAlloc", 0)])
 def test_a_command_of_the_real_driver_that_fails_is_the_cpu_result(monkeypatch, name, after):
     """The same as with the fake card, on the real one: the function of the driver is replaced by one that answers
     CUDA_ERROR_OUT_OF_MEMORY / a launch failure after a number of calls (the sums that follow are the CPU's)."""

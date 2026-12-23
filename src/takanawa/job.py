@@ -2315,8 +2315,10 @@ def run(name, threads=None, stream=None, flags=None):
     # the run says of it is one line of name.lst (the GPU's name, or that a small structure is left to the CPU) or one warning
     # on the screen and in name.lst (a card that cannot be used, or that failed): above the first cycle, where it is decided
     wanted = bool((flags or {}).get("gpu")) or gpu.environment_always()
-    gpu.configure(wanted, gpu.environment_always(), inform=lambda text: out.lst_note(" " + text),
-                  warn=lambda text: out.stars("Warning: " + text))
+    def gpu_warns(text):
+        out.apart_from_lines_above()
+        out.stars("Warning: " + text)
+    gpu.configure(wanted, gpu.environment_always(), inform=lambda text: out.lst_note(" " + text), warn=gpu_warns)
     if wanted:
         gpu.begin()
     # shelxl closes the run with its 'finished' box, except when it cannot open
