@@ -186,7 +186,7 @@ def _shelx_sigmas(array, scale):
     times the HKLF scale factors (`scale`), and then a sigma of 0 is SIGMA_ZERO.
     The order matters: with HKLF 4 2 a sigma of 0 comes out as 0.1, not 0.2
     (docs/findings/ls0-and-sigma0.md)."""
-    sigmas = np.abs(np.asarray(array.sigmas(), dtype=float)) * scale
+    sigmas = np.abs(array.sigmas().as_numpy_array()) * scale
     return flex.double(np.where(sigmas == 0, SIGMA_ZERO, sigmas))
 
 
@@ -232,8 +232,8 @@ def shelx_merge(array, inconsistent=None):
     perm = array.sort_permutation(by_value="packed_indices")
     array = array.select(perm)
     hkl = index_array(array.indices())
-    i_obs = np.array(array.data())
-    s_obs = np.array(array.sigmas())
+    i_obs = array.data().as_numpy_array()
+    s_obs = array.sigmas().as_numpy_array()
     starts = np.flatnonzero(np.r_[True, np.any(hkl[1:] != hkl[:-1], axis=1)])
     n = np.diff(np.r_[starts, len(i_obs)])
     w = np.where(i_obs > 3 * s_obs, i_obs / s_obs**2, 3 / s_obs)
