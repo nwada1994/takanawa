@@ -85,14 +85,14 @@ def structure_factors(indices, symmetry, xs, held=None, parts="both", abin=True)
     return full, zero
 
 
-def component_factors(indices, scalar_indices, symmetry, xs, held=None, abin=True, absent=None):
+def component_factors(indices, scalar_indices, symmetry, xs, held=None, abin=True, absent=None, zero_fdp=False):
     """F of the lines that a twin law makes of measured reflections: `indices` are the indices of the lines and `scalar_indices`
     those of the measurements.  The form factors and the isotropic Debye-Waller factor are those of the measured index and the
     anisotropic one and the phases those of the line's own index, and an index that the centring extinguishes has F = 0
     (shelxl's rule for the components of a twin: docs/findings/twin.md, 0.4.0).  Without the C++ kernel, or with atoms held at
     a floor of the Debye-Waller exponent, the form factors are those of the line's index (the same where the twin law keeps
     the metric of the lattice).  `absent`: a boolean array of the lines that the symmetry extinguishes (tested on the index before
-    it was rounded: twin.absent_real); None tests the indices."""
+    it was rounded: twin.absent_real); None tests the indices.  `zero_fdp`: F0 (f'' set to zero) instead of F."""
     from . import native_rows, twin
 
     indices = np.array([tuple(h) for h in indices], dtype=np.int64).reshape(-1, 3)
@@ -101,12 +101,17 @@ def component_factors(indices, scalar_indices, symmetry, xs, held=None, abin=Tru
     if native_rows.LIB is not None and not held:
         scalar = [tuple(int(v) for v in h) for h in scalar_indices]
         lines = flex.miller_index([tuple(int(v) for v in h) for h in indices])
-        kernel = native_rows.Kernel(native_rows.Structure(xs, lines, flex.miller_index(scalar)), xs, None)
+        calculated = xs
+        if zero_fdp:
+            calculated = xs.deep_copy_scatterers()
+            for scatterer in calculated.scatterers():
+                scatterer.fdp = 0.0
+        kernel = native_rows.Kernel(native_rows.Structure(calculated, lines, flex.miller_index(scalar)), calculated, None)
         partial = getattr(xs, "_takanawa_abin", None) if abin else None
         add = None if partial is None else np.asarray(partial.at(indices), dtype=complex)
         full = native_rows.intensities(kernel, len(indices), 1, add)[0]
     else:
-        full = structure_factors(indices, symmetry, xs, held, parts="F", abin=abin)[0]
+        full = structure_factors(indices, symmetry, xs, held, parts="F0" if zero_fdp else "F", abin=abin)[0 if not zero_fdp else 1]
     return np.where(absent, 0.0, full)
 
 
@@ -154,20 +159,23 @@ class KeptFactors:
         return self._parts[part].copy()
 
 
-def f0_amplitudes(miller_array, xs, held=None, swat=None, kept=None):
-    """|F0| at the indices of the miller array (see structure_factors); with SWAT, A |F0| (the
+def f0_amplitudes(miller_array, xs, held=None, swat=None, kept=None, indices=None):
+    """|F0| at the indices of the miller array (see structure_factors), or at `indices` (a flex.miller_index of the same length: the
+    index a measurement of a general twin is written under); with SWAT, A |F0| (the
     multiplier of the calculation after the cycles, swat.py: SHELXL's Fc of LIST 6 and of the
     difference map is that of the corrected structure factor).  `kept`: a KeptFactors, which F0
     is taken from (and calculated into) instead of being calculated again."""
+    if indices is None:
+        indices = miller_array.indices()
     if kept is None:
-        zero = structure_factors(miller_array.indices(), miller_array.crystal_symmetry(), xs, held,
+        zero = structure_factors(indices, miller_array.crystal_symmetry(), xs, held,
                                  parts="F0")[1]
     else:
-        zero = kept.get("F0", miller_array.indices(), miller_array.crystal_symmetry(), xs, held)
+        zero = kept.get("F0", indices, miller_array.crystal_symmetry(), xs, held)
     f0 = np.abs(zero)
     if swat is not None:
         from . import swat as swat_module
-        s_sq = swat_module.s_squared(xs.unit_cell(), miller_array.indices(), True)
+        s_sq = swat_module.s_squared(xs.unit_cell(), indices, True)
         f0 = f0 * swat_module.multipliers(s_sq, *swat.values)[0]
     return f0
 
@@ -183,7 +191,7 @@ def classes(indices, symmetry):
     return unique, np.asarray(inverse).reshape(-1)
 
 
-def build(indices, symmetry, fo_sq, sigmas, fc_sq, f0, k, extinction_multipliers=None, skip_unusable=False):
+def build(indices, symmetry, fo_sq, sigmas, fc_sq, f0, k, extinction_multipliers=None, skip_unusable=False, last_rank=None):
     """The Fourier data of the reflections, all arrays in the order of
     `indices` (miller indices): Fo^2 and sigma as read (merged), |F|^2 with
     f'', |F0| with f'' = 0, and the scale factor k.  `skip_unusable` (HKLF 5 data): a measurement whose |F|^2 (the mixed
@@ -193,7 +201,9 @@ def build(indices, symmetry, fo_sq, sigmas, fc_sq, f0, k, extinction_multipliers
     the lines of a class with the weights of Fo^2/(K m) and sigma/(K m), which are those of Fo^2 and sigma times m (Fo^2/sigma^2 m,
     3 m/sigma), whatever the kind of data; the lines of one class have other mixed intensities, so other m (HKLF 5 data: docs/findings/
     hklf5-abin-twst.md, `T-1c`; HKLF 4 data: the Friedel opposites of a non-centrosymmetric class under MERG 2, the lines of a twin
-    class: `T-1c fix`, decision A)."""
+    class: `T-1c fix`, decision A).  `last_rank` (a general twin: the position of each measurement in the order of the .fcf): the |F0| of a
+    class is that of its member that comes last (the members of a class can have |F0| that differ by the lines of the components,
+    `Refinement.fourier_f0`, and shelxl has the last one's; docs/findings/twin.md, 0.4.0), and the mean of them without it."""
     fo_sq = np.asarray(fo_sq, dtype=float)
     sigmas = np.asarray(sigmas, dtype=float)
     f_sq = np.asarray(fc_sq, dtype=float)
@@ -218,8 +228,13 @@ def build(indices, symmetry, fo_sq, sigmas, fc_sq, f0, k, extinction_multipliers
         sigma = np.sqrt(1.0 / np.bincount(inverse, weights=inverse_sigma_sq, minlength=n))
     # a class all of whose reflections have |F| below ZERO_F is left out
     live = np.bincount(inverse, weights=usable.astype(float), minlength=n) > 0
+    if last_rank is None:
+        class_f0 = np.bincount(inverse, weights=f0, minlength=n) / counts
+    else:
+        order = np.lexsort((np.asarray(last_rank), inverse))
+        class_f0 = f0[order[np.searchsorted(inverse[order], np.arange(n), side="right") - 1]]
     return FourierData(
         indices=unique[live],
         fo_sq=np.maximum(mean, 0.0)[live],
         sigma=(sigma / k)[live],
-        f0=(np.bincount(inverse, weights=f0, minlength=n) / counts)[live])
+        f0=class_f0[live])

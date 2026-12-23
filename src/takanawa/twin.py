@@ -38,6 +38,29 @@ def absent_real(group, indices):
     return out
 
 
+def written_indices(group, base, law_rows):
+    """(written, lines): `written` (n x 3) is the index that shelxl writes each measurement under (the .fcf of LIST 4 and 6, the Fourier
+    data, the table of the most disagreeable reflections): the measurement's own index `base` (the representative of its class: the
+    largest (l, k, h)), or, where that is a systematic absence of the first component (centring, glide, screw: the measurement is kept
+    for another component that is present), the index that the matrix of the first component that is present makes of it, as it is
+    made (rounded, and not put in the class's representative); `lines` (n) is the number of components of the measurement that are
+    present (the lines whose intensities the mixed one is the sum of).  docs/findings/twin.md, 0.4.0, `the index of a measurement
+    whose first component is absent`."""
+    base = np.asarray(base, dtype=np.int64).reshape(-1, 3)
+    written = base.copy()
+    own_absent = absent_real(group, base)
+    todo = own_absent.copy()
+    lines = (~own_absent).astype(np.int64)
+    for law in law_rows:
+        rounded, exact = component_indices(base, law)
+        present = ~absent_real(group, exact)
+        lines += present
+        take = todo & present
+        written[take] = rounded[take]
+        todo &= ~take
+    return written, lines
+
+
 def uncertain_lines(group, hkl, law_rows):
     """The number of lines (a measurement and one of its components, the matrices being `law_rows`) whose component index shelxl
     makes in a way that is not verified: the matrix has numbers that are not integers, the index it makes is not an integer nor a

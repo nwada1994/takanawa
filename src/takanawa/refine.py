@@ -1862,14 +1862,72 @@ class Refinement:
         measurements under their labels (the index of a measurement may repeat)."""
         return self.hklf5.labelled() if self.hklf5 is not None else self.ls.observations.fo_sq
 
+    def written_rows(self):
+        """(written, own, moved) of the Fourier observations of a general twin: the index each is written under (fcf.written_indices), the
+        index of the measurement (`own`, as in the merged data), and where the two differ (`moved`: the measurement's first component is a
+        systematic absence and the index is that of a component that is present); None without a general twin."""
+        if self.twin_law_rows is None:
+            return None
+        from . import fcf
+        fo = self.fourier_observations()
+        group = self.model.xray_structure.space_group()
+        own = np.array(list(fo.indices()), dtype=np.int64).reshape(-1, 3)
+        reps = reflections.representatives(own, group, not fo.anomalous_flag())
+        written = np.array(fcf.written_indices(self, [tuple(h) for h in reps])[0], dtype=np.int64).reshape(-1, 3)
+        return written, own, np.any(written != reps, axis=1)
+
+    def fourier_indices(self):
+        """The indices that the Fourier data are classed and calculated at, for the observations of `fourier_observations`: their own,
+        and, in a general twin, for a measurement whose own index is a systematic absence, the index that the matrix of the first
+        component that is present makes of it (fcf.written_indices; the .fcf writes it under that index and shelxl takes it into the class
+        of that index)."""
+        rows = self.written_rows()
+        if rows is None:
+            return self.fourier_observations().indices()
+        return flex.miller_index([tuple(int(v) for v in h) for h in rows[0]])
+
+    def fourier_rank(self):
+        """The place of each Fourier observation of a general twin in the order of the .fcf (the largest (l, k, h) of the class of its own
+        index first); None without a general twin."""
+        rows = self.written_rows()
+        if rows is None:
+            return None
+        fo = self.fourier_observations()
+        reps = reflections.representatives(rows[1], self.model.xray_structure.space_group(), not fo.anomalous_flag())
+        rank = np.empty(len(reps), dtype=np.int64)
+        rank[np.lexsort((reps[:, 0], reps[:, 1], reps[:, 2]))] = np.arange(len(reps))
+        return rank
+
+    def fourier_f0(self, fo, indices):
+        """|F0| of the Fourier observations `fo` at `indices` (fourier_indices): at the index of each, and, for a measurement of a general
+        twin that is written under the index of a component, F0 of that component's line (the form factors and the isotropic
+        Debye-Waller factor at the measurement's own index, the anisotropic one and the phase at the line's: the lines of the least
+        squares, fourier_data.component_factors), with the A + iB of ABIN of the line."""
+        xs = self.model.xray_structure
+        f0 = fourier.f0_amplitudes(fo, xs, held=self._held, swat=self.swat, kept=self._kept_factors, indices=indices)
+        rows = self.written_rows()
+        if rows is None or not rows[2].any():
+            return f0
+        written, own, moved = rows
+        zero = fourier.component_factors(written[moved], own[moved], fo.crystal_symmetry(), xs, held=self._held, abin=False,
+                                         absent=np.zeros(int(moved.sum()), dtype=bool), zero_fdp=True)
+        partial = getattr(xs, "_takanawa_abin", None)
+        if partial is not None:
+            added = np.asarray(partial.at(written[moved], lines=True), dtype=complex)
+            zero = zero + (np.real(added) if partial.centric else added)
+        f0 = np.array(f0, dtype=float)
+        f0[moved] = np.abs(zero)
+        return f0
+
     def _fourier_data_at_scale(self, scale):
         ls = self.ls
         fo = self.fourier_observations()
         xs = self.model.xray_structure
-        f0 = fourier.f0_amplitudes(fo, xs, held=self._held, swat=self.swat, kept=self._kept_factors)
+        indices = self.fourier_indices()
+        f0 = self.fourier_f0(fo, indices)
         if self.extinction is None:
-            return fourier.build(fo.indices(), fo.crystal_symmetry(), fo.data(), fo.sigmas(),
-                                 ls.fc_sq.data(), f0, scale, skip_unusable=self.hklf5 is not None)
+            return fourier.build(indices, fo.crystal_symmetry(), fo.data(), fo.sigmas(),
+                                 ls.fc_sq.data(), f0, scale, skip_unusable=self.hklf5 is not None, last_rank=self.fourier_rank())
         if self.basf_fractions:
             raw = np.asarray(ls.fc_sq.data(), dtype=float) / ls.extinction_multipliers
         else:
@@ -1877,8 +1935,9 @@ class Refinement:
             raw = np.abs(full) ** 2
         multipliers = [self.extinction.compute(h, float(value), False)[0]
                        for h, value in zip(fo.indices(), raw)]
-        return fourier.build(fo.indices(), fo.crystal_symmetry(), fo.data(), fo.sigmas(),
-                             raw, f0, scale, extinction_multipliers=multipliers, skip_unusable=self.hklf5 is not None)
+        return fourier.build(indices, fo.crystal_symmetry(), fo.data(), fo.sigmas(),
+                             raw, f0, scale, extinction_multipliers=multipliers, skip_unusable=self.hklf5 is not None,
+                             last_rank=self.fourier_rank())
 
     def r1_after_friedel_merging(self):
         """(R1, n) over the Friedel classes of the Fourier data, as the listing

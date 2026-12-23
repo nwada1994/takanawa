@@ -55,10 +55,15 @@ def coefficients(fo_sq, sigma, f0, calc_scale=None):
     return weight(sigma, amplitude) * (fo - calculated) * unit
 
 
-def difference_coefficients(data, symmetry, xs, calc_scale=None):
+def difference_coefficients(data, symmetry, xs, calc_scale=None, rescale=False):
     """(miller indices, complex coefficients) of the difference map for the
     FourierData `data`: w (Fo' - |F0|) F0 / |F0| for each Friedel class."""
     _, zero = fourier_data.structure_factors(data.indices, symmetry, xs, parts="F0")
+    if rescale:
+        # (the amplitude of a class of a general twin is the mean of its members' |F0|, which can differ from |F0| at the class's index by
+        # the lines of the components: Refinement.fourier_f0)
+        amplitude = np.abs(zero)
+        zero = np.where(amplitude > 0, zero / np.maximum(amplitude, 1e-30) * data.f0, zero)
     indices = flex.miller_index([tuple(int(v) for v in h) for h in data.indices])
     return indices, coefficients(data.fo_sq, data.sigma, zero, calc_scale)
 
@@ -727,11 +732,11 @@ def fourier_data_at(refinement, k_res):
     fo = refinement.fourier_observations()
     if refinement.extinction is not None:
         return refinement._fourier_data_at_scale(one_pass_scale(refinement, k_res))
+    indices = refinement.fourier_indices()
     return fourier_data.build(
-        fo.indices(), fo.crystal_symmetry(), fo.data(), fo.sigmas(), ls.fc_sq.data(),
-        fourier_data.f0_amplitudes(fo, refinement.model.xray_structure, swat=refinement.swat,
-                                   kept=refinement._kept_factors),
-        one_pass_scale(refinement, k_res), skip_unusable=refinement.hklf5 is not None)
+        indices, fo.crystal_symmetry(), fo.data(), fo.sigmas(), ls.fc_sq.data(),
+        refinement.fourier_f0(fo, indices),
+        one_pass_scale(refinement, k_res), skip_unusable=refinement.hklf5 is not None, last_rank=refinement.fourier_rank())
 
 
 def difference_map(refinement, setting, k_res=None):
@@ -752,7 +757,7 @@ def difference_map(refinement, setting, k_res=None):
         from . import swat as swat_module
         calc_scale = swat_module.multipliers(
             swat_module.s_squared(xs.unit_cell(), data.indices, True), *refinement.swat.values)[0]
-    indices, coefficient = difference_coefficients(data, cs, xs, calc_scale)
+    indices, coefficient = difference_coefficients(data, cs, xs, calc_scale, rescale=refinement.twin_law_rows is not None)
     h, f = p1_coefficients(indices, coefficient, cs)
     if setting.explicit is not None:
         grid = setting.explicit

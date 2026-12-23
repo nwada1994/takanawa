@@ -148,6 +148,9 @@ class Reflection:
     f_calc: float = 0.0      # LIST 6: |F0|
     phase: float = 0.0       # LIST 6: phase of F0, degrees
     status: str = "o"        # LIST 4: observed
+    order: tuple = None      # LIST 4 of a general twin: the representative of the row's class, where `hkl` may be another index (the one
+                             # of a component that is present when the first is absent), and the number of components that are present
+    lines: int = 1
 
 
 @dataclass
@@ -306,6 +309,11 @@ def calculated_intensities(refinement, fo, abin=True):
     full, _ = fourier_data.structure_factors(reps, cs, xs, held=refinement._held, parts="F", abin=abin)
     components = getattr(refinement, "twin_components", ())
     mates = []
+    if getattr(refinement, "twin_law_rows", None) is not None:
+        # the first component of a measurement whose own index is a systematic absence has F = 0 (A + iB of ABIN too: the least squares
+        # has the same, native_rows.Lines.absent)
+        from . import twin
+        full = np.where(twin.absent_real(sg, np.array(reps, dtype=np.int64).reshape(-1, 3)), 0.0, full)
     if components:
         from . import twin
         rows = getattr(refinement, "twin_law_rows", None)
@@ -347,6 +355,54 @@ def calculated_intensities(refinement, fo, abin=True):
     multiplier = [extinction.compute(hkl, value, False)[0] if extinction is not None else 1.0
                   for hkl, value in zip(reps, intensity)]
     return reps, np.asarray(intensity, dtype=float), np.asarray(multiplier, dtype=float), full, a
+
+
+def written_indices(refinement, reps):
+    """(written, lines): the index that the .fcf writes each reflection under, for the representatives `reps` of the classes of a set of
+    merged reflections, and the number of lines (components that are present) that each has.  The index is the representative
+    itself, except in a general twin, where a measurement whose own index is a systematic absence is written under the index that the
+    matrix of the first component that is present makes of it (twin.written_indices); the lines are 1 without a general twin."""
+    rows = getattr(refinement, "twin_law_rows", None)
+    if rows is None:
+        return [tuple(int(v) for v in h) for h in reps], np.ones(len(reps), dtype=np.int64)
+    from . import twin
+    written, lines = twin.written_indices(refinement.model.xray_structure.space_group(),
+                                          np.array(reps, dtype=np.int64).reshape(-1, 3), rows)
+    return [tuple(int(v) for v in h) for h in written], lines
+
+
+# shelxl's LIST 4 of a twin has the reflections in blocks: the classes in the order of the representatives (the largest (l, k, h)), in
+# blocks of as many classes as fit in 623 lines (a line is a component of a class that is present: the sum of the intensities that the
+# mixed one is), and each block in the order of the indices that the rows are written under (docs/findings/twin.md, 0.4.0)
+LINES_PER_BLOCK = 623
+
+
+def listed_order(own, written, lines):
+    """The order of the rows of LIST 4 of a general twin, as indices into the rows: the rows in the order of `own` (n x 3 integers, the
+    representative of each class), cut into blocks that hold at most LINES_PER_BLOCK lines (`lines`, the number of present components
+    of each row), and the rows of each block in the order of `written` (the index each is written under); rows with the same index stay in
+    the order of `own`.  The same as the order of `own` where nothing is written under another index."""
+    own = np.asarray(own, dtype=np.int64).reshape(-1, 3)
+    written = np.asarray(written, dtype=np.int64).reshape(-1, 3)
+    first = np.lexsort((own[:, 0], own[:, 1], own[:, 2]))
+    if np.array_equal(own, written):
+        return first
+    order = []
+    block, total = [], 0
+    for row in first:
+        if block and total + lines[row] > LINES_PER_BLOCK:
+            order += _by_written(block, written)
+            block, total = [], 0
+        block.append(int(row))
+        total += int(lines[row])
+    order += _by_written(block, written)
+    return np.array(order, dtype=np.int64)
+
+
+def _by_written(rows, written):
+    # (rows written under the same index stay in the order of their representatives; SHELXL's order of such rows in a block is neither
+    # that nor the opposite and none of nine sorting algorithms gave it: a known difference, docs/findings/twin.md, 0.4.0)
+    return sorted(rows, key=lambda r: (written[r][2], written[r][1], written[r][0]))
 
 
 def _observation_sets(refinement):
@@ -395,9 +451,12 @@ def document(refinement, ins, name, list_code):
             a = swat_module.multipliers(
                 swat_module.s_squared(xs.unit_cell(), reps, True), *swat.values)[0]
             magnitudes = list(abs(full) * a) + list(abs(mates) * a)
-        for hkl, fo, sig, z, multiplier in zip(reps, data.fo_sq, data.sigma, zero, a):
+        # (a class of a general twin has the mean of |F0| of its members as its Fc: members whose first component is absent are written under the
+        # index of a component and have the line's F0, Refinement.fourier_f0)
+        amplitudes = np.abs(zero) if getattr(refinement, "twin_law_rows", None) is None else np.asarray(data.f0, dtype=float)
+        for hkl, fo, sig, z, amplitude, multiplier in zip(reps, data.fo_sq, data.sigma, zero, amplitudes, a):
             rows.append(Reflection(hkl=hkl, f_sq_meas=float(fo), f_sq_sigma=float(sig),
-                                   f_calc=float(abs(z) * multiplier), phase=phase_degrees(z)))
+                                   f_calc=float(amplitude * multiplier), phase=phase_degrees(z)))
         free = getattr(refinement, "free", None)
         if free is not None and free.n_free and refinement.hklf5 is None:
             # LIST 6 has none of the free reflections, but the header (the maximum |F| and the resolution) counts them
@@ -435,8 +494,9 @@ def document(refinement, ins, name, list_code):
         for fo, status in _observation_sets(refinement):
             reps, intensity, multiplier, full, a = calculated_intensities(refinement, fo, abin=status == "o")
             magnitudes += list(abs(full) * a)
-            for hkl, value, sig, i, m in zip(reps, fo.data(), fo.sigmas(), intensity, multiplier):
-                rows.append(Reflection(hkl=hkl, f_sq_calc=float(i), f_sq_meas=float(value) / (k * m),
+            written, lines = written_indices(refinement, reps)
+            for hkl, own, count, value, sig, i, m in zip(written, reps, lines, fo.data(), fo.sigmas(), intensity, multiplier):
+                rows.append(Reflection(hkl=hkl, order=own, lines=int(count), f_sq_calc=float(i), f_sq_meas=float(value) / (k * m),
                                        f_sq_sigma=float(sig) / (k * m), status=status))
     components = getattr(refinement, "twin_components", ())
     if refinement.hklf5 is not None:
@@ -461,10 +521,19 @@ def document(refinement, ins, name, list_code):
             largest = max(largest, float(calculated_intensities(refinement, free.free, abin=False)[1].max()))
         magnitudes = [math.sqrt(largest)]
     if refinement.hklf5 is None or list_code == 6:
-        rows.sort(key=lambda r: (r.hkl[2], r.hkl[1], r.hkl[0]))
+        if any(r.order is not None for r in rows):
+            ordered = listed_order([r.order for r in rows], [r.hkl for r in rows], np.array([r.lines for r in rows]))
+            rows = [rows[i] for i in ordered]
+        else:
+            rows.sort(key=lambda r: (r.hkl[2], r.hkl[1], r.hkl[0]))
     all_reps = flex.miller_index([r.hkl for r in rows] + [tuple(h) for h in header_only])
     d = miller.set(cs, all_reps, anomalous_flag=True).d_spacings().data()
     d_high = float(min(d)) if len(d) else 0.0
+    if getattr(refinement, "twin_law_rows", None) is not None:
+        # a general twin: the resolution of the measurements, whatever index a row is written under (the index of a component of a measurement
+        # whose first component is absent has another d)
+        sets = [observations for observations, _ in _observation_sets(refinement)]
+        d_high = float(min(min(observations.d_spacings().data()) for observations in sets if observations.size()))
     if refinement.hklf5 is not None:
         # the resolution is that of the lines, the lines of the components as well as the measurements, without the lines that are
         # systematically absent (an absent observation or component of a group that is kept: shelxl does not count it)

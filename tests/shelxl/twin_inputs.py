@@ -112,14 +112,31 @@ def ins_for(cell, group, atoms, matrix, n, start, cycles, extra=()):
     return text.replace("FVAR 1.0", "\n".join(lines) + "\nFVAR 1.0")
 
 
+def classes_with_absent(xs, d_min, anomalous=True):
+    """The unique reflections of the structure's lattice and point group down to `d_min`, the systematic absences of the space group among
+    them (cctbx's `build_miller_set` leaves them out): an index at which some component of a twin is present can be the first
+    component's absence."""
+    from cctbx import crystal, miller
+    cs = xs.crystal_symmetry()
+    full = miller.build_set(crystal.symmetry(unit_cell=cs.unit_cell(), space_group_symbol="P1"), anomalous_flag=True, d_min=d_min)
+    classes = miller.set(cs, full.indices(), anomalous_flag=anomalous and not cs.space_group().is_centric()).map_to_asu()
+    return sorted({tuple(int(v) for v in row) for row in classes.indices()}, key=lambda row: (row[2], row[1], row[0]))
+
+
 def hkl_for(ins, matrix, n, fractions, seed, d_min=1.0, scale=3000.0, noise=True, anomalous=True, absent=False):
-    """The HKLF 4 text: `fractions` are the fractions of all the components (the first included; they sum to 1)."""
+    """The HKLF 4 text: `fractions` are the fractions of all the components (the first included; they sum to 1).  `absent`: the indices that
+    the space group extinguishes are in the data too, where some component is present (a measurement of a twin whose first component
+    is absent: the data of a real twin in a centred lattice have them; the others are left out, as a data reduction does)."""
     laws = component_laws(matrix, n)
     assert len(laws) == len(fractions)
     xs = build.build(ins).xray_structure
-    indices = list(xs.build_miller_set(anomalous_flag=anomalous and not xs.space_group().is_centric(), d_min=d_min).indices())
+    if absent:
+        indices = classes_with_absent(xs, d_min, anomalous)
+    else:
+        indices = list(xs.build_miller_set(anomalous_flag=anomalous and not xs.space_group().is_centric(), d_min=d_min).indices())
     h = np.array(indices, dtype=np.int64).reshape(-1, 3)
     mixed = np.zeros(len(h))
+    some_present = np.zeros(len(h), dtype=bool)
     group = xs.space_group()
     for fraction, law in zip(fractions, laws):
         # (the index of a component is the nearest integer to the product, and an index that the symmetry extinguishes, tested
@@ -129,8 +146,10 @@ def hkl_for(ins, matrix, n, fractions, seed, d_min=1.0, scale=3000.0, noise=True
         indices = [tuple(int(v) for v in row) for row in rounded]
         factors, _ = fourier_data.structure_factors(indices, xs.crystal_symmetry(), xs)
         present = ~twin_module.absent_real(group, exact)
+        some_present |= present
         mixed += fraction * np.abs(np.asarray(factors)) ** 2 * present
     mixed *= scale / mixed.max()
+    h, mixed = h[some_present], mixed[some_present]
     rng = random.Random(seed)
     lines = []
     for row, value in zip(h, mixed):
@@ -141,7 +160,7 @@ def hkl_for(ins, matrix, n, fractions, seed, d_min=1.0, scale=3000.0, noise=True
 
 
 def make(symbol, seed, matrix, n=2, fractions=None, start=None, cycles=40, d_min=1.0, extra=(), cell=None, fixed=False,
-         noise=True, aniso=False, modify=None, omit_atom=None):
+         noise=True, aniso=False, modify=None, omit_atom=None, absent=False):
     """(ins, hkl, info) of a twin of the structure of `seed` in `symbol`.  `fractions`: the fractions of the components
     (default: the first 0.5, the others share the rest unequally); `start`: the starting BASF (default: the true values
     changed a little; None with `fixed` for no BASF).  `info` has the cell and the fractions."""
@@ -161,7 +180,7 @@ def make(symbol, seed, matrix, n=2, fractions=None, start=None, cycles=40, d_min
         ins = anisotropic(ins, seed)
     if modify is not None:
         ins = modify(ins)       # (what the model has and the data are made from: the occupancies, for instance)
-    hkl = hkl_for(ins, matrix, n, fractions, seed, d_min=d_min, noise=noise)
+    hkl = hkl_for(ins, matrix, n, fractions, seed, d_min=d_min, noise=noise, absent=absent)
     if omit_atom is not None:
         # the model lacks an atom that the data have (the difference map has a strong peak where it was)
         lines = ins.split("\n")
