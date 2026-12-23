@@ -27,12 +27,14 @@ the Q peak list uses peak_list(), with its own selection and correction steps.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import numpy as np
 from cctbx import miller
 from cctbx.array_family import flex
 
 from . import extinction, fourier_data
+from .reflections import index_array, miller_indices
 
 def weight(sigma, f0):
     """The weight of a difference-map coefficient: sigma' = sigma(Fo'^2) on the
@@ -61,18 +63,18 @@ def difference_coefficients(data, symmetry, xs, calc_scale=None, zero=None):
     structure at the classes' indices (a general twin: Refinement.class_f0)."""
     if zero is None:
         _, zero = fourier_data.structure_factors(data.indices, symmetry, xs, parts="F0")
-    indices = flex.miller_index([tuple(int(v) for v in h) for h in data.indices])
-    return indices, coefficients(data.fo_sq, data.sigma, zero, calc_scale)
+    return miller_indices(data.indices), coefficients(data.fo_sq, data.sigma, zero, calc_scale)
 
 
 def p1_coefficients(indices, coefficients, symmetry):
     """The coefficients of every index of P1, Friedel opposites included:
     (h array (n, 3), complex array (n,))."""
     ms = miller.set(symmetry, indices, anomalous_flag=False)
-    arr = miller.array(ms, flex.complex_double(list(np.asarray(coefficients, dtype=complex))))
+    values = np.asarray(coefficients, dtype=complex)
+    arr = miller.array(ms, flex.complex_double(flex.double(np.ascontiguousarray(values.real)),
+                                               flex.double(np.ascontiguousarray(values.imag))))
     p1 = arr.expand_to_p1().generate_bijvoet_mates()
-    h = np.array([tuple(i) for i in p1.indices()], dtype=np.int64).reshape(-1, 3)
-    return h, np.array(p1.data(), dtype=complex)
+    return index_array(p1.indices()), p1.data().as_numpy_array()
 
 
 @dataclass(frozen=True)
@@ -192,13 +194,12 @@ def limit_plane_indices(h, f, indices, space_group, grid):
     contribute to its phase.  The limit belongs to the Fourier plane, not to the
     metric or a named space group (docs/findings/qpeaks.md section 19).
     """
-    from .reflections import representative
+    from .reflections import index_array, representatives as class_representatives
     h = np.asarray(h, dtype=np.int64).reshape(-1, 3)
     f = np.asarray(f, dtype=complex)
     if not len(indices):
         return h[:0], f[:0]
-    representatives = np.array([representative(i, space_group, friedel=True)
-                                for i in indices], dtype=np.int64)
+    representatives = class_representatives(index_array(indices), space_group, True)
     limits = np.abs(representatives).max(axis=0)
     plane = grid.physical_axes()[1:]
     keep = (np.abs(h[:, plane]) <= limits[list(plane)]).all(axis=1)
@@ -303,10 +304,17 @@ def extremum_near(values, grid, frac, sign=1, radius=3):
     return _refine(v, grid, best, sign)
 
 
+@lru_cache(maxsize=64)
+def _shift_table(reach):
+    table = np.array(np.meshgrid(*[np.arange(-r, r + 1) for r in reach],
+                                 indexing="ij")).reshape(3, -1).T.astype(float)
+    table.setflags(write=False)
+    return table
+
+
 def _shifts(reach):
-    """All integer lattice translations (n, 3) with |t_i| <= reach[i]."""
-    return np.array(np.meshgrid(*[np.arange(-int(r), int(r) + 1) for r in reach],
-                                indexing="ij")).reshape(3, -1).T.astype(float)
+    """All integer lattice translations (n, 3) with |t_i| <= reach[i] (one table for each reach, shared: do not change it)."""
+    return _shift_table(tuple(int(r) for r in reach))
 
 
 def shortest_vectors(delta, unit_cell, every_row=True):
@@ -415,6 +423,7 @@ class FourierResult:
     grid: Grid
     peaks: list = field(default_factory=list)   # the QPeak list of the .res (peak_list)
     sigma: float = 0.0                          # the 1-sigma level (sigma_level)
+    maxima: dict | None = field(default=None, repr=False, compare=False)   # {sign: the refined maxima} (extrema), for peak_list
 
 
 @dataclass
@@ -530,10 +539,10 @@ def extrema(values, grid, xs, density=None):
     if min(values.shape) < 3:
         return None
     out = []
+    refined = {}
     for sign in (1, -1):
         v = sign * values
-        candidates = (_refine(v, grid, tuple(node), sign)
-                      for node in local_maxima(v, NEIGHBOURS))
+        candidates = refined[sign] = [_refine(v, grid, tuple(node), sign) for node in local_maxima(v, NEIGHBOURS)]
         peak = max(candidates, key=lambda p: sign * p.height, default=None)
         # A flat or monotone box may have no local maximum; keep the existing
         # interior-node behaviour rather than suppressing its two output lines.
@@ -543,7 +552,9 @@ def extrema(values, grid, xs, density=None):
         near = nearest_atom(frac, xs)
         out.append(Extremum(height, frac, near[0] if near else None,
                             near[1].upper() if near else None))
-    return FourierResult(highest=out[0], deepest=out[1], grid=grid)
+    result = FourierResult(highest=out[0], deepest=out[1], grid=grid)
+    result.maxima = refined         # the refined maxima of each sign: the Q peaks start from them (peak_list)
+    return result
 
 
 # ------------------------------------------------------------------ the Q peaks
@@ -645,7 +656,7 @@ def near_atom_copy(frac, xs):
     return tuple(float(x) for x in copy), float(length[row]), scatterers[atom].label
 
 
-def peak_list(values, grid, xs, count, density=None, signed=False):
+def peak_list(values, grid, xs, count, density=None, signed=False, maxima=None):
     """The Q peaks of the density `values` on `grid` (density_on_grid), at most `count`,
     highest first: by the height itself, so that a negative maximum comes after every
     positive one; by the size of the height when `signed` adds the holes (FMAP with a
@@ -657,7 +668,9 @@ def peak_list(values, grid, xs, count, density=None, signed=False):
     in a cell with an angle of 110 degrees or more, min_atom_distance_sq);
     peaks that are one (MERGE_DISTANCE) are listed once, by the highest; and the
     position written is the copy that lies nearest to an atom (near_atom_copy),
-    as the .res of shelxl has it (docs/findings/qpeaks.md)."""
+    as the .res of shelxl has it (docs/findings/qpeaks.md).
+
+    `maxima`: the refined maxima of each sign, {sign: [Peak]}, where extrema() made them from the same `values` and `grid`."""
     space_group, unit_cell = xs.space_group(), xs.unit_cell()
     limit = min_atom_distance_sq(unit_cell)
     order = (lambda h: -abs(h)) if signed else (lambda h: -h)
@@ -665,6 +678,9 @@ def peak_list(values, grid, xs, count, density=None, signed=False):
     for sign in ((1, -1) if signed else (1,)):
         v = sign * values
         if min(v.shape) < 3:
+            continue
+        if maxima is not None and sign in maxima:
+            candidates += maxima[sign]
             continue
         candidates += [_refine(v, grid, tuple(int(i) for i in node), sign)
                        for node in local_maxima(v, NEIGHBOURS)]
@@ -783,6 +799,6 @@ def difference_map(refinement, setting, k_res=None):
     display = output_structure(model)
     result = extrema(values, grid, display, density)
     if result is not None:
-        result.peaks = peak_list(values, grid, display, setting.peaks, density, setting.signed)
+        result.peaks = peak_list(values, grid, display, setting.peaks, density, setting.signed, maxima=result.maxima)
         result.sigma = sigma_level(values)
     return result

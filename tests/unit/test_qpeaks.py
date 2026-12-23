@@ -500,3 +500,18 @@ def test_the_one_sigma_level_equals_rms_when_the_interior_mean_is_zero():
     values = np.zeros((5, 5, 5))
     values[1, 1, 1], values[2, 2, 2] = -4.0, 4.0
     assert fourier.sigma_level(values) == pytest.approx(np.sqrt(32.0 / 27.0))
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_the_peaks_from_the_maxima_that_extrema_refined_are_those_made_from_the_map(signed):
+    """difference_map hands the refined maxima of extrema() to peak_list(): the list is the one that peak_list makes alone."""
+    rng = np.random.default_rng(9)
+    values = rng.normal(size=(9, 9, 9))
+    grid = _grid()
+    xs = _p1()
+    result = fourier.extrema(values, grid, xs)
+    assert set(result.maxima) == {1, -1}
+    alone = fourier.peak_list(values, grid, xs, 10, signed=signed)
+    shared = fourier.peak_list(values, grid, xs, 10, signed=signed, maxima=result.maxima)
+    assert [(p.height, p.frac, p.occupancy, p.distance, p.atom, p.grid_frac) for p in shared] == [
+        (p.height, p.frac, p.occupancy, p.distance, p.atom, p.grid_frac) for p in alone]

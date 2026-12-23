@@ -157,3 +157,37 @@ def test_no_reflection_left_is_no_reflection_data(options, rows):
     """SHELXL stops as for an empty file (` ** NO REFLECTION DATA **`); it was an IndexError."""
     with pytest.raises(reflections.NoData, match="NO REFLECTION DATA"):
         reflections.prepare(array(P21, rows), 0.75, options)
+
+
+def test_the_indices_go_between_flex_and_numpy_in_one_call():
+    import numpy as np
+    h = np.random.default_rng(4).integers(-30, 31, size=(300, 3))
+    flexed = reflections.miller_indices(h)
+    assert list(flexed) == [tuple(int(v) for v in row) for row in h]
+    assert (reflections.index_array(flexed) == h).all()
+    assert (reflections.index_array(flex.miller_index()) == np.zeros((0, 3))).all() and not len(reflections.miller_indices([]))
+    assert list(reflections.miller_indices([(1, -2, 3)])) == [(1, -2, 3)]
+
+
+@pytest.mark.parametrize("symbol", ["P 1", "P -1", "P 1 21/c 1", "R -3 :H", "F m -3 m", "P 63/m m c"])
+@pytest.mark.parametrize("friedel", [False, True])
+def test_the_representatives_of_a_miller_index_array_are_those_of_a_loop(symbol, friedel):
+    import numpy as np
+    from cctbx import sgtbx
+    group = sgtbx.space_group_info(symbol).group()
+    h = np.random.default_rng(6).integers(-12, 13, size=(250, 3))
+    expected = [reflections.representative(tuple(int(v) for v in row), group, friedel) for row in h]
+    assert reflections.representative_tuples(reflections.miller_indices(h), group, friedel) == expected
+    assert reflections.representative_tuples(h, group, friedel) == expected
+    assert reflections.representative_tuples(h.tolist(), group, friedel) == expected
+
+
+@pytest.mark.parametrize("n", [0, 1, 5, 4000])
+def test_the_unique_rows_are_those_of_np_unique_with_axis_0(n):
+    import numpy as np
+    rows = np.random.default_rng(8).integers(-12, 13, size=(n, 3))
+    unique, inverse = reflections.unique_rows(rows, return_inverse=True)
+    expected, expected_inverse = np.unique(rows, axis=0, return_inverse=True)
+    assert unique.shape == expected.shape and (unique == expected).all()
+    assert (inverse == np.asarray(expected_inverse).reshape(-1)).all()
+    assert (reflections.unique_rows(reflections.miller_indices(rows)) == expected).all()

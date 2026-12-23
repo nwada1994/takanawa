@@ -57,6 +57,7 @@ GRID_LOW = -3           # the grid runs from 3 steps below the current point
 A_STEP, B_STEP = 0.2, 0.4
 A_STOP, B_STOP = 1e-4, 5e-3
 MAX_ITERATIONS = 1000
+WHOLE_ARRAY_LIMIT = 1_000_000   # (a, b) pairs times reflections: up to this the grid is evaluated as one array
 A_STEP_MAX, B_STEP_MAX = 1.0, 1000.0   # flat, degenerate data: keep steps finite
 
 
@@ -106,12 +107,25 @@ class _Groups:
         """G^2 of every group, for every (a, b) of two arrays of one shape:
         shape (len(a), number of groups).  A weight with nothing in its
         denominator (sigma = 0 at a = b = 0) is infinite, and so is G^2."""
-        a = np.atleast_1d(np.asarray(a, float))[:, None]
-        b = np.atleast_1d(np.asarray(b, float))[:, None]
+        a = np.atleast_1d(np.asarray(a, float))
+        b = np.atleast_1d(np.asarray(b, float))
         with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
-            v = self.sigma_sq + a * a * self.p_sq + b * self.p
-            w = 1.0 / v
-            return np.add.reduceat(w * self.d_sq, self.starts, axis=1) / self.counts * self.factor
+            if len(a) * self.p.size <= WHOLE_ARRAY_LIMIT:
+                a, b = a[:, None], b[:, None]
+                v = self.sigma_sq + a * a * self.p_sq + b * self.p
+                w = 1.0 / v
+                return np.add.reduceat(w * self.d_sq, self.starts, axis=1) / self.counts * self.factor
+            # one (a, b) at a time: the arrays of the reflections stay in the cache, and the arithmetic is that of the
+            # whole array at once (sigma^2 + (a a) p^2 + b p, 1 / that, times (Fo^2 - Fc^2)^2, each group summed in order)
+            out = np.empty((len(a), len(self.starts)))
+            for i in range(len(a)):
+                v = (a[i] * a[i]) * self.p_sq
+                v += self.sigma_sq
+                v += b[i] * self.p
+                np.divide(1.0, v, out=v)
+                v *= self.d_sq
+                out[i] = np.add.reduceat(v, self.starts) / self.counts * self.factor
+        return out
 
     def objective(self, a, b):
         with np.errstate(over="ignore", invalid="ignore"):

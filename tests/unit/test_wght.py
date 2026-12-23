@@ -250,3 +250,22 @@ def test_f_within_the_tolerance_of_one_third_is_refined_with_one_third(tmp_path)
     outside = RES.replace("WGHT 0.05 1.2", "WGHT 0.05 1.2 0 0 0 0.3335")
     with pytest.raises(NotImplementedError):
         _refinement_with_wght(outside, hkl)
+
+
+def test_the_grid_of_the_search_is_the_same_numbers_one_pair_at_a_time_or_as_one_array(monkeypatch):
+    """With many reflections the grid is evaluated for one (a, b) at a time (the arrays stay in the cache): the arithmetic is the
+    one of the whole array, so the same bits."""
+    import numpy as np
+    from takanawa import weighting
+    rng = np.random.default_rng(3)
+    n = 20000
+    fc = rng.gamma(0.7, 30, n)
+    fo = fc * rng.normal(1, 0.1, n) + rng.normal(0, 3, n)
+    groups = weighting._Groups(weighting.fc_groups(fc), fo, 1 + rng.random(n) * 5, fc, 40)
+    a, b = rng.random(81) * 0.1, rng.random(81) * 3
+    a[0], b[1], a[2], b[2] = 0.0, 0.0, 0.0, 0.0       # a weight that has only sigma, or nothing in its denominator
+    monkeypatch.setattr(weighting, "WHOLE_ARRAY_LIMIT", 10 ** 12)
+    whole, one = groups.goof_sq(a, b), groups.goof_sq(0.05, 1.2)
+    monkeypatch.setattr(weighting, "WHOLE_ARRAY_LIMIT", 0)
+    assert np.array_equal(groups.goof_sq(a, b), whole, equal_nan=True)
+    assert np.array_equal(groups.goof_sq(0.05, 1.2), one) and one.shape == (1, 10)

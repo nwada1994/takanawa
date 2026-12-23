@@ -139,6 +139,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 
 ## Speed and executables
 
+- [`after-cycles-speed.md`](after-cycles-speed.md): Where the CPU time of a run goes outside the product of the normal equations and the restraints (the tables of a cycle, the reading of the reflections, the difference map, the .fcf, the final su and tables), measured by section on six structures (three COD, three CCDC); ten changes that take 8 to 17 % off runs of 0.5 to 27 s and 30 % off what 2530724 spends outside the product, the restraints and LAPACK, with the same output (COD and CCDC compared with main at `-t1` and `-t6`, the HKLF reader of the kernel checked against iotbx on every short field); what was not done and what is left, largest first. (issue #10)
 - [`blas3-design-matrix.md`](blas3-design-matrix.md): The first measurement of smtbx's design matrix, showing that block products can speed up the normal matrix. (D-44, I-28)
 - [`blas3-product.md`](blas3-product.md): The BLAS-3 product path for the normal matrix: its implementation and its comparison with main. (step 11, D-54)
 - [`ci-build.md`](ci-build.md): Building the Linux and Windows executables in GitHub Actions: the workflow, the inputs, and comparison with the Mac build; §13: leaving SQLite, ICU and (Windows) the unused parts of Intel MKL out of the folder, with the sizes and times before and after. (D-139, issue #9)

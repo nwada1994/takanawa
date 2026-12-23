@@ -155,6 +155,48 @@ def representatives(hkl, space_group, friedel):
     return best
 
 
+def index_array(indices):
+    """The indices (a flex.miller_index, or a list or an array of triples) as an integer array (n x 3)."""
+    if isinstance(indices, flex.miller_index):
+        return np.rint(indices.as_vec3_double().as_double().as_numpy_array()).astype(np.int64).reshape(-1, 3)
+    return np.asarray(indices, dtype=np.int64).reshape(-1, 3)
+
+
+def miller_indices(indices):
+    """A flex.miller_index of the rows of `indices` (an integer array n x 3, or a list of triples), made in one call."""
+    array = np.asarray(indices, dtype=np.int64).reshape(-1, 3)
+    return flex.miller_index(*(flex.int(np.ascontiguousarray(array[:, k], dtype=np.int32)) for k in range(3)))
+
+
+def unique_rows(rows, return_inverse=False):
+    """np.unique(rows, axis=0, return_inverse=...) of an integer array n x 3 (or a flex.miller_index): the distinct rows in the
+    order of (h, k, l), made on one integer of the three (the unique of rows sorts them as bytes of a structured type, which is
+    ten times slower)."""
+    rows = index_array(rows)
+    if not len(rows):
+        return (rows, np.zeros(0, dtype=np.int64)) if return_inverse else rows
+    low = rows.min(axis=0)
+    span = rows.max(axis=0) - low + 1
+    key = (rows[:, 0] - low[0]) * (span[1] * span[2]) + (rows[:, 1] - low[1]) * span[2] + (rows[:, 2] - low[2])
+    found = np.unique(key, return_inverse=return_inverse)
+    unique_key = found[0] if return_inverse else found
+    unique = np.stack([unique_key // (span[1] * span[2]) + low[0], unique_key // span[2] % span[1] + low[1],
+                       unique_key % span[2] + low[2]], axis=1)
+    return (unique, np.asarray(found[1]).reshape(-1)) if return_inverse else unique
+
+
+def representative_tuples(indices, space_group, friedel):
+    """`representative` of every index of `indices` (see `index_array`), as a list of tuples of ints: the same as a loop of
+    `representative`, made at once (`representatives`)."""
+    return [tuple(row) for row in representatives(index_array(indices), space_group, friedel).tolist()]
+
+
+def representative_rows(indices, space_group, friedel):
+    """(the representatives as an integer array n x 3, the same as a list of tuples of ints), see `representative_tuples`."""
+    rows = representatives(index_array(indices), space_group, friedel)
+    return rows, [tuple(row) for row in rows.tolist()]
+
+
 SIGMA_ZERO = 0.1       # shelxl's sigma for a reflection read with sigma 0 (D-32)
 LIST_LIMIT = 50        # `Why rejected (first 50 of each listed)`, `Inconsistent equivalents (first 50 only)`
 # an equivalent is inconsistent when the esd of its mean (the internal sigma) exceeds this many times
@@ -167,7 +209,7 @@ def _shelx_sigmas(array, scale):
     times the HKLF scale factors (`scale`), and then a sigma of 0 is SIGMA_ZERO.
     The order matters: with HKLF 4 2 a sigma of 0 comes out as 0.1, not 0.2
     (docs/findings/ls0-and-sigma0.md)."""
-    sigmas = np.abs(np.asarray(array.sigmas(), dtype=float)) * scale
+    sigmas = np.abs(array.sigmas().as_numpy_array()) * scale
     return flex.double(np.where(sigmas == 0, SIGMA_ZERO, sigmas))
 
 
@@ -212,9 +254,9 @@ def shelx_merge(array, inconsistent=None):
     """
     perm = array.sort_permutation(by_value="packed_indices")
     array = array.select(perm)
-    hkl = np.array(list(array.indices()), dtype=np.int64).reshape(-1, 3)
-    i_obs = np.array(array.data())
-    s_obs = np.array(array.sigmas())
+    hkl = index_array(array.indices())
+    i_obs = array.data().as_numpy_array()
+    s_obs = array.sigmas().as_numpy_array()
     starts = np.flatnonzero(np.r_[True, np.any(hkl[1:] != hkl[:-1], axis=1)])
     n = np.diff(np.r_[starts, len(i_obs)])
     w = np.where(i_obs > 3 * s_obs, i_obs / s_obs**2, 3 / s_obs)
@@ -249,6 +291,15 @@ class NoData(ValueError):
 
 def read_hklf4(text, crystal_symmetry):
     """Unmerged Fo^2 with sigmas, as written in the file (indices not mapped)."""
+    from . import native_tables
+    fast = native_tables.read_hklf4(text)
+    if fast is not None:
+        # (the lines of 28 characters that SHELX writes, made by the C++ kernel into the numbers iotbx makes of them)
+        indices, data, sigmas = fast
+        miller_set = miller.set(crystal_symmetry=crystal_symmetry, indices=miller_indices(indices), anomalous_flag=True)
+        array = miller.array(miller_set=miller_set, data=flex.double(data), sigmas=flex.double(sigmas)).set_info(
+            miller.array_info(source_type="shelx_hklf", labels=["obs", "sigmas"]))
+        return array.set_observation_type_xray_intensity()
     try:
         reader = iotbx.shelx.hklf.reader(file_object=io.StringIO(text))
         array = reader.as_miller_arrays(crystal_symmetry=crystal_symmetry,
@@ -367,7 +418,7 @@ def prepare(raw, wavelength, options=None):
     keep = flex.bool(kept.tolist())
     array = array.select(keep)
     if array.size():
-        indices = np.array(list(array.indices()), dtype=np.int64).reshape(-1, 3)
+        indices = index_array(array.indices())
         report.index_range = tuple(int(v) for pair in zip(indices.min(axis=0), indices.max(axis=0))
                                    for v in pair)
         d_smallest = flex.min(array.d_spacings().data())
@@ -539,9 +590,8 @@ def reflection_statistics(fo, noncentrosymmetric_lattice, full_d=None):
     found_point = _counts(d, d_min, limit)
     if anomalous:
         unique = miller.set(cs, fo.indices(), anomalous_flag=False).map_to_asu()
-        laue_indices = np.unique(np.array(list(unique.indices()), dtype=np.int64).reshape(-1, 3), axis=0)
-        laue_set = miller.set(cs, flex.miller_index([tuple(int(v) for v in h) for h in laue_indices]),
-                              anomalous_flag=False)
+        laue_indices = unique_rows(unique.indices())
+        laue_set = miller.set(cs, miller_indices(laue_indices), anomalous_flag=False)
         laue_d = np.asarray(laue_set.d_spacings().data().as_numpy_array())
         found_laue = _counts(laue_d, d_min, limit)
     else:
@@ -664,7 +714,7 @@ def hklf4_twst(ins):
 def laue_count(reflection_set):
     """The number of the unique reflections of a miller set with the Friedel opposites taken as one (the Laue group)."""
     unique = miller.set(reflection_set.crystal_symmetry(), reflection_set.indices(), anomalous_flag=False).map_to_asu()
-    return len(np.unique(np.array(list(unique.indices()), dtype=np.int64).reshape(-1, 3), axis=0))
+    return len(unique_rows(unique.indices()))
 
 
 def twin_statistics_set(fo, ins, component):
@@ -696,8 +746,8 @@ def twin_statistics_set(fo, ins, component):
     # (the absence is that of the index before it is rounded, which matters for a matrix with numbers that are not integers)
     present = ~twin_module.absent_real(cs.space_group(), np.concatenate([exact for _, exact in parts]))
     unique = lines.select(flex.bool(present.tolist())).map_to_asu()
-    rows = np.unique(np.array(list(unique.indices()), dtype=np.int64).reshape(-1, 3), axis=0)
-    return miller.set(cs, flex.miller_index([tuple(int(v) for v in h) for h in rows]), anomalous_flag=anomalous)
+    rows = unique_rows(unique.indices())
+    return miller.set(cs, miller_indices(rows), anomalous_flag=anomalous)
 
 
 def _remove_absent_composites(array, laws):

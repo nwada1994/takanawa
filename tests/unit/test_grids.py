@@ -2,6 +2,7 @@
 grids are the FMAP and GRID lines shelxl 2025/1 printed for these cells, read as
 (axis, number of layers, layers per cell, section nodes)."""
 
+import numpy as np
 import pytest
 from cctbx import sgtbx, uctbx
 
@@ -129,3 +130,21 @@ def test_the_layer_count_of_a_103_node_grid_is_listed_negative():
     g = grids.automatic_grid(group("P 1"), cell(14, 14, 14, 90, 90, 90), 0.6)
     assert grids.listed_layers(g) == g.count[0] > 0
     assert grids.listed_layers(grids.explicit_grid(3, -1, 0, 0, 0, 2, 2, 2)) == -1
+
+
+@pytest.mark.parametrize("symbol", ["P 1", "P 1 21/c 1", "P b c a", "R -3 :H", "F m -3 m", "P 63/m m c"])
+def test_covers_is_the_test_of_the_points_of_the_cell_images_in_the_box(symbol):
+    """The box test made from the residues that the boxes of a group share is the one on the images of the test points."""
+    import itertools
+    from cctbx import sgtbx
+    key = grids._group_key(sgtbx.space_group_info(symbol).group())
+    rotations, translations = grids._operators(key)
+    images = np.einsum("oij,pj->opi", rotations, grids._test_points()) + translations[:, None, :]
+
+    def by_images(ranges, starts):
+        inside = np.all(((images - np.array(starts)) % 1.0) <= np.array(ranges) + 1e-9, axis=2)
+        return bool(np.all(inside.any(axis=0)))
+
+    for ranges in itertools.product((0.25, 0.5, 1.0), repeat=3):
+        for starts in ((0.0, 0.0, 0.0), (0.0, 0.25, 0.25), (0.25, 0.0, 0.25)):
+            assert grids.covers(key, ranges, starts) == by_images(ranges, starts)
