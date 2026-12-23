@@ -24,7 +24,7 @@ from cctbx import xray
 from cctbx.array_family import flex
 from smtbx.refinement import least_squares
 
-from . import blas, fork_blocks, gpu, single
+from . import blas, fork_blocks, gpu, gpu_rows, single
 from . import twin as twin_module
 from . import swat as swat_module
 
@@ -332,14 +332,15 @@ def threads_that_fit(threads, p, block, float32=False):
     return threads
 
 
-def normal_sums(p, fo, make_rows, workers, block, float32=False):
+def normal_sums(p, fo, make_rows, workers, block, float32=False, product=gpu.NOT_CHOSEN):
     """(normal, yo_grad, yc_grad): sum w g g^T, sum w fo g and sum w c g over the measurements, where
     `make_rows(start, end, design)` writes the rows g of start:end into `design` and returns (w, c).  `float32`: the rows
     and the product of each block are float32 (single.py); the sums over the blocks are double either way.  With `--gpu` (gpu.py)
     the product of the float32 blocks and the sum over the blocks are made on the GPU (`normal_sums_gpu`) when the card can be
-    used and the structure is not too small for it (`gpu.choose`); without it nothing of the GPU is looked at."""
+    used and the structure is not too small for it (`gpu.choose`; `product` the card that `build` chose, or None); without it nothing
+    of the GPU is looked at."""
     if float32:
-        made = gpu.choose(p, len(fo), block, workers)
+        made = gpu.choose(p, len(fo), block, workers) if product is gpu.NOT_CHOSEN else product
         if made is not None:
             sums = normal_sums_gpu(made, p, fo, make_rows, workers, block)
             if sums is not None:
@@ -467,18 +468,25 @@ def sample_ranges(n, size=8, count=12):
     return [(start, start + size) for start in starts]
 
 
-def check_rows(make_rows, n, p):
+def check_rows(make_rows, n, p, float_rows=None):
     """single.LostColumn when a column of the rows in float is mostly noise (single.require_digits): the rows of a sample of the
     reflections are made in float and in double, and the sums of squares of the differences and of the double rows are asked
-    of.  The sample is a few hundred reflections: its double rows take a thousandth or less of the build."""
+    of.  The sample is a few hundred reflections: its double rows take a thousandth or less of the build.  `float_rows(start, end)`
+    makes the float rows (the card's: gpu_rows.Rows.sample; None where they leave float's range), else `make_rows` does."""
     error, signal = np.zeros(p), np.zeros(p)
     for start, end in sample_ranges(n):
-        rows32, rows64 = np.empty((end - start, p), dtype=np.float32), np.empty((end - start, p))
-        try:
-            with np.errstate(over="ignore", invalid="ignore"):
-                make_rows(start, end, rows32)
-        except FloatRange:
-            continue                # the blocks beyond float's range are made again in double one by one (normal_sums)
+        rows64 = np.empty((end - start, p))
+        if float_rows is not None:
+            rows32 = float_rows(start, end)
+            if rows32 is None:
+                continue
+        else:
+            rows32 = np.empty((end - start, p), dtype=np.float32)
+            try:
+                with np.errstate(over="ignore", invalid="ignore"):
+                    make_rows(start, end, rows32)
+            except FloatRange:
+                continue            # the blocks beyond float's range are made again in double one by one (normal_sums)
         if not np.isfinite(rows32).all():
             continue                # and the sums that are not finite (build)
         make_rows(start, end, rows64)
@@ -814,9 +822,39 @@ def build(ls, objective_only):
         if float32:
             ls.built_single = True      # for `Refinement.cycle`, where the check below can make the cycle double
         with blas.threads(1):
+            product = card = made = None
             if float32:
-                check_rows(make_rows, n, kernel.n_rows)
-            ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), float32)
+                # with `--gpu` the card makes the rows too where it can (gpu_rows.py); the sample of reflections that `check_rows`
+                # compares with double rows is then the card's
+                block = block_size(n)
+                product = gpu.choose(kernel.n_rows, n, block, workers)
+                if product is not None:
+                    try:
+                        card = gpu_rows.begin(product, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block)
+                    except gpu.GpuError as e:
+                        gpu.failed(e)
+                        product = None
+                try:
+                    check_rows(make_rows, n, kernel.n_rows, None if card is None else card.sample)
+                except gpu.GpuError as e:
+                    gpu.failed(e)
+                    product = card = None
+                    check_rows(make_rows, n, kernel.n_rows)
+            if card is not None:
+                try:
+                    made = card.sums()
+                except gpu.GpuError as e:
+                    gpu.failed(e)
+                    product = card = None
+                except BaseException:
+                    product.abandon()
+                    raise
+            if made is not None:
+                normal, yo, yc, calculated[:], mixed[:], m[:], weights[:] = made
+                ls.native_sums = normal, yo, yc
+            else:
+                ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), float32,
+                                             gpu.NOT_CHOSEN if product is None else product)
             if float32 and not all(np.isfinite(part).all() for part in ls.native_sums):
                 single.LOG.debug("the sums are not finite in single precision: made again in double")
                 float32 = False

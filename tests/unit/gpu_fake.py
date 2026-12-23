@@ -20,6 +20,7 @@ from takanawa import gpu
 ERRORS = {
     2: ("CUDA_ERROR_OUT_OF_MEMORY", "out of memory"),
     100: ("CUDA_ERROR_NO_DEVICE", "no CUDA-capable device is detected"),
+    500: ("CUDA_ERROR_NOT_FOUND", "named symbol not found"),
     209: ("CUDA_ERROR_NO_BINARY_FOR_GPU", "no kernel image is available for execution on the device"),
     222: ("CUDA_ERROR_UNSUPPORTED_PTX_VERSION", "the provided PTX was compiled with an unsupported toolchain."),
     304: ("CUDA_ERROR_OPERATING_SYSTEM", "OS call failed or operation not supported on this OS"),
@@ -255,8 +256,12 @@ class FakeDriver:
         self._out(out).value = 0x5000
         return 0
 
+    FUNCTIONS = {b"tk_product_upper": 0x5001, b"tk_add_upper_double": 0x5002}
+
     def _cuModuleGetFunction(self, out, module, name):
-        self._out(out).value = {b"tk_product_upper": 0x5001, b"tk_add_upper_double": 0x5002}[name]
+        if name not in self.FUNCTIONS:
+            return 500          # CUDA_ERROR_NOT_FOUND: this driver does not know the kernels of the rows (gpu_rows.attach)
+        self._out(out).value = self.FUNCTIONS[name]
         return 0
 
     def _cuModuleGetGlobal_v2(self, address, size, module, name):

@@ -34,6 +34,7 @@ import os
 import sys
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -367,6 +368,7 @@ class Device:
             raise GpuError("no NVIDIA GPU that can run the kernel (compute capability 6.1 or higher)")
         self._local = threading.local()
         self.products = []
+        self.extras = weakref.WeakSet()  # what else holds memory on the card (gpu_rows.Rows): `close` and `forget` are theirs
         self.context = _c_void()
         self.module = _c_void()
         self.copy_stream = _c_void()
@@ -387,6 +389,9 @@ class Device:
             self.context_seconds = time.perf_counter() - started
             _stop_if_cancelled()
             self._load_module()
+            _stop_if_cancelled()
+            from . import gpu_rows
+            gpu_rows.attach(self)           # the kernels of the rows (a card that does not take them does the product only)
             _stop_if_cancelled()
             self.copy_stream, self.compute_stream = _c_void(), _c_void()
             for stream in (self.copy_stream, self.compute_stream):
@@ -517,6 +522,11 @@ class Device:
         for stream in streams or (self.copy_stream, self.compute_stream):
             self.poll(lambda stream=stream: self.drv.cuStreamQuery(stream), "the work on the card")
 
+    def release_extras(self):
+        """Give back what the rows hold on the card (the end of a run)."""
+        for extra in list(self.extras):
+            extra.close()
+
     def close(self):
         """Return the module, the streams and the context (and the buffers that the Product made on it): the work that is
         queued on the streams is waited for first, so that nothing is freed under a running kernel.  Never raises.  A card that
@@ -527,7 +537,7 @@ class Device:
         self.closed = True
         global _device
         if self.hung or os.getpid() != self.pid:
-            for product in list(self.products):
+            for product in list(self.products) + list(self.extras):
                 product.forget()
             self.products = []
             if _device is self:
@@ -539,11 +549,14 @@ class Device:
             for stream in (self.copy_stream, self.compute_stream):
                 if stream:
                     self.poll(lambda stream=stream: drv.cuStreamQuery(stream), "the work that is queued")
+            self.release_extras()
             for product in list(self.products):
                 product.close()
             for stream in (self.copy_stream, self.compute_stream):
                 if stream:
                     drv.cuStreamDestroy_v2(stream)
+            from . import gpu_rows
+            gpu_rows.detach(self)
             if self.module:
                 drv.cuModuleUnload(self.module)
             if getattr(self, "_retained", False):
@@ -690,6 +703,8 @@ def finish():
     stays open for the process (a second run in it starts at once) and is given back when the process ends."""
     cancel_start()
     configure(False)
+    if _device is not None and not _device.closed and not _device.hung:
+        _device.release_extras()
 
 
 def memory_needed(p, rows, workers):
@@ -986,6 +1001,9 @@ def not_used(reason):
     PLAN.state = "cpu"
     cancel_start()
     _say(PLAN.inform, NOT_USED_LINE % reason)
+
+
+NOT_CHOSEN = object()       # for `normal_sums`: the card has not been chosen for this sum yet
 
 
 def choose(p, n, rows, workers):
