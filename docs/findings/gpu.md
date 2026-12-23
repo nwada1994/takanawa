@@ -264,7 +264,7 @@ CUDA 12.9.1 の文書（`docs.nvidia.com/cuda/archive/12.9.1/`）と、インス
 
 - **使い方**: `takanawa name --gpu`（名前の前でも後でもよい。`-t` などと一緒に使える。`.ins` に行は足さない）。`--gpu` の綴りはこれだけ（`--GPU`、`--gpu=1`、`-gpu` は ` ** Bad command line **`、終了コード 1。2 回書くのは 1 回と同じ）。環境変数 `TAKANAWA_GPU=always` は `--gpu` と同じで、小さい構造も GPU で作る（試験のため。試作の `TAKANAWA_GPU_TRIAL` は無い）。
 - **`--gpu` 無しは 1 バイトも変わらない**: main（50c3ff3）と、COD の 18 件と CCDC の 2 件（2333601、2506278）で、`.res`、`.lst`、`.fcf`、画面、終了コードを、時刻・時間・メモリの行を除いて比べた: **20 件全部で同じ**（`-t6`、`~/tmp/tk/gpu2/identity.py`）。
-- **時間**（`-t6`、CPU と GPU を交互に 5 回、中央値）: 2506278 は **26.31 → 16.76 秒**（CPU 26.03〜26.46、GPU 16.73〜16.78。合格の線 17 秒の中）、2333601 は 8.09 → 6.87 秒。小さい 3 件（COD の 2023249、2244034、2243923）は、10 回ずつの中央値で `--gpu` 付きと無しが**同じ**（差 +0.000 秒）。CCDC 2530724（L.S. 10）は CPU 252 秒、GPU 158 秒（1 回ずつ）。
+- **時間**（最後のコミット 75e8528、機械を 1 人で使って、`-t6`、CPU と GPU を交互に 5 回（小さい 3 件は 10 回）、中央値。「時間の表」）: 2506278 は **26.39 → 16.89 秒**（GPU 16.86〜17.04。**17 秒の線を超えた 1 回（17.04）がある。中央値は線の中**。同じ機械の前日の測り（22:23）は GPU 16.73〜16.78、CPU 26.03〜26.46 で、今回は CPU も中央値で 0.08 秒遅い: 機械の揺れの範囲）、2333601 は 8.21 → 6.94 秒。小さい 3 件（COD の 2023249、2244034、2243923）は、10 回ずつの中央値で `--gpu` 付きと無しが**同じ**（差 0.00、−0.01、0.00 秒。許す線は 0.03 秒）。CCDC 2530724（L.S. 10、p = 6611）は CPU 244 秒、GPU 160 秒（1 回ずつ）。
 - **ドライバ**: PTX は CUDA 12.0 の nvcc で作り（`.version 8.0`）、**r525 以上**（Linux 525.60.13、Windows 527.41）で読める。12.9 の版（`.version 8.8`、r575 以上）と PTX は `.version` の行以外は同じで、580 のドライバで 4 通りの形の積の SHA-256 が一致し、速さも同じ。
 - **PTX は git に入れる**（`src/takanawa/product.ptx`、54,222 バイト）。頭の注釈に `product.cu` の SHA-256（改行を LF にして）、nvcc の版、命令を書き、`tests/unit/test_gpu_ptx.py` が源と合わないと落ちる。
 
@@ -392,15 +392,48 @@ CPU の run は 8.2 秒（R1 と wR2 の列は同じ）。偽のドライバの�
 
 2506278 の基準の外の行は、`--gpu` 無しの takanawa でも同じ（spec §2 の基準の外の既知の差で、GPU が足した物ではない）。GPU の run は 2 回とも同じ値（決まった値）。
 
+### 時間の表（最後のコミット 75e8528、2026-12-24 04:23〜04:39、GTX 1080 Ti、Ryzen 5 3500、ドライバ 580.196、`-t6`）
+
+`flock -x`（ほかの作業の無い機械）の中で、`alt.sh`（CPU と GPU を交互に。各 run の前に CPU が 92% 以上空くのを待つ）。壁時間（秒）、中央値（最小〜最大）。ログは Linux の `~/tmp/tk/gpu2/ft_*.log`。
+
+| 構造（p、L.S.） | 回数 | CPU（`--gpu` 無し） | `--gpu` | `.lst` の GPU の行 |
+|---|---:|---|---|---|
+| CCDC 2506278（2442、10） | 5 | 26.39（26.30〜26.48） | **16.89（16.86〜17.04）** | 使った |
+| CCDC 2333601（1529、10） | 5 | 8.21（8.18〜8.23） | **6.94（6.91〜6.97）** | 使った |
+| COD 2023249（515、20） | 10 | 1.89（1.86〜1.93） | 1.88（1.87〜1.92） | 小さい（使わない） |
+| COD 2244034（344、20） | 10 | 1.18（1.17〜1.19） | 1.18（1.17〜1.19） | 小さい（使わない） |
+| COD 2243923（67、10） | 10 | 0.48（0.47〜0.49） | 0.48（0.48〜0.48） | 小さい（使わない） |
+| CCDC 2530724（6611、10） | 1 | 244.2 | **159.7** | 使った |
+
+小さい 3 件は `--gpu` の損が 0.01 秒より小さい（許す線 0.03 秒）。2506278 は 0.64 倍、2333601 は 0.85 倍の時間。
+
 ### 実行ファイル（PyInstaller、Linux x86_64）
 
-`scripts/build_binary.sh`（linux-server。worktree の写しで）で 1 個のファイルが作れた（`bin/one_file/linux_x86_64/takanawa`、100.0 MB。0.4.0 は 105 MB。`check_left_out.py`: NVIDIA の部品は無い。フォルダに `_internal/takanawa/product.ptx` がある）。**`--gpu` が動く**（`libcuda.so.1` は機械のドライバを開く。ドライバの部品が頼るのは libm、libc、libdl、libpthread、librt だけ（`ldd`）で、フォルダの libstdc++ などを持ち込んで開けない、ということは起きていない）。時間は下の表。
+`scripts/build_binary.sh`（linux-server。worktree の写しで）で 1 個のファイルが作れた（`bin/one_file/linux_x86_64/takanawa`、100.0 MB。0.4.0 は 105 MB。`check_left_out.py`: NVIDIA の部品は無い。フォルダに `_internal/takanawa/product.ptx` がある）。**`--gpu` が動く**（`libcuda.so.1` は機械のドライバを開く。ドライバの部品が頼るのは libm、libc、libdl、libpthread、librt だけ（`ldd`）で、フォルダの libstdc++ などを持ち込んで開けない、ということは起きていない）。時間（最後のコミットの版を作り直して。`TAKANAWA_UNPACK_DIR` に開けて、最初の起動は測らない。2 回ずつの壁時間。「時間の表」と同じ `flock -x` の中で、そのすぐあと（04:35〜04:39）。`~/tmp/tk/gpu2/ft_exe.log`）:
+
+| 1 個のファイル（`-t6`） | CPU | `--gpu` |
+|---|---|---|
+| CCDC 2333601 | 8.57、8.56 | 7.30、7.35 |
+| CCDC 2506278 | 27.22、27.12 | 17.36、17.46 |
+
+1 個のファイルは、ソースからの run（上の表）より、CPU も GPU も 0.4〜0.8 秒遅い（PyInstaller の起動と読み込み。`--gpu` の有無によらない）。`.lst` の GPU の行は 2 件とも `GPU: NVIDIA GeForce GTX 1080 Ti (product of the normal equations)`、R1 は `--gpu` 無しと同じ桁まで同じ（値は `out/` の側にだけ）。
 
 ### 試験
 
 - **GPU の無い機械で通る**（偽のドライバ。`tests/unit/gpu_fake.py` と `test_gpu.py`、`test_gpu_run.py`、`test_gpu_ptx.py`、`test_cli.py`、`test_left_out.py`）: ドライバの有無と理由（Linux、macOS、Windows の名前の差し替え。Windows の `nvcuda.dll` は System32 のフルパスと `winmode=0x800`）、カードの選び方（速さ、メモリ、番号、除く 3 つ、1 枚目が開かない、1 枚目が満杯、どれも駄目）、古いドライバ、`cuInit` の失敗、待ちの上限（応答しないカード）、立ち上げのスレッドと取り消し（小さい構造は待たない）、`plan` の判定（L.S. 0、DAMP、`TAKANAWA_DOUBLE`、C++ のカーネル無し、小さい、大きい、`always`）、偽のカードの上の和が CPU の和と同じ（`yo`、`yc` はバイト単位で同じ。積は float の丸めの範囲）、倍精度の塊、途中の失敗（割り当て 3 通り、コピー、起動、イベント、持ち帰りの 6 通りで、CPU の結果とバイト単位で同じ）、スクラッチの OOM、`KeyboardInterrupt` と例外、`--gpu` の解釈と `Command line parameters`、`job.run` 全体（`.lst` の行、画面の警告の 1 行、同じ `.res`、`--gpu` 無しでドライバに触らない）、PTX が源と合うこと（SHA-256。改行に左右されない）、PTX の命令の丸め、PTX が `.gitignore` に無く、`.gitattributes` が LF、`takanawa.spec` が PTX を詰めること、NVIDIA の名前を `left_out.py` が全部の OS で除くこと。
 - **GPU のある機械だけ**（`needs_gpu`。本物のカード）: 積が倍精度の積と合う（5 通りの形）、`-t` と回数によらず同じビット、倍精度の塊、例外のあとにカードが使える、ドライバの関数を差し替えて失敗させた run が CPU の結果と同じ、`release` でメモリが戻る。
 - **Linux（GTX 1080 Ti）**: `tests/unit/test_gpu.py`、`test_gpu_run.py`、`test_gpu_ptx.py`、`test_cli.py` が全部通る（105 件）。
+- **全部の試験**（2026-12-24。Linux の機械で `scripts/dev/full_tests.sh` と同じ命令。main の 0.4.0 は既定 7991 通過・38 skip・2 xfail、slow 1977 通過・13 skip・17 xfail）:
+
+  | | 既定 | slow |
+  |---|---|---|
+  | `--gpu` 無し（環境変数も無し） | 8081 通過、38 skip、2 xfail、失敗 0 | 1971 通過、19 skip、17 xfail、失敗 0 |
+  | `TAKANAWA_GPU=always`（全部の run が GPU を使う。4 並列で 1 枚のカードを分ける） | 8077 通過、**4 失敗**（下）、38 skip、2 xfail | 1971 通過、19 skip、17 xfail、失敗 0 |
+  | Mac（`tests/unit`、`tests/regression`、`tests/test_blas3_product.py`、最後のコミット） | 5453 通過、17 skip | |
+
+  - **4 失敗**は GPU の行のせい（GPU の結果の違いではない）: `.lst` の `GPU:` の行が見出しの前に 1 行入る（前に空行 1 つ、後ろに見出しの空行の 1 つ。上の「文面」）ので、「見出しの直前の空行の数」を数える 4 つの試験（`test_listing_format.py` の 1 つと、`tests/shelxl/test_listing_diagnostics_compare.py` の 3 つ）が、`Least-squares cycle   1` と最初の水素の表で 1 つ少なく数えた。shelxl との間の空行の合計は同じ（format check はその数え方で通る）。**GPU の行を、警告の ` ** ` の行と同じに数えない**ように、比べの道具（`listing_diagnostics_check`、`listing_geometry_check`）と試験の道具（`heading_blanks`）を直した（75e8528）。直したあと、この 3 つのファイルは `TAKANAWA_GPU=always` で 137 通過。
+  - **19 skip（main の 13 より 6 多い）は GPU のせいではない**: `--gpu` 無しの run も同じ 19。6 件は COD 2108645（11.6 MB、git の外）の試験（`test_general_twin.py` の `test_cod_twins_agree_with_shelxl[2108645-0・15]`、`test_cod_2108645_fcf_agrees_with_shelxl[4・6]`、`test_cod_2108645_difference_map_agrees_with_shelxl`、`test_the_torsion_angle_of_the_ch3_groups_of_a_deposited_twin_with_absent_first_components_is_shelxls`）で、`TAKANAWA_COD_DIR` が無いと skip する。Linux の `~/tmp/tk/cod/` にあるので、`TAKANAWA_COD_DIR=~/tmp/tk/cod` を付けて回した: **`TAKANAWA_GPU=always` で 40 通過、付けないで 40 通過**（このうち 6 件が skip だった物）。
+  - GitHub Actions（`tests.yml`、75e8528）: ubuntu、windows とも通る（run 51393011134）。
 
 ### 確かめた文書（製品の作業）
 
