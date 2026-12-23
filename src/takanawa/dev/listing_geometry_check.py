@@ -52,7 +52,7 @@ def sections(text):
             continue
         # a warning line ('** ... **': SHELXL's of an HTAB without a hydrogen atom stays; takanawa's notes go)
         # and the blank lines at the end are not the table's
-        body = [line for line in lines[k:end] if not line.startswith(" ** Warning")]
+        body = [line for line in lines[k:end] if not line.startswith((" ** Warning", " GPU: "))]
         while body and not body[-1].strip():
             body.pop()
         out[kind] = body
@@ -61,14 +61,14 @@ def sections(text):
 
 def blanks_before(text):
     """{kind: the blank lines in front of the heading of each table}: the lines between the heading and the last line
-    before it that is neither blank nor a warning (a warning does not count, as in `sections`)."""
+    before it that is neither blank nor a warning (a warning does not count, as in `sections`; nor does the ' GPU: ' line of `--gpu`)."""
     lines = text.split("\n")
     out = {}
     for k, line in enumerate(lines):
         for kind, rx in HEADINGS:
             if re.match(rx, line):
                 count, j = 0, k - 1
-                while j >= 0 and (not lines[j].strip() or lines[j].startswith(" ** Warning")):
+                while j >= 0 and (not lines[j].strip() or lines[j].startswith((" ** Warning", " GPU: "))):
                     count += not lines[j].strip()
                     j -= 1
                 out[kind] = count
