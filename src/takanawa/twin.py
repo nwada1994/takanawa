@@ -22,6 +22,22 @@ def component_indices(hkl, law):
     return nint(exact, EPS).astype(np.int64), exact
 
 
+def component_d_min(unit_cell, group, fo_sq, law_rows):
+    """The smallest d (Angstrom) of the indices that the matrices `law_rows` make of the reflections of `fo_sq` (rounded; the components
+    that are systematic absences too, as every line is calculated for HKLF 5 data): with a matrix that does not keep the metric of the
+    lattice it is smaller than the d of the measurements, and the floor of the Debye-Waller exponent is taken at it (`adp.calc_floor`)."""
+    from .reflections import representatives
+    base = representatives(np.array(list(fo_sq.indices()), dtype=np.int64).reshape(-1, 3), group, not fo_sq.anomalous_flag())
+    g = unit_cell.reciprocal_metrical_matrix()
+    metric = np.array([[g[0], g[3], g[4]], [g[3], g[1], g[5]], [g[4], g[5], g[2]]])
+    largest = 0.0
+    for law in law_rows:
+        rounded, _ = component_indices(base, law)
+        h = rounded.astype(float)
+        largest = max(largest, float(np.max(np.einsum("ni,ij,nj->n", h, metric, h), initial=0.0)))
+    return 1.0 / np.sqrt(largest) if largest > 0 else np.inf
+
+
 def absent_real(group, indices):
     """A boolean array: the systematic absence of the space group `group` (the lattice centring, the screw axes and the glide
     planes) tested on the real indices `indices` (n x 3), as shelxl does with the index that a twin matrix makes before it is
@@ -85,8 +101,9 @@ EXACT_DENOMINATOR = 16
 # the distance from x.5 within which the index that a matrix with other numbers makes may be rounded either way by shelxl (the last
 # digit of its single precision decides: with the matrix `1 0 0 0 1 0 0.7 0.8 1`, 17 of the 166 lines whose index is a tie of decimal
 # arithmetic were rounded towards zero and the rest away from it, and no order of the sums or the way of rounding in single precision gave
-# those 17; docs/findings/twin.md, 0.4.0)
-TIE_DISTANCE = 1e-4
+# those 17; docs/findings/twin.md, 0.4.0).  The error of an index in single precision is 1.5e-6 at most (indices up to 100 and numbers
+# up to 2); a matrix of four decimals (0.1667) has its indices at 1e-4 from a half and is not stopped
+TIE_DISTANCE = 1e-5
 
 
 def noisy_ties(hkl, law_rows):

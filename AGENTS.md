@@ -22,6 +22,7 @@ SHELXL 互換の小分子の精密化プログラム（計算は cctbx/smtbx）�
 - shelxl を動かして挙動を調べてよい。`/usr/local/bin/shelxl` は SHELXL 2025/1 を apple/container の中で動かす起動スクリプト。入力を作業用のディレクトリに写して動かす。**バイナリの解析もコードの流用もしない。** SHELXL のコードに由来すると書かれた cctbx のコードを頼るときは、持ち主に聞く。
 - shelxl の内部の数表（f'/f''、共有結合半径など）を、何度も回してまとめて取り出さない。表が要るときは元の文献から取る。takanawa が shelxl の文言をまねるのは、.lst と標準出力の見出し・値の行・表・警告の行（spec §9.2、§9.3、D-87）で、説明の文の段落（`Error/esd is calculated …` や重みの説明など）は写さない。観察したことは `docs/findings/` に書く。
 - **shelxl は同時に 2 本まで**（作業者 1 本につき 1 本）。1 回ごとに VM を作る。起動スクリプトの既定の 12 GB は VM の上限で、Mac 側で実際に使うのは 0.2〜0.8 GB（`docs/findings/shelxl-memory.md`）。`takanawa.dev.shelxl.run` は鍵ファイル 2 つ（`~/.cache/takanawa/shelxl.lock` と `shelxl.lock.1`）のどちらかを取って通す。直接叩くときも、どちらかの鍵を取る。比べ合わせでは `-t1`（spec §2）と `SHELXL_MEM=2g` で足りる。
+- **時間のかかる試験は Linux の機械で回す**（持ち主、2026-12-23）。x86_64 の SHELXL 2025/1 がそのまま動き、起動が 0.003 秒（Mac は VM のため 1.8 秒）。`scripts/dev/full_tests.sh <ログの頭>` が、既定の試験と `-m slow` を 6 プロセスで続けて回す（shelxl は同時に 6 本まで。`TAKANAWA_SHELXL_SLOTS`）。Mac と Linux の SHELXL は最後の桁が違うことがある。
 - shelxl が `No such file or directory` などで起動しないとき（Mac の再起動のあと）は、`~/.local/container/bin/container system start --disable-kernel-install` で apple/container のサービスを起こす。
 - git に入れないもの: shelxl の出力、CCDC のデータ（`tests/data` の CIF とそこから出したもの）、`bin/`、`out/`。
 - 実行ファイルに、copyleft の部品と出どころの不確かなデータを入れない（spec §11）。依存を足すときは、実行ファイルに入るもののライセンスを確かめる。
@@ -29,12 +30,14 @@ SHELXL 互換の小分子の精密化プログラム（計算は cctbx/smtbx）�
 - 出どころを公開できないデータ・コード・内部情報は使わない。CCDC のデータから出した値（座標、U、su、統計量、Q ピーク、表の行など）は、文書・試験・コメントに書かない（番号で構造を指すのはよい。持ち主、2026-12-09）。
 - 小さな単位でコミットし、main にマージしたら push する。コミットの最後に、書いたエージェントの `Co-Authored-By` の行を付ける。
 - マージ済みの作業者のブランチ（`<topic>` と、作業者の worktree のための一時のブランチ）と worktree は、持ち主に聞かずに消してよい。マージしていないもの、変更の残っているものは、消す前に聞く。
+- 値を倍精度の許し（1e-7 より小さい）で固定する試験は `TAKANAWA_DOUBLE=1`（monkeypatch.setenv）で回し、理由を試験に書く。単精度の道は `tests/unit/test_single_product.py` と `test_native_paths.py`（と、2 通りの許しで回す `tests/test_blas3_product.py`）が見る。
 
 ## コマンド
 
 ```sh
 env/bin/python -m pytest                 # 単体 + 回帰（tests/data があれば）+ shelxl との比べ合わせ（shelxl があれば）
 env/bin/python -m pytest -m slow         # 遅い回帰
+TAKANAWA_DOUBLE=1 env/bin/python -m pytest   # the double route everywhere (takanawa makes the normal equations in single precision by default)
 env/bin/python scripts/compare_shelxl.py tests/data/cod/2243923.cif --cycles 10   # shelxl と比べる（tests/shelxl/test_cod.py と同じ形）
 scripts/build_binary.sh                  # bin/one_file/<platform>/takanawa（配る 1 個のファイル。中に詰める bin/takanawa_<platform>/ も残る。その OS の上で）
 env/bin/gh workflow run build.yml -f draft_release=true   # 4 つの OS の実行ファイルと LGPL のソースを、下書きの release v<版> に置く（D-141。持ち主が見て Publish する。macOS のランナーは高いので、起こす回数を絞る）

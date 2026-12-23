@@ -27,7 +27,7 @@ DROP = {"ACTA", "EXTI", "TWIN", "BASF"}
 def test_the_library_is_there_where_it_must_be():
     if os.environ.get("TAKANAWA_REQUIRE_NATIVE"):
         assert native_rows.LIB is not None
-        assert blas.dsyrk() is not None and lapack.functions() is not None
+        assert blas.dsyrk() is not None and blas.ssyrk() is not None and lapack.functions() is not None
 
 
 def test_the_library_is_built_from_the_source_beside_it():
@@ -76,7 +76,8 @@ def test_the_rows_are_those_of_smtbx(cod_id):
 
 
 @needs
-def test_the_equations_are_those_without_the_kernel():
+def test_the_equations_are_those_without_the_kernel(monkeypatch):
+    monkeypatch.setenv("TAKANAWA_DOUBLE", "1")      # the double route against the route without the kernel (single.py)
     results = []
     for native in (True, False):
         r = refinement("2244034")
@@ -93,7 +94,8 @@ def test_the_equations_are_those_without_the_kernel():
 
 
 @needs
-def test_the_sums_have_the_same_bits_with_any_number_of_threads():
+@pytest.mark.parametrize("float32", [False, True], ids=["double", "single"])
+def test_the_sums_have_the_same_bits_with_any_number_of_threads(float32):
     r = refinement("2244034")
     r.ls.reparametrisation.linearise()
     r.ls.reparametrisation.store()
@@ -105,7 +107,7 @@ def test_the_sums_have_the_same_bits_with_any_number_of_threads():
             def make_rows(start, end, design):
                 i = kernel.rows(start, end, design)[1]
                 return 1 / (1 + i), i
-            normal, yo, yc = native_rows.normal_sums(kernel.n_rows, fo, make_rows, workers, 300)
+            normal, yo, yc = native_rows.normal_sums(kernel.n_rows, fo, make_rows, workers, 300, float32)
         results.append((np.triu(normal), yo, yc))
     for result in results[1:]:
         assert all(np.array_equal(a, b) for a, b in zip(result, results[0]))
@@ -176,7 +178,8 @@ def test_the_avx2_library_gives_the_bits_of_the_other(monkeypatch):
         monkeypatch.setattr(native_rows, "CPU_FEATURES", features)
         monkeypatch.setattr(native_rows, "LIB", native_rows._load())
         design = np.empty((500, kernel.n_rows))
-        results.append((*kernel.rows(0, 500, design), design))
+        rows32 = np.empty((500, kernel.n_rows), dtype=np.float32)       # the float kernel of single.py too
+        results.append((*kernel.rows(0, 500, design), design, *kernel.rows(0, 500, rows32), rows32))
     assert all(np.array_equal(a, b) for a, b in zip(*results))
 
 
@@ -224,6 +227,7 @@ def test_a_block_that_fails_stops_the_sums_with_its_error(bad):
 
 @needs
 def test_a_run_writes_the_files_of_the_route_without_the_kernel(tmp_path, monkeypatch):
+    monkeypatch.setenv("TAKANAWA_DOUBLE", "1")      # the double route of the kernel: the text of the .res is the same (single.py)
     deposit = cifref.read_deposit(COD / "2243923.cif")
     texts = {}
     for name in ("kernel", "smtbx"):

@@ -25,7 +25,9 @@ from ..shelx import insfile, lexer
 from . import cifref
 
 LOCK_DIR = Path.home() / ".cache" / "takanawa"
-LOCK_SLOTS = 2                      # one shelxl run per worker
+# one shelxl run per worker on the Mac, where a run is a virtual machine; TAKANAWA_SHELXL_SLOTS=6 on a machine that runs
+# shelxl itself (scripts/dev/full_tests.sh)
+LOCK_SLOTS = max(1, int(os.environ.get("TAKANAWA_SHELXL_SLOTS") or 2))
 
 
 def lock_paths():

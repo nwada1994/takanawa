@@ -614,9 +614,14 @@ def _check_swat(ins, verdict, after_hklf):
             and any(id(r) not in after_hklf for r in ins.by_keyword("SWAT"))):
         verdict.errors.append("EXTI and SWAT may not be used together")
     # the riding groups that the comparisons had (docs/findings/swat.md)
+    # (HKLF 4 data take the restraints (SAME too), the pairs of AFIX 13 with 33 and the free variables of the occupancies, as
+    # EXTI does: five synthetic inputs and CCDC 2530726, docs/findings/cif-inputs.md, 2.4.  SUMP numbers its terms with the
+    # numbers of g and U (swat.md), EXYZ, the AFIX and HFIX of the lists above only, and the pairs of AFIX 13 with 83, 147 and 163 were
+    # not compared)
     _check_correction(ins, verdict, after_hklf, "SWAT", 2,
                       ("0", "13", "23", "33", "43", "83", "137", "147", "163"),
-                      ("13", "23", "33", "43", "83", "137", "147", "163"))
+                      ("13", "23", "33", "43", "83", "137", "147", "163"),
+                      plain_path=not is_hklf5(ins), not_plain=("SUMP", "EXYZ", "codes", "pairs"))
     records = [r for r in ins.by_keyword("SWAT") if id(r) not in after_hklf]
     if len(records) != 1:
         return
@@ -636,11 +641,14 @@ def _check_swat(ins, verdict, after_hklf):
         verdict.errors.append("SWAT: U must be positive (%s)" % _at(records[0]))
 
 
-def _check_correction(ins, verdict, after_hklf, name, n_numbers, afix_codes, hfix_codes, fmap_numbers=False, plain_path=False):
+def _check_correction(ins, verdict, after_hklf, name, n_numbers, afix_codes, hfix_codes, fmap_numbers=False, plain_path=False,
+                      not_plain=()):
     """The checks that EXTI and SWAT share: the corrections of the calculated intensity that
     add parameters (the comparisons with shelxl are in docs/findings/exti.md and swat.md).  `plain_path`: the restraints and
     constraints (SAME, SUMP, EXYZ), every AFIX and HFIX that the plain path takes, the pairs of AFIX 13 with 33, 83, 147 and 163, and
-    free variables in the occupancies are accepted (EXTI, HKLF 4: docs/findings/sponge-combinations.md, C)."""
+    free variables in the occupancies are accepted (EXTI, HKLF 4: docs/findings/sponge-combinations.md, C).  `not_plain`: what of
+    that the correction does not take, because its comparisons did not have the form: 'SUMP' and 'EXYZ' (refused), 'codes' (the AFIX
+    and HFIX of the lists only) and 'pairs' (AFIX 13 with 83, 147 and 163 refused; with 33 it is taken)."""
     records = [r for r in ins.by_keyword(name) if id(r) not in after_hklf]
     if not records:
         return
@@ -657,15 +665,17 @@ def _check_correction(ins, verdict, after_hklf, name, n_numbers, afix_codes, hfi
             verdict.errors.append("%s with L.S. 0 and an overall scale factor (first FVAR) of "
                                   "1.0 in single precision or not positive: shelxl estimates "
                                   "it, not verified yet" % name)
+    codes = not plain_path or "codes" in not_plain
     blocked = {"XNPD", "CGLS"} if plain_path else {"SUMP", "SAME", "XNPD", "EXYZ", "CGLS"}
+    blocked |= {word for word in not_plain if word in ("SUMP", "EXYZ")}
     for r in ins.records:
         if r.kind == lexer.INSTRUCTION and r.keyword in blocked and id(r) not in after_hklf:
             verdict.errors.append("%s with %s is not verified yet (%s)" % (name, r.keyword, _at(r)))
-    for r in ([] if plain_path else ins.by_keyword("HFIX")):
+    for r in (ins.by_keyword("HFIX") if codes else []):
         if id(r) not in after_hklf and (len(r.words) != 2 or r.words[0] not in hfix_codes):
             verdict.errors.append("%s with HFIX %s is not verified yet (%s)" %
                                   (name, " ".join(r.words), _at(r)))
-    for r in ins.by_keyword("FMAP") if plain_path else ins.by_keyword("AFIX", "FMAP"):
+    for r in ins.by_keyword("AFIX", "FMAP") if codes else ins.by_keyword("FMAP"):
         if id(r) in after_hklf:
             continue
         allowed = afix_codes if r.keyword == "AFIX" else ("2",)
@@ -684,10 +694,11 @@ def _check_correction(ins, verdict, after_hklf, name, n_numbers, afix_codes, hfi
     # used_hfix for the 13.  The 83 (OH or SH with a torsion, like 147) is in the set because no
     # input had a 13 and an 83 together (the 83 was compared without the 13 groups of COD
     # 2244034; review of step 27b).
-    if (not plain_path and "13" in used_afix
-            and (used_afix | used_hfix).intersection({"33", "83", "147", "163"})):
-        verdict.errors.append("%s with AFIX 13 and AFIX/HFIX 33/83/147/163 is not verified yet"
-                              % name)
+    paired = {"83", "147", "163"} if plain_path else {"33", "83", "147", "163"}
+    if ((not plain_path or "pairs" in not_plain) and "13" in used_afix
+            and (used_afix | used_hfix).intersection(paired)):
+        verdict.errors.append("%s with AFIX 13 and AFIX/HFIX %s is not verified yet"
+                              % (name, "/".join(sorted(paired, key=int))))
     if plain_path:
         # (the free variables of the occupancies, and the extra FVAR of PART and SUMP; not the ones of the coordinates and U)
         free = any(c.kind in ("fv", "fv_minus_1") for a in ins.atoms for c in [*a.site, *a.u])
@@ -1160,12 +1171,15 @@ def _check_afix(ins, v):
                                 "(%s; %s; %s)" % (g.mn, names, _at(g.record), "; ".join(reasons)))
         elif (g.m in hfix.H_PER_GROUP and g.m != 12 and g.atoms
               and hfix.partly_without_coordinates([ins.atoms[i] for i in g.atoms])
-              and (g.n in (0, 1, 2) or (g.m == 13 and not hfix.has_no_coordinates(
+              and (g.n in (0, 1, 2) or (g.n in (4, 7, 8) and g.m != 13) or (g.m == 13 and not hfix.has_no_coordinates(
                   [ins.atoms[g.atoms[0]]])))):
             # a group of which only some atoms have coordinates: SHELXL idealises a riding group
             # of CH2, CH3 (staggered), =CH2 whatever the given atoms are, and puts a CH3 with a
             # torsion angle by the search if its first atom has no coordinates; the rest it does
-            # in ways that depend on the position of the cell origin (docs/findings/hfix.md §3)
+            # in ways that depend on the position of the cell origin (docs/findings/hfix.md §3).
+            # A group that refines the X-H distance or the torsion angle (n = 4, 7, 8: AFIX 24, 28, 34, 37, 38, 94, 98) starts from the
+            # atom of the group that sets its distance and its torsion angle: a first atom (a second one for m = 2) at 0 0 0 started it at
+            # the origin (X-H 10.4 A, or a torsion angle off by 0.08 A), and takanawa has not compared what SHELXL does there
             v.errors.append("takanawa does not place a group of hydrogen atoms of which only some "
                             "have coordinates (AFIX %d, %s)" % (g.mn, _at(g.record)))
         elif (g.m in IDEALISED_M and g.n in (0, 1, 2) and g.atoms

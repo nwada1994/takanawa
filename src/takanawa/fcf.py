@@ -15,7 +15,7 @@ the members of the class, and the lines are in ascending (l, k, h) order.
 
 General twins (docs/findings/twin.md, 0.4.0): a measurement whose own index is a systematic absence and another component is present
 is written under the index that the first component that is present makes of it (`written_indices`), and the rows of LIST 4 are in
-blocks of 623 lines (`listed_order`).
+blocks of as many lines as SHELXL's maximum vector length (623 with the default -c624; `listed_order`).
 
 HKLF 5 data (docs/findings/hklf5-abin-twst.md, T-1b): LIST 4 has one row for each measurement, in the order of the file,
 under the index of the measurement as written (hklf5.Hklf5Set.labels), with the mixed intensity of its group as Fc^2 (0.00
@@ -169,6 +169,7 @@ class Document:
     cell: tuple = (1.0, 1.0, 1.0, 90.0, 90.0, 90.0)
     reflections: list = field(default_factory=list)  # Reflection, in order
     multiplier: float = 1.0                          # LIST 4 only
+    tied_rows: int = 0      # LIST 4 of a general twin: the rows written under the same index as another row of their block (their order is not SHELXL's)
 
 
 def _right(tag, value, column):
@@ -376,31 +377,54 @@ def written_indices(refinement, reps):
 
 
 # shelxl's LIST 4 of a twin has the reflections in blocks: the classes in the order of the representatives (the largest (l, k, h)), in
-# blocks of as many classes as fit in 623 lines (a line is a component of a class that is present: the sum of the intensities that the
-# mixed one is), and each block in the order of the indices that the rows are written under (docs/findings/twin.md, 0.4.0)
-LINES_PER_BLOCK = 623
+# blocks of as many classes as fit in the maximum vector length (a line is a component of a class that is present: the sum of the
+# intensities that the mixed one is), and each block in the order of the indices that the rows are written under (docs/findings/twin.md,
+# 0.4.0).  The maximum vector length is the -c of the command line less 1 (job._vector_length: 623 with the default -c624, 999 with -c1000)
+VECTOR_LENGTH = 623
 
 
-def listed_order(own, written, lines):
+def _blocks(own, lines, vector_length):
+    """The rows of `own` (n x 3 integers) in the order of the representatives, cut into blocks of at most `vector_length` lines."""
+    first = np.lexsort((own[:, 0], own[:, 1], own[:, 2]))
+    blocks, block, total = [], [], 0
+    for row in first:
+        if block and total + lines[row] > vector_length:
+            blocks.append(block)
+            block, total = [], 0
+        block.append(int(row))
+        total += int(lines[row])
+    blocks.append(block)
+    return first, blocks
+
+
+def listed_order(own, written, lines, vector_length=VECTOR_LENGTH):
     """The order of the rows of LIST 4 of a general twin, as indices into the rows: the rows in the order of `own` (n x 3 integers, the
-    representative of each class), cut into blocks that hold at most LINES_PER_BLOCK lines (`lines`, the number of present components
+    representative of each class), cut into blocks that hold at most `vector_length` lines (`lines`, the number of present components
     of each row), and the rows of each block in the order of `written` (the index each is written under); rows with the same index stay in
     the order of `own`.  The same as the order of `own` where nothing is written under another index."""
     own = np.asarray(own, dtype=np.int64).reshape(-1, 3)
     written = np.asarray(written, dtype=np.int64).reshape(-1, 3)
-    first = np.lexsort((own[:, 0], own[:, 1], own[:, 2]))
+    first, blocks = _blocks(own, lines, vector_length)
     if np.array_equal(own, written):
         return first
-    order = []
-    block, total = [], 0
-    for row in first:
-        if block and total + lines[row] > LINES_PER_BLOCK:
-            order += _by_written(block, written)
-            block, total = [], 0
-        block.append(int(row))
-        total += int(lines[row])
-    order += _by_written(block, written)
-    return np.array(order, dtype=np.int64)
+    return np.array([row for block in blocks for row in _by_written(block, written)], dtype=np.int64)
+
+
+def rows_under_one_index(own, written, lines, vector_length=VECTOR_LENGTH):
+    """The number of rows that are written under the same index as another row of their block: SHELXL's order of such rows was not found
+    (`_by_written`), so where there are any the order of the LIST 4 may differ from SHELXL's there."""
+    own = np.asarray(own, dtype=np.int64).reshape(-1, 3)
+    written = np.asarray(written, dtype=np.int64).reshape(-1, 3)
+    if np.array_equal(own, written):
+        return 0
+    count = 0
+    for block in _blocks(own, lines, vector_length)[1]:
+        seen = {}
+        for row in block:
+            key = tuple(int(v) for v in written[row])
+            seen[key] = seen.get(key, 0) + 1
+        count += sum(n for n in seen.values() if n > 1)
+    return count
 
 
 def _by_written(rows, written):
@@ -419,10 +443,11 @@ def _observation_sets(refinement):
     return sets
 
 
-def document(refinement, ins, name, list_code):
+def document(refinement, ins, name, list_code, vector_length=VECTOR_LENGTH):
     """The Document of the refined model: the reflections as shelxl lists them for
     LIST 4 (symmetry classes, Fo^2 and |F|^2) or LIST 6 (Friedel classes, Fo'^2
-    and |F0| with its phase: fourier_data.py)."""
+    and |F0| with its phase: fourier_data.py).  `vector_length`: SHELXL's maximum vector length (-c less 1), the size of the
+    blocks of a general twin's LIST 4 (`listed_order`)."""
     from . import fourier_data
     from cctbx import miller
     from cctbx.array_family import flex
@@ -432,6 +457,7 @@ def document(refinement, ins, name, list_code):
     sg = cs.space_group()
     k = refinement.fcf_scale()
     rows = []
+    tied_rows = 0
     header_only = []        # the free reflections that LIST 6 leaves out (the resolution of the header has them)
     if list_code == 6:
         data = refinement.fourier_data()
@@ -529,8 +555,9 @@ def document(refinement, ins, name, list_code):
         magnitudes = [math.sqrt(largest)]
     if refinement.hklf5 is None or list_code == 6:
         if any(r.order is not None for r in rows):
-            ordered = listed_order([r.order for r in rows], [r.hkl for r in rows], np.array([r.lines for r in rows]))
-            rows = [rows[i] for i in ordered]
+            arguments = ([r.order for r in rows], [r.hkl for r in rows], np.array([r.lines for r in rows]), vector_length)
+            tied_rows = rows_under_one_index(*arguments)
+            rows = [rows[i] for i in listed_order(*arguments)]
         else:
             rows.sort(key=lambda r: (r.hkl[2], r.hkl[1], r.hkl[0]))
     all_reps = flex.miller_index([r.hkl for r in rows] + [tuple(h) for h in header_only])
@@ -551,7 +578,7 @@ def document(refinement, ins, name, list_code):
         f000=_f000(ins, xs), d_high=d_high,
         symmetry=[format_operator(op) for op in generate_operators(ins.symm, ins.latt)],
         cell=tuple(float(v) for v in xs.unit_cell().parameters()),
-        reflections=rows)
+        reflections=rows, tied_rows=tied_rows)
 
 
 __all__ = ["Document", "Reflection", "Operator", "write", "generate_operators",

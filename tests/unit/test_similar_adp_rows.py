@@ -226,14 +226,69 @@ def test_two_special_atoms_in_simu_pair_rejected():
         refinement('SIMU .01 .02 3 C1 C2', text=text)
 
 
-def test_twofold_isor_part_two_rejected():
+def special_text(symmetry, site, part=0, isotropic=False, cell=None):
+    """The micro framework with the symmetry `symmetry` (a SYMM line, or none) and C1 at `site`, in PART `part`, isotropic or not."""
     import re
-    from test_distance_restraints import refinement, probe
-    text = probe.micro().replace('LATT 1', 'LATT 1\nSYMM -x,y,-z')
-    text = re.sub(r'^(C1 1) \S+ \S+ \S+', r'\1 0 .133333333 0', text, flags=re.M)
-    text = text.replace('C1 1 ', 'PART 2\nC1 1 ', 1).replace('C2 1 ', 'PART 0\nC2 1 ', 1)
+    from test_distance_restraints import probe
+    text = probe.micro().replace('LATT 1', 'LATT 1\n' + symmetry)
+    if cell:
+        text = text.replace('CELL .71073 14 15 16 90 90 90', 'CELL .71073 ' + cell)
+    text = re.sub(r'^(C1 1) \S+ \S+ \S+', r'\1 ' + site, text, flags=re.M)
+    if isotropic:
+        text = re.sub(r'(?m)^(C1 1 \S+ \S+ \S+ 11) .*=\n.*$', r'\1 .035', text)
+    if part:
+        text = text.replace('C1 1 ', 'PART %d\nC1 1 ' % part, 1).replace('C2 1 ', 'PART 0\nC2 1 ', 1)
+    return text
+
+
+@pytest.mark.parametrize('part', [0, 1, 2, 3, 7])
+def test_twofold_isor_takes_any_positive_part(part):
+    """An anisotropic atom on a two-fold axis: PART 0 and 1 were compared with shelxl, and 2, 3 and 7 with them
+    (docs/findings/cif-inputs.md, 2.2)."""
+    from takanawa.shelx import build
+    text = special_text('SYMM -x,y,-z', '0 .133333333 0', part)
+    compiled = build.build(text.replace('L.S. 1', 'L.S. 1\nISOR C1')).similar_adp_restraints
+    assert [r.kind for r in compiled] == ['ISOR'] and compiled[0].atoms[0].part == part
+
+
+@pytest.mark.parametrize('symmetry,site', [('SYMM x,-y,z', '.1 0 .2'), ('', '0 0 0')], ids=['mirror', 'centre'])
+@pytest.mark.parametrize('part', [1, 2])
+def test_anisotropic_isor_at_a_mirror_or_a_centre_in_a_part_is_rejected(symmetry, site, part):
+    """Only PART 0 was compared there: the PART that was not checked names the atom."""
+    from takanawa.shelx import build
+    text = special_text(symmetry, site, part)
     with pytest.raises(insfile.ShelxError, match='ISOR special position for C1'):
-        refinement('ISOR C1', text=text)
+        build.build(text.replace('L.S. 1', 'L.S. 1\nISOR C1'))
+
+
+def test_twofold_isor_in_a_negative_part_is_rejected():
+    from takanawa.shelx import build
+    text = special_text('SYMM -x,y,-z', '0 .133333333 0', -1)
+    with pytest.raises(insfile.ShelxError, match='ISOR special position for C1'):
+        build.build(text.replace('L.S. 1', 'L.S. 1\nISOR C1'))
+
+
+@pytest.mark.parametrize('symmetry,site,part,cell', [
+    ('SYMM -x,y,-z', '0 .133333333 0', 2, None),                      # a two-fold axis, PART 2
+    ('SYMM x,-y,z', '.1 0 .2', 1, None),                              # a mirror, PART 1
+    ('', '0 0 0', 3, None),                                           # a centre, PART 3
+    ('SYMM -y,x-y,z', '0 0 .125', 2, '14 14 16 90 90 120'),           # a three-fold axis, PART 2
+    ('SYMM x,-y,z', '.1 0 .2', 0, None),
+], ids=['axis', 'mirror', 'centre', 'threefold', 'mirror-part-0'])
+def test_isor_of_an_isotropic_atom_at_a_special_position_makes_no_row(symmetry, site, part, cell):
+    """An isotropic atom has no ISOR row (shelxl, docs/findings/cif-inputs.md, 2.2): whatever the position and the PART, it is no reason
+    for an error."""
+    from takanawa.shelx import build
+    text = special_text(symmetry, site, part, isotropic=True, cell=cell)
+    assert build.build(text.replace('L.S. 1', 'L.S. 1\nISOR C1')).similar_adp_restraints == ()
+
+
+def test_simu_of_an_isotropic_atom_at_a_special_position_is_still_rejected():
+    """SIMU is not changed: its pair has rows (Uiso, or six components) and was compared for the anisotropic atom on the axis only."""
+    from takanawa.shelx import build
+    text = special_text('SYMM -x,y,-z', '0 .133333333 0', 2, isotropic=True)
+    with pytest.raises(insfile.ShelxError, match='SIMU special position for C1'):
+        build.build(text.replace('L.S. 1', 'L.S. 1\nSIMU .01 .02 3 C1 C2'))
 
 
 def test_threefold_isor_rejected():

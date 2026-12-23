@@ -31,6 +31,18 @@ def scatterer_rows(model):
     return rows
 
 
+def assert_constraints_cover(new, old):
+    """Every constraint of the retired builder is in the new one with all its items the same.  The new one carries more since the
+    orientation rule of the CH3, =CH2 and OH (afix_n, no_coordinates, part_of_atom, substituent_parts: docs/findings/cif-inputs.md,
+    2.1.4); the retired builder does not know them."""
+    new_rows, old_rows = describe_constraints(new), describe_constraints(old)
+    assert [name for name, _ in new_rows] == [name for name, _ in old_rows]
+    for (name, new_items), (_, old_items) in zip(new_rows, old_rows):
+        new_items = dict(new_items)
+        for key, value in old_items:
+            assert key in new_items and new_items[key] == value, (name, key)
+
+
 def restraint_atoms(model):
     result = {}
     for name, proxies in vars(model.restraints_manager).items():
@@ -54,7 +66,7 @@ def test_same_model_as_iotbx_path(path):
     old.rigu_restraints = ()  # The retired builder predates native RIGU rows.
     new = build.build(text, disp_defaults=disp)
     assert scatterer_rows(new) == scatterer_rows(old)
-    assert describe_constraints(new) == describe_constraints(old)
+    assert_constraints_cover(new, old)
     assert new.free_variable_links == old.free_variable_links
     assert new.cif_labels == old.cif_labels
     assert new.reflection_settings == old.reflection_settings

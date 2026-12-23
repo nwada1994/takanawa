@@ -528,3 +528,10 @@ def test_one_number_after_uiso_is_ignored_as_in_the_files_of_shelxt(height):
     assert (with_height.site, with_height.sof, with_height.u) == (without.site, without.sof, without.u)
     with pytest.raises(insfile.ShelxError, match="^BAD ATOM OR UNKNOWN INSTRUCTION$"):
         insfile.read(text % (line + height + " 2.0"))
+
+
+@pytest.mark.parametrize("line,limits", [("SHEL 999 0.9", (999.0, 0.9)), ("SHEL 0.9 999", (999.0, 0.9)), ("SHEL 4 1.0", (4.0, 1.0)),
+                                         ("SHEL 1.0 4", (4.0, 1.0)), ("SHEL 0.9 0.9", (0.9, 0.9))])
+def test_shel_limits_are_kept_as_low_then_high_resolution(line, limits):
+    """The two numbers are the limits in either order (docs/findings/cif-inputs.md, 2.3)."""
+    assert read(line + "\n").shel == limits

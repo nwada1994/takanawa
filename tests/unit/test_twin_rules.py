@@ -309,6 +309,9 @@ def test_a_tie_of_a_matrix_with_numbers_that_are_not_multiples_of_1_16_is_named_
     assert twin.noisy_ties(hkl, [decimal]) == 2
     assert twin.noisy_ties(hkl, [halves]) == 0
     assert twin.noisy_ties(hkl, [np.eye(3, dtype=int)]) == 0
+    # four decimals: 3 x 0.1667 = 0.5001 is 1e-4 from a half, 60 times what single precision errs by (1.5e-6): not a tie
+    thirds = np.array([[1, 0, 0], [0, 1, 0], [0.1667, 0, 1]])
+    assert twin.noisy_ties(np.array([[3, 0, 0], [9, 1, 2]]), [thirds]) == 0
 
 
 def test_a_twin_with_decimal_ties_is_refused_and_one_with_halves_is_not(tmp_path):
@@ -318,7 +321,7 @@ def test_a_twin_with_decimal_ties_is_refused_and_one_with_halves_is_not(tmp_path
     ins, hkl, _ = ti.make('P -1', 501, (1, 0, 0, 0, 1, 0, 0.7, 0.8, 1), 2, fractions=[0.6, 0.4], cycles=3, cell=cell)
     (tmp_path / 'a.ins').write_text(ins)
     (tmp_path / 'a.hkl').write_text(hkl)
-    with pytest.raises(policy.Refused, match=r'multiples of 1/16 makes \d+ component indices within 0.0001 of a half'):
+    with pytest.raises(policy.Refused, match=r'multiples of 1/16 makes \d+ component indices within 1e-05 of a half'):
         job.refine_files(tmp_path / 'a.ins', strict=True)
     ins, hkl, _ = ti.make('P -1', 501, (1, 0, 0, 0, 1, 0, 0.5, 0, 1), 2, fractions=[0.6, 0.4], cycles=3, cell=cell)
     (tmp_path / 'b.ins').write_text(ins)

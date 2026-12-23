@@ -646,7 +646,8 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
         if ties:
             raise policy.Refused(["TWIN with a matrix whose numbers are not integers or multiples of 1/16 makes %d component indices within "
                                   "%g of a half (x.5): whether SHELXL rounds them up or down depends on the last digit of its single "
-                                  "precision, which was not found (docs/findings/twin.md)" % (ties, twin_module.TIE_DISTANCE)])
+                                  "precision, which was not found (docs/findings/twin.md); write the matrix with integers or with halves, quarters, ... "
+                                  "(multiples of 1/16)" % (ties, twin_module.TIE_DISTANCE)])
         count = report.uncertain_twin_lines
         if count:
             raise policy.Refused(["TWIN with a matrix whose numbers are not integers makes %d component indices on a plane or "
@@ -2281,10 +2282,16 @@ def note_message(note):
     return text if text.startswith("Warning:") else "Warning: %s" % text
 
 
-def _fcf_text(result, label):
-    """The .fcf for the LIST the .ins asks for (see list_code)."""
+def _fcf_document(result, label, vector_length=fcf.VECTOR_LENGTH):
+    """The Document of the .fcf for the LIST the .ins asks for (see list_code); `vector_length`: SHELXL's maximum vector length (the -c of
+    the command line less 1), which the blocks of the LIST 4 of a general twin are (fcf.listed_order)."""
     ins = result.refinement.model.ins
-    return fcf.write(fcf.document(result.refinement, ins, label, list_code(ins)))
+    return fcf.document(result.refinement, ins, label, list_code(ins), vector_length)
+
+
+def _fcf_text(result, label, vector_length=fcf.VECTOR_LENGTH):
+    """The .fcf for the LIST the .ins asks for (see list_code)."""
+    return fcf.write(_fcf_document(result, label, vector_length))
 
 
 def run(name, threads=None, stream=None, flags=None):
@@ -2427,7 +2434,11 @@ def run(name, threads=None, stream=None, flags=None):
             # warnings, as every line SHELXL does not write (D-89, D119)
             out.stars(note_message(note))
         try:
-            Path(name + ".fcf").write_text(_fcf_text(result, label), encoding="latin-1")
+            document = _fcf_document(result, label, _vector_length(tables))
+            Path(name + ".fcf").write_text(fcf.write(document), encoding="latin-1")
+            if document.tied_rows:
+                out.stars("Warning: LIST 4 of a general twin has %d rows written under the same index as another row of their block; "
+                          "their order may differ from SHELXL's" % document.tied_rows)
         except Exception as e:      # noqa: BLE001 - reported as shelxl reports errors
             out.stars("%s: %s" % (type(e).__name__, e))
         try:

@@ -18,6 +18,13 @@ from test_listing_diagnostics import polar_text
 GROUPS = ["P1", "P21", "PC"]
 
 
+@pytest.fixture(autouse=True)
+def double_precision(monkeypatch):
+    """What is checked here is the algebra of the double matrix (the null vector of the data to 1e-9); the float product of
+    single.py has 1e-7."""
+    monkeypatch.setenv("TAKANAWA_DOUBLE", "1")
+
+
 def make(tmp_path, ins, hkl=None):
     import probe
     (tmp_path / "x.ins").write_text(ins, encoding="latin-1")

@@ -149,28 +149,30 @@ def test_hfix_13_with_extinction_takes_its_pairs_with_33_147_163():
 
 
 @pytest.mark.parametrize("correction", ["SWAT 0.3 2"])
-def test_hfix_13_is_accepted_and_its_pairs_with_33_147_163_are_refused(correction):
+def test_hfix_13_is_accepted_and_its_pairs_with_83_147_163_are_refused(correction):
     """HFIX 13 was compared with SWAT (and with EXTI: five deposits, step 27b second round).  A
     HFIX 13 reaches the test of the pair through the AFIX 13 record that the reading of the
-    HFIX leaves in ins.records, so HFIX 13 with HFIX 33, 147 or 163 is refused as AFIX 13 is."""
+    HFIX leaves in ins.records, so HFIX 13 with HFIX 83, 147 or 163 is refused as AFIX 13 is.  The pair with
+    33 was compared (a synthetic chain and CCDC 2530726, docs/findings/cif-inputs.md, 2.4)."""
     name = correction.split()[0]
     assert verdict(correction + "\nHFIX 13 C1\n").errors == []
-    for other in ("HFIX 33 C1", "HFIX 83 C1", "HFIX 147 C1", "HFIX 163 C1"):
+    assert verdict(correction + "\nHFIX 13 C1\nHFIX 33 C1\n").errors == []
+    for other in ("HFIX 83 C1", "HFIX 147 C1", "HFIX 163 C1"):
         errors = verdict(correction + "\nHFIX 13 C1\n" + other + "\n").errors
-        assert any("%s with AFIX 13 and AFIX/HFIX 33/83/147/163" % name in e for e in errors), other
+        assert any("%s with AFIX 13 and AFIX/HFIX 83/147/163" % name in e for e in errors), other
 
 
 @pytest.mark.parametrize("line,part", [
     ("SUMP 0.4 0.001 1 2", "SWAT with SUMP"),
-    ("SAME C1 C2", "SWAT with SAME"),
+    ("EXYZ C1 C1", "SWAT with EXYZ"),
     ("XNPD 0.001", "SWAT with XNPD"),
     ("CGLS 4", "SWAT with CGLS"),
     ("HFIX 93 C1", "SWAT with HFIX 93"),
     ("AFIX 93", "SWAT with AFIX 93"),
-    ("AFIX 13\nAFIX 0\nAFIX 33\nAFIX 0", "SWAT with AFIX 13 and AFIX/HFIX 33/83/147/163"),
-    ("HFIX 13 C1\nHFIX 147 C1", "SWAT with AFIX 13 and AFIX/HFIX 33/83/147/163"),
-    ("AFIX 13\nAFIX 0\nHFIX 163 C1", "SWAT with AFIX 13 and AFIX/HFIX 33/83/147/163"),
-    ("AFIX 13\nAFIX 0\nAFIX 83\nAFIX 0", "SWAT with AFIX 13 and AFIX/HFIX 33/83/147/163"),
+    ("AFIX 13\nAFIX 0\nAFIX 147\nAFIX 0", "SWAT with AFIX 13 and AFIX/HFIX 83/147/163"),
+    ("HFIX 13 C1\nHFIX 147 C1", "SWAT with AFIX 13 and AFIX/HFIX 83/147/163"),
+    ("AFIX 13\nAFIX 0\nHFIX 163 C1", "SWAT with AFIX 13 and AFIX/HFIX 83/147/163"),
+    ("AFIX 13\nAFIX 0\nAFIX 83\nAFIX 0", "SWAT with AFIX 13 and AFIX/HFIX 83/147/163"),
     ("HFIX 43 C1 C2", "SWAT with HFIX 43 C1 C2"),
     ("TWIN\nBASF 0.2", "TWIN with SWAT"),
 ])
@@ -187,14 +189,22 @@ def test_the_combinations_that_were_not_compared(line, part):
                                   "AFIX 13", "AFIX 33", "AFIX 83", "AFIX 147", "AFIX 163",
                                   "HFIX 13 C1", "HFIX 33 C1", "HFIX 83 C1", "HFIX 147 C1",
                                   "HFIX 163 C1", "CHIV 0 .1 C1", "CONN 4 C1", "BIND C1 C1",
-                                  "FREE C1 C1", "SIMU .04 C1 C1"])
+                                  "FREE C1 C1", "SIMU .04 C1 C1",
+                                  # docs/findings/cif-inputs.md, 2.4: SAME, and AFIX 13 with 33
+                                  "SAME C1 C2", "AFIX 13\nAFIX 0\nAFIX 33\nAFIX 0"])
 def test_the_combinations_that_were_compared(line):
     errors = [e for e in verdict("SWAT 0.3 2\n" + line + "\n").errors if "SWAT" in e]
     assert errors == []
 
 
-def test_free_variables_are_refused():
-    errors = verdict("SWAT 0.3 2\n", fvar="0.8 0.5").errors
+def test_free_variables_of_the_occupancies_are_accepted():
+    """A second FVAR is in no way a reason (the occupancies of the PARTs of a disorder use it: docs/findings/cif-inputs.md, 2.4);
+    one that a coordinate or U uses is still refused."""
+    assert verdict("SWAT 0.3 2\n", fvar="0.8 0.5").errors == []
+    text = BASE.format(extra="SWAT 0.3 2\n", fvar="0.8 0.5").replace("C1 1 0.14 0.13 0.12 11 0.025", "C1 1 0.14 0.13 0.12 21 0.025")
+    assert policy.check(insfile.read(text)).errors == []
+    coded = BASE.format(extra="SWAT 0.3 2\n", fvar="0.8 0.5").replace("C1 1 0.14 0.13 0.12 11 0.025", "C1 1 0.14 0.13 0.12 11 20.025")
+    errors = policy.check(insfile.read(coded)).errors
     assert any("SWAT with free variables" in e for e in errors), errors
 
 

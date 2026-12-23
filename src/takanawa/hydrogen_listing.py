@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import math
 
+from cctbx import sgtbx
+
 from . import listing
+from .shelx import bonds, hfix, orientation
 
 HEADING = " Idealized hydrogen atom generation before cycle %3d"
 COLUMNS = " Name     x       y       z    AFIX  d(X-H)  shift  Bonded to  Conformation determined by"
@@ -55,24 +58,59 @@ def _heavy_neighbours(graph, ins, index):
     return out
 
 
+def _of_the_group(ins, group, atoms, allowed):
+    """`atoms` ((index, reference): the atoms bonded to an atom) that the group takes: those of the PARTs in `allowed` (None: every PART);
+    every one if none is."""
+    kept = [t for t in atoms if allowed is None or ins.atoms[t[0]].part in allowed]
+    return kept or atoms
+
+
 def conformation(graph, ins, group, hydrogen):
     """([names], unverified form or None) of the atoms that determine the conformation of the hydrogen atom
-    `hydrogen` of the AFIX group `group`."""
+    `hydrogen` of the AFIX group `group`.  Of the atoms bonded to the parent, the ones of PART 0 and of the PART of the group count (those of
+    PART 0 and of the lowest PART for a group in PART 0 on a parent bonded to the atoms of two or more PARTs, and the PARTs that a BIND links
+    to it: `bonds.allowed_parts`), and of the substituents of X those of PART 0 and of the PART of the group (`bonds.substituent_parts`;
+    docs/findings/cif-inputs.md, 2.1 and 2.1.4)."""
     m = group.mn // 10
     pivot = group.pivot
-    near = _heavy_neighbours(graph, ins, pivot)
+    pairs = bonds.bind_pairs(ins)
+    part = ins.atoms[group.atoms[0]].part if group.atoms else 0
+    every = _heavy_neighbours(graph, ins, pivot)
+    near = _of_the_group(ins, group, every, bonds.allowed_parts(
+        part, [ins.atoms[i].part for i, _ in every], bonds.positive_links(pairs)))
     if m in ALL_NEIGHBOURS:
         return [_name(ins.atoms[i]) for i, _ in near], None
     if m in NEIGHBOUR_ONLY:
         return [_name(ins.atoms[near[0][0]])] if near else [], None
     if not near:
         return [], "no neighbour"
+    substituents_of = bonds.substituent_parts(part, pairs)
+
+    def substituent(first_index, first_ref):
+        """The atom that orients the group among the substituents of X (`orientation.orient`: the reference, the nearest unless the nearest
+        is in line with the parent and X), or None."""
+        uc = graph.structure.unit_cell()
+        op_x = sgtbx.rt_mx(first_ref.operation)
+        x = op_x * graph.sites[first_index]
+        found = []
+        for i, ref in _heavy_neighbours(graph, ins, first_index):
+            op = op_x.multiply(sgtbx.rt_mx(ref.operation))
+            if i == pivot and op.is_unit_mx():
+                continue
+            site = op * graph.sites[i]
+            found.append((i, ref, (uc.distance(site, x), uc.orthogonalize(site), ins.atoms[i].element.upper() == "C")))
+        found = _of_the_group(ins, group, found, substituents_of)
+        chosen = orientation.orient(orientation.rule_for(m, hfix.has_no_coordinates([ins.atoms[i] for i in group.atoms]), group.n), uc.orthogonalize(graph.sites[pivot]), uc.orthogonalize(x), [t[2] for t in found])
+        return found[chosen.order[0]][0] if chosen.order else None
     first = near[0][0]
-    if m in NEIGHBOUR_AND_HYDROGEN:
-        return [_name(ins.atoms[first]), _name(ins.atoms[group.atoms[0]])], None
+    if m in NEIGHBOUR_AND_HYDROGEN or (m == 3 and group.mn % 10 in (7, 8)):
+        # (a CH3 of n = 7 or 8, a turning group, names the neighbour and its first hydrogen atom as AFIX 137 does, with or without coordinates)
+        # a group in PART 0 on a parent that bonds to the atoms of PARTs only has its hydrogen atom named with the PART of the bond it counts
+        h = ins.atoms[group.atoms[0]]
+        return [_name(ins.atoms[first]), listing.display_name(h.name, h.element, h.residue_number, h.part or ins.atoms[first].part)], None
     if m in NEIGHBOUR_AND_SUBSTITUENT:
-        substituents = [i for i, _ in _heavy_neighbours(graph, ins, first) if i != pivot]
-        return [_name(ins.atoms[first])] + ([_name(ins.atoms[substituents[0]])] if substituents else []), None
+        found = substituent(first, near[0][1])
+        return [_name(ins.atoms[first])] + ([_name(ins.atoms[found])] if found is not None else []), None
     return [], "m = %d" % m
 
 

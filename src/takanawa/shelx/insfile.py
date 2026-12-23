@@ -852,8 +852,9 @@ def resolve(records, apply_shared=True):
             check_unit(record)
             ins.twst = numbers[0]
         elif kw == "SHEL":
-            v = numbers
-            ins.shel = (v[0] if v else 999.0, v[1] if len(v) > 1 else 0.0)
+            # the two numbers are the limits in either order (SHEL 0.9 999 is SHEL 999 0.9, docs/findings/cif-inputs.md): kept as
+            # (low resolution, high resolution), d in Angstrom
+            ins.shel = (max(numbers), min(numbers))
         elif kw == "ACTA":
             # read like TWST: UNIT must be there (`UNIT MISSING`), a number is the 2 theta of the full data of the CIF
             # (at least 1), the word NOHKL once; only the last ACTA counts
