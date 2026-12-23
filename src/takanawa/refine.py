@@ -1787,6 +1787,14 @@ class Refinement:
         # starred, as SHELXL does (job.py; docs/findings/differential-stage34-fixes.md)
         d = np.asarray(fo.d_spacings().data().as_numpy_array())
         indices = fo.indices()
+        if self.twin_law_rows is not None:
+            # a general twin: the index of the .fcf, which is that of a component for a measurement whose first component is absent
+            # (the table is written under it: fcf.written_indices)
+            from . import fcf
+            group = self.model.xray_structure.space_group()
+            own = np.array(list(fo.indices()), dtype=np.int64).reshape(-1, 3)
+            reps = [tuple(int(v) for v in h) for h in reflections.representatives(own, group, not fo.anomalous_flag())]
+            indices = fcf.written_indices(self, reps)[0]
         if getattr(self, "hklf5", None) is not None:
             # a measurement is shown under its label (hklf5.Hklf5Set.labels), whose d is that of the label
             labels = self.hklf5.labels
@@ -1798,6 +1806,7 @@ class Refinement:
         if free is not None and free.n_free and getattr(self, "hklf5", None) is None:
             from . import fcf
             reps, intensity, m_free, _, _ = fcf.calculated_intensities(self, free.free, abin=False)
+            reps = fcf.written_indices(self, reps)[0]
             fo_free = np.asarray(free.free.data().as_numpy_array(), dtype=float)
             sigma_free = np.asarray(free.free.sigmas().as_numpy_array(), dtype=float)
             corrected = m_free * intensity
@@ -1898,26 +1907,49 @@ class Refinement:
         rank[np.lexsort((reps[:, 0], reps[:, 1], reps[:, 2]))] = np.arange(len(reps))
         return rank
 
+    def line_f0(self, indices, own, lines=False):
+        """F0 (f'' set to zero) of the lines of a general twin at `indices` (n x 3) whose measurements have the indices `own`: the form
+        factors and the isotropic Debye-Waller factor at the measurement's own index, the anisotropic one and the phase at the line's (the
+        lines of the least squares, fourier_data.component_factors), with the A + iB of ABIN of the line (`lines`: at the line's own index,
+        as the lines of a component have it; else as a measurement at that index has it)."""
+        xs = self.model.xray_structure
+        cs = xs.crystal_symmetry()
+        zero = fourier.component_factors(indices, own, cs, xs, held=self._held, abin=False,
+                                         absent=np.zeros(len(indices), dtype=bool), zero_fdp=True)
+        partial = getattr(xs, "_takanawa_abin", None)
+        if partial is not None:
+            added = np.asarray(partial.at(indices, lines=lines), dtype=complex)
+            zero = zero + (np.real(added) if partial.centric else added)
+        return zero
+
     def fourier_f0(self, fo, indices):
         """|F0| of the Fourier observations `fo` at `indices` (fourier_indices): at the index of each, and, for a measurement of a general
-        twin that is written under the index of a component, F0 of that component's line (the form factors and the isotropic
-        Debye-Waller factor at the measurement's own index, the anisotropic one and the phase at the line's: the lines of the least
-        squares, fourier_data.component_factors), with the A + iB of ABIN of the line."""
+        twin that is written under the index of a component, F0 of that component's line (line_f0)."""
         xs = self.model.xray_structure
         f0 = fourier.f0_amplitudes(fo, xs, held=self._held, swat=self.swat, kept=self._kept_factors, indices=indices)
         rows = self.written_rows()
         if rows is None or not rows[2].any():
             return f0
         written, own, moved = rows
-        zero = fourier.component_factors(written[moved], own[moved], fo.crystal_symmetry(), xs, held=self._held, abin=False,
-                                         absent=np.zeros(int(moved.sum()), dtype=bool), zero_fdp=True)
-        partial = getattr(xs, "_takanawa_abin", None)
-        if partial is not None:
-            added = np.asarray(partial.at(written[moved], lines=True), dtype=complex)
-            zero = zero + (np.real(added) if partial.centric else added)
         f0 = np.array(f0, dtype=float)
-        f0[moved] = np.abs(zero)
+        f0[moved] = np.abs(self.line_f0(written[moved], own[moved], lines=True))
         return f0
+
+    def class_f0(self, data, indices):
+        """F0 (complex, f'' set to zero) of the classes of the Fourier data `data` at `indices` (n x 3, the class's index or the one
+        written): that of the structure at the index, except where the class's last member is a measurement of a general twin that is
+        written under the index of a component, which gives its line's F0 there (line_f0; the .fcf has its Fc and phase)."""
+        xs = self.model.xray_structure
+        indices = np.asarray(indices, dtype=np.int64).reshape(-1, 3)
+        zero = np.array(fourier.structure_factors(indices, xs.crystal_symmetry(), xs, held=self._held, parts="F0")[1], dtype=complex)
+        rows = self.written_rows()
+        if rows is None or data.last is None:
+            return zero
+        _, own, moved = rows
+        pick = moved[data.last]
+        if pick.any():
+            zero[pick] = self.line_f0(indices[pick], own[data.last[pick]])
+        return zero
 
     def _fourier_data_at_scale(self, scale):
         ls = self.ls

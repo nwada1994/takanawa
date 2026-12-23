@@ -41,6 +41,7 @@ class FourierData:
     fo_sq: np.ndarray       # Fo'^2 of each class, on the Fc scale
     sigma: np.ndarray       # sigma' of each class, on the Fc scale
     f0: np.ndarray          # |F0| of each class
+    last: np.ndarray = None  # a general twin: the observation that is last in each class (its |F0| and phase are the class's), see `build`
 
     @property
     def n(self):
@@ -202,8 +203,8 @@ def build(indices, symmetry, fo_sq, sigmas, fc_sq, f0, k, extinction_multipliers
     3 m/sigma), whatever the kind of data; the lines of one class have other mixed intensities, so other m (HKLF 5 data: docs/findings/
     hklf5-abin-twst.md, `T-1c`; HKLF 4 data: the Friedel opposites of a non-centrosymmetric class under MERG 2, the lines of a twin
     class: `T-1c fix`, decision A).  `last_rank` (a general twin: the position of each measurement in the order of the .fcf): the |F0| of a
-    class is that of its member that comes last (the members of a class can have |F0| that differ by the lines of the components,
-    `Refinement.fourier_f0`, and shelxl has the last one's; docs/findings/twin.md, 0.4.0), and the mean of them without it."""
+    class is that of its member that comes last (the members of a class can have F0 that differ by the lines of the components,
+    `Refinement.fourier_f0`, and shelxl has the last one's, its phase too; docs/findings/twin.md, 0.4.0), and the mean of them without it."""
     fo_sq = np.asarray(fo_sq, dtype=float)
     sigmas = np.asarray(sigmas, dtype=float)
     f_sq = np.asarray(fc_sq, dtype=float)
@@ -228,13 +229,16 @@ def build(indices, symmetry, fo_sq, sigmas, fc_sq, f0, k, extinction_multipliers
         sigma = np.sqrt(1.0 / np.bincount(inverse, weights=inverse_sigma_sq, minlength=n))
     # a class all of whose reflections have |F| below ZERO_F is left out
     live = np.bincount(inverse, weights=usable.astype(float), minlength=n) > 0
+    last = None
     if last_rank is None:
         class_f0 = np.bincount(inverse, weights=f0, minlength=n) / counts
     else:
         order = np.lexsort((np.asarray(last_rank), inverse))
-        class_f0 = f0[order[np.searchsorted(inverse[order], np.arange(n), side="right") - 1]]
+        last = order[np.searchsorted(inverse[order], np.arange(n), side="right") - 1]
+        class_f0 = f0[last]
     return FourierData(
         indices=unique[live],
         fo_sq=np.maximum(mean, 0.0)[live],
         sigma=(sigma / k)[live],
-        f0=class_f0[live])
+        f0=class_f0[live],
+        last=None if last is None else last[live])

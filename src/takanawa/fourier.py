@@ -55,15 +55,12 @@ def coefficients(fo_sq, sigma, f0, calc_scale=None):
     return weight(sigma, amplitude) * (fo - calculated) * unit
 
 
-def difference_coefficients(data, symmetry, xs, calc_scale=None, rescale=False):
+def difference_coefficients(data, symmetry, xs, calc_scale=None, zero=None):
     """(miller indices, complex coefficients) of the difference map for the
-    FourierData `data`: w (Fo' - |F0|) F0 / |F0| for each Friedel class."""
-    _, zero = fourier_data.structure_factors(data.indices, symmetry, xs, parts="F0")
-    if rescale:
-        # (the amplitude of a class of a general twin is the mean of its members' |F0|, which can differ from |F0| at the class's index by
-        # the lines of the components: Refinement.fourier_f0)
-        amplitude = np.abs(zero)
-        zero = np.where(amplitude > 0, zero / np.maximum(amplitude, 1e-30) * data.f0, zero)
+    FourierData `data`: w (Fo' - |F0|) F0 / |F0| for each Friedel class.  `zero`: the F0 of the classes where they are not those of the
+    structure at the classes' indices (a general twin: Refinement.class_f0)."""
+    if zero is None:
+        _, zero = fourier_data.structure_factors(data.indices, symmetry, xs, parts="F0")
     indices = flex.miller_index([tuple(int(v) for v in h) for h in data.indices])
     return indices, coefficients(data.fo_sq, data.sigma, zero, calc_scale)
 
@@ -757,12 +754,17 @@ def difference_map(refinement, setting, k_res=None):
         from . import swat as swat_module
         calc_scale = swat_module.multipliers(
             swat_module.s_squared(xs.unit_cell(), data.indices, True), *refinement.swat.values)[0]
-    indices, coefficient = difference_coefficients(data, cs, xs, calc_scale, rescale=refinement.twin_law_rows is not None)
+    zero = None if refinement.twin_law_rows is None else refinement.class_f0(data, data.indices)
+    indices, coefficient = difference_coefficients(data, cs, xs, calc_scale, zero)
     h, f = p1_coefficients(indices, coefficient, cs)
     if setting.explicit is not None:
         grid = setting.explicit
     else:
         d_min = float(miller.set(cs, indices, anomalous_flag=False).d_min())
+        if refinement.twin_law_rows is not None:
+            # a general twin: the grid is that of the resolution of the measurements, whatever index a measurement is written under (a
+            # measurement whose first component is absent is written under the index of a component, which has another d)
+            d_min = min(d_min, float(refinement.fourier_observations().d_min()))
         if refinement.hklf5 is not None:
             # with HKLF 5 data SHELXL's grid is that of the resolution of all the lines that are kept, the lines of the
             # components as well as the measurements, those that are systematically absent not counted (the d_min of the header of

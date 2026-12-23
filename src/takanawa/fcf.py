@@ -440,6 +440,8 @@ def document(refinement, ins, name, list_code):
             magnitudes = []
         else:
             full, zero = fourier_data.structure_factors(reps, cs, xs, held=refinement._held)
+            if getattr(refinement, "twin_law_rows", None) is not None:
+                zero = refinement.class_f0(data, reps)
             # the maximum |F| is over both Friedel opposites of each class
             mates, _ = fourier_data.structure_factors([tuple(-v for v in r) for r in reps], cs, xs, held=refinement._held,
                                                       parts="F")
@@ -453,7 +455,7 @@ def document(refinement, ins, name, list_code):
             magnitudes = list(abs(full) * a) + list(abs(mates) * a)
         # (a class of a general twin has the mean of |F0| of its members as its Fc: members whose first component is absent are written under the
         # index of a component and have the line's F0, Refinement.fourier_f0)
-        amplitudes = np.abs(zero) if getattr(refinement, "twin_law_rows", None) is None else np.asarray(data.f0, dtype=float)
+        amplitudes = np.abs(zero)
         for hkl, fo, sig, z, amplitude, multiplier in zip(reps, data.fo_sq, data.sigma, zero, amplitudes, a):
             rows.append(Reflection(hkl=hkl, f_sq_meas=float(fo), f_sq_sigma=float(sig),
                                    f_calc=float(amplitude * multiplier), phase=phase_degrees(z)))

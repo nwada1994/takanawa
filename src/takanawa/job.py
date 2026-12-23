@@ -1795,7 +1795,7 @@ def _final(out, result, tables=None):
                 listing_values.most_disagreeable_rows(listing_values.listing_level(ins)), with_free_flag=True):
             # the index is that of the .fcf: the largest (l, k, h) of the class; of HKLF 5 data the index of
             # the measurement as it is written (nothing is merged; step T-1a)
-            if refinement.hklf5 is None:
+            if refinement.hklf5 is None and refinement.twin_law_rows is None:
                 hkl = fcf.representative(hkl, sg, friedel=friedel)
             out.lst_only(listing.worst_row(hkl, fo_sq, abs(fc_sq), error_esd, fc_rel, d, starred=fc_sq < 0 or is_free))
     # shelxl writes the BOND tables before the FMAP and GRID lines, and a failure of the tables
