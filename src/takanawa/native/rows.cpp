@@ -550,10 +550,39 @@ TK_API void tk_add_upper_float(int64_t n, const float *part, double *sum) {
     }
 }
 
-TK_API int64_t tk_version() { return 7; }
+TK_API int64_t tk_version() { return 8; }
 
 // The first 16 digits of the SHA-256 of this file when the library was built (scripts/build_native.sh).
 #ifndef TK_SOURCE
 #define TK_SOURCE ""
 #endif
 TK_API const char *tk_source() { return TK_SOURCE; }
+
+// The products that the rows of a restraint make in the normal matrix (docs/findings/restraint-speed.md).  The rows
+// first..last-1 are sparse (CSR: indptr, cols, vals), and for each of them, each pair of entries p, q with cols[p] <= cols[q]
+// gives one product scale[row] * vals[p] * vals[q] for the place (cols[p], cols[q]) of the packed upper triangle (by rows) of
+// the matrix of order n, in the order of the rows, then p, then q.  A column that a row has twice (the two atoms of a
+// distance to one of its own images) makes the products of its entries one by one, which add up to the square of their sum.
+// The caller adds the products to its matrix in this order, which does not depend on the threads.  `index` and `value` must
+// have room for the sum of the squares of the numbers of entries of the rows; the number of products is returned.
+TK_API int64_t tk_restraint_pairs(int64_t n, int64_t first, int64_t last, const int64_t *indptr, const int32_t *cols,
+                                  const double *vals, const double *scale, int64_t *index, double *value) {
+    int64_t k = 0;
+    for (int64_t r = first; r < last; r++) {
+        const int64_t begin = indptr[r], end = indptr[r + 1];
+        for (int64_t p = begin; p < end; p++) {
+            const int64_t i = cols[p];
+            const double sv = scale[r] * vals[p];
+            const int64_t base = i * n - i * (i + 1) / 2;
+            for (int64_t q = begin; q < end; q++) {
+                const int64_t j = cols[q];
+                if (i <= j) {
+                    index[k] = base + j;
+                    value[k] = sv * vals[q];
+                    k++;
+                }
+            }
+        }
+    }
+    return k;
+}
