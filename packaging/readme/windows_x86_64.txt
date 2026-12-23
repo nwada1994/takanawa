@@ -13,9 +13,10 @@ Version: takanawa @VERSION@ (@COMMIT@), built @BUILD_DATE@, Python @PYTHON@
 
 This Windows version was built on a Windows runner of GitHub Actions, and on
 the same runner it was checked to give the same output as the Python version
-for the inputs of 9 published COD structures. It has not yet been tried on a
-Windows machine of our own. If it does not work, please report what happened
-(the messages shown and the kind of input).
+for the inputs of 9 published COD structures. A build of 0.4.0 was also run on
+a PC with Windows 11 and an Intel processor, in the Command Prompt and from
+Olex2 1.5, and gave SHELXL's R1 for a published structure. If it does not work,
+please report what happened (the messages shown and the kind of input).
 This zip does not contain Microsoft's Visual C++ run-time. On the runner it
 ran with the Visual C++ run-time installed there. On a PC without it, install
 the "Visual C++ Redistributable" described below before running it.
