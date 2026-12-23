@@ -605,7 +605,16 @@ bool fixed_double(const char *f, int width, bool use_fma, double *value) {
         const int d = c - '0';
         if (d != 0) {
             had_19 = true;
-            if (dexp <= 16) result = use_fma ? fma(static_cast<double>(d), TENTHS[dexp], result) : result + d * TENTHS[dexp];
+            if (dexp <= 16) {
+#if defined(__aarch64__) || defined(__FMA__)
+                // one instruction; elsewhere fma() would be a call of the C library, which the Windows library (built without it)
+                // does not have, and a machine without the instruction is not one where iotbx has its sums fused
+                if (use_fma) result = fma(static_cast<double>(d), TENTHS[dexp], result); else
+#else
+                if (use_fma) return false; else
+#endif
+                result = result + d * TENTHS[dexp];
+            }
         }
         if (had_19) {
             if (!had_dot) rexp++;
