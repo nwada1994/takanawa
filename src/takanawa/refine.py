@@ -1965,7 +1965,8 @@ class Refinement:
         fc_sq = np.asarray(ls.fc_sq.data().as_numpy_array(), dtype=float)
         w = np.asarray(ls.weights.as_numpy_array(), dtype=float)
         wd2 = w * (fo_sq - k * fc_sq) ** 2
-        fo_amp = np.sqrt(np.maximum(fo_sq, 0.0))
+        # (a negative Fo^2 is |Fo| = sqrt(|Fo^2|) in the R1 of the groups of the analysis; the R1 of the refinement has 0 for it)
+        fo_amp = np.sqrt(np.abs(fo_sq))
         fc_amp = np.sqrt(np.maximum(k * fc_sq, 0.0))
         fo_scaled = fo_sq / k
         fc_shown = fc_sq

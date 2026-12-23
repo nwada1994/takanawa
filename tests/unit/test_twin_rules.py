@@ -471,3 +471,16 @@ def test_the_f0_of_a_class_of_a_general_twin_is_that_of_its_last_member_in_the_o
         data = fourier_data.build(indices, last_rank=rank, **kwargs)
         assert list(data.f0) == [expected, 7.0]
         assert list(data.last)[0] == rank.index(max(rank[:2]))
+
+
+def test_the_amplitude_of_a_negative_intensity_in_the_analysis_of_variance_is_the_root_of_its_magnitude(tmp_path):
+    """The R1 of the groups of the analysis of variance has |Fo| = sqrt(|Fo^2|) where Fo^2 is negative (shelxl's, found on twins and HKLF 5 data
+    with weak measurements, whose R1 of the groups was 0.059 against 0.050); the R1 of the refinement has 0 there."""
+    from takanawa import job
+    ins, hkl, _ = ti.make('P 1 21/c 1', 304, (1, 0, 1, 0, -1, 0, 0, 0, -1), 2, fractions=[0.55, 0.45], cycles=2)
+    (tmp_path / 'a.ins').write_text(ins)
+    (tmp_path / 'a.hkl').write_text(hkl)
+    refinement = job.refine_files(tmp_path / 'a.ins', strict=True).refinement
+    fo = np.asarray(refinement.ls.observations.fo_sq.data().as_numpy_array(), dtype=float)
+    assert (fo < 0).sum() >= 5
+    assert np.allclose(refinement.variance_arrays()['fo_amp'], np.sqrt(np.abs(fo)))

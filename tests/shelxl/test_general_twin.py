@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/dev'))
 import probe_twin_negative
 import probe_twin_three
 import probe_twin_general_refine
-from takanawa import fcf, job
+from takanawa import fcf, fourier_data, job
 from takanawa.dev import compare, fcf_check, shelxl
 from takanawa.shelx import insfile, policy
 
@@ -547,6 +547,10 @@ ABSENT = {
     'p212121_screw': ('P 21 21 21', (1, 0, 0, 0, 1, 0, 1, 0, 1), 2, 416, (0.6, 0.4), True),  # the screw axes (a few rows)
 }
 ABSENT_POLAR = {'b21_three': 'y', 'r3_obrev': 'z', 'i2_three': 'y'}
+# the forms in which the comparison sees the loss of a rule (measured with the rule taken out: fcf.without_absent_first_components,
+# fourier_data.build's last_rank)
+F_ZERO_SEEN = {'c2c_two', 'b21_three', 'rm3_obrev', 'r3_obrev', 'i2_three'}
+LAST_MEMBER_SEEN = {'i2_three', 'p21c_glide', 'p212121_screw'}
 ABSENT_FAST = ['c2c_two']
 
 
@@ -588,7 +592,7 @@ def _fcf_of_both(tmp_path, ins, hkl, code):
 @pytest.mark.parametrize('code', [4, 6])
 @pytest.mark.parametrize('name', [pytest.param(n, marks=() if n in ABSENT_FAST else pytest.mark.slow) for n in ABSENT])
 def test_a_measurement_whose_first_component_is_absent_is_written_as_shelxl_writes_it(tmp_path, monkeypatch, name, code):
-    """L.S. 0 and LIST 4 or 6: the index, the order (blocks of 623 lines), Fc^2 (F = 0 for the absent first component), the Fourier classes, Fo'^2, |F0|
+    """L.S. 0 and LIST 4 or 6: the index, the order (blocks of the maximum vector length, 623 lines), Fc^2 (F = 0 for the absent first component), the Fourier classes, Fo'^2, |F0|
     and the phase of every row, and the header (the resolution is that of the measurements) are shelxl's; without the rule (every measurement
     under its own index, the first component's F as it is) they are not."""
     ins, hkl = _absent_input(name)
@@ -597,9 +601,25 @@ def test_a_measurement_whose_first_component_is_absent_is_written_as_shelxl_writ
     reference, written = _fcf_of_both(tmp_path, _ls0(tmp_path, ins, hkl, name), hkl, code)
     report = fcf_check.compare(reference, written(), name, ties=True)
     assert report.ok, fcf_check.format_report(report)
-    monkeypatch.setattr(fcf, 'written_indices', lambda refinement, reps: ([tuple(int(v) for v in h) for h in reps], np.ones(len(reps), dtype=int)))
-    wrong = fcf_check.compare(reference, written(), name, ties=True)
-    assert not wrong.ok, fcf_check.format_report(wrong)
+    with monkeypatch.context() as mutant:
+        mutant.setattr(fcf, 'written_indices', lambda refinement, reps: ([tuple(int(v) for v in h) for h in reps], np.ones(len(reps), dtype=int)))
+        wrong = fcf_check.compare(reference, written(), name, ties=True)
+        assert not wrong.ok, fcf_check.format_report(wrong)
+    if name in F_ZERO_SEEN and code == 4:
+        # (the first component of a measurement whose own index the centring extinguishes has F = 0; the sum of cctbx has the centring factor and
+        # is not 0 there.  Glide planes and screw axes are 0 in the sum as they are.)
+        with monkeypatch.context() as mutant:
+            mutant.setattr(fcf, 'without_absent_first_components', lambda sg, reps, factors: factors)
+            wrong = fcf_check.compare(reference, written(), name, ties=True)
+            assert not wrong.ok, fcf_check.format_report(wrong)
+    if name in LAST_MEMBER_SEEN and code == 6:
+        # (the |F0| and the phase of a class are those of its last member's line, not the mean of the members': they differ where the lines
+        # of the members do, which a law that keeps the metric and a lattice with a centring make look alike to 0.0006)
+        original = fourier_data.build
+        with monkeypatch.context() as mutant:
+            mutant.setattr(fourier_data, 'build', lambda *args, **kwargs: original(*args, **{**kwargs, 'last_rank': None}))
+            wrong = fcf_check.compare(reference, written(), name, ties=True)
+            assert not wrong.ok, fcf_check.format_report(wrong)
 
 
 @pytest.mark.parametrize('c', [200, 400, pytest.param(1000, marks=pytest.mark.slow)])
@@ -645,6 +665,23 @@ def test_a_list_4_with_rows_under_one_index_in_a_block_is_named_in_a_warning(tmp
     stream = io.StringIO()
     assert job.run(str(tmp_path / 'b'), threads=1, stream=stream) == 0
     assert 'written under the same index' not in stream.getvalue()
+
+
+@pytest.mark.parametrize('name', ['p21c', 'pm1_three'])
+def test_the_groups_of_the_analysis_of_variance_of_a_twin_with_negative_intensities_have_shelxls_r1(tmp_path, name):
+    """The numbers in the groups, GooF, K and R1 of the resolution groups (3 decimals) are shelxl's, where the measurements are weak (13 of 514
+    negative): |Fo| of a negative Fo^2 is sqrt(|Fo^2|) there (it was 0, and the R1 of a group was 0.059 against 0.050)."""
+    import listing_diagnostics as ld
+    symbol, seed, law, n, fractions = {'p21c': ('P 1 21/c 1', 304, (1, 0, 1, 0, -1, 0, 0, 0, -1), 2, [0.55, 0.45]),
+                                       'pm1_three': ('P -1', 311, (0, -1, 0, 1, -1, 0, 0, 0, 1), 3, [0.4, 0.3, 0.3])}[name]
+    ins, hkl, _ = ti.make(symbol, seed, law, n, fractions=fractions, cycles=5)
+    result = compare.compare(ins, hkl, tmp_path, name='x', mem='2g')
+    assert 'shelxl finished' not in {row.item for row in result.failures}, compare.format_comparison(result)
+    assert job.run(str(tmp_path / 'takanawa' / 'x'), threads=1, stream=io.StringIO()) == 0
+    shelxls = ld.analysis_of_variance((tmp_path / 'shelxl' / 'x.lst').read_text(errors='replace'))['res']
+    ours = ld.analysis_of_variance((tmp_path / 'takanawa' / 'x.lst').read_text(errors='replace'))['res']
+    for key in ('n', 'goof', 'k', 'r1'):
+        assert shelxls[key] == ours[key], (key, shelxls[key], ours[key])
 
 
 def test_the_rows_of_the_same_index_in_a_block_may_come_in_any_order_in_the_comparison():
