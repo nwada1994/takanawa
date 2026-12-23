@@ -69,7 +69,7 @@
 - 類の別の指数（回転・螺旋・並進の等価な指数）に線がある場合は、対称心のある群と同じ規則で、操作の位相で運ばれる（`abin.PartialFactors._classes`）。線が 1 つの類の別の指数に何本あっても、最後の線が効く。
 - **線が無い類**の数え方、止まり方（最初の 20 の名前、name.res、name.fcf、止める行）は、対称心のある群と同じで、類は Friedel の対 2 つ。
 - **F0（.fcf の LIST 6 と差の Fourier の F0）は F0 + A + iB**（B も足す）。対称心のある群は、F0 の位相が 0 か 180° なので F0 + A だけだった（`hklf5-abin-twst.md`、T-3）。対称心の無い群の LIST 6 は位相が 0・180° でなく、B が入る。
-- **古典的な Flack のあてはめ**（絶対構造）は、−h の構造因子に −h の A + iB を足した |F(−h) + A + iB|² を使う。
+- **古典的な Flack のあてはめ**（絶対構造）は、−h の構造因子に −h の A + iB を足した |F(−h) + A + iB|² を使う。（**2026-12-23 の注**: 正しくは、**h の A + iB の複素共役**を足す。ここの入力は `.fab` の部分に f″ が無く、−h の値と h の値の共役が同じだったので区別できなかった。部分に f″ があって B が Friedel の則に合わないときは違い、shelxl に合うのは共役のほう。反転双晶の成分 2 も同じ。`hklf5-abin-twst.md` の「ABIN と HKLF 5」の 3.1、3.2）
 
 ### 変えたこと
 
@@ -162,7 +162,7 @@ L.S. 1 の BASF の最初の歩幅（shelxl 0.28、takanawa 0.31。0.2 から x 
 ### spec の変更案（B、C）
 
 - §5 の ABIN の行: 「Centrosymmetric (LATT > 0)」を外し、「Accepted: `ABIN`/`ABIN 1` for any space group whose centre of symmetry, if any, is at the origin; HKLF 4 with no TWIN or with the inversion twin (TWIN with BASF 1 or none). Errors: a centrosymmetric group with the centre away from the origin (I4(1)/a :1, P4/n :1), HKLF 5, TWIN other than the inversion twin」に。「Errors」の「LATT < 0」「TWIN, BASF」を外す。
-- §8 と §9.4 の F0 の文: 「When there is ABIN, F0 of the difference Fourier is F0 + A (B is dropped)」に「for a space group with a centre of symmetry; F0 + A + iB for one without」を足す。LIST 6 の Fc と位相も同じ。ABIN と反転双晶のときの第 2 の成分（指数 −h）の F には −h の A + iB が足される（`.fab` の線 1 本は、その指数に A + iB、Friedel の反対の指数にその共役を与える。対の両方に線があれば後ろの線が効く）。
+- §8 と §9.4 の F0 の文: 「When there is ABIN, F0 of the difference Fourier is F0 + A (B is dropped)」に「for a space group with a centre of symmetry; F0 + A + iB for one without」を足す。LIST 6 の Fc と位相も同じ。ABIN と反転双晶のときの第 2 の成分（指数 −h）の F には −h の A + iB が足される（`.fab` の線 1 本は、その指数に A + iB、Friedel の反対の指数にその共役を与える。対の両方に線があれば後ろの線が効く）。（2026-12-23 の注: f″ が部分にあるときは −h の値でなく h の A + iB の共役。上の 72 行めの注）
 - §9 の .fcf の `_shelx_F_calc_maximum`: 「the inversion twin's is the square root of the largest mixed intensity, as the general twin's」。
 - §5 の EXTI の行: 「Free variables, SUMP, SAME, XNPD, EXYZ, CGLS, partly fixed aniso U, the combined use of AFIX and HFIX 13 with 33, 83, 147 and 163」を、HKLF 4 のデータでは 「XNPD, CGLS, free variables of coordinates and U, partly fixed aniso U and coordinates」に変える（SAME、SUMP、EXYZ、占有率の自由変数、通常の経路が受け付ける AFIX と HFIX の全部（93 を含む。AFIX 13 と 33・83・147・163 の併用も）、`FMAP 2 axis nl` を受け付ける）。HKLF 5 の文は変えない。
 - §5 の EXTI の行の、双晶との組の文: 「the combination with an inversion twin ... is accepted only for the form that refines BASF」はそのまま。反転双晶と EXTI（BASF を精密化）は、双晶なしの EXTI が受け付ける入力を全部受け付ける。§5 の TWIN, BASF の行の「Errors」の「combinations with ... EXYZ, SAME, CHIV」は、一般の双晶だけにかかる文に直す（A の案と同じ）。

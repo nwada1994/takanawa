@@ -211,6 +211,30 @@ def test_parsons_fit_against_shelxl_on_the_pairs_of_the_listing():
         assert su >= 0.999 or found[1] == pytest.approx(su, abs=0.0016), (position, value)
 
 
+@pytest.mark.parametrize("case", range(4))
+def test_parsons_fit_stops_after_ten_steps_from_the_slope_0_as_shelxl_does(case, monkeypatch):
+    """Four made-up inputs with noise (the residuals are large, the fit settles in 20 to 76 steps): x that shelxl printed is that of the 10th step
+    from the slope 0 (x = 1/2), not that of the settled fit (0.002 to 0.007 away), with or without ABIN; su is made of the residuals and weights that
+    the 10th step started from (the fourth input, whose su is 0.239 against 0.237 of the residuals of the slope the step made)."""
+    import json
+    import numpy as np
+    from pathlib import Path
+    from takanawa import absolute_structure
+    from takanawa.absolute_structure import parsons_fit
+    data = json.loads((Path(__file__).parent / 'parsons_slow.json').read_text())['cases'][case]
+    a, b, s, t, fa, fb = (np.array(data[k]) for k in ('a', 'b', 's', 't', 'fa', 'fb'))
+    n = len(a)
+    pairs = np.array([np.arange(n), np.arange(n) + n])
+    arrays = (np.concatenate([a, b]), np.concatenate([s, t]), np.concatenate([fa, fb]), pairs)
+    found = parsons_fit(*arrays)
+    assert found[2] == n == data['n']
+    assert found[0] == pytest.approx(data['x'], abs=0.0006) and found[1] == pytest.approx(data['su'], abs=0.0006), data['group']
+    monkeypatch.setattr(absolute_structure, 'PARSONS_STEPS', 1000)
+    settled = parsons_fit(*arrays)
+    assert abs(settled[0] - data['x']) > 0.002, data['group']
+
+
+
 @pytest.mark.parametrize('classical,parsons,found,possible,expected', [
     # (classical preferred, too few pairs, verdict); the values are those of shelxl's listings of made-up and COD inputs
     ((0.005, 0.015), (0.011, 0.007, 1889), 2012, 2033, (False, False, None)),

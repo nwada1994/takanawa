@@ -386,6 +386,9 @@ def prepare(raw, wavelength, options=None):
         report.n_omitted_measurements = keep.count(False)
         report.omit_hkl_not_found = [h for h in written if h not in matched]
         array = array.select(keep)
+    if not array.size():
+        # SHEL, OMIT's limit, the absences and OMIT h k l took every reflection: SHELXL stops as for an empty file
+        raise NoData("NO REFLECTION DATA")
 
     if options.clip_before_merging:
         array, report.n_clipped = _clip(array, options.omit_s)

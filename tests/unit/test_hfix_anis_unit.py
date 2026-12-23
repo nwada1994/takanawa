@@ -320,7 +320,25 @@ def test_a_methyl_group_whose_first_atom_has_coordinates_and_others_not_is_refus
     assert any("only some have coordinates" in e for e in errors), errors
 
 
-# ---------------------------------------------------------------- ANIS $H
+@pytest.mark.parametrize("mn,count", [(34, 3), (37, 3), (38, 3), (94, 2), (98, 2), (24, 2), (28, 2)])
+@pytest.mark.parametrize("zero", [[0], [1]])
+def test_a_group_that_refines_its_distance_or_torsion_angle_is_refused_where_only_some_atoms_have_coordinates(mn, count, zero):
+    """The first atom of AFIX 34, 37, 38, 94, 98 (the second of AFIX 24, 28) sets the distance and the torsion angle the constraint starts
+    from: at 0 0 0 it started the group at the origin (X-H 10.4 A for n = 4 and 8, the torsion angle 0.08 A off for n = 7), silently.  n = 3 is
+    placed whatever the given atoms are (not refused), and a group with all its coordinates is not refused."""
+    from takanawa.shelx import policy
+    from test_orientation_rule import cis, model_text
+
+    def refused(mn, zero):
+        lines = ["AFIX %d" % mn] + ["H3%s 2 %s 11.0 -1.5" % ("ABC"[k], "0 0 0" if k in zero else "0.45 0.56 0.55") for k in range(count)] + ["AFIX 0"]
+        text = model_text(lines, [("C", cis(1.50, "C", 40.0))])
+        if mn // 10 == 2:           # a CH2 has two bonded atoms
+            text = text.replace("HKLF 4", "C9   1 0.4572 0.6175 0.5000 11.0 0.05\nHKLF 4")
+        errors = policy.check(insfile.read(text)).errors
+        return any("only some have coordinates" in e for e in errors)
+    assert refused(mn, zero)
+    assert not refused(mn, [])
+    assert not refused(mn - mn % 10 + 3, zero)           # the same group with n = 3
 
 @pytest.mark.parametrize("before, after", [("", "ANIS $H\n"), ("ANIS $H\n", ""), ("", "ANIS $H C1\n")])
 def test_anis_for_hydrogen_atoms_is_not_supported_before_or_after_the_atom(before, after):

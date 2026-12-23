@@ -9,6 +9,7 @@ import smtbx.refinement.constraints.geometrical.all as smtbx_geometrical
 import smtbx.refinement.constraints.geometrical.hydrogens as smtbx_hydrogens
 from smtbx.refinement.constraints.rigid import rigid_pivoted_rotatable_group, rigid_rotatable_expandable_group
 
+from . import orientation
 from .pairs import operations
 
 
@@ -124,8 +125,66 @@ class rigid_pivoted_rotatable_group_with_symmetry(rigid_pivoted_rotatable_group)
         _keep_listed(self, {"tors": azimuth, "dist": size})
 
 
+class _nearest_substituent_of_x:
+    """The substituent Z of the atom X bonded to the pivot that a group is oriented by: the nearest, of the atoms of the PARTs that
+    SHELXL takes it from for a group in PART n (`substituent_parts`, set by build with `part_of_atom`; None: of every PART;
+    docs/findings/cif-inputs.md, 2.1.4)."""
+
+    afix_m = None                   # the AFIX m of the group: 3 (CH3) or 9 (=CH2)
+    afix_n = 3                      # its n (a CH3 of n = 7 or 8 starts on the substituent of `orientation.TURNING`)
+    no_coordinates = False          # the hydrogen atoms of the group have the coordinates 0 0 0 as written (build sets it)
+    substituent_parts = None        # the PARTs (signed numbers) the substituent is taken from; None: every
+    part_of_atom = None             # the PART of each atom (signed, as read)
+
+    def nearest_substituent(self, reparametrisation, pivot_neighbour_sites, label):
+        """(k, op) of the substituent, or an InvalidConstraint for `label` (the pivot) if X has none."""
+        xs = reparametrisation.structure
+        uc = xs.unit_cell()
+        scatterers = xs.scatterers()
+        table = reparametrisation.pair_sym_table
+        x_site = pivot_neighbour_sites[0]
+        # X is the neighbour of the pivot that smtbx took (`hydrogens.add_to`: the atoms of conformer 0 and of the conformer of the group): two
+        # atoms of different PARTs on one site (EXYZ) are two neighbours in the table and the group counts one of them
+        conformers = reparametrisation.connectivity_table.conformer_indices
+        mine = 0 if conformers is None else conformers[self.constrained_site_indices[0]]
+        found = [
+            (j, op) for j, ops in table[self.pivot].items() for op in ops
+            if j not in self.constrained_site_indices
+            and (conformers is None or conformers[j] == 0 or mine == 0 or conformers[j] == mine)
+            and uc.distance(op * scatterers[j].site, x_site) < 1e-6]
+        if len(found) != 1:
+            raise smtbx_constraints.InvalidConstraint(smtbx_constraints.bad_connectivity_msg % (self.__class__.__name__, label))
+        (j, op_j), = found
+        parent = uc.orthogonalize(scatterers[self.pivot].site)
+        x_cartesian = uc.orthogonalize(x_site)
+        candidates = []
+        for k, ops in table[j].items():
+            if scatterers[k].scattering_type in ("H", "D"):
+                continue
+            if self.substituent_parts is not None and self.part_of_atom[k] not in self.substituent_parts:
+                continue
+            for op_k in ops:
+                op = op_j.multiply(op_k)
+                if k == self.pivot and op.is_unit_mx():
+                    continue
+                site = op * scatterers[k].site
+                candidates.append((k, op, (uc.distance(site, x_site), uc.orthogonalize(site), scatterers[k].scattering_type.upper() == "C")))
+        chosen = orientation.orient(orientation.rule_for(self.afix_m, self.no_coordinates, self.afix_n), parent, x_cartesian, [c[2] for c in candidates])
+        # the stops are those of `hydrogens.check_riding_groups`, which reads them from the input as SHELXL does; the geometry moves during
+        # the refinement, and a group that went on where it started must go on when the substituent comes in line (docs/findings/cif-inputs.md,
+        # 2.1.4).  A plane (=CH2, a CH3 with coordinates) has no reference where every substituent lies in line (`orient` gives an empty
+        # order with a stop, which only the reading uses): the nearest substituent then, as before this was written.  An error is for X with
+        # no substituent at all
+        order = chosen.order or orientation.nearest_first([c[2][0] for c in candidates])
+        if not order:
+            raise smtbx_constraints.InvalidConstraint(
+                smtbx_constraints.bad_connectivity_msg % (self.__class__.__name__, label))
+        k, op, _ = candidates[order[0]]
+        return k, op
+
+
 class terminal_planar_xh2_sites_nearest_substituent(
-        smtbx_hydrogens.terminal_planar_xh2_sites):
+        _nearest_substituent_of_x, smtbx_hydrogens.terminal_planar_xh2_sites):
     """AFIX 93: =CH2 hydrogens in the plane of the *nearest* substituent Z of
     the atom X bonded to C (SHELXL manual, AFIX m=9).
 
@@ -135,6 +194,7 @@ class terminal_planar_xh2_sites_nearest_substituent(
     """
 
     need_pivot_neighbour_substituents = False
+    afix_m = 9
 
     def add_hydrogen_to(self, reparametrisation, bond_length,
                         pivot_site, pivot_neighbour_sites,
@@ -144,31 +204,8 @@ class terminal_planar_xh2_sites_nearest_substituent(
             raise smtbx_constraints.InvalidConstraint(
                 smtbx_constraints.bad_connectivity_msg % (
                     self.__class__.__name__, pivot_site_param.scatterers[0].label))
-        xs = reparametrisation.structure
-        uc = xs.unit_cell()
-        scatterers = xs.scatterers()
-        table = reparametrisation.pair_sym_table
-        x_site = pivot_neighbour_sites[0]
-        (j, op_j), = [
-            (j, op) for j, ops in table[self.pivot].items() for op in ops
-            if j not in self.constrained_site_indices
-            and uc.distance(op * scatterers[j].site, x_site) < 1e-6]
-        best = None
-        for k, ops in table[j].items():
-            if scatterers[k].scattering_type in ("H", "D"):
-                continue
-            for op_k in ops:
-                op = op_j.multiply(op_k)
-                if k == self.pivot and op.is_unit_mx():
-                    continue
-                d = uc.distance(op * scatterers[k].site, x_site)
-                if best is None or d < best[0]:
-                    best = (d, k, op)
-        if best is None:
-            raise smtbx_constraints.InvalidConstraint(
-                smtbx_constraints.bad_connectivity_msg % (
-                    self.__class__.__name__, pivot_site_param.scatterers[0].label))
-        _, k, op = best
+        k, op = self.nearest_substituent(reparametrisation, pivot_neighbour_sites,
+                                         pivot_site_param.scatterers[0].label)
         substituent = reparametrisation.add_new_site_parameter(k, op)
         return reparametrisation.add(
             smtbx_constraints.terminal_planar_xh2_sites,
@@ -178,6 +215,29 @@ class terminal_planar_xh2_sites_nearest_substituent(
             length=bond_length,
             hydrogen_0=hydrogens[0],
             hydrogen_1=hydrogens[1])
+
+
+class staggered_terminal_tetrahedral_xh3_sites(
+        _nearest_substituent_of_x, smtbx_hydrogens.staggered_terminal_tetrahedral_xh3_sites):
+    """AFIX m=3.  smtbx staggers the CH3 on the nearest substituent of X of any PART, and takes the site of a substituent without the
+    operation of X where X is a symmetry equivalent of an atom (`ops_k[0]` only: docs/findings/riding-hydrogens.md, the same for =CH2).
+    SHELXL takes the substituent of PART 0 and of the PART of the group (and of those a BIND links to it), whichever is the nearer, for a
+    group in PART n, and the nearest of every PART for a group in PART 0 (docs/findings/cif-inputs.md, 2.1.4); this class takes it with
+    the operation of X for both (a group of an X with no substituent is stopped before: `hydrogens.check_riding_groups`).  (The class has
+    the name of smtbx's: it is the name that smtbx looks the parameter up by.)"""
+
+    afix_m = 3
+
+    def add_hydrogen_to(self, reparametrisation, bond_length, pivot_site, pivot_neighbour_sites, pivot_site_param,
+                        pivot_neighbour_site_params, pivot_neighbour_substituent_site_params, hydrogens, **kwds):
+        if len(pivot_neighbour_site_params) == 1:
+            k, op = self.nearest_substituent(reparametrisation, pivot_neighbour_sites, pivot_site_param.scatterers[0].label)
+            pivot_neighbour_substituent_site_params = (reparametrisation.add_new_site_parameter(k, op),)
+        return super().add_hydrogen_to(
+            reparametrisation=reparametrisation, bond_length=bond_length, pivot_site=pivot_site,
+            pivot_neighbour_sites=pivot_neighbour_sites, pivot_site_param=pivot_site_param,
+            pivot_neighbour_site_params=pivot_neighbour_site_params,
+            pivot_neighbour_substituent_site_params=pivot_neighbour_substituent_site_params, hydrogens=hydrogens, **kwds)
 
 
 class tertiary_xh_site(smtbx_hydrogens.tertiary_xh_site):
@@ -223,6 +283,7 @@ _REPLACEMENTS = {
     "secondary_xh2_sites": secondary_xh2_sites,
     "terminal_tetrahedral_xh_site": terminal_tetrahedral_xh_site,
     "staggered_terminal_tetrahedral_xh_site": staggered_terminal_tetrahedral_xh_site,
+    "staggered_terminal_tetrahedral_xh3_sites": staggered_terminal_tetrahedral_xh3_sites,
 }
 
 

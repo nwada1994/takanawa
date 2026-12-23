@@ -367,6 +367,9 @@ def prepare(lines, crystal_symmetry, wavelength, options):
         members.append(buffer)
         buffer = []
         first_kept_seen = True
+    if not kept_rows:
+        # SHEL, OMIT's limit, the absences and OMIT h k l took every group: SHELXL stops as for a file with no line
+        raise NoData("NO REFLECTION DATA")
     report.n_omitted_hkl = len({tuple(h) for h in lines.hkl[omitted_groups]})
     report.n_omitted_measurements = len(omitted_groups)
     report.n_rejected_groups = n_groups - len(kept_rows)

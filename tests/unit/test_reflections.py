@@ -126,3 +126,34 @@ def test_a_negative_sigma_is_taken_as_its_absolute_value():
     assert report.n_clipped == 1
     assert sorted(fo.data()) == [-2, 9]
     assert sorted(fo.sigmas()) == [2, 2]
+
+
+# SHEL: the two limits in either order, and no reflection left (docs/findings/cif-inputs.md, 2.3)
+
+def d_of(index):
+    return P21.unit_cell().d(index)
+
+
+@pytest.mark.parametrize("limits", [(999.0, 2.0), (2.0, 999.0)])
+def test_shel_limits_are_taken_in_either_order(limits):
+    from takanawa.shelx import insfile
+    ins = insfile.read("TITL t\nCELL 0.71073 10 11 12 90 100 90\nZERR 1 0 0 0 0 0 0\nLATT 1\nSFAC C\nUNIT 1\nSHEL %g %g\nL.S. 0\n"
+                       "C1 1 0.1 0.1 0.1 11 0.05\nHKLF 4\nEND\n" % limits)
+    assert ins.shel == (999.0, 2.0)
+    # d(2 2 2) = 2.9, d(6 6 6) = 0.97: only the second is outside
+    assert d_of((2, 2, 2)) > 2.0 > d_of((6, 6, 6))
+    raw = array(P21, [((2, 2, 2), 10, 1), ((6, 6, 6), 12, 1)])
+    fo, report = reflections.prepare(raw, 0.75, reflections.Options(shel=ins.shel))
+    assert list(fo.indices()) == [(2, 2, 2)] and report.n_outside_shel == 1
+
+
+@pytest.mark.parametrize("options,rows", [
+    (reflections.Options(shel=(1.5, 1.5)), [((2, 2, 2), 10, 1), ((6, 6, 6), 12, 1)]),          # no d between the limits
+    (reflections.Options(omit_two_theta=1.0), [((2, 2, 2), 10, 1)]),                         # OMIT 0 1: d below 40 A is out
+    (reflections.Options(omit_hkl=[(2, 2, 2)]), [((2, 2, 2), 10, 1), ((-2, 2, -2), 5, 1)]),  # the class of the only reflection
+    (reflections.Options(), [((0, 1, 0), 5, 1)]),                                               # the only reflection is absent
+], ids=["shel", "omit-limit", "omit-hkl", "absence"])
+def test_no_reflection_left_is_no_reflection_data(options, rows):
+    """SHELXL stops as for an empty file (` ** NO REFLECTION DATA **`); it was an IndexError."""
+    with pytest.raises(reflections.NoData, match="NO REFLECTION DATA"):
+        reflections.prepare(array(P21, rows), 0.75, options)

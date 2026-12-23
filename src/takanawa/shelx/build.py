@@ -25,7 +25,7 @@ from smtbx.refinement.constraints.occupancy import occupancy_pair_affine_constra
 from smtbx.refinement.constraints.rigid import rigid_rotatable_expandable_group
 from smtbx.refinement.constraints.site import shared_site
 
-from . import afix_shapes, connectivity, hfix, hydrogens, insfile, lexer, restraints
+from . import afix_shapes, bonds, connectivity, hfix, hydrogens, insfile, lexer, restraints
 from .constraints import riding_hydrogen_type
 from .model import (
     MIN_DISTANCE_SYM_EQUIV, RIDING_H_CONSTRAINTS, AfixGroup, FreeVariableLink,
@@ -329,8 +329,12 @@ def _afix_groups(ins, notes):
     return groups
 
 
-def _riding_hydrogen(group, ins_group):
+def _riding_hydrogen(group, ins_group, parts=None, pairs=(), atoms=()):
     name = RIDING_H_CONSTRAINTS[group.m]
+    if group.m == 3 and group.n in (7, 8) and not hfix.has_no_coordinates([atoms[i] for i in group.atoms]):
+        # a CH3 of n = 7 or 8 that has coordinates keeps its torsion angle and refines it: SHELXL puts AFIX 37 and 38 where AFIX 137 and 138
+        # are (docs/findings/cif-inputs.md, 2.1.4); the staggered one is for the group that takanawa puts (no coordinates) and for n = 3, 4
+        name = RIDING_H_CONSTRAINTS[13]
     constraint_type = riding_hydrogen_type(name)
     # smtbx says that polyhedral_bh_site (AFIX m = 15) has five constrained sites; it places the
     # one hydrogen atom of the group (hfix.H_PER_GROUP), and a group with that one atom is
@@ -340,6 +344,13 @@ def _riding_hydrogen(group, ins_group):
     c = constraint_type(rotating=group.n in (7, 8), stretching=group.n in (4, 8),
                         bond_length=ins_group.d, pivot=group.pivot)
     c.constrained_site_indices = tuple(group.atoms)
+    if parts is not None and hasattr(c, "substituent_parts"):
+        # a group in PART n is oriented by a substituent of X of PART 0, PART n or a PART that BIND links to it (hydrogens.HeavyAtoms)
+        c.substituent_parts = bonds.substituent_parts(bonds.group_part(parts, group.atoms), pairs)
+        c.part_of_atom = parts
+        # the rule that orients a CH3 depends on whether its hydrogen atoms have coordinates (orientation.py)
+        c.no_coordinates = hfix.has_no_coordinates([atoms[i] for i in group.atoms])
+        c.afix_n = group.n
     return c
 
 
@@ -381,6 +392,7 @@ def build(res_text, disp_defaults=None):
         crystal_symmetry=cs, min_distance_sym_equiv=MIN_DISTANCE_SYM_EQUIV))
     constraints, placed_constraints = [], []
     groups = _afix_groups(ins, notes)
+    atom_parts, part_pairs = [a.part for a in ins.atoms], bonds.bind_pairs(ins)
     group_of_atom = {i: k for k, g in enumerate(groups) for i in g.atoms}
     conformer_indices, sym_excl_indices = [], []
     near_settings = crystal.special_position_settings(
@@ -457,7 +469,7 @@ def build(res_text, disp_defaults=None):
                 multiplier=atom.riding_u_factor))
         if (k is not None and (groups[k].kind == "riding_h" or groups[k].placed)
                 and atom.index == groups[k].atoms[-1]):
-            c = _riding_hydrogen(groups[k], ins.afix_groups[k])
+            c = _riding_hydrogen(groups[k], ins.afix_groups[k], atom_parts, part_pairs, ins.atoms)
             if c is not None:
                 constraints.append(c)
                 if groups[k].placed:
@@ -619,13 +631,13 @@ def build(res_text, disp_defaults=None):
         if not isinstance(constraint, hydrogen_constraint):
             continue
         h_group = hydrogen_groups.get(tuple(constraint.constrained_site_indices))
-        neighbours = (heavy.neighbours(constraint.pivot, h_group.m)
+        neighbours = (heavy.neighbours(constraint.pivot, h_group.m, heavy.group_part(h_group.atoms))
                       if heavy is not None and h_group is not None else [])
         sites = {constraint.pivot, *(t[2] for t in neighbours)}
         if h_group is not None and h_group.m in (3, 9):
             for neighbour in neighbours:
                 sites.update(t[2] for t in heavy.substituents(
-                    neighbour[2], neighbour[3], constraint.pivot))
+                    neighbour[2], neighbour[3], constraint.pivot, heavy.group_part(h_group.atoms)))
         references[id(constraint)] = sites
     for group in groups:
         if group.kind != 'rigid' or not group.atoms:
