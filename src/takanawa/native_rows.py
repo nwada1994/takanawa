@@ -847,6 +847,7 @@ def build(ls, objective_only):
                     gpu.failed(e)
                     product = card = None
                 except BaseException:
+                    card.abandon()
                     product.abandon()
                     raise
             if made is not None:

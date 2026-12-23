@@ -202,6 +202,7 @@ class Rows:
         self.structure, self.closed, self.fo = structure, False, fo
         self.fixed, self.cycle_data = Packed(d), Packed(d)
         self.heavy_buffer, self.heavy_capacity = 0, 0
+        self.stream, self.ready, self.done = _c_void(), [], []
         self.host_pointer = 0       # page-locked memory for D (it comes back at 12 GB/s, and a new array of 50 MB takes page faults)
         self.pointers = []          # what is on the card besides the packed arrays
         self.timing = {"upload": 0.0, "queue": 0.0, "wait": 0.0, "download": 0.0}
@@ -222,7 +223,14 @@ class Rows:
             self.segments = -(-blocks_rows // SEGMENT)
             self.stride = BLOCK * kernel.model.n_atoms
             self.grad = self._alloc(4 * blocks_rows * self.stride)
-            self.rows = self._alloc(4 * blocks_rows * self.p)
+            # the rows of a block are made in a stream of their own and read by the product in the stream of the product: two sets of
+            # them, so that the card makes the rows of a block while the product of the one before it is made
+            self.rows_sets = [self._alloc(4 * blocks_rows * self.p) for _ in range(2)]
+            self.rows = self.rows_sets[0]
+            self.stream = _c_void()
+            d.drv.check(d.drv.cuStreamCreate(ctypes.byref(self.stream), gpu.CU_STREAM_NON_BLOCKING), "cuStreamCreate")
+            self.ready = [d.event() for _ in range(2)]      # the rows of a set are made
+            self.done = [d.event() for _ in range(2)]       # the product has read them
             self.work = self._alloc(ALIGN + 8 * self.p * (2 + 2 * self.segments))
             self.info = self._alloc(48 * n)
             self.out = self._alloc(32 * n)
@@ -257,9 +265,15 @@ class Rows:
         d = self.device
         try:
             d.bind()
-            for stream in (d.copy_stream, d.compute_stream):
+            for stream in (d.copy_stream, d.compute_stream, self.stream):
                 if stream and not d.hung:
                     d.poll(lambda stream=stream: d.drv.cuStreamQuery(stream), "the work that is queued")
+            for event in self.ready + self.done:
+                d.destroy_event(event)
+            self.ready, self.done = [], []
+            if self.stream:
+                d.drv.cuStreamDestroy_v2(self.stream)
+                self.stream = _c_void()
             self.fixed.free()
             self.cycle_data.free()
             for pointer in self.pointers:
@@ -273,7 +287,8 @@ class Rows:
     def forget(self):
         """The card did not answer: nothing is returned to it."""
         self.closed = True
-        self.pointers = []
+        self.pointers, self.ready, self.done = [], [], []
+        self.stream = _c_void()
         self.fixed.pointer = self.cycle_data.pointer = 0
 
     def __del__(self):
@@ -341,21 +356,22 @@ class Rows:
         p.n_grad, p.n_rows = self.stride, self.p
         p.column1, p.column2 = column1, column2
         d.bind()
-        zero_words = lambda pointer, words: d.drv.check(d.drv.cuMemsetD32Async(pointer, 0, words, d.compute_stream),  # noqa: E731
+        zero_words = lambda pointer, words: d.drv.check(d.drv.cuMemsetD32Async(pointer, 0, words, self.stream),  # noqa: E731
                                                         "cuMemsetD32Async")
         zero_words(self.flag, 1)
         self.timing["upload"] += time.perf_counter() - started
 
-    def _timed(self, stage, launch):
-        """launch(), between two events of the compute stream when the time on the card is asked for (`profile`)."""
+    def _timed(self, stage, launch, stream=None):
+        """launch(), between two events of the stream when the time on the card is asked for (`profile`)."""
         if self.profile is None:
             launch()
             return
         d = self.device
+        stream = self.stream if stream is None else stream
         first, last = d.event(timing=True), d.event(timing=True)
-        d.drv.cuEventRecord(first, d.compute_stream)
+        d.drv.cuEventRecord(first, stream)
         launch()
-        d.drv.cuEventRecord(last, d.compute_stream)
+        d.drv.cuEventRecord(last, stream)
         self._events.append((stage, first, last))
 
     def _profile_end(self):
@@ -368,18 +384,21 @@ class Rows:
             d.destroy_event(last)
         self._events = []
 
-    def _launch_block(self, start, count, weigh):
+    def _launch_block(self, start, count, weigh, which=0):
+        """The kernels that make the rows of the reflections start:start + count (in the stream of the rows, into the set `which`
+        of the places of the rows)."""
         d, p = self.device, self.params
         p.start, p.count, p.weigh = start, count, int(weigh)
         p.n_segments = -(-count // SEGMENT)
+        p.rows = self.rows_sets[which]
         _, f, heavy, gather, _sums = d.rows_kernels
         self._timed("F and the derivatives", lambda: d.launch(f, (-(-count // WARPS), 1, 1), (32 * WARPS, 1, 1), [p],
-                                                              d.compute_stream))
+                                                              self.stream))
         if p.n_heavy:
             self._timed("heavy columns", lambda: d.launch(heavy, (-(-count * p.n_heavy // 8), 1, 1), (256, 1, 1), [p],
-                                                          d.compute_stream))
+                                                          self.stream))
         self._timed("gather, weigh, yo yc", lambda: d.launch(gather, (-(-self.p // GATHER), p.n_segments, 1), (GATHER, 1, 1),
-                                                             [p], d.compute_stream))
+                                                             [p], self.stream))
 
     def sample(self, start, end):
         """The rows of the reflections start:end as the card made them, float32 (unweighted: dI/dp of the independent parameters,
@@ -390,12 +409,12 @@ class Rows:
             raise ValueError("the card makes the rows of a block at a time: %d reflections are not 1 to %d" % (
                 count, min(self.block, self.n)))
         d.bind()
-        d.drv.check(d.drv.cuMemsetD32Async(self.flag, 0, 1, d.compute_stream), "cuMemsetD32Async")
+        d.drv.check(d.drv.cuMemsetD32Async(self.flag, 0, 1, self.stream), "cuMemsetD32Async")
         self._launch_block(start, count, False)
-        d.synchronize(d.compute_stream)
+        d.synchronize(self.stream)
         out = np.empty((count, self.p), dtype=np.float32)
         flag = ctypes.c_int()
-        d.drv.check(d.drv.cuMemcpyDtoH_v2(out.ctypes.data, self.rows, 4 * count * self.p), "cuMemcpyDtoH")
+        d.drv.check(d.drv.cuMemcpyDtoH_v2(out.ctypes.data, self.rows_sets[0], 4 * count * self.p), "cuMemcpyDtoH")
         d.drv.check(d.drv.cuMemcpyDtoH_v2(ctypes.addressof(flag), self.flag, 4), "cuMemcpyDtoH")
         self.timing["wait"] += time.perf_counter() - started
         return None if flag.value else out
@@ -408,22 +427,28 @@ class Rows:
         normal = self.normal            # (page-locked: the same array in every cycle; native_rows uses it before the next sum)
         started = time.perf_counter()
         d.bind()
-        d.drv.check(drv.cuMemsetD32Async(self.flag, 0, 1, d.compute_stream), "cuMemsetD32Async")
-        d.drv.check(drv.cuMemsetD32Async(self.yo, 0, 4 * self.p, d.compute_stream), "cuMemsetD32Async")
+        drv.check(drv.cuMemsetD32Async(self.flag, 0, 1, self.stream), "cuMemsetD32Async")
+        drv.check(drv.cuMemsetD32Async(self.yo, 0, 4 * self.p, self.stream), "cuMemsetD32Async")
         product.start()
         grid = product.grid
         sums = d.rows_kernels[4]
-        for start in range(0, self.n, self.block):
-            count = min(self.block, self.n - start)
-            self._launch_block(start, count, True)
+        for b, start in enumerate(range(0, self.n, self.block)):
+            count, which = min(self.block, self.n - start), b % 2
+            if b >= 2:              # (the product of the block two before has read the places of the rows that are written now)
+                drv.check(drv.cuStreamWaitEvent(self.stream, self.done[which], 0), "cuStreamWaitEvent")
+            self._launch_block(start, count, True, which)
             self._timed("sums of the segments", lambda: d.launch(sums, (-(-self.p // GATHER), 1, 1), (GATHER, 1, 1), [p],
-                                                                 d.compute_stream))
+                                                                 self.stream))
+            drv.check(drv.cuEventRecord(self.ready[which], self.stream), "cuEventRecord")
+            drv.check(drv.cuStreamWaitEvent(d.compute_stream, self.ready[which], 0), "cuStreamWaitEvent")
             self._timed("product", lambda: d.launch(d.product, grid, (d.threads, 1, 1),
-                                                    [_dev_ptr(self.rows), _dev_ptr(product.d_pointer), _c_int(count),
-                                                     _c_int(self.p)], d.compute_stream))
+                                                    [_dev_ptr(self.rows_sets[which]), _dev_ptr(product.d_pointer), _c_int(count),
+                                                     _c_int(self.p)], d.compute_stream), d.compute_stream)
+            drv.check(drv.cuEventRecord(self.done[which], d.compute_stream), "cuEventRecord")
         gpu.USED["blocks"] += -(-self.n // self.block)
         queued = time.perf_counter()
         self.timing["queue"] += queued - started
+        d.synchronize(self.stream)
         product.finish(normal)
         if self.profile is not None:
             self._profile_end()
@@ -440,6 +465,13 @@ class Rows:
         drv.check(drv.cuMemcpyDtoH_v2(yoyc.ctypes.data, self.yo, 16 * self.p), "cuMemcpyDtoH")
         self.timing["download"] += time.perf_counter() - waited
         return normal, yoyc[0], yoyc[1], out2[0], out2[1], out2[2], out2[3]
+
+    def abandon(self):
+        """After an exception: wait for what is queued, so that nothing is freed under a kernel that is running."""
+        try:
+            self.device.synchronize(self.stream)
+        except gpu.GpuError:
+            pass
 
 
 def begin(product, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block):

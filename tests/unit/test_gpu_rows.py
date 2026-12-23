@@ -307,11 +307,11 @@ def test_an_interrupt_in_the_middle_of_the_rows_leaves_the_card_usable(fake, mon
     original = gpu_rows.Rows._launch_block
     calls = []
 
-    def launch(self, start, count, weigh):
+    def launch(self, start, count, weigh, which=0):
         calls.append(start)
         if weigh and len(calls) > 2:
             raise KeyboardInterrupt
-        return original(self, start, count, weigh)
+        return original(self, start, count, weigh, which)
     r = refinement("plain")
     monkeypatch.setattr(gpu_rows.Rows, "_launch_block", launch)
     with pytest.raises(KeyboardInterrupt):
