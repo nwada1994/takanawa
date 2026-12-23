@@ -907,23 +907,22 @@ def _same_pair_groups(ins, instruction, graph, sigmas, reference, target, displa
 
 def _same_display_order(raw):
     """Order presentation groups independently of the refinement equations."""
-    items = list(raw)
+    items = [(group, [_written_pair_key(p) for p in group.pairs]) for group in raw]       # (group, the keys of its pairs)
     i = 0
     while i < len(items):
-        pairs = items[i].pairs
-        if (len({_written_pair_key(p) for p in pairs}) < 2
-                or any(a.index == b.index and a.operation == b.operation for a, b in pairs)):
+        group, keys = items[i]
+        if len(set(keys)) < 2 or any(a.index == b.index and a.operation == b.operation for a, b in group.pairs):
             items[i] = items[-1]
             items.pop()
         else:
             i += 1
     start = 0
-    for sigma in sorted({group.sigma for group in items}):
+    for sigma in sorted({group.sigma for group, _ in items}):
         left, right = start, len(items) - 1
         while left <= right:
-            while left <= right and items[left].sigma == sigma:
+            while left <= right and items[left][0].sigma == sigma:
                 left += 1
-            while left <= right and items[right].sigma != sigma:
+            while left <= right and items[right][0].sigma != sigma:
                 right -= 1
             if left < right:
                 items[left], items[right] = items[right], items[left]
@@ -933,22 +932,22 @@ def _same_display_order(raw):
     result = []
     start = 0
     while start < len(items):
-        sigma = items[start].sigma
-        keys = {_written_pair_key(p) for p in items[start].pairs}
+        sigma = items[start][0].sigma
+        keys = set(items[start][1])
         end = start + 1
         changed = True
         while changed:
             changed = False
             for i in range(end, len(items)):
-                if items[i].sigma == sigma and any(_written_pair_key(p) in keys for p in items[i].pairs):
-                    keys.update(_written_pair_key(p) for p in items[i].pairs)
+                if items[i][0].sigma == sigma and any(key in keys for key in items[i][1]):
+                    keys.update(items[i][1])
                     items[end], items[i] = items[i], items[end]
                     end += 1
                     changed = True
         pairs = {}
-        for group in items[start:end]:
-            for pair in group.pairs:
-                pairs.setdefault(_written_pair_key(pair), tuple(sorted(pair, key=lambda ref: ref.index)))
+        for group, group_keys in items[start:end]:
+            for pair, key in zip(group.pairs, group_keys):
+                pairs.setdefault(key, tuple(sorted(pair, key=lambda ref: ref.index)))
         if len(pairs) > 1:
             result.append((sigma, pairs))
         start = end
@@ -1073,6 +1072,8 @@ def _jacobian_columns(rp):
     entries[starts[c]:starts[c + 1]]."""
     from itertools import islice
     jt = rp.jacobian_transpose_matching_grad_fc()
+    if jt.n_rows != rp.n_independents:
+        raise ValueError("the Jacobian has %d rows, but there are %d independent parameters" % (jt.n_rows, rp.n_independents))
     starts, rows, values = [0], [], []
     for column in jt.cols():
         for row, value in islice(column, column.non_zeroes):
