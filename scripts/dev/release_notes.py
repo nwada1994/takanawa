@@ -75,7 +75,7 @@ def write_checksums(version, directory):
 
 
 NOTES = """\
-takanawa @VERSION@ is a refinement program for small-molecule crystal structures. It reads SHELXL `.ins` and `.hkl` files as they are, refines with cctbx/smtbx, and writes `.res`, `.lst` and `.fcf` the way SHELXL does, so ShelXle can call it in place of shelxl while a structure is being built. It does not replace shelxl: the final refinement and the CIF stay with shelxl (an `.ins` with ACTA is refused). What it does not do yet stops with an error line. See the README of the repository for the details.
+takanawa @VERSION@ is a refinement program for small-molecule crystal structures. It reads SHELXL `.ins` and `.hkl` files as they are, refines with cctbx/smtbx, and writes `.res`, `.lst` and `.fcf` the way SHELXL does, so ShelXle can call it in place of shelxl while a structure is being built. It does not replace shelxl: the final refinement and the CIF stay with shelxl (an `.ins` with ACTA is refined, with a warning that no CIF is written). What it does not do yet stops with an error line. See the README of the repository for the details.
 
 @CHANGES@### Which file
 
