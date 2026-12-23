@@ -205,13 +205,12 @@ def ordinary(refinement):
         return None
     inverted = _opposite_intensities(refinement, fo.indices())
     scale = ls.scale_factor()
-    weights = ls.weights
-    observed, sigmas, corrected = fo.data(), fo.sigmas(), ls.fc_sq.data()
+    # (numpy arrays at once: np.asarray() of a flex array walks it in Python, in every function that takes one)
+    weights = ls.weights.as_numpy_array()
+    observed, sigmas, corrected = (a.as_numpy_array() for a in (fo.data(), fo.sigmas(), ls.fc_sq.data()))
     if refinement.k_res is not None:
         from . import extinction
-        corrected = np.asarray(ls.fc_sq.data())
-        observed = np.asarray(fo.data())
-        weights = extinction.weights(observed, fo.sigmas(), corrected,
+        weights = extinction.weights(observed, sigmas, corrected,
                                      extinction.b_multipliers(refinement), refinement.k_res,
                                      refinement.a, refinement.b)
         scale = np.sum(weights * observed * corrected) / np.sum(weights * corrected * corrected)
