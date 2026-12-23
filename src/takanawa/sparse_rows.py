@@ -6,8 +6,8 @@ gets the products of the entries of each row (`Rows.add_to`).  Nothing here make
 `Rows.design`, which is for the tests.
 
 The products are made by the C++ kernel (`tk_restraint_pairs`) where it is built and by numpy where it is not.  Both give the
-products of the rows in the order of the rows, and the caller adds them in that order, so what is added does not depend on
-the threads.
+products in a fixed order (the kernel in that of the rows, numpy by the number of entries of a row), and the caller adds
+them in that order, so what is added does not depend on the threads.
 """
 
 import numpy as np
