@@ -52,8 +52,15 @@ WINDOWS, MACOS, LINUX = "windows", "macos", "linux"
 # what the end of the command says (the restart and the CIF)
 FINISH = ("Restart Olex2 to see takanawa among its refinement programs.  takanawa writes no CIF: make the CIF with "
           "shelxl (an ACTA in the .ins gives a warning, and the refinement goes on).")
-REMOVED = ("Restart Olex2.  A structure that was saved with takanawa as its refinement program cannot read its settings "
-           "(.phil) in an Olex2 without it: run `%s --setup-olex2` again, or choose another program for it.")
+# (tried with Olex2 1.5 on Windows: Refine, the box Client, user.refinement.client_mode; its client mode tries to reach a server of
+# its own twice, a second apart, and stops with this message before it starts any program)
+CLIENT = ("If the box Client (in the Refine part of Olex2) is ticked, Olex2 may stop with `Failed to start the refinement` "
+          "before it starts takanawa: untick it.")
+REMOVED = ("Restart Olex2.  Olex2 remembers the refinement program that it was closed with, for new structures: if that is "
+           "takanawa, opening a new structure ends with KeyError: 'takanawa' until you choose ShelXL (or olex2.refine) once.  "
+           "To avoid it, choose ShelXL in Olex2 and close it before you take takanawa out; if it is out already, choose it "
+           "once now.  A structure that was saved with takanawa as its refinement program cannot read its settings (.phil) "
+           "in an Olex2 without it: run `%s --setup-olex2` again, or choose another program for it.")
 
 
 def system_of(platform=None):
@@ -362,6 +369,30 @@ def free_name(path):
     return name
 
 
+def same_copy(path, data):
+    """The copy of `path` (`.takanawa-backup`, `.takanawa-backup.1`, `.2` ... : the numbers may have gaps) whose bytes are
+    `data`, or None: the same file is not copied twice (a setup, a remove and a setup again leave two copies, not four).  Only a
+    file that is a file; one that cannot be read is not the same."""
+    folder, base = os.path.split(path)
+    pattern = re.compile(re.escape(base + BACKUP_SUFFIX) + r"(?:\.([0-9]{1,9}))?")
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    found = sorted((int(m.group(1) or 0), name) for name in names for m in [pattern.fullmatch(name)] if m)
+    for _, name in found:
+        copy = os.path.join(folder, name)
+        try:
+            if os.path.islink(copy) or not os.path.isfile(copy) or os.path.getsize(copy) != len(data):
+                continue
+            with open(copy, "rb") as f:
+                if f.read() == data:
+                    return copy
+        except OSError:
+            continue
+    return None
+
+
 def _remove_quietly(path):
     try:
         os.remove(path)
@@ -438,8 +469,9 @@ def edit_custom_scripts(olex2, change):
     (None: no change), check them as Python 3.8, write a new file beside it and a copy of the old one, put the new file in its
     place with os.replace, read it back and check it again.  The old file is not touched before the os.replace: a failure before
     it takes the new file and the copy away; a failed check after it puts the old file back the same way (if that fails too,
-    the place of the copy is told).  Returns the way to the copy ('' for no change; the file's own way and ' (made)' where the
-    file did not exist)."""
+    the place of the copy is told).  A copy that has the same bytes is there already: no new one is made, that one is the copy.
+    Returns (the way to the copy, whether the command made it just now): ('', False) for no change; the file's own way and
+    ' (made)' where the file did not exist."""
     path = os.path.join(olex2, CUSTOM_SCRIPTS)
     if os.path.lexists(path) and not os.path.isfile(path):
         raise Olex2Error("%s is not a file" % path)
@@ -464,17 +496,19 @@ def edit_custom_scripts(olex2, change):
         like = kept(real, False)
     new = change(old, not exists)
     if new is None or (exists and new == old):
-        return ""
+        return "", False
     problem = parses(new)
     if problem:
         raise Olex2Error("what would be written to %s is not a Python 3.8 program (%s): left as it is" % (path, problem))
-    temporary, copy = real + NEW_SUFFIX, ""
+    temporary, copy, fresh = real + NEW_SUFFIX, "", False
+    if exists:
+        copy = same_copy(real, old) or ""
     replaced = False
     try:
         _remove_quietly(temporary)                      # one that an earlier run left (it is takanawa's own)
         write_new_file(temporary, new, like)
-        if exists:
-            copy = free_name(real)
+        if exists and not copy:
+            copy, fresh = free_name(real), True
             write_new_file(copy, old, like)
         os.replace(temporary, real)
         replaced = True
@@ -486,7 +520,7 @@ def edit_custom_scripts(olex2, change):
         if not replaced:
             # the old file was not touched
             _remove_quietly(temporary)
-            if copy:
+            if fresh:
                 _remove_quietly(copy)
             if isinstance(e, PermissionError):
                 raise NeedsAdministrator("cannot write %s (%s)" % (path, e)) from None
@@ -495,12 +529,12 @@ def edit_custom_scripts(olex2, change):
             raise
         where = " (the old file is kept as %s)" % copy if copy else ""
         _restore(real, old, exists, where, like)
-        if copy:
+        if fresh:
             _remove_quietly(copy)
         if isinstance(e, OSError):
             raise Olex2Error("cannot read back %s (%s); the file is as it was" % (path, e)) from None
         raise
-    return copy or path + " (made)"
+    return (copy, fresh) if copy else (path + " (made)", False)
 
 
 # ---- finding Olex2
@@ -658,6 +692,123 @@ def remove_addon(directory):
     return gone
 
 
+# ---- the settings of the user in Olex2 (user.phil)
+
+# Olex2 keeps the last refinement program that was chosen in `user.phil` of its data folder (user.refinement.default_program), for
+# every new structure, and the program stays there when `--remove-olex2` takes it out: the next new structure then stops in
+# Olex2 with KeyError: 'takanawa'.  The command reads the file and tells; it never writes it (the settings are the user's).
+USER_PHIL = "user.phil"
+PHIL_LIMIT = 1 << 20                # a user.phil of Olex2 is some kilobytes: a file larger than this is not read
+PHIL_FOLDERS = 200                  # the version folders (one for each Olex2 that was started from another folder) looked into
+DEFAULT_PROGRAM = ("user", "refinement", "default_program")
+# the words of a phil file: white space and comments (left out), quoted strings (an open one ends with the line), the marks
+# { } = ; and the rest (a word may have dots in it: user.refinement.default_program)
+PHIL_TOKEN = re.compile(r"""\s+|\#[^\n]*|"(?:[^"\\\n]|\\[^\n])*"?|'(?:[^'\\\n]|\\[^\n])*'?|[{}=;]|[^\s{}=;"'#]+""")
+
+
+def phil_value(text, path=DEFAULT_PROGRAM):
+    """The first word of the value that the last assignment to `path` (a tuple of the names) gives in the phil `text`, or None:
+    `a.b.c = x`, and `a { b { c = x } }` and the forms between are the same; a value may be quoted.  Whatever is not as a phil
+    file is (an unbalanced }, a stray word) is passed over: this does not stop for any text."""
+    tokens = []
+    for match in PHIL_TOKEN.finditer(text):
+        word = match.group()
+        if word[0].isspace() or word[0] == "#":
+            continue
+        if word[0] in "\"'":
+            tokens.append(("s", word[1:-1] if len(word) > 1 and word[-1] == word[0] else word[1:]))
+        elif len(word) == 1 and word in "{}=;":
+            tokens.append((word, word))
+        else:
+            tokens.append(("w", word))
+    scopes, found, i, n = [], None, 0, len(tokens)
+    while i < n:
+        kind, word = tokens[i]
+        following = tokens[i + 1][0] if i + 1 < n else None
+        if kind == "}":
+            if scopes:
+                scopes.pop()
+            i += 1
+        elif kind == "w" and following == "{":
+            scopes.append(tuple(word.split(".")))
+            i += 2
+        elif kind == "w" and following == "=":
+            j, values = i + 2, []
+            while j < n and tokens[j][0] in ("w", "s") and not (j + 1 < n and tokens[j + 1][0] in ("{", "=")):
+                values.append(tokens[j][1])
+                j += 1
+            if values and tuple(name for scope in scopes for name in scope) + tuple(word.split(".")) == path:
+                found = values[0]
+            i = j
+        else:
+            i += 1
+    return found
+
+
+def user_phil_files(system, environment):
+    """The files `user.phil` that are in the data folders of Olex2 for this user: for each version folder (the MD5 of the folder
+    of the program and its version, which changes with each update) one: Windows %APPDATA%\\Olex2Data\\<hash>, Linux
+    ~/.config/Olex2Data/<hash> (also $XDG_CONFIG_HOME and the home folder: the place that wxWidgets calls the folder of the
+    configuration), macOS ~/Library/Application Support/olex2/data/<hash> (`PatchAPI::GetSharedDir`, `TShellUtil::
+    GetSpecialFolderLocation` of the sources of Olex2); under OLEX2_DATADIR where the user gave one, and in it directly with
+    OLEX2_DATADIR_STATIC.  Only files that are files."""
+    home = home_of(environment)
+    given = environment.get("OLEX2_DATADIR") or ""
+    roots = [given] if given else []
+    if system == WINDOWS:
+        roots.append(environment.get("APPDATA") or os.path.join(home, "AppData", "Roaming"))
+    elif system == MACOS:
+        roots.append(os.path.join(home, "Library", "Application Support", "olex2"))
+    else:
+        config = environment.get("XDG_CONFIG_HOME", "")
+        roots += [config if os.path.isabs(config) else os.path.join(home, ".config"), home]
+    subfolder = "data" if system == MACOS else "Olex2Data"
+    candidates = [os.path.join(given, USER_PHIL)] if given and environment.get("OLEX2_DATADIR_STATIC", "").lower() == "true" else []
+    for root in roots:
+        try:
+            names = sorted(os.listdir(os.path.join(root, subfolder)))[:PHIL_FOLDERS]
+        except OSError:
+            continue
+        candidates += [os.path.join(root, subfolder, name, USER_PHIL) for name in names]
+    files, seen = [], set()
+    for path in candidates:
+        key = os.path.normcase(os.path.realpath(path))
+        if key not in seen and os.path.isfile(path):
+            seen.add(key)
+            files.append(path)
+    return files
+
+
+def remembers_takanawa(path):
+    """Whether the file `path` gives takanawa as user.refinement.default_program.  False for what cannot be read, is too large
+    or is not a phil file."""
+    try:
+        with open(path, "rb") as f:
+            data = f.read(PHIL_LIMIT + 1)
+        if len(data) > PHIL_LIMIT:
+            return False
+        value = phil_value(data.decode("utf-8-sig", "replace"))
+    except (OSError, ValueError, MemoryError, RecursionError):
+        return False
+    return value is not None and value.strip().lstrip("*").lower() == "takanawa"
+
+
+def default_program_notice(system, environment):
+    """The lines for the user when the settings of Olex2 still have takanawa as the program for new structures (the place of
+    each file and what to do); [] when they do not, and when anything cannot be read or is not as expected: nothing is said then."""
+    try:
+        files = [path for path in user_phil_files(system, environment) if remembers_takanawa(path)]
+    except Exception:           # (the notice is a help: whatever is wrong with the files, the command goes on as it did)
+        return []
+    if not files:
+        return []
+    shown = ", ".join(files[:3]) + (" and %d more" % (len(files) - 3) if len(files) > 3 else "")
+    return ["  The settings of Olex2 still have takanawa as the refinement program for new structures "
+            "(user.refinement.default_program in %s).  This was not changed." % shown,
+            "  Choose ShelXL (or olex2.refine) once in Olex2 and close it: Olex2 writes the choice to that file.  Until then a "
+            "new structure ends with KeyError: 'takanawa' when it is opened."]
+
+
 # ---- the two commands, for one folder
 
 def signed_app(olex2, system):
@@ -682,7 +833,7 @@ def set_up_folder(olex2, say, system=None):
                          "says that the application is damaged.  takanawa leaves it as it is.  Add the part to "
                          "etc/scripts/customScripts.py yourself (docs/findings/olex2.md has it; it imports the script that "
                          "`takanawa --setup-olex2` writes to your own folder)" % app)
-    copy = edit_custom_scripts(olex2, lambda data, created: with_block(data, system, created))
+    copy, _ = edit_custom_scripts(olex2, lambda data, created: with_block(data, system, created))
     if not copy:
         say("  %s: takanawa was added already" % olex2)
     elif copy.endswith(" (made)"):
@@ -719,13 +870,14 @@ def take_out_folder(olex2, say, system=None):
             return None
         new, state["empty"] = without_block(data)
         return new
-    copy = edit_custom_scripts(olex2, change)
+    copy, fresh = edit_custom_scripts(olex2, change)
     if not copy:
         say("  %s: takanawa was not in it" % olex2)
     elif state["empty"]:
         try:
             os.remove(os.path.realpath(path))
-            os.remove(copy)
+            if fresh:                       # (a copy that was there before this run is not ours to remove)
+                os.remove(copy)
         except OSError as e:
             raise Olex2Error("takanawa's part is out, but the file that the command had made cannot be removed (%s): it "
                              "holds nothing else" % e) from None
@@ -947,8 +1099,12 @@ def command(action, folder=None, say=print, environment=None, platform=None, ele
         _about_the_path(system, environment, exe, ran, say, check_quarantine)
     if action == "setup":
         say(FINISH)
+        say(CLIENT)
     else:
         say(REMOVED % program)
+        if not sudo:                    # (the folders of the user are not those of root, nor are the settings)
+            for line in default_program_notice(system, environment):
+                say(line)
     return 0
 
 
