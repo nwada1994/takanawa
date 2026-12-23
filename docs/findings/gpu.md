@@ -376,7 +376,7 @@ conda-forge の `cuda-nvcc=12.0`（12.0.76）と `gxx_linux-64=12`（12.4.0）�
 | 途中（スロットの 8 つ目）が OOM | 同上 | |
 | サイクル 2 の `cuLaunchKernel` が失敗（719） | `the GPU failed in the product of cycle 2 (cuLaunchKernel: CUDA_ERROR_LAUNCH_FAILED ...)` | 8.1 s |
 | サイクル 3 の `cuMemcpyHtoDAsync` が失敗 | `the GPU failed in the product of cycle 3 (cuMemcpyHtoDAsync: ...)` | 8.0 s |
-| 持ち帰った和に NaN | **（直す前: 警告なし。毎サイクル倍精度でやり直すので遅かった: 10.5 s）** 直した後は下の「カードの和が有限でない」 | NNN_NAN |
+| 持ち帰った和に NaN（サイクル 2 から） | **（直す前: 警告なし。毎サイクル倍精度でやり直すので遅かった: 10.5 s）** 直した後: `the GPU failed in the product of cycle 2 (the sums of the GPU were not finite, those of the CPU are)`、R1・wR2 は CPU の run と同じ（下の「レビューの指摘の直し」12） | 8.2 s |
 | ストリームが終わらない（`cuStreamQuery` が NOT_READY のまま。上限を 3 秒にして） | `the GPU failed in the product of cycle 1 (the GPU did not finish the work on the card in 3 seconds)` | 11.2 s |
 | イベントが終わらない（`cuEventQuery`） | `... did not finish the work of a block in 3 seconds` | 11.2 s |
 | `--gpu --gpu`、`--gpu name`（名前の前） | 警告なし、GPU の行が 1 つ | 6.9 s |
@@ -424,11 +424,28 @@ CPU の run は 8.2 秒（R1 と wR2 の列は同じ）。偽のドライバの�
 
 1 個のファイルは、ソースからの run（上の表）より、CPU も GPU も 0.4〜0.8 秒遅い（PyInstaller の起動と読み込み。`--gpu` の有無によらない）。`.lst` の GPU の行は 2 件とも `GPU: NVIDIA GeForce GTX 1080 Ti (product of the normal equations)`、R1 は `--gpu` 無しと同じ桁まで同じ（値は `out/` の側にだけ）。
 
+### レビューの指摘の直し（2026-12-24、dbc7dbf から。レビュー: 条件つき、黙って違う結果になる道は無し）
+
+1. **古い `Product` を閉じてから空きを測る**（`gpu.product`）。`L.S. n nrf` の遅れた ANIS で p が増えるとき、古い `Product` が持つ D の分だけ空きが足りなく見えて、空きがあるのに CPU に落ちた。空きが「新しい分だけは入る」カードの偽のドライバで試験した（直す前は落ちる）。**本物のカードで、COD 1573263 を等方性にして ANIS を付けた `L.S. 10 3`（p = 40 → 90）を `TAKANAWA_GPU=always` で回した**: `Product` は p = 40 と p = 90 の 2 つ、10 回の和が全部カード（160 塊）、警告なし、R1・wR2・GooF と `.res` の数が CPU の単精度の run と同じ（`.res` の 133 個の数の最大の差 0）。カードの空きは十分にあったので、直す前の失敗そのものは本物では見えない（偽のドライバだけ）。
+2. **返し方**（`Device.close`、`Product.close`）: 上の「後始末」と「待ちの上限」の「返す呼び出しの限界」。偽のドライバに「一度失敗したら、あとの呼び出しが全部同じエラー」の型（`fail(..., sticky=True)`）と、呼び出しが例外を出す型（`raises`）を足した。
+3. **`GpuError` でない例外**: 上の「後始末」。PTX を読めない（`PermissionError`）、名前が UTF-8 でない、JIT のログが複数行で長い、立ち上げのスレッドが作れない、`ctypes.ArgumentError`・アクセス違反の `OSError`・`MemoryError`・`UnicodeDecodeError`・`ValueError`・`TypeError` が呼び出しの途中の 8 か所（確保、起動、コピー、イベント、問い合わせ、持ち帰り、エラーの名前）で出る、を偽のドライバで試験した: **どれも CPU の結果とバイト単位で同じ、警告 1 行**。
+4. **`.lst` の空行**（`Listing.lst_note`、`_borrowed`）: 上の「文面」の「場所」。(b) 直前の行が ` ** ` の警告のとき、(a) GPU の行のあと最初のサイクルで止まる run、の 2 つの試験を足した（(a) は `end_borrowing` を外すと落ちる）。
+5. **文書**: README.txt（Linux、Windows）と README.md と changes.md は、ドライバを「古ければ更新が要る（Linux 525.60、Windows 527.41 以上）」と読める文にした。README.txt と changes.md の時間は 1 個のファイルの実測（27.2 → 17.4 秒、8.6 → 7.3 秒。上の「実行ファイル」の表）。README.md の時間はソースの run の表（26 → 17、8.1 → 6.9）のまま。`development.md` の「同じビット」は「作りの上でそうなる。試したのは 1 枚（1080 Ti）」。2 枚以上の機械は「まだ試していない」に足した。80 桁を大きく超えていた README.txt の行を折った。
+6. **偽のドライバに「遅れる」型**（`FakeDriver(lazy=True)`）: コピー、カーネル、memset をストリームごとの列にためて、`cuStreamQuery`、`cuEventQuery`、`cuStreamSynchronize`、`cuEventSynchronize`、`cuCtxSynchronize`、`cuStreamWaitEvent`（待つストリームの仕事が来たとき）で初めて動かす。イベントは記録の回数を数え、待つのは「その時の記録」まで（イベントの順を守る）。コピーはホストのメモリを動かす時に読むので、**書き換えが早すぎる（`Product.reuse` の待ちが無い）と、カーネルがコピーより先に動く（`cuStreamWaitEvent` が無い）と、和が違う**。**一時的に外して確かめた（コミットしていない）: `Product.reuse` の `wait_event` を外すと lazy の 5 件が落ち、eager の 5 件は通る。`cuStreamWaitEvent` を外しても lazy の 5 件が落ち、eager は通る**。`test_gpu.py` の偽のドライバを使う試験は、eager と lazy の 2 通りで回る（それとは別に、lazy が本当に遅れることを確かめる試験を 1 つ足した）。列に仕事がある物の領域を解放すると `violations` に残り、試験の終わりに空でなければ落ちる。
+7. **3 枚以上**: 上の「良い方の GPU」。
+8. **`job.py`**: `gpu.plan` の `native` に `native_rows.usable(refinement.ls)` を足した。偽のドライバで、`usable` が偽のとき `.lst` が `GPU: not used, the product is made in double precision (no C++ kernel for this input)` で、カードに触らない試験。文は「the C++ kernel is missing」から、カーネルが無い場合と入力を受け付けない場合の両方を言う文に替えた。
+9. **スロット数を塊の数で頭打ち**: 上の「良い方の GPU」（`gpu.memory_needed(p, rows, workers, blocks)`、`gpu.product(…, blocks)`、`choose` が塊の数を渡す）。
+10. **`Product.abandon()` は `hung` のとき待たない**: 上の「待ちの上限」。
+11. **`test_a_structure_that_is_big_enough_is_on_the_card_and_the_lst_says_which`**: 偽のカードの積は CPU の `ssyrk` と足し方が違うので、`.res` が最後の桁まで同じとは言えない。コメントを「数は 2e-4 以内」に直し、`.res` の数を 1 つずつ比べる（数でない所は同じ、数は 2e-4 以内）。
+12. **カードの和が有限でない**: `native_rows.build` は、カードの和が有限でないとき、**CPU の単精度の和を同じ行から作り直して原因を見分ける**（`normal_sums(..., card=False)`）。CPU の和が有限なら**カードのせい**: カードを返し、警告を 1 行（`the GPU failed in the product of cycle n (the sums of the GPU were not finite, those of the CPU are); the CPU does the rest of the work`）、このサイクルの和は作り直した CPU の物（倍精度にならない）、あとは CPU。CPU の和も有限でないなら**入力のせい**（EXTI の列が float の範囲を超える、など）: カードのせいにせず何も言わず、これまでどおり倍精度でやり直し、毎サイクル捨てる和を作らないようにカードをやめる（`gpu.not_finite`）。指示の「2 回続いたら」にはしていない: 見分けが 1 回で付くので、1 回で足りる。偽のドライバ（NaN を入れるカード、入力が非有限）の run 全体と、**本物のカード（`failrun.py nan`、2333601）**で確かめた: 警告 1 行（サイクル 2）、終了コード 0、R1・wR2 が CPU の run と同じ、時間 8.21 秒（機械を 1 人で使って。CPU の run は 8.16 秒。直す前は毎サイクル倍精度でやり直して 10.5 秒だった）。
+
+`feat/gpu-rows` に合わせるとき: `gpu.py` の差分は、同じ関数の中の小さな変更に限った（`Device.close`、`Product.close`、`product`、`device`、`choose`、`memory_needed`、`Plan`、`Slot`/`Product` の確保と解放の呼び出し）。新しい関数は `_one_line`、`_as_error`、`_driver_calls`（ファイルの前の方）、`Device.give_back`、`Device.wait_for_the_queues`、`not_finite`（ファイルの終わり）。`native_rows.py` は `normal_sums` の引数 `card`、`normal_sums_gpu` の最後の `gpu.PLAN.on_card = True`、`build` の非有限の和の所、`_finite`。
+
 ### 試験
 
 - **GPU の無い機械で通る**（偽のドライバ。`tests/unit/gpu_fake.py` と `test_gpu.py`、`test_gpu_run.py`、`test_gpu_ptx.py`、`test_cli.py`、`test_left_out.py`）: ドライバの有無と理由（Linux、macOS、Windows の名前の差し替え。Windows の `nvcuda.dll` は System32 のフルパスと `winmode=0x800`）、カードの選び方（速さ、メモリ、番号、除く 3 つ、1 枚目が開かない、1 枚目が満杯、どれも駄目）、古いドライバ、`cuInit` の失敗、待ちの上限（応答しないカード）、立ち上げのスレッドと取り消し（小さい構造は待たない）、`plan` の判定（L.S. 0、DAMP、`TAKANAWA_DOUBLE`、C++ のカーネル無し、小さい、大きい、`always`）、偽のカードの上の和が CPU の和と同じ（`yo`、`yc` はバイト単位で同じ。積は float の丸めの範囲）、倍精度の塊、途中の失敗（割り当て 3 通り、コピー、起動、イベント、持ち帰りの 6 通りで、CPU の結果とバイト単位で同じ）、スクラッチの OOM、`KeyboardInterrupt` と例外、`--gpu` の解釈と `Command line parameters`、`job.run` 全体（`.lst` の行、画面の警告の 1 行、同じ `.res`、`--gpu` 無しでドライバに触らない）、PTX が源と合うこと（SHA-256。改行に左右されない）、PTX の命令の丸め、PTX が `.gitignore` に無く、`.gitattributes` が LF、`takanawa.spec` が PTX を詰めること、NVIDIA の名前を `left_out.py` が全部の OS で除くこと。
 - **GPU のある機械だけ**（`needs_gpu`。本物のカード）: 積が倍精度の積と合う（5 通りの形）、`-t` と回数によらず同じビット、倍精度の塊、例外のあとにカードが使える、ドライバの関数を差し替えて失敗させた run が CPU の結果と同じ、`release` でメモリが戻る。
-- **Linux（GTX 1080 Ti）**: `tests/unit/test_gpu.py`、`test_gpu_run.py`、`test_gpu_ptx.py`、`test_cli.py` が全部通る（105 件）。
+- **Linux（GTX 1080 Ti）**: `tests/unit/test_gpu.py`、`test_gpu_run.py`、`test_gpu_ptx.py` が全部通る（179 件。偽のドライバの試験は eager と lazy の 2 通り、`needs_gpu` の 13 件は本物のカード）。
 - **全部の試験**（2026-12-24。Linux の機械で `scripts/dev/full_tests.sh` と同じ命令。main の 0.4.0 は既定 7991 通過・38 skip・2 xfail、slow 1977 通過・13 skip・17 xfail）:
 
   | | 既定 | slow |
@@ -440,6 +457,7 @@ CPU の run は 8.2 秒（R1 と wR2 の列は同じ）。偽のドライバの�
   - **4 失敗**は GPU の行のせい（GPU の結果の違いではない）: `.lst` の `GPU:` の行が見出しの前に 1 行入る（前に空行 1 つ、後ろに見出しの空行の 1 つ。上の「文面」）ので、「見出しの直前の空行の数」を数える 4 つの試験（`test_listing_format.py` の 1 つと、`tests/shelxl/test_listing_diagnostics_compare.py` の 3 つ）が、`Least-squares cycle   1` と最初の水素の表で 1 つ少なく数えた。shelxl との間の空行の合計は同じ（format check はその数え方で通る）。**GPU の行を、警告の ` ** ` の行と同じに数えない**ように、比べの道具（`listing_diagnostics_check`、`listing_geometry_check`）と試験の道具（`heading_blanks`）を直した（75e8528）。直したあと、この 3 つのファイルは `TAKANAWA_GPU=always` で 137 通過。
   - **19 skip（main の 13 より 6 多い）は GPU のせいではない**: `--gpu` 無しの run も同じ 19。6 件は COD 2108645（11.6 MB、git の外）の試験（`test_general_twin.py` の `test_cod_twins_agree_with_shelxl[2108645-0・15]`、`test_cod_2108645_fcf_agrees_with_shelxl[4・6]`、`test_cod_2108645_difference_map_agrees_with_shelxl`、`test_the_torsion_angle_of_the_ch3_groups_of_a_deposited_twin_with_absent_first_components_is_shelxls`）で、`TAKANAWA_COD_DIR` が無いと skip する。Linux の `~/tmp/tk/cod/` にあるので、`TAKANAWA_COD_DIR=~/tmp/tk/cod` を付けて回した: **`TAKANAWA_GPU=always` で 40 通過、付けないで 40 通過**（このうち 6 件が skip だった物）。
   - GitHub Actions（`tests.yml`、75e8528）: ubuntu、windows とも通る（run 51393011134）。
+  - **レビューの指摘の直しのあと**（2026-12-24、コードのコミット cc5be67）: Linux、`TAKANAWA_GPU=always`、`TAKANAWA_COD_DIR=~/tmp/tk/cod`、既定の全部（`~/tmp/tk/gpu2/runpart.sh` の形、4 並列）: **8177 通過、38 skip、2 xfail、失敗 0**（1083 秒。偽のドライバの試験を eager と lazy の 2 通りにし、新しい試験を足したので、直す前の 8081 より 96 件多い）。Mac（`tests/unit`、`tests/regression`、`tests/test_blas3_product.py`）: 5548 通過、17 skip（直す前は 5453）。`--gpu` 無しで main と 1 バイトも変わらないこと（`identity.py`、COD の 18 件と CCDC の 2 件、`-t6`）: **20 件全部で同じ**（`~/tmp/tk/gpu2/identity3.log`）。本物のカードの壊れ方の試験（`fails.sh` の 17 の場合）も、直す前と同じ結果（NaN の場合だけ、上のとおり警告 1 行に替わった）。GitHub Actions（`tests.yml`、cc5be67、run 51434285073）: ubuntu（4 分 46 秒）、windows（5 分 10 秒）とも通る。
 
 ### 確かめた文書（製品の作業）
 
