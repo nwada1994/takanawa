@@ -189,6 +189,14 @@ def test_the_resolution_limits_judge_each_line():
     assert data.fo_sq.size() == 3
 
 
+@pytest.mark.parametrize("options", [dict(shel=(2.0, 2.0)), dict(omit_two_theta=1.0), dict(omit_hkl=[(1, 0, 0), (0, 2, 0)])],
+                         ids=["shel", "omit-limit", "omit-hkl"])
+def test_no_group_left_is_no_reflection_data(options):
+    """SHEL, OMIT's limit or OMIT h k l take every group: SHELXL stops as for an empty file (docs/findings/cif-inputs.md, 2.3)."""
+    with pytest.raises(reflections.NoData, match="NO REFLECTION DATA"):
+        prepare([(1, 0, 0, 100, 5, 1), (0, 2, 0, 90, 5, 1)], **options)
+
+
 def test_index_range_and_max_two_theta_are_those_of_the_lines_inside_and_present():
     data, report = prepare([(1, 2, 3, 10, 5, -2), (-4, 2, 3, 20, 5, 1), (0, 0, 11, 1, 5, 1)])
     assert report.index_range == (-4, 1, 0, 2, 3, 11)           # includes the absent line and the component
@@ -362,9 +370,10 @@ def test_omit_hkl_with_an_observation_that_is_absent_does_not_leave_a_group_with
     assert data.fo_sq.size() == 1 and report.n_rejected == 1
 
 
-def test_no_data_left_is_an_empty_set():
-    data, report = prepare([(0, 0, 1, 50, 5, 1)])
-    assert data.fo_sq.size() == 0 and report.n_rejected == 1 and report.r_sigma is None
+def test_no_data_left_is_no_reflection_data():
+    """Where only absent reflections are left SHELXL stops as for an empty file (tests/shelxl/test_cif_inputs.py)."""
+    with pytest.raises(reflections.NoData, match="NO REFLECTION DATA"):
+        prepare([(0, 0, 1, 50, 5, 1)])
 
 
 # ---- the statistics ---------------------------------------------------------------------------------------------------

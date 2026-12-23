@@ -129,3 +129,39 @@ def test_initial_map_omits_hydrogens_outside_the_searched_groups(monkeypatch):
     monkeypatch.setattr(torsion, "difference_coefficients", coefficients)
     torsion.place(model, None)
     assert set(omitted) == {"H1A", "H1B", "H1C", "H8", "D9"}
+
+
+@pytest.mark.parametrize("part", [1, 2])
+def test_a_methyl_group_in_part_n_is_named_from_the_substituent_of_its_part(tmp_path, part):
+    """AFIX 137 (no coordinates) in PART n on C1 bonded to C2, whose nearest substituent C3 is in the other PART: H1 is the hydrogen
+    atom of the window about the torsion angle from C4, the nearest substituent of PART 0 and of the PART of the group (C4 and C3 are
+    120 degrees apart: the names are shifted by one place when the nearest of every PART is taken).  docs/findings/cif-inputs.md, 2.1.4."""
+    ins, hkl, expected = synth.case(-45.0)
+    other = 3 - part
+    lines = []
+    for line in ins.split("\n"):
+        if line.startswith("HFIX"):
+            continue
+        if line.startswith("C3 "):
+            line = "PART %d\n%s\nPART 0" % (other, line.replace("11.0 0.04", "%s 0.04" % ("21.0" if other == 1 else "-21.0")))
+        elif line.startswith("C4 "):
+            line = "PART %d\n%s\nPART 0" % (part, line.replace("11.0 0.04", "%s 0.04" % ("21.0" if part == 1 else "-21.0")))
+        elif line.startswith("C1 "):
+            line = "%s\nPART %d\nAFIX 137\n%s\nAFIX 0\nPART 0" % (line, part, "\n".join(
+                "H1%s 2 0 0 0 %s -1.5" % (c, "21.0" if part == 1 else "-21.0") for c in "ABC"))
+        elif line.startswith("FVAR"):
+            line = "FVAR 1.0 0.5"
+        lines.append(line)
+    (tmp_path / "x.ins").write_text("\n".join(lines))
+    (tmp_path / "x.hkl").write_text(hkl)
+    job.refine_files(tmp_path / "x.ins", tmp_path / "x.hkl", tmp_path / "x.res")
+    cell = uctbx.unit_cell(synth.CELL + (90, 90, 90))
+    got = {}
+    for r in lexer.lex((tmp_path / "x.res").read_text()):
+        if r.kind == lexer.INSTRUCTION and r.keyword == "END":
+            break
+        if r.kind == lexer.ATOM and r.keyword[:2] in ("C1", "C2", "C4", "H1"):
+            got[r.keyword] = col(cell.orthogonalize([float(w) for w in r.words[1:4]]))
+    angles = {name: hgeom.dihedral(got[name], got["C1"], got["C2"], got["C4"]) for name in ("H1A", "H1B", "H1C")}
+    assert hgeom.H1_FROM <= angles["H1A"] < hgeom.H1_FROM + 120.0, angles
+    assert abs(hgeom.wrap(angles["H1B"] - angles["H1A"] + 120.0)) < 3.0 and abs(hgeom.wrap(angles["H1C"] - angles["H1A"] - 120.0)) < 3.0, angles

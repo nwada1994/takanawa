@@ -12,7 +12,8 @@ final .res of 20 structures and on groups HFIX made):
 - m = 9, =CH2: H1 is in the plane of the nearest substituent Z of the atom X the carbon
   is bonded to, on the same side as Z (torsion H1-C-X-Z about 0), H2 on the opposite
 - m = 3, CH3 staggered: Z is the shortest of the other bonds of the atom Y the carbon is
-  bonded to; the torsions H-C-Y-Z of H1, H2, H3 are 180, -60, +60 degrees.  A rotating
+  bonded to (of PART 0 and of the PART of the group for a group in PART n:
+  docs/findings/cif-inputs.md, 2.1.4); the torsions H-C-Y-Z of H1, H2, H3 are 180, -60, +60 degrees.  A rotating
   group (n = 7, 8) is ordered as the m = 13 groups: H1 is the first atom of the input (or the
   one at 180 degrees if the input has no coordinates), H2 and H3 follow by -120 and +120
 - m = 13, CH3 with a torsion angle: H1, H2, H3 follow each other by -120 degrees in the
