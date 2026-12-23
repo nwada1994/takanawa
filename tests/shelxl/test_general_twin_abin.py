@@ -216,3 +216,88 @@ def test_cod_twins_with_their_hydrogen_atoms_in_name_fab_agree_with_shelxl(tmp_p
     ins = shelxl.edited(res, drop={"ACTA", "LIST"}, ls_cycles=cycles, add=["ABIN", "LIST 4"])
     result = compare.compare(ins, deposit.hkl_text, tmp_path, name=cod, mem="2g", fab_text=fab)
     assert not result.failures, compare.format_comparison(result)
+
+
+# ---- data with measurements whose first component is a systematic absence (docs/findings/twin.md, 0.4.0) ------------------------------------
+#
+# The first component of such a measurement has no A + iB (the symmetry extinguishes the index), and shelxl writes the measurement under the
+# index of the first component that is present; the lines of the components and the names of the classes that name.fab lacks are the same as
+# for data without them.
+
+ABSENT_CASES = {
+    "c2c_two": CASES["c2c_two"],
+    "b21_three": ("Hall: B 2yb", (0, 0, 1, 0, 1, 0, -1, 0, -1), 3, (0.4, 0.25, 0.35)),       # B centring, three components, polar
+    "rm3_two": ("R -3 :H", (-1, 0, 0, 0, -1, 0, 0, 0, 1), 2, (0.6, 0.4)),                    # R centring
+}
+ABSENT_POLAR = {"b21_three": "y"}
+
+
+def absent_case(name, seed, **kw):
+    symbol, law, n, fractions = ABSENT_CASES[name]
+    return ti.abin_case(symbol, seed, law, n, fractions, extra=("ABIN",) + tuple(kw.pop("extra", ())), absent=True, **kw) + (law, n)
+
+
+@pytest.mark.parametrize("code", [4, 6])
+@pytest.mark.parametrize("name", [pytest.param(n, marks=() if n == "c2c_two" else pytest.mark.slow) for n in ABSENT_CASES])
+def test_the_lines_of_a_twin_with_absent_first_components_agree_with_shelxl_at_l_s_0(tmp_path, name, code):
+    """L.S. 0, noise-free data, f'' in the model and in name.fab, LIST 4 or 6: Fc^2 (A + iB of the lines of the components, none for an index
+    that is extinguished) or Fo'^2, |F0| and the phase (F0 + A + iB of the last member's line) are shelxl's, rows written under the indices of
+    the components."""
+    ins, hkl, fab, info, law, n = absent_case(name, 71 + list(ABSENT_CASES).index(name), both_sides=True, noise=False, cycles=0,
+                                              lists=("LIST %d" % code,))
+    from takanawa.shelx import build
+    group = build.build(ins).xray_structure.space_group()
+    assert sum(group.is_sys_absent(tuple(int(line[i:i + 4]) for i in (0, 4, 8))) for line in hkl.splitlines()[:-1]) > 50
+    write(tmp_path / "shelxl", "cmp", ins, hkl, fab)
+    assert shelxl.run(tmp_path / "shelxl", "cmp", flags=("-t1",), mem="2g").returncode == 0
+    write(tmp_path / "takanawa", "cmp", ins, hkl, fab)
+    refined = job.refine_files(tmp_path / "takanawa" / "cmp.ins", strict=True)
+    report = fcf_check.compare((tmp_path / "shelxl" / "cmp.fcf").read_text(), fcf.write(fcf.document(refined.refinement, insfile.read(ins), "cmp", code)),
+                               name, ties=True)
+    assert report.ok, fcf_check.format_report(report)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", list(ABSENT_CASES))
+def test_the_refinement_with_abin_of_a_twin_with_absent_first_components_agrees_with_shelxl(tmp_path, name):
+    ins, hkl, fab, info, law, n = absent_case(name, 71 + list(ABSENT_CASES).index(name), both_sides=False, anomalous=True, noise=True, cycles=10)
+    result = compare.compare(ins, hkl, tmp_path, mem="2g", fab_text=fab)
+    other = _only_the_polar_axis(result, ABSENT_POLAR.get(name))
+    assert not other, compare.format_comparison(result)
+
+
+@pytest.mark.parametrize("name", [pytest.param("c2c_two"), pytest.param("b21_three", marks=pytest.mark.slow), pytest.param("rm3_two", marks=pytest.mark.slow)])
+def test_the_lines_that_name_fab_lacks_are_named_as_shelxl_names_them_with_absent_first_components(tmp_path, name):
+    """Three classes left out of name.fab (and their Friedel opposites where the group has no centre): the lines named, with the number of the
+    component, and the count are shelxl's; an index that the symmetry extinguishes asks for no class."""
+    import random
+    ins, hkl, fab, info, law, n = absent_case(name, 71 + list(ABSENT_CASES).index(name), both_sides=True, noise=False, cycles=0)
+    rows = fab.splitlines()
+    body, end = rows[:-1], rows[-1]
+    keys = [tuple(int(v) for v in r.split()[:3]) for r in body]
+    pick = random.Random(1).sample(range(len(body)), 3)
+    gone = {i for i in pick} | {keys.index(tuple(-v for v in keys[i])) for i in pick if tuple(-v for v in keys[i]) in keys}
+    short = "\n".join([r for i, r in enumerate(body) if i not in gone] + [end]) + "\n"
+    write(tmp_path / "shelxl", "cmp", ins, hkl, short)
+    write(tmp_path / "takanawa", "cmp", ins, hkl, short)
+    mine = lambda text: [line for line in text.splitlines() if "artial" in line or "TERMINATED" in line]
+    reference = mine(shelxl.run(tmp_path / "shelxl", "cmp", flags=("-t1",), mem="2g").stdout)
+    assert reference and "TERMINATED" in reference[-1]
+    out = io.StringIO()
+    job.run(str(tmp_path / "takanawa" / "cmp"), threads=1, stream=out)
+    assert mine(out.getvalue()) == reference
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("extra, lists", [(("FMAP 2", "PLAN 10"), ("LIST 6",)), (("EXTI 0.002",), ("LIST 4",)), (("TWST 1",), ("LIST 4",))])
+def test_the_sections_of_a_twin_with_absent_first_components_agree_with_shelxl(tmp_path, extra, lists):
+    """C2/c (centrosymmetric: shelxl writes no Flack x): LIST 6 with the difference map and its peaks, EXTI, TWST: the lines of name.lst and the terminal, the
+    table of the most disagreeable reflections and the .fcf."""
+    ins, hkl, fab, info, law, n = absent_case("c2c_two", 71, extra=extra, lists=lists, anomalous=True, noise=True, cycles=6)
+    out = listing_check.run_both(ins, hkl, tmp_path, "cmp", fab_text=fab)
+    report = listing_check.check(out["shelxl"][0], out["shelxl"][1], out["takanawa"][0], out["takanawa"][1], "c2c_two", symmetry=out["symmetry"],
+                                 ties=out["ties"])
+    bad = [p for p in report.pairs if not (p.layout_ok and p.values_ok is not False)]
+    assert not bad and not report.missing and not report.extra, listing_check.format_report(report)
+    assert all(row.ok for row in report.table)
+    assert fcf_check.compare(out["shelxl_fcf"], out["takanawa_fcf"], "c2c_two", ties=True).ok

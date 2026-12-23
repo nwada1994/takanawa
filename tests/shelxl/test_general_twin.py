@@ -697,6 +697,19 @@ def test_the_torsion_angle_of_ch3_and_oh_in_a_general_twin_is_shelxls(tmp_path, 
 
 
 @pytest.mark.slow
+def test_the_torsion_angle_of_the_ch3_groups_of_a_deposited_twin_is_shelxls(tmp_path):
+    """COD 2022987 (P2(1)/c, BASF 0.448; the deposit's own data, its hydrogen atoms taken out and HFIX put in): the two methyl groups are
+    0.003 and 0.019 A from shelxl's (the observation of the twin as it was gave 0.32 A for the first)."""
+    import hinputs
+    ins, hkl, groups = hinputs.stripped('2022987', ls_cycles=0, directory=COD_DIR)
+    assert sum(1 for g in groups if g[0] == 137) == 2
+    result = compare.compare(ins, hkl, tmp_path, name='2022987', mem='2g')
+    cell = insfile.read((tmp_path / 'shelxl' / '2022987.res').read_text(encoding='latin-1')).cell
+    distances = _hydrogen_distances(result, cell)
+    assert len(distances) > 5 and max(distances.values()) < 0.03, distances
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize('basf', [0.3, 0.45])
 def test_the_torsion_angle_in_a_polar_twin_without_anomalous_dispersion_is_shelxls(tmp_path, basf):
     """COD 2243994 (Pna2(1), two CH3 and one OH) without f' and f'': the hydrogen atoms agree to the fifth decimal.  With the dispersion of

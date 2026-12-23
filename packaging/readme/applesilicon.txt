@@ -138,7 +138,11 @@ Python were used to try this, not Olex2.
 - Examples of what is not supported: the CIF of ACTA (no CIF is written; the
   ACTA gives a warning and the run goes on), R_free with HKLF 5 data, FRAG fits
   (AFIX m > 16), SPEC, MOVE, BUMP, twins of forms that were not compared
-  (components that symmetry makes equal).
+  (components that symmetry makes equal; a matrix with numbers that are not
+  integers whose product with an index is within 0.0001 of a half, or that
+  makes an index that is neither an integer nor a half on a glide plane or a
+  centring plane; CH3 and OH groups without coordinates, HFIX 137 and 147, with
+  a strong anomalous scatterer in a group with no centre).
 
 
 5. What is inside

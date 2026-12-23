@@ -276,7 +276,9 @@ def with_instruction(ins, name, n, seed=1):
         # a mixed site: the atom a5 (sof 0.6, FVAR 2) and a new atom N99 (the rest) on its site, the coordinates and U shared
         ins = ins.replace("FVAR 1.0", "FVAR 1.0 0.6", 1)
         match = re.search(r"^(%s) (\d+) (\S+) (\S+) (\S+) 11\.00000 (\S+)$" % a5, ins, flags=re.M)
-        other = re.search(r"^%s (\d+) " % a6, ins, flags=re.M).group(1)
+        # (an element other than the atom's, so that the fraction of the site is determined)
+        count = len(re.search(r"^SFAC (.*)$", ins, flags=re.M).group(1).split())
+        other = next(str(k) for k in range(1, count + 1) if str(k) != match.group(2))
         ins = ins.replace(match.group(0), "%s %s %s %s %s 21.00000 %s\nN99 %s %s %s %s -21.00000 %s" % (
             a5, match.group(2), match.group(3), match.group(4), match.group(5), match.group(6),
             other, match.group(3), match.group(4), match.group(5), match.group(6)), 1)

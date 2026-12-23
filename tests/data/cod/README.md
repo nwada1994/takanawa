@@ -190,7 +190,11 @@ CC0 data from the COD.  Each CIF contains `_shelx_res_file` and `_shelx_hkl_file
 on 2026-12-22 (2108362, 2022987, 2020921 and 2312546; the other COD twins that were compared are not kept in git because of their
 size: 2020639 5 MB, 2108645 11.6 MB; 2108365 and 2108367 stop in takanawa at an instruction that has nothing to do with the twin).
 They were found by the text search of the COD for twinned structures of the IUCr journals (2017-2024) with a `TWIN` that is not the
-inversion; none was used to find the rules of the general twins (they were compared after the rules were fixed).
+inversion; none was used to find the rules of the general twins (they were compared after the rules were fixed), except 2108645
+(B 1 21 1, `TWIN 0 0 1 0 1 0 -1 0 -1 3`, EXTI): its data have 22000 measurements whose own index the B centring extinguishes, and it was
+used to find how shelxl keeps them (the first component of such a measurement has no structure factor and the measurement is written under the
+index of the first component that is present) and the rules that follow (the Fourier classes, R1 after merging, the blocks of the `.fcf`).
+`tests/shelxl/test_general_twin.py` reads it from the folder that `TAKANAWA_COD_DIR` names, and skips it without.
 
 | COD | space group | TWIN | what it has |
 |---|---|---|---|
