@@ -231,7 +231,6 @@ class Rows:
             ns = len(s.rot)
             self.multi = not lines.single
             self.n_lines = len(s.hkl)
-            self.frac_buffer, self.frac_capacity = 0, 0
             arrays = {"hkl": np.ascontiguousarray(s.hkl, dtype=np.int32), "d_star_sq": np.ascontiguousarray(s.d_star_sq),
                       "f0": np.ascontiguousarray(s.f0), "fo": np.ascontiguousarray(fo), "sigma": np.ascontiguousarray(sigma),
                       "rot": np.rint(s.rot).astype(np.int32).reshape(-1), "trans": fixed_point(s.trans).reshape(-1),
