@@ -37,7 +37,7 @@ section 5 lists every instruction and its state.
 ## How close it is to SHELXL
 
 The 18 structures of `tests/data/cod/` (from the Crystallography Open Database, 3 to 515 parameters, centrosymmetric,
-chiral and polar) were refined by takanawa 0.2.0 and by SHELXL from the same `.ins` and `.hkl`, with 10 cycles and the
+chiral and polar) were refined by takanawa 0.4.0 and by SHELXL from the same `.ins` and `.hkl`, with 10 cycles and the
 same DISP values:
 
 | Value | Largest difference in the 18 structures |
