@@ -102,7 +102,6 @@ def difference_coefficients(model, fo_sq, atoms_out):
     keep = flex.bool([i not in atoms_out for i in range(xs.scatterers().size())])
     fc = dwcut.structure_factors(fo_sq, xs.select(keep))
     fc_data = np.array(fc.data())
-    amplitude = np.abs(fc_data)
     osf = model.free_variables[0] if model.free_variables else 1.0
     osf = osf if osf > 0 else 1.0
     fo = np.sqrt(np.maximum(np.array(fo_sq.data()), 0.0)) / osf
@@ -110,7 +109,15 @@ def difference_coefficients(model, fo_sq, atoms_out):
     # hydrogen atoms moved by 0.001 A where it was, which is neither better nor worse than SHELXL's: docs/findings/twin.md, 0.4.0)
     twin = twin_of(model)
     if twin is not None and is_general_twin(model):
+        from . import twin as twin_module
+        # a measurement whose own index is a systematic absence (it stays for another component that is present) has F = 0 for its first
+        # component: Fo' is 0 (the share below) and so is Fc.  The sum of the structure factor of cctbx and of the kernel does not vanish for
+        # the absence of a lattice centring (it does for a glide plane and a screw axis), and the coefficient would be eps w (0 - |F|), a large
+        # negative term (COD 2022833 in I2/a: 629 of 2035 measurements, the CH3 group 0.23 A from SHELXL's; docs/findings/twin.md, 0.4.0)
+        own = np.array(list(fo_sq.indices()), dtype=np.int64).reshape(-1, 3)
+        fc_data = np.where(twin_module.absent_real(xs.space_group(), own), 0.0, fc_data)
         fo = fo * np.sqrt(first_component_share(model, fo_sq, xs.select(keep), fc_data, twin))
+    amplitude = np.abs(fc_data)
     weight = relative_sigma_weights(fo_sq.data(), fo_sq.sigmas())
     # epsilon counts rotations that leave h unchanged.  It excludes centring
     # translations and does not identify h with -h.

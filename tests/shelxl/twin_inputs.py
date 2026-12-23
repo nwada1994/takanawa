@@ -146,7 +146,8 @@ def hkl_for(ins, matrix, n, fractions, seed, d_min=1.0, scale=3000.0, noise=True
     some_present = np.zeros(len(h), dtype=bool)
     group = xs.space_group()
     if consistent:
-        assert not absent
+        # (a measurement whose own index the space group extinguishes is written under its class's representative too, and its first
+        # component is F = 0 below)
         from takanawa.reflections import representatives
         h = representatives(h, group, not (anomalous and not group.is_centric()))
     for fraction, law in zip(fractions, laws):
@@ -440,7 +441,7 @@ def without_hydrogen(res_text, hkl_text, layout="3I4-2F10.4"):
 
 # ---- the torsion angle of CH3 and OH groups in a twin (HFIX 137, 147 without coordinates) -------------------------------------------
 
-def hfix_twin(directory, cif, matrix, n, fractions, seed=5, d_min=0.9, cycles=0, no_dispersion=False, disp=None):
+def hfix_twin(directory, cif, matrix, n, fractions, seed=5, d_min=0.9, cycles=0, no_dispersion=False, disp=None, absent=False, noise=True):
     """(ins, hkl) of a twin of a COD structure with hydrogen atoms (tests/data/cod, CC0): the data are the mixture of the components of the
     deposited model, hydrogen atoms at their deposited places included, at the scale of its osf (the fractions of all the components,
     the first included), and the model is the deposit without its hydrogen atoms and with one HFIX line for each of its AFIX groups (what
@@ -461,7 +462,8 @@ def hfix_twin(directory, cif, matrix, n, fractions, seed=5, d_min=0.9, cycles=0,
     twin = "TWIN " + " ".join("%g" % v for v in matrix) + (" %d" % n if n != 2 else "")
     basf = "BASF " + " ".join("%.4f" % f for f in fractions[1:])
     complete = complete.replace("FVAR", twin + "\n" + basf + "\nFVAR", 1)
-    hkl = hkl_for(complete, matrix, n, fractions, seed, d_min=d_min, noise=True, anomalous=True, absolute=osf ** 2, consistent=True)
+    hkl = hkl_for(complete, matrix, n, fractions, seed, d_min=d_min, noise=noise, anomalous=True, absolute=osf ** 2, consistent=True,
+                  absent=absent)
     stripped, _, _ = hinputs.stripped(cif[:-4], ls_cycles=cycles, directory=directory)
     stripped = re.sub(r"(?m)^(TWIN|BASF).*\n", "", stripped).replace("FVAR", twin + "\n" + basf + "\nFVAR", 1)
     if disp:
