@@ -241,7 +241,8 @@ def test_both_values_and_the_remarks_on_made_up_data_are_those_of_shelxl(tmp_pat
         if shelxl.x86():
             # both su are 0 in the printed digits and which of them is the lower is the noise of the arithmetic (0.003 against 0.000 in the
             # arm64 SHELXL, which so prefers Parsons' value without a remark): the x86_64 one prefers the classical value and says so
-            differing = [p for p in differing if not (p.kind == 'classical preferred' and remark in p.shelxl and not p.takanawa)]
+            differing = [p for p in differing if not (p.kind == 'classical preferred' and remark in p.shelxl and not p.takanawa)
+                         and not (p.kind == 'absolute structure block' and p.shelxl.replace(' | ** ' + remark + ' **', '') == p.takanawa)]
     assert not differing and not set(report.missing) & set(listing_check.ABSOLUTE), differing
     assert not set(report.extra) & set(listing_check.ABSOLUTE), report.extra
     block = listing_check.absolute_block(out['shelxl'][1])
