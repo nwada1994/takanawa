@@ -72,7 +72,8 @@
 ### 今回比べた数
 
 - 第 1 成分が消滅する測定: 合成 7 形（上）、LIST 4 と LIST 6 の L.S. 0、L.S. 20（極性軸の行を除いて基準外 0）、EXTI、MERG 3、TWST 0・2・1、R_free、FMAP 2 と PLAN 20、ABIN。COD 2108645 は L.S. 0・15 で GooF の末桁（1.080 対 1.081）だけ違い、R1 after merging は 0.0348 対 0.0348（11258 反射）、LIST 6 は全 11258 行が合い、LIST 4 は同じ指数の行の順だけ違う。Q ピークは 7 / 10 が対になり、高さは 0.01 e/Å3 以内。
-- 試験: 単体 `test_twin_rules.py` に 8 つを足した。shelxl の試験は `test_general_twin.py`（第 1 成分が消滅する測定の試験、HFIX、COD）と `test_general_twin_abin.py`。
+- 最終の結果（2026-12-23、最後のコミットの木）: `tests/unit` と `tests/regression` と shelxl の既定の要点（`test_cod`、`test_fcf_compare`、`test_fourier_compare`、`test_hfix_cod`、`test_ls0`、`test_qpeaks_compare`）4974 passed。`-m "slow or not slow"` で `test_general_twin.py` + `test_general_twin_abin.py` 267 件（`TAKANAWA_COD_DIR` に 2108645 を置いて）、`test_inversion_twin.py`・`test_twst.py`・`test_exti.py`・`test_exti_list6_merge.py`・`test_hklf5.py`・`test_hklf5_fcf.py`・`test_hklf5_exti.py` 474 passed・17 skipped、`test_abin.py`・`test_abin_hklf5.py`・`test_rfree.py`・`test_sponge_combinations.py` 504 passed・8 skipped。外した試験は無い（CCDC の 1 本が 20 分を超えるものは `test_sponge_combinations.py` の CCDC の 2 本で、`tests/data` に CCDC のデータが無いので skip）。反転双晶、HKLF 5、双晶なしの結果は変わらない。
+- 試験: 単体 `test_twin_rules.py` に 16 件、`test_twin_guards.py` に 1 件を足し 1 件を直した。shelxl の試験は `test_general_twin.py`（第 1 成分が消滅する測定の試験 7 形 × LIST 4・6 など、HFIX、COD 2108645 の .fcf と地図）と `test_general_twin_abin.py`（15 件）。`tests/data/cod/twin/` に無い 2108645 は環境変数 `TAKANAWA_COD_DIR` で読む（無ければ skip）。
 
 ### spec の変更案（英語）
 
