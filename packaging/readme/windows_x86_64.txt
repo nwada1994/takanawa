@@ -162,9 +162,15 @@ for Olex2's own Python were used to try this, not Olex2.
   ACTA gives a warning and the run goes on), R_free with HKLF 5 data, FRAG fits
   (AFIX m > 16), SPEC, MOVE, BUMP, twins of forms that were not compared
   (components that symmetry makes equal; a matrix with numbers that are not
-  integers or multiples of 1/16 whose product with an index is within 0.00001 of a half, or that
-  makes an index that is neither an integer nor a half on a glide plane or a
-  centring plane).
+  integers or multiples of 1/16 whose product with an index is within 0.00001
+  of a half, or that makes an index that is neither an integer nor a half on a
+  glide plane or a centring plane).
+- A known difference: for CH3 and OH groups without coordinates (HFIX 137 and
+  147), shelxl estimates the scale of the data for its search of the torsion
+  angle and takanawa takes the first free variable. Where that is not the
+  scale of the data, the angle differs: 10 % off moves a hydrogen atom by up to
+  0.08 A, 20 % by 0.15 A, and at 30 % or more an OH group can be in another
+  maximum (1 A or more; a CH3 group by up to 0.2 A).
 
 
 5. What is inside

@@ -642,9 +642,10 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
         ties = report.noisy_twin_ties
         if ties:
             raise policy.Refused(["TWIN with a matrix whose numbers are not integers or multiples of 1/16 makes %d component indices within "
-                                  "%g of a half (x.5): whether SHELXL rounds them up or down depends on the last digit of its single "
-                                  "precision, which was not found (docs/findings/twin.md); write the matrix with integers or with halves, quarters, ... "
-                                  "(multiples of 1/16)" % (ties, twin_module.TIE_DISTANCE)])
+                                  "%g of a half (x.5; %g where a number of the matrix has five decimals or more): whether SHELXL rounds "
+                                  "them up or down depends on the last digit of its single precision, which was not found "
+                                  "(docs/findings/twin.md); write the matrix with integers or with halves, quarters, ... "
+                                  "(multiples of 1/16)" % (ties, twin_module.TIE_DISTANCE, twin_module.TIE_DISTANCE_LONG)])
         count = report.uncertain_twin_lines
         if count:
             raise policy.Refused(["TWIN with a matrix whose numbers are not integers makes %d component indices on a plane or "

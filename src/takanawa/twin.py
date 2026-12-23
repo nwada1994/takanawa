@@ -101,14 +101,27 @@ EXACT_DENOMINATOR = 16
 # the distance from x.5 within which the index that a matrix with other numbers makes may be rounded either way by shelxl (the last
 # digit of its single precision decides: with the matrix `1 0 0 0 1 0 0.7 0.8 1`, 17 of the 166 lines whose index is a tie of decimal
 # arithmetic were rounded towards zero and the rest away from it, and no order of the sums or the way of rounding in single precision gave
-# those 17; docs/findings/twin.md, 0.4.0).  The error of an index in single precision is 1.5e-6 at most (indices up to 100 and numbers
-# up to 2); a matrix of four decimals (0.1667) has its indices at 1e-4 from a half and is not stopped
+# those 17; docs/findings/twin.md, 0.4.0).  The greatest error of an index in single precision (numbers up to 2, four decimals) is 5e-6, 1.4e-5,
+# 3.0e-5 and 4.8e-5 for indices up to 10, 30, 60 and 100.  A matrix of at most four decimals makes an index that is a multiple of 1e-4: exactly
+# a half (a tie, found at 1e-5 in double precision) or at least 1e-4 from one, beyond the error of single precision, so that 1e-5 is safe
+# (`0.1667`, whose index is 1e-4 from a half, is not stopped).  A matrix with a number of five decimals or more can make an index anywhere
+# near a half, and the distance is 1e-4 for it, over the error up to the index 100.
 TIE_DISTANCE = 1e-5
+TIE_DISTANCE_LONG = 1e-4
+DECIMAL_STEP = 1e-4
+
+
+def tie_distance(law):
+    """The distance from x.5 within which an index of the matrix `law` is named a tie: TIE_DISTANCE where every number of it has four
+    decimals at most (a multiple of DECIMAL_STEP), TIE_DISTANCE_LONG where one has more."""
+    law = np.asarray(law, dtype=float)
+    steps = law / DECIMAL_STEP
+    return TIE_DISTANCE if np.all(np.abs(steps - np.rint(steps)) < 1e-6) else TIE_DISTANCE_LONG
 
 
 def noisy_ties(hkl, law_rows):
     """The number of lines (a measurement and one of its components, the matrices being `law_rows`) with an index that is within
-    TIE_DISTANCE of a half, for a matrix with numbers that are not integers nor multiples of 1/16: shelxl rounds such an index up or
+    `tie_distance` of a half, for a matrix with numbers that are not integers nor multiples of 1/16: shelxl rounds such an index up or
     down by what the last digit of its single precision is, which was not found; where the numbers are multiples of 1/16 the tie is
     exact and rounded away from zero (verified)."""
     count = 0
@@ -117,7 +130,7 @@ def noisy_ties(hkl, law_rows):
         if np.all(np.abs(law * EXACT_DENOMINATOR - np.rint(law * EXACT_DENOMINATOR)) < 1e-9):
             continue
         _, exact = component_indices(hkl, law)
-        near = np.abs(np.abs(exact - np.floor(exact)) - 0.5) < TIE_DISTANCE
+        near = np.abs(np.abs(exact - np.floor(exact)) - 0.5) < tie_distance(law)
         count += int(np.count_nonzero(np.any(near, axis=1)))
     return count
 

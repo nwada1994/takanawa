@@ -27,8 +27,8 @@ Use something else for
 - structure solution, powder or neutron data, and macromolecules
 - inputs with an instruction that takanawa does not support yet, among others R_free with HKLF 5 data,
   AFIX m > 16 (a FRAG fit), SPEC, MOVE, BUMP, and twins of forms not compared with shelxl (components that symmetry
-  makes equal; matrices with numbers that are not integers or multiples of 1/16 whose products with an index fall within 0.00001 of a half, or
-  that make an index that is neither an integer nor a half on a glide or centring plane)
+  makes equal; matrices with numbers that are not integers or multiples of 1/16 whose products with an index fall
+  within 0.00001 of a half, or that make an index that is neither an integer nor a half on a glide or centring plane)
 
 An unsupported instruction that would change the result stops the run with an error line instead of giving a different
 result. Some of the instructions above are accepted only in the forms that were compared with shelxl; `docs/spec.md`
@@ -143,6 +143,11 @@ the run. A warning (an ACTA in the `.ins`: takanawa writes no CIF), an error (as
 
 Without DISP lines in the `.ins`, f' and f'' come from the Sasaki table, which differs a little from SHELXL's values;
 takanawa says so in a warning.
+
+For CH3 and OH groups without coordinates (HFIX 137 and 147), SHELXL estimates the scale of the data for its search of the
+torsion angle, and takanawa takes the first free variable. Where that is not the scale of the data, the angle differs: 10 % off
+moves a hydrogen atom by up to 0.08 Å, 20 % by 0.15 Å, and at 30 % or more an OH group can be in another maximum (1 Å or
+more; a CH3 group by up to 0.2 Å).
 
 ## From source
 

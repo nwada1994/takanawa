@@ -266,8 +266,9 @@ def _outside(result, axis=None, allowed=4):
 
 
 def test_a_matrix_of_four_decimals_whose_indices_are_a_ten_thousandth_from_a_half_agrees_with_shelxl(tmp_path):
-    """`0.1667` x 3 = 0.5001: the index is a ten-thousandth from a half, 60 times what shelxl's single precision errs by (1.5e-6), so it is
-    rounded away from zero in both programs and the input is not stopped as a tie (twin.TIE_DISTANCE is 1e-5).  P-1, L.S. 5."""
+    """`0.1667` x 3 = 0.5001: the index is a ten-thousandth from a half, beyond what shelxl's single precision errs by (5e-6, 1.4e-5, 3.0e-5 and
+    4.8e-5 for indices up to 10, 30, 60 and 100), so it is rounded away from zero in both programs and the input is not stopped as a tie
+    (twin.TIE_DISTANCE is 1e-5, for matrices of four decimals at most).  P-1, L.S. 5."""
     from takanawa import twin
     matrix = (1, 0, 0, 0, 1, 0, 0.1667, 0, 1)
     cell = ti.groups_synth.make('P -1', 501, special=False)[0]
@@ -691,6 +692,42 @@ def test_the_groups_of_the_analysis_of_variance_of_a_twin_with_negative_intensit
                                        'pm1_three': ('P -1', 311, (0, -1, 0, 1, -1, 0, 0, 0, 1), 3, [0.4, 0.3, 0.3])}[name]
     ins, hkl, _ = ti.make(symbol, seed, law, n, fractions=fractions, cycles=5)
     result = compare.compare(ins, hkl, tmp_path, name='x', mem='2g')
+    assert 'shelxl finished' not in {row.item for row in result.failures}, compare.format_comparison(result)
+    assert job.run(str(tmp_path / 'takanawa' / 'x'), threads=1, stream=io.StringIO()) == 0
+    shelxls = ld.analysis_of_variance((tmp_path / 'shelxl' / 'x.lst').read_text(errors='replace'))['res']
+    ours = ld.analysis_of_variance((tmp_path / 'takanawa' / 'x.lst').read_text(errors='replace'))['res']
+    for key in ('n', 'goof', 'k', 'r1'):
+        assert shelxls[key] == ours[key], (key, shelxls[key], ours[key])
+
+
+
+def test_the_groups_of_the_analysis_of_variance_without_a_twin_and_with_negative_intensities_have_shelxls_r1(tmp_path):
+    """The same input with no twin (the data are those of the first component alone, noise included: weak measurements, some negative; the TWIN
+    and BASF lines are taken out): the numbers in the groups, GooF, K and R1 of the resolution groups (3 decimals) are shelxl's."""
+    import listing_diagnostics as ld
+    ins, hkl, _ = ti.make('P 1 21/c 1', 304, (1, 0, 1, 0, -1, 0, 0, 0, -1), 2, fractions=[1.0, 0.0], cycles=5)
+    ins = re.sub(r'(?m)^(TWIN|BASF).*\n', '', ins)
+    assert sum(1 for line in hkl.splitlines()[:-1] if float(line[12:20]) < 0) >= 5
+    result = compare.compare(ins, hkl, tmp_path, name='x', mem='2g')
+    assert 'shelxl finished' not in {row.item for row in result.failures}, compare.format_comparison(result)
+    assert job.run(str(tmp_path / 'takanawa' / 'x'), threads=1, stream=io.StringIO()) == 0
+    shelxls = ld.analysis_of_variance((tmp_path / 'shelxl' / 'x.lst').read_text(errors='replace'))['res']
+    ours = ld.analysis_of_variance((tmp_path / 'takanawa' / 'x.lst').read_text(errors='replace'))['res']
+    for key in ('n', 'goof', 'k', 'r1'):
+        assert shelxls[key] == ours[key], (key, shelxls[key], ours[key])
+
+
+
+def test_the_groups_of_the_analysis_of_variance_of_hklf5_data_with_negative_intensities_have_shelxls_r1(tmp_path):
+    """COD 2023215 (HKLF 5, 216 of its lines have a negative Fo^2; the deposit's own data): the numbers in the 10 groups, GooF, K and R1 (3
+    decimals) are shelxl's (COD 2023478 and 2022754 of tests/data/cod/hklf5 have two groups with other members, the known difference of the
+    boundaries of the groups, docs/findings/hklf5-abin-twst.md; the R1 of their other groups agrees)."""
+    import listing_diagnostics as ld
+    from takanawa.dev import cifref
+    deposit = cifref.read_deposit(Path(__file__).resolve().parents[1] / 'data' / 'cod' / 'hklf5' / '2023215.cif')
+    ins = shelxl.edited(deposit.res_text, drop={'ACTA'}, ls_cycles=0)
+    assert re.search(r'(?m)^HKLF 5', ins) and sum(1 for line in deposit.hkl_text.splitlines() if line[12:20].strip().startswith('-')) > 100
+    result = compare.compare(ins, deposit.hkl_text, tmp_path, name='x', mem='2g')
     assert 'shelxl finished' not in {row.item for row in result.failures}, compare.format_comparison(result)
     assert job.run(str(tmp_path / 'takanawa' / 'x'), threads=1, stream=io.StringIO()) == 0
     shelxls = ld.analysis_of_variance((tmp_path / 'shelxl' / 'x.lst').read_text(errors='replace'))['res']

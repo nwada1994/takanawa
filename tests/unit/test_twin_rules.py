@@ -309,9 +309,16 @@ def test_a_tie_of_a_matrix_with_numbers_that_are_not_multiples_of_1_16_is_named_
     assert twin.noisy_ties(hkl, [decimal]) == 2
     assert twin.noisy_ties(hkl, [halves]) == 0
     assert twin.noisy_ties(hkl, [np.eye(3, dtype=int)]) == 0
-    # four decimals: 3 x 0.1667 = 0.5001 is 1e-4 from a half, 60 times what single precision errs by (1.5e-6): not a tie
+    # four decimals: 3 x 0.1667 = 0.5001 is 1e-4 from a half (an index of such a matrix is a multiple of 1e-4: a half or 1e-4 from one at
+    # least), beyond the error of single precision (5e-6, 1.4e-5, 3.0e-5 and 4.8e-5 for indices up to 10, 30, 60 and 100): not a tie
     thirds = np.array([[1, 0, 0], [0, 1, 0], [0.1667, 0, 1]])
     assert twin.noisy_ties(np.array([[3, 0, 0], [9, 1, 2]]), [thirds]) == 0
+    # five decimals: 3 x 0.16667 = 0.50001 and 9 x 0.16667 + 2 = 3.50003 are within the error of single precision of a half, which the
+    # distance of 1e-4 covers (it is 1e-5 for the matrices of four decimals at most)
+    fine = np.array([[1, 0, 0], [0, 1, 0], [0.16667, 0, 1]])
+    assert twin.tie_distance(thirds) == twin.TIE_DISTANCE and twin.tie_distance(fine) == twin.TIE_DISTANCE_LONG
+    assert twin.tie_distance(decimal) == twin.TIE_DISTANCE
+    assert twin.noisy_ties(np.array([[3, 0, 0], [9, 1, 2]]), [fine]) == 2
 
 
 def test_a_twin_with_decimal_ties_is_refused_and_one_with_halves_is_not(tmp_path):
@@ -496,8 +503,9 @@ def test_the_f0_of_a_class_of_a_general_twin_is_that_of_its_last_member_in_the_o
 
 
 def test_the_amplitude_of_a_negative_intensity_in_the_analysis_of_variance_is_the_root_of_its_magnitude(tmp_path):
-    """The R1 of the groups of the analysis of variance has |Fo| = sqrt(|Fo^2|) where Fo^2 is negative (shelxl's, found on twins and HKLF 5 data
-    with weak measurements, whose R1 of the groups was 0.059 against 0.050); the R1 of the refinement has 0 there."""
+    """The R1 of the groups of the analysis of variance has |Fo| = sqrt(|Fo^2|) where Fo^2 is negative (shelxl's, found on twins with weak
+    measurements, whose R1 of the groups was 0.059 against 0.050; compared on a plain input and on HKLF 5 data too, in
+    tests/shelxl/test_general_twin.py); the R1 of the refinement has 0 there."""
     from takanawa import job
     ins, hkl, _ = ti.make('P 1 21/c 1', 304, (1, 0, 1, 0, -1, 0, 0, 0, -1), 2, fractions=[0.55, 0.45], cycles=2)
     (tmp_path / 'a.ins').write_text(ins)

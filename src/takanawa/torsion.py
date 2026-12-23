@@ -8,10 +8,14 @@ contributes zero.  epsilon is the order of the rotational stabilizer of h (not t
 number of centring translations).  These are the initial-search coefficients,
 not the weights of the ordinary FMAP synthesis (docs/findings/hfix-initial-map.md).
 The input scale (the first FVAR) is still used here; SHELXL does not take it, it estimates the scale
-from the data (its table of the search is the same at 0.95 and 1.05 times the FVAR; takanawa's hydrogen atoms move by 0.08 A at 0.9 and 1.1
-times it), and the estimate and its sampling of the circle are not established: where the FVAR is not the scale of the data (a CH3 group
-0.4 A from SHELXL's where it is 14 % too large) the angles differ, with a twin or without one (docs/findings/twin.md, 0.4.0).  In particular COD 2022795 C7
-is not yet within the acceptance criterion.
+from the data (its table of the search is the same at 0.95 and 1.05 times the FVAR), and the estimate and its sampling of the
+circle are not established.  Where the FVAR is not the scale of the data the angles differ, with a twin or without one (COD 2243994,
+no twin: a hydrogen atom is up to 0.08 A from SHELXL's where the FVAR is 10 % off, 0.15 A at 20 %, and at 30 % or more an OH group is in
+another maximum, 1 A or more, and a CH3 group is up to 0.2 A off; docs/findings/twin.md, 0.4.0).  With the scale right, a flat maximum can
+still leave about 0.08 A (SHELXL's step and interpolation).  In particular COD 2022795 C7 is not yet within the acceptance criterion.
+
+With a general twin the observation is divided by the share of the first component, and a measurement whose own index is a systematic
+absence (it stays for another component that is present) has F = 0 for its first component: no coefficient.
 """
 
 from __future__ import annotations
