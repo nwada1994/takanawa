@@ -27,12 +27,14 @@ the Q peak list uses peak_list(), with its own selection and correction steps.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 import numpy as np
 from cctbx import miller
 from cctbx.array_family import flex
 
 from . import extinction, fourier_data
+from .reflections import index_array, miller_indices
 
 def weight(sigma, f0):
     """The weight of a difference-map coefficient: sigma' = sigma(Fo'^2) on the
@@ -61,18 +63,18 @@ def difference_coefficients(data, symmetry, xs, calc_scale=None, zero=None):
     structure at the classes' indices (a general twin: Refinement.class_f0)."""
     if zero is None:
         _, zero = fourier_data.structure_factors(data.indices, symmetry, xs, parts="F0")
-    indices = flex.miller_index([tuple(int(v) for v in h) for h in data.indices])
-    return indices, coefficients(data.fo_sq, data.sigma, zero, calc_scale)
+    return miller_indices(data.indices), coefficients(data.fo_sq, data.sigma, zero, calc_scale)
 
 
 def p1_coefficients(indices, coefficients, symmetry):
     """The coefficients of every index of P1, Friedel opposites included:
     (h array (n, 3), complex array (n,))."""
     ms = miller.set(symmetry, indices, anomalous_flag=False)
-    arr = miller.array(ms, flex.complex_double(list(np.asarray(coefficients, dtype=complex))))
+    values = np.asarray(coefficients, dtype=complex)
+    arr = miller.array(ms, flex.complex_double(flex.double(np.ascontiguousarray(values.real)),
+                                               flex.double(np.ascontiguousarray(values.imag))))
     p1 = arr.expand_to_p1().generate_bijvoet_mates()
-    h = np.array([tuple(i) for i in p1.indices()], dtype=np.int64).reshape(-1, 3)
-    return h, np.array(p1.data(), dtype=complex)
+    return index_array(p1.indices()), p1.data().as_numpy_array()
 
 
 @dataclass(frozen=True)
@@ -302,10 +304,17 @@ def extremum_near(values, grid, frac, sign=1, radius=3):
     return _refine(v, grid, best, sign)
 
 
+@lru_cache(maxsize=64)
+def _shift_table(reach):
+    table = np.array(np.meshgrid(*[np.arange(-r, r + 1) for r in reach],
+                                 indexing="ij")).reshape(3, -1).T.astype(float)
+    table.setflags(write=False)
+    return table
+
+
 def _shifts(reach):
-    """All integer lattice translations (n, 3) with |t_i| <= reach[i]."""
-    return np.array(np.meshgrid(*[np.arange(-int(r), int(r) + 1) for r in reach],
-                                indexing="ij")).reshape(3, -1).T.astype(float)
+    """All integer lattice translations (n, 3) with |t_i| <= reach[i] (one table for each reach, shared: do not change it)."""
+    return _shift_table(tuple(int(r) for r in reach))
 
 
 def shortest_vectors(delta, unit_cell, every_row=True):
