@@ -284,19 +284,31 @@ def with_instruction(ins, name, n, seed=1):
             other, match.group(3), match.group(4), match.group(5), match.group(6)), 1)
         return with_lines(ins, ["EXYZ %s N99" % a5, "EADP %s N99" % a5])
     if name == "chiv":
-        # a chiral centre: the atom a2 with three neighbours 1.52 A from it in a tetrahedral arrangement, CHIV on it
+        # a chiral centre: a new carbon atom with three neighbours 1.52 A from it in a tetrahedral arrangement, CHIV on it; the centre is put
+        # at the place with the most room (no other atom within 2.35 A of it at least), so that it has the three bonds only
         cell = [float(x) for x in [l for l in ins.split("\n") if l.startswith("CELL")][0].split()[2:8]]
         unit_cell = uctbx.unit_cell(cell)
-        line = re.search(r"^%s (\d+) (\S+) (\S+) (\S+) " % a2, ins, flags=re.M)
-        site = unit_cell.orthogonalize([float(line.group(i)) for i in (2, 3, 4)])
-        sfac = line.group(1)
-        offsets = [(0.88, 0.88, 0.88), (0.88, -0.88, -0.88), (-0.88, 0.88, -0.88)]
-        new = []
-        for k, offset in enumerate(offsets, 1):
-            frac = unit_cell.fractionalize([c + o for c, o in zip(site, offset)])
-            new.append("C9%d %s %.5f %.5f %.5f 11.00000 0.03" % (k, sfac, *frac))
+        structure = build.build(ins).xray_structure
+        others = list(structure.expand_to_p1().sites_frac())
+        settings = structure.special_position_settings()
+        rng = random.Random(seed + 5)
+        # (the place with the most room among a few thousand: the cells are small)
+        candidates = [[rng.random() for _ in range(3)] for _ in range(4000)]
+        # (and from its own images)
+        clearance = [min([unit_cell.mod_short_distance(frac, other) for other in others]
+                         + [unit_cell.mod_short_distance(frac, image) for image in list(settings.sym_equiv_sites(frac).coordinates())[1:]])
+                     for frac in candidates]
+        frac = candidates[max(range(len(candidates)), key=clearance.__getitem__)]
+        if max(clearance) < 2.35:
+            raise ValueError("no place for a chiral centre")
+        sfac = re.search(r"^%s (\d+) " % a2, ins, flags=re.M).group(1)
+        site = unit_cell.orthogonalize(frac)
+        new = ["C90 %s %.5f %.5f %.5f 11.00000 0.03" % (sfac, *frac)]
+        for k, offset in enumerate([(0.88, 0.88, 0.88), (0.88, -0.88, -0.88), (-0.88, 0.88, -0.88)], 1):
+            neighbour = unit_cell.fractionalize([c + o for c, o in zip(site, offset)])
+            new.append("C9%d %s %.5f %.5f %.5f 11.00000 0.03" % (k, sfac, *neighbour))
         ins = ins.replace("HKLF 4", "\n".join(new) + "\nHKLF 4", 1)
-        return with_lines(ins, ["CHIV 1.0 0.1 %s" % a2])
+        return with_lines(ins, ["CHIV 1.0 0.1 C90"])
     if name in ("occ", "part"):
         ins = ins.replace("FVAR 1.0", "FVAR 1.0 0.6", 1)
         sof = lambda text, atom, value: re.sub(r"^(%s \d+ \S+ \S+ \S+ )11\.00000" % atom, r"\g<1>%s" % value, text, flags=re.M)
