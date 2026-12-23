@@ -368,20 +368,25 @@ def _final_wr2_values(sa, sb, blocks):
 
 
 def _final_r1_values(sa, sb, ties):
-    """R1 agrees in its printed digits, and the count of Fo > 4 sigma within the ties at 2 sigma
-    (D-53); without the ties of takanawa's merged reflections the count must be equal."""
+    """R1(all) and the count of data agree in their printed digits, and so does R1(Fo>4sig), and the count of Fo > 4 sigma agrees within
+    the ties at 2 sigma (D-53); without the ties of takanawa's merged reflections the count must be equal.
+
+    Where shelxl's count is higher than takanawa's by some of the ties (the x86_64 SHELXL counts a tie at 2 sigma that the arm64 one does
+    not, in the synthetic data of ABIN and of EXTI), R1(Fo>4sig) is not compared here: it has the reflections that are the difference
+    in it, and only the arrays tell which of the ties (D-63, compare.fo4sig_r1_agrees, where a comparison of the statistics has them)."""
     ms, mt = FINAL_R1.search(sa), FINAL_R1.search(sb)
     if ms is None or mt is None:
         return False, "not read"
     notes = []
-    if (float(ms.group(1)), float(ms.group(3)), int(ms.group(4))) != (
-            float(mt.group(1)), float(mt.group(3)), int(mt.group(4))):
-        notes.append("R1 or the count of data differs")
     n_s, n_t = int(ms.group(2)), int(mt.group(2))
     if ties is None:
         count_ok = n_s == n_t
     else:
         count_ok = compare.fo4sig_agrees(n_s, n_t, ties)
+    tied = count_ok and n_s != n_t
+    r1_gt_s, r1_gt_t = float(ms.group(1)), float(mt.group(1))
+    if (float(ms.group(3)), int(ms.group(4))) != (float(mt.group(3)), int(mt.group(4))) or (r1_gt_s != r1_gt_t and not tied):
+        notes.append("R1 or the count of data differs")
     if not count_ok:
         notes.append("Fo > 4 sigma count outside the ties at 2 sigma")
     return not notes, "; ".join(notes)
