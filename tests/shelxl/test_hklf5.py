@@ -228,8 +228,8 @@ def stars_and_ruler(output):
         [r for r in rows if r.startswith("   1111222233334444") or r.startswith(" >>")]
 
 
-def run_both(tmp_path, ins, lines, name="cmp"):
-    return lfc.run_both(ins, "\n".join(lines) + "\n", tmp_path, name, mem="2g")
+def run_both(tmp_path, ins, lines, name="cmp", shelxl_may_stop=False):
+    return lfc.run_both(ins, "\n".join(lines) + "\n", tmp_path, name, mem="2g", shelxl_may_stop=shelxl_may_stop)
 
 
 @pytest.mark.parametrize("what", ["batch 0", "batch beyond the BASF values", "no number", "no data"])
@@ -245,7 +245,7 @@ def test_the_stops_of_the_reading_are_shelxls(tmp_path, what):
         lines[12] = lines[12][:20] + "  abc.de" + lines[12][28:]
     else:
         lines = [lines[-1]]
-    out = run_both(tmp_path, ins, lines)
+    out = run_both(tmp_path, ins, lines, shelxl_may_stop=True)
     assert stars_and_ruler(out["shelxl"][0]) == stars_and_ruler(out["takanawa"][0])
     assert stars_and_ruler(out["shelxl"][1]) == stars_and_ruler(out["takanawa"][1])
     assert stars_and_ruler(out["shelxl"][0])[0]
@@ -254,7 +254,7 @@ def test_the_stops_of_the_reading_are_shelxls(tmp_path, what):
 @pytest.mark.parametrize("twin", ["TWIN", "TWIN -1 0 0 0 -1 0 0 0 -1", "TWIN 1 0 0 0 -1 0 0 0 -1 2"])
 def test_a_twin_with_hklf5_is_illegal(tmp_path, twin):
     s = synth()
-    out = run_both(tmp_path, hs.ins_for(s, basf=[0.3], twin=twin, lists=("LIST 4",)), lines_of(s, [LAW2], [0.3], seed=1))
+    out = run_both(tmp_path, hs.ins_for(s, basf=[0.3], twin=twin, lists=("LIST 4",)), lines_of(s, [LAW2], [0.3], seed=1), shelxl_may_stop=True)
     for which in (0, 1):
         assert stars_and_ruler(out["shelxl"][which]) == stars_and_ruler(out["takanawa"][which]) == (
             ["** ILLEGAL TWIN/HKLF COMBINATION **"], [])

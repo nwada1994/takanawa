@@ -92,7 +92,7 @@ def instructions_of(res):
 def agrees(tmp_path, ins, hkl_text, name="cmp", su=True, stops=None, su_relative=0.01):
     """shelxl and takanawa on the input: the reflection sections, the su, the stop and the TWST of the .res.  Returns
     the outputs.  `stops`: whether SHELXL stops for the component (None: either, as the input of the case says)."""
-    out = lfc.run_both(ins, hkl_text, tmp_path, name, mem="2g")
+    out = lfc.run_both(ins, hkl_text, tmp_path, name, mem="2g", shelxl_may_stop=stops is not False)
     (sh_out, sh_lst), (tk_out, tk_lst) = out["shelxl"], out["takanawa"]
     stopped = STOP in sh_lst
     assert stops is None or stopped is stops

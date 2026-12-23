@@ -154,7 +154,8 @@ def npd_axis_ins_text(ls_cycles=1, physical=False):
 
 
 def npd_axis_hkl_text():
-    return hkl_text(npd_axis_ins_text(physical=True), seed=5)
+    from takanawa.dev.dmin import without_the_edge
+    return hkl_text(npd_axis_ins_text(physical=True), d_min=without_the_edge(0.8), seed=5)
 
 
 # --- an isotropic U below zero in the input, and a riding U that follows a parent with a
