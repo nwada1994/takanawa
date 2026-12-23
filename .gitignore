@@ -24,3 +24,6 @@ __pycache__/
 
 # the C++ kernel (scripts/build_native.sh)
 /src/takanawa/_rows*
+
+# the CUDA kernel in PTX (scripts/build_ptx.sh)
+/src/takanawa/_product.ptx

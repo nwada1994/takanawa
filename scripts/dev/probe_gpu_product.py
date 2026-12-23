@@ -1,0 +1,250 @@
+"""Measure the product of the normal equations on the GPU (docs/findings/gpu.md): takanawa's own kernel (native/product.cu)
+against cuBLAS and against the CPU's `ssyrk`, for speed and accuracy, and the start-up of the driver.
+
+Run on a machine with an NVIDIA GPU, with the project Python and PYTHONPATH=src, after scripts/build_native.sh and
+scripts/build_ptx.sh:
+
+    probe_gpu_product.py product --p 515 1529 2442 4884 10000 --n 2048   # random rows: time, TFLOPS, memory, accuracy
+    probe_gpu_product.py startup                                         # cuInit, context, the JIT of the PTX (1st, 2nd)
+    probe_gpu_product.py capture --case 2506278 ...                      # real rows: accuracy of the three products
+
+cuBLAS is used from the conda environment of the CUDA toolchain (CUDA_TOOLS, default .tools/cuda129 of the checkout or of the
+main checkout); the product of takanawa does not need it.  One flop count for every product: n p^2 (a syrk of n rows of p
+columns, upper triangle).  Nothing of CCDC's data is written out: the real rows are used in memory only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import os
+import statistics
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+
+from takanawa import blas, gpu
+
+
+def tools_folder():
+    here = Path(__file__).resolve().parents[2]
+    for candidate in (os.environ.get("CUDA_TOOLS"), here / ".tools" / "cuda129", here.parents[2] / ".tools" / "cuda129"):
+        if candidate and (Path(candidate) / "lib" / "libcublas.so.12").exists():
+            return Path(candidate)
+    return None
+
+
+class Cublas:
+    """cublasSsyrk and cublasSgemm through ctypes, on the primary context of takanawa's device."""
+
+    def __init__(self):
+        folder = tools_folder()
+        if folder is None:
+            raise gpu.GpuError("no cuBLAS (CUDA_TOOLS)")
+        for name in ("libcudart.so.12", "libcublasLt.so.12"):
+            ctypes.CDLL(str(folder / "lib" / name), mode=ctypes.RTLD_GLOBAL)
+        self.lib = lib = ctypes.CDLL(str(folder / "lib" / "libcublas.so.12"))
+        v, i, f = ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_float)
+        lib.cublasCreate_v2.argtypes = [ctypes.POINTER(v)]
+        lib.cublasSetStream_v2.argtypes = [v, v]
+        lib.cublasSsyrk_v2.argtypes = [v, i, i, i, i, f, v, i, f, v, i]
+        lib.cublasSgemm_v2.argtypes = [v, i, i, i, i, i, f, v, i, v, i, f, v, i]
+        lib.cublasDestroy_v2.argtypes = [v]
+        self.handle = v()
+        code = lib.cublasCreate_v2(ctypes.byref(self.handle))
+        if code:
+            raise gpu.GpuError("cublasCreate failed: %d" % code)
+        self.one, self.zero = ctypes.c_float(1.0), ctypes.c_float(0.0)
+
+    def stream(self, stream):
+        self.lib.cublasSetStream_v2(self.handle, stream)
+
+    def ssyrk(self, a, c, n, p):
+        """C (p x p, column-major = symmetric) = A A^T for the p x n column-major A (= n x p row-major rows)."""
+        code = self.lib.cublasSsyrk_v2(self.handle, 1, 0, p, n, ctypes.byref(self.one), a, p, ctypes.byref(self.zero), c, p)
+        if code:
+            raise gpu.GpuError("cublasSsyrk failed: %d" % code)
+
+    def sgemm(self, a, c, n, p):
+        """C = A A^T with the general product (both operands the same matrix)."""
+        code = self.lib.cublasSgemm_v2(self.handle, 0, 1, p, p, n, ctypes.byref(self.one), a, p, a, p,
+                                       ctypes.byref(self.zero), c, p)
+        if code:
+            raise gpu.GpuError("cublasSgemm failed: %d" % code)
+
+    def close(self):
+        self.lib.cublasDestroy_v2(self.handle)
+
+
+def timed_stream(dev, stream, work, reps):
+    """Milliseconds per call of work() (queued `reps` times into `stream`), by events."""
+    start, end = dev.event(timing=True), dev.event(timing=True)
+    dev.drv.cuEventRecord(start, stream)
+    for _ in range(reps):
+        work()
+    dev.drv.cuEventRecord(end, stream)
+    dev.drv.check(dev.drv.cuEventSynchronize(end), "cuEventSynchronize")
+    milliseconds = ctypes.c_float()
+    dev.drv.check(dev.drv.cuEventElapsedTime(ctypes.byref(milliseconds), start, end), "cuEventElapsedTime")
+    dev.destroy_event(start)
+    dev.destroy_event(end)
+    return milliseconds.value / reps
+
+
+def upper_error(c, reference):
+    """(Frobenius relative error, largest |error| / sqrt(ref_ii ref_jj)) over the upper triangle of two p x p matrices."""
+    p = len(reference)
+    upper = np.triu(np.ones((p, p), dtype=bool))
+    difference = (c.astype(float) - reference)[upper]
+    scale = np.sqrt(np.abs(np.diag(reference)))
+    scaled = np.abs((c.astype(float) - reference) / np.maximum(np.outer(scale, scale), 1e-300))[upper]
+    return float(np.linalg.norm(difference) / np.linalg.norm(reference[upper])), float(scaled.max())
+
+
+def reference_product(rows):
+    """sum A^T A in double of the (float32) rows, the upper triangle (the dsyrk of the BLAS)."""
+    n, p = rows.shape
+    a = rows.astype(float)
+    out = np.zeros((p, p))
+    blas.dsyrk()(101, 121, 112, p, n, 1.0, a.ctypes.data, p, 0.0, out.ctypes.data, p)
+    return out
+
+
+def cpu_ssyrk(rows, out):
+    n, p = rows.shape
+    blas.ssyrk()(101, 121, 112, p, n, 1.0, rows.ctypes.data, p, 0.0, out.ctypes.data, p)
+
+
+def cpu_times(rows, threads=6, reps=3):
+    """Seconds of one ssyrk with one BLAS thread, and the seconds per product when `threads` threads make one each."""
+    n, p = rows.shape
+    out = np.empty((p, p), dtype=np.float32)
+    with blas.threads(1):
+        cpu_ssyrk(rows, out)
+        started = time.perf_counter()
+        for _ in range(reps):
+            cpu_ssyrk(rows, out)
+        single = (time.perf_counter() - started) / reps
+        outs = [np.empty((p, p), dtype=np.float32) for _ in range(threads)]
+
+        def loop(k):
+            for _ in range(reps):
+                cpu_ssyrk(rows, outs[k])
+        pool = [threading.Thread(target=loop, args=(k,)) for k in range(threads)]
+        started = time.perf_counter()
+        for t in pool:
+            t.start()
+        for t in pool:
+            t.join()
+        parallel = (time.perf_counter() - started) / (reps * threads)
+    return single, parallel
+
+
+def command_product(args):
+    dev = gpu.device()
+    drv = dev.drv
+    cublas = Cublas()
+    cublas.stream(dev.compute_stream)
+    print("device:", dev.info)
+    print("startup: context %.3f s, PTX load %.3f s, all %.3f s" % (dev.context_seconds, dev.jit_seconds, dev.start_seconds))
+    rng = np.random.default_rng(1)
+    header = ("p", "n", "own ms", "own TF", "syrk ms", "syrk TF", "gemm ms", "gemm TF", "H2D ms", "H2D GB/s", "sum ms",
+              "cpu1 ms", "cpu6 ms", "VRAM MB", "err own", "err cublas", "err cpu")
+    print(" ".join("%9s" % h for h in header))
+    for p in args.p:
+        n = args.n
+        free0, _ = dev.memory()
+        rows = rng.standard_normal((n, p)).astype(np.float32)
+        product = gpu.product(p, n)
+        slot = product.take()
+        slot.host[:n] = rows
+        flops = n * p * p
+        # transfer
+        h2d = timed_stream(dev, dev.copy_stream, lambda: drv.cuMemcpyHtoDAsync_v2(slot.pointer, slot.host_pointer, 4 * n * p, dev.copy_stream), 5)
+        # own kernel (D accumulates: the time does not depend on it)
+        product.start()
+        product.add(slot, n)
+        dev.synchronize()
+        own = timed_stream(dev, dev.compute_stream, lambda: product.add_kernel_only(slot, n), args.reps)
+        # the sum alone: a block of no rows
+        empty = timed_stream(dev, dev.compute_stream, lambda: product.add_kernel_only(slot, 0), args.reps)
+        # accuracy of the own kernel: one block from D = 0
+        product.start()
+        product.add(slot, n)
+        d_host = np.empty((p, p))
+        product.finish(d_host)
+        free1, _ = dev.memory()
+        used = (free0 - free1) / 2 ** 20
+        # cuBLAS
+        c_pointer = dev.alloc(4 * p * p)
+        syrk = timed_stream(dev, dev.compute_stream, lambda: cublas.ssyrk(slot.pointer, c_pointer, n, p), args.reps)
+        gemm = timed_stream(dev, dev.compute_stream, lambda: cublas.sgemm(slot.pointer, c_pointer, n, p), max(1, args.reps // 2))
+        cublas.ssyrk(slot.pointer, c_pointer, n, p)
+        dev.synchronize()
+        c_host = np.empty((p, p), dtype=np.float32)
+        drv.check(drv.cuMemcpyDtoH_v2(c_host.ctypes.data, c_pointer, 4 * p * p), "dtoh")
+        dev.free(c_pointer)
+        # the CPU
+        reference = reference_product(rows) if p <= args.reference_limit else None
+        cpu = np.empty((p, p), dtype=np.float32)
+        cpu_ssyrk(rows, cpu)
+        cpu1, cpu6 = cpu_times(rows, reps=1 if p > 3000 else 3) if args.cpu else (float("nan"),) * 2
+        if reference is not None:
+            err_own = upper_error(d_host, reference)[1]
+            err_cublas = upper_error(c_host.T, reference)[1]       # column-major: the upper triangle of the transpose
+            err_cpu = upper_error(cpu, reference)[1]
+        else:
+            err_own = err_cublas = err_cpu = float("nan")
+        row = (p, n, own, flops / own / 1e9, syrk, flops / syrk / 1e9, gemm, 2 * flops / gemm / 1e9, h2d,
+               4 * n * p / h2d / 1e6, empty, cpu1 * 1e3, cpu6 * 1e3, used, err_own, err_cublas, err_cpu)
+        print(" ".join(("%9d" % v if isinstance(v, int) else "%9.3g" % v) for v in row), flush=True)
+    cublas.close()
+    gpu.release()
+
+
+def add_kernel_only(self, slot, n):
+    """The kernel of `Product.add` without the copy (the rows are on the card already)."""
+    d = self.device
+    d.launch(d.product, self.grid, (d.threads, 1, 1),
+             [gpu._dev_ptr(slot.pointer), gpu._dev_ptr(self.d_pointer), gpu._c_int(n), gpu._c_int(self.p)], d.compute_stream)
+
+
+gpu.Product.add_kernel_only = add_kernel_only
+
+
+def command_startup(args):
+    """Seconds of the start of the driver in a fresh process: cuInit, the context, the load of the PTX.  Run it with
+    CUDA_CACHE_PATH on a new empty folder for the first load (the JIT compiles), and again for the second (the cache)."""
+    started = time.perf_counter()
+    reason = gpu.unavailable()
+    t_init = time.perf_counter() - started
+    dev = gpu.device()
+    total = time.perf_counter() - started
+    print("unavailable() %s; cuInit and the device count %.3f s; context %.3f s; PTX load %.3f s; all %.3f s; cache %s" % (
+        reason, t_init, dev.context_seconds, dev.jit_seconds, total, os.environ.get("CUDA_CACHE_PATH", "default")))
+    gpu.release()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    product = sub.add_parser("product")
+    product.add_argument("--p", type=int, nargs="+", default=[515, 1529, 2442, 4884, 10000])
+    product.add_argument("--n", type=int, default=2048)
+    product.add_argument("--reps", type=int, default=10)
+    product.add_argument("--cpu", action="store_true")
+    product.add_argument("--reference-limit", type=int, default=5000)
+    product.add_argument("--ptx")
+    startup = sub.add_parser("startup")
+    args = parser.parse_args()
+    if getattr(args, "ptx", None):
+        gpu.PTX = Path(args.ptx)
+    {"product": command_product, "startup": command_startup}[args.command](args)
+
+
+if __name__ == "__main__":
+    main()
