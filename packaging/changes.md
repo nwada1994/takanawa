@@ -4,13 +4,13 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 
 ## 0.5.0
 
-**Faster for large structures on a computer with an NVIDIA card: `takanawa name --gpu`.** The product of the normal matrix, the largest part of a cycle of a large structure, is made on the graphics card; the rest is as before, in single precision with the safeguards of 0.4.0. On a GeForce GTX 1080 Ti with a 6-core Ryzen 5 3500 (`-t6`, 10 cycles) a structure of 2442 parameters takes 17 s instead of 26 s, and one of 1529 parameters 6.9 s instead of 8.1 s. It is one executable for both: nothing is installed but the NVIDIA driver that goes with the card (r525 or newer: Linux 525.60, Windows 527.41), for a card of the GTX 10 generation or newer; the program carries its kernel as text that the driver compiles. There is no line for it in the `.ins` (it would stop shelxl), so it can stay in the Command line of ShelXle or of Olex2.
+**Faster for large structures on a computer with an NVIDIA card: `takanawa name --gpu`.** The product of the normal matrix, the largest part of a cycle of a large structure, is made on the graphics card; the rest is as before, in single precision with the safeguards of 0.4.0. On a GeForce GTX 1080 Ti with a 6-core Ryzen 5 3500 (`-t6`, 10 cycles) a structure of 2442 parameters takes 17.4 s instead of 27.2 s with the executable of the release, and one of 1529 parameters 7.3 s instead of 8.6 s. It is one executable for both: nothing is installed but the NVIDIA driver, which has to be r525 or newer (Linux 525.60, Windows 527.41; update an older one), for a card of the GTX 10 generation or newer; the program carries its kernel as text that the driver compiles. There is no line for it in the `.ins` (it would stop shelxl), so it can stay in the Command line of ShelXle or of Olex2.
 
 - A structure that is too small for the card (roughly below 800 parameters at 10 cycles) is left to the CPU, with one line in name.lst.
 - Where no card can be used (no driver, a driver that is too old, too little free memory on the card, an error in the middle of the run), takanawa goes on with the CPU and says so in one line on the screen and in name.lst. On a Mac it always says so: macOS has no CUDA.
 - With several cards the faster one is used (`CUDA_VISIBLE_DEVICES` chooses among them as for any CUDA program).
 - Without `--gpu` nothing changes: the output is the same byte for byte (but for the times).
-- Not tried yet: cards newer than the GTX 10 generation, a Windows PC with a card (only a stand-in for the driver was), and Olex2 (write `--gpu` in the Command line field of the settings of the method). Please report how it goes.
+- Not tried yet: cards newer than the GTX 10 generation, a computer with two or more cards, a Windows PC with a card (only a stand-in for the driver was), and Olex2 (write `--gpu` in the Command line field of the settings of the method). Please report how it goes.
 
 **Corrected**
 

@@ -294,6 +294,8 @@ CUDA 12.9.1 の文書（`docs.nvidia.com/cuda/archive/12.9.1/`）と、インス
 
 **場所**: `.lst` の頭（`Command line parameters` の近く）には置けない。カードの名前は取れても、**使うか使わないか（小さいか）が決まるのは、.ins と .hkl を読んで模型を作ったあと**（p、測定の数、サイクル数が要る）で、その時には頭の部分（枠、`Command line parameters`、`Running N threads`、.ins のエコー）は書き終わっている（`.lst` は先頭から順に書くファイル。あとで書き直すと、途中で止まったとき見かけが壊れ、Windows では 2 つの handle で同じファイルを触る）。そこで**最初のサイクルの前**（`Default effective X-H ...` の表のあと、` Least-squares cycle   1 ...` の前。前後に空行 2 つ）に置いた。GPU を使う run では、その場所はカードの名前が決まる最初の和の計算の時、小さい構造では `gpu.plan`（最初の評価の前）の時で、どちらもサイクルの最初の行より前。警告は takanawa の他の警告と同じ作り（直前の行との間に空行 1 つ）。画面では、警告は最初の `wR2 = ... before cycle 1` の前に出る。
 
+GPU の行（`Listing.lst_note`）は、見出しの空行 2 つのうちの 1 つを後ろの空行として借りる。**借りるのは、行の前に空行を実際に書いたときだけ**（直前の行が ` ** ` の警告のときは、空行を書かないので借りない。借りると、shelxl の 2 つの行の間の空行が 1 つ減る）。借りた空行を取る見出しが来ないまま run が止まるとき（GPU の行のあと、最初のサイクルで止まる）は、終わりの枠の前に借りを返す（`Listing.end_borrowing`）。そうしないと、終わりの枠の前の空行が 1 つ少なくなる。
+
 ### PTX: CUDA 12.0 の nvcc
 
 conda-forge の `cuda-nvcc=12.0`（12.0.76）と `gxx_linux-64=12`（12.4.0）、`cuda-cudart-dev=12.0` を `.tools/cuda120`（git の外、`env/` には何も足さない）に入れて作った。`scripts/build_ptx.sh` が既定でこれを使う。12.9 の PTX との違いは **`.version` の行（8.0 と 8.8）と `tk_config` の初期値の書き方（0 を明示するか）だけ**。命令の数も同じ（`fma.rn.f32` 512、`add.rn.f32` 64、`add.rn.f64` 33、丸めの指定の無い `add`、`mul` は 0）。
@@ -329,21 +331,23 @@ conda-forge の `cuda-nvcc=12.0`（12.0.76）と `gxx_linux-64=12`（12.4.0）�
 
 ### 小さい構造の判定
 
-`gpu.is_small`: W = サイクル数 × 測定の数 × p² < 1.5e11 × (スレッド数 / 6)。試作の式のまま。サイクル数は `L.S.` の数（CGLS も同じ。CGLS は小さい構造の判定には入るが、単精度の積を作る run なので GPU を使う。指示にあった「CGLS は単精度の積を 1 回も作らない」は、takanawa の CGLS ではそうでない: spec §8.1 のとおり CGLS の 1 サイクルも L.S. と同じ全行列を解く）。単精度の積を 1 回も作らない run: `L.S. 0`、`DAMP` が 0.7 より小さい、`TAKANAWA_DOUBLE=1`、C++ のカーネルか BLAS の `ssyrk` が無い、は `plan` が先に見て、カードに触らずに `.lst` に理由を書く。最初のサイクルが倍精度に落ちて、単精度の和が 1 回も作られなかったときは、サイクルが終わった時に `.lst` に書く（`gpu.end_cycles`）。
+`gpu.is_small`: W = サイクル数 × 測定の数 × p² < 1.5e11 × (スレッド数 / 6)。試作の式のまま。サイクル数は `L.S.` の数（CGLS も同じ。CGLS は小さい構造の判定には入るが、単精度の積を作る run なので GPU を使う。指示にあった「CGLS は単精度の積を 1 回も作らない」は、takanawa の CGLS ではそうでない: spec §8.1 のとおり CGLS の 1 サイクルも L.S. と同じ全行列を解く）。単精度の積を 1 回も作らない run: `L.S. 0`、`DAMP` が 0.7 より小さい、`TAKANAWA_DOUBLE=1`、C++ のカーネルか BLAS の `ssyrk` が無い、または**カーネルがその入力を受け付けない（`native_rows.usable` が偽。HKLF 5 や双晶の行に Debye-Waller の補正が付く、SHELXL のものでない重み、など。その run は単精度の行を作らない）**は、`plan` が先に見て、カードに触らずに `.lst` に理由（`no C++ kernel for this input`）を書く（`job.refine_files` が `native_rows.usable(refinement.ls)` を `gpu.plan` に渡す）。最初のサイクルが倍精度に落ちて、単精度の和が 1 回も作られなかったときは、サイクルが終わった時に `.lst` に書く（`gpu.end_cycles`）。
 
 ### 良い方の GPU
 
 試作の案のとおり（`gpu.ranked`）: 計算能力 6.1 未満、計算モードが PROHIBITED、統合 GPU を除き、FP32 の公称の速さ（SM 数 × 1 SM のコア数 × 2 × クロック）の大きい順、同じなら全メモリ、同じならドライバの番号。`CUDA_VISIBLE_DEVICES` と `CUDA_DEVICE_ORDER` はドライバが読むので、takanawa は設定も変更もしない（試験で環境が変わらないことを見る）。**統合 GPU を除く判定は試作では書いただけで入っていなかった**（`integrated` を見ていなかった）ので入れた。
 
-1 位でカードが開けない（context が作れない: 別のプロセスが独占している、PTX を読めない）、または空きメモリが足りないときは、次の順位へ進む（`gpu.device`、`gpu.product`）。足りないかどうかは、構造が分かってからの `gpu.memory_needed` = D とスクラッチ（8p² ずつ）+ スロット（スレッド数 + 2 個の 4 · 行数 · p バイト）+ 余裕 256 MiB と、`cuMemGetInfo` の空きの比べ（context を作らないと空きは分からない）。どれも駄目なら、1 つの警告に、それぞれの理由を `カードの名前: 理由` で並べる（カードが 1 枚のときは名前を付けない）。1 位を開いたあとで 2 位に替わるときは、1 位の context を返してから開く。
+1 位でカードが開けない（context が作れない: 別のプロセスが独占している、PTX を読めない）、または空きメモリが足りないときは、次の順位へ進む（`gpu.device`、`gpu.product`）。足りないかどうかは、構造が分かってからの `gpu.memory_needed` = D とスクラッチ（8p² ずつ）+ スロット（スレッド数 + 2 個の 4 · 行数 · p バイト。**塊の数より多くは数えない**: 1 つの塊は 1 つのスロットしか取らず、3 塊の構造は 3 つ）+ 余裕 256 MiB と、`cuMemGetInfo` の空きの比べ（context を作らないと空きは分からない）。**空きを測る前に、使い回せない古い `Product`（p か行数が替わった）を閉じる**（`L.S. n nrf` の遅れた ANIS で p が増えるとき、古い `Product` が持つ D の分だけ空きが足りなく見えて、空きがあるのに CPU に落ちた）。どれも駄目なら、1 つの警告に、それぞれの理由を `カードの名前: 理由` で並べる（カードが 1 枚のときは名前を付けない）。1 位を開いたあとで 2 位に替わるときは、1 位の context を返してから開く。**2 位が開けなくても 3 位以下を試す**（名前を指して開く `device(info)` は、失敗しても `disable` しない。`disable` は名前なしの探し方（`device()`）が全部駄目だったときだけで、`product` が全部駄目だったときは `choose` が警告 1 行にする）。
 
-偽のドライバ（`tests/unit/gpu_fake.py`。ドライバの関数を ctypes の呼び出しと同じ引数で受ける Python の表）で、**2 枚と 3 枚の機械**（速さの順、メモリの順、番号の順）、**1 枚目が満杯**（空きが足りなくて 2 枚目へ。1 枚目の context が返っている）、**1 枚目が古い**（計算能力 6.1 未満で除く）、1 枚目の context が作れない、どれも駄目、を試験した。**本物の 2 枚の機械では試していない**（この機械は 1080 Ti だけ）。
+偽のドライバ（`tests/unit/gpu_fake.py`。ドライバの関数を ctypes の呼び出しと同じ引数で受ける Python の表）で、**2 枚と 3 枚の機械**（速さの順、メモリの順、番号の順）、**1 枚目が満杯**（空きが足りなくて 2 枚目へ。1 枚目の context が返っている）、**1 枚目が古い**（計算能力 6.1 未満で除く）、1 枚目の context が作れない、どれも駄目、を試験した。**3 枚の機械で、1 枚目の空きが足りず 2 枚目が開けないとき 3 枚目になること**も試験した（`test_a_third_card_is_tried_when_the_second_cannot_be_opened`）。**本物の 2 枚の機械では試していない**（この機械は 1080 Ti だけ）。
 
 ### 待ちの上限
 
-ドライバの `cuStreamSynchronize` と `cuEventSynchronize` には時間の引数が無い（`cuda.h` の文書: 「stream の仕事が全部終わるまで待つ」。待つ時間を決める道は文書に無い）。**待ちの上限を置ける道は、`cuStreamQuery` と `cuEventQuery`**（`CUDA_ERROR_NOT_READY` を返す）を見ながら寝ることだけで、takanawa はこれで待つ（`Device.poll`: 0.05 ms から 0.5 ms まで倍々に寝て見る。上限 60 秒 = `gpu.WAIT_LIMIT`。1 回の待ちは普通は数 ms）。上限を超えると `GpuError`（`the GPU did not finish ... in 60 seconds`）、そのカードは `hung` として、**ドライバにもう何も頼まない**（返す `close` でも、ストリームの完了を待たず、メモリを返さない。止まっているかもしれないカードに頼むと、そこで永久に待つため）。CPU の道でやり直し、画面と `.lst` に 1 行。
+ドライバの `cuStreamSynchronize` と `cuEventSynchronize` には時間の引数が無い（`cuda.h` の文書: 「stream の仕事が全部終わるまで待つ」。待つ時間を決める道は文書に無い）。**待ちの上限を置ける道は、`cuStreamQuery` と `cuEventQuery`**（`CUDA_ERROR_NOT_READY` を返す）を見ながら寝ることだけで、takanawa はこれで待つ（`Device.poll`: 0.05 ms から 0.5 ms まで倍々に寝て見る。上限 60 秒 = `gpu.WAIT_LIMIT`。1 回の待ちは普通は数 ms）。上限を超えると `GpuError`（`the GPU did not finish ... in 60 seconds`）、そのカードは `hung` として、**ドライバにもう何も頼まない**（返す `close` でも、ストリームの完了を待たず、メモリを返さない。止まっているかもしれないカードに頼むと、そこで永久に待つため）。CPU の道でやり直し、画面と `.lst` に 1 行。`Product.abandon`（例外のあとの後始末）も、`hung` のカードは待たない。
 
 **限界**: `cuMemAlloc`、`cuMemHostAlloc`、`cuMemcpyDtoH`（同期の関数）と `cuCtxSetCurrent` や、ドライバの中で止まって戻らない呼び出しには、上限を置けない（時間の引数が無く、問い合わせの関数も無い）。この機械で本物のカードを応答させなくすることはしていない（止まる条件）。偽のドライバ（`cuStreamQuery` が NOT_READY のまま）と、本物のドライバの関数を差し替えた run（`cuStreamQuery` と `cuEventQuery` が NOT_READY を返し続ける。上限を 3 秒にして）で、**3 秒後に警告 1 行を出し、CPU の結果（R1、wR2 が CPU の run と同じ）で終わる**ことを確かめた。Windows の WDDM の TDR（約 2 秒）では、ドライバが `CUDA_ERROR_LAUNCH_TIMEOUT` を返すので、それは普通の失敗（`GpuError`）として CPU に戻る。
+
+**返す呼び出しの限界**（Driver API 12.9.1 の文書で確かめた。「確かめた文書（製品の作業）」）: `cuMemFree` は、`cuMemAllocAsync` などで取った物でない普通の確保には「暗黙の同期をしうる」（Memory Management: "For all other pointers, this API may perform implicit synchronization"）。`cuStreamDestroy` と `cuEventDestroy` は仕事が終わるのを待たずにすぐ戻る（資源は終わってから自動で解放される）。`cuMemFreeHost`、`cuModuleUnload`、`cuDevicePrimaryCtxRelease` には待つとも待たないとも書かれていない。API synchronization behavior の節は「どの CUDA の呼び出しも、内部の資源の取り合いなどで止まりうる」と書く。どれにも時間の引数が無く、問い合わせの関数も無いので、**返す呼び出しの中で固まるカードには上限を置けない**。そこで `Device.close` と `Product.close` は、返す前にキューを上限つきで待つ（`wait_for_the_queues`。応答しないカードはここで `hung` になり、何も返さずに終わる）。**問い合わせには答えたあとで、返す呼び出しの中で固まるカードは守れない**（限界として書く。そうなったカードは普通は問い合わせの時点で止まっている）。
 
 ### Windows の `nvcuda.dll`
 
@@ -355,6 +359,8 @@ conda-forge の `cuda-nvcc=12.0`（12.0.76）と `gxx_linux-64=12`（12.4.0）�
 
 - カードを開いたプロセスから `fork` した子（`fork_blocks` の worker。C++ のカーネルの無い道だけで使われ、そのときは単精度の積が無いのでカードは開かない）が `Device.close` を呼んでも、何もしない（`pid` を覚えている）。
 - 例外（Ctrl-C を含む）: `normal_sums_gpu` は `GpuError` ならカードを返して CPU でやり直し、ほかの例外（`KeyboardInterrupt` を含む）はスロットを空きにして（`Product.abandon`）、そのまま出す。偽のドライバの試験は `KeyboardInterrupt`、`ValueError` で、例外が出て、次の和が正しいことを見る。
+- **ドライバの側の `GpuError` でない例外も、警告 1 行で CPU に続ける**: PTX の `OSError`（読めない）、名前やログの `UnicodeDecodeError`、立ち上げのスレッドが作れない `RuntimeError`、`ctypes` の例外（`ArgumentError`、アクセス違反の `OSError`）。ドライバを呼ぶ関数（`Device.bind`、`Product` の `take`、`reuse`、`start`、`add`、`add_double`、`finish`）は `GpuError` 以外の `Exception` を `GpuError` にし（`_driver_calls`、`_as_error`: `型の名前: 文` を 1 行にして 200 字で切る）、`device`、`choose`、`library`、`driver` も同じに受ける。ブロックの行を作る側（`make_rows`）の例外は今までどおりそのまま出す。名前とログは `decode(errors="replace")`、JIT のログは 1 行にまとめて 200 字で切る。古すぎるドライバの `undefined symbol`（`cuDevicePrimaryCtxSetFlags_v2` などが無い。CUDA 11 より前）は「the NVIDIA driver is too old (it has no 関数名); driver r525 or newer is needed」にする。立ち上げのスレッドが作れなければ、最初の和が自分のスレッドで開く（待つ）。
+- **返し方**: `Device.close` は、キューを上限つきで待つ（エラーが返れば待つのをやめる。応答しなければ `hung`）。そのあとの解放は 1 つずつ戻り値と例外を無視して進め（`Device.give_back`。解放、ストリームとイベントの破棄、module の unload）、**最後に必ず primary context を返す**。「一度失敗したら、あとの呼び出しが全部同じエラー」のドライバ（起動の失敗のあとの context）でも、返す呼び出しは全部呼ばれる（偽のドライバの `fail(..., sticky=True)` で、`cuMemFree`・`cuMemFreeHost`・`cuEventDestroy`・`cuStreamDestroy`・`cuModuleUnload`・`cuDevicePrimaryCtxRelease` の呼び出しの数を見る）。`Product.close` も同じ形。
 - 終わり: カードは run のあとも開いたままプロセスの終わりまで持つ（同じプロセスの次の run が速い。試験が使う）。`atexit` の `Device.close` が、ストリームを待ってから、スロット、D、スクラッチ、module、ストリーム、primary context を返す。
 
 ### 壊れ方の試験（本物のカード、本物のコマンドライン）
@@ -370,7 +376,7 @@ conda-forge の `cuda-nvcc=12.0`（12.0.76）と `gxx_linux-64=12`（12.4.0）�
 | 途中（スロットの 8 つ目）が OOM | 同上 | |
 | サイクル 2 の `cuLaunchKernel` が失敗（719） | `the GPU failed in the product of cycle 2 (cuLaunchKernel: CUDA_ERROR_LAUNCH_FAILED ...)` | 8.1 s |
 | サイクル 3 の `cuMemcpyHtoDAsync` が失敗 | `the GPU failed in the product of cycle 3 (cuMemcpyHtoDAsync: ...)` | 8.0 s |
-| 持ち帰った和に NaN | **警告なし**。非有限の和は D-154 の安全策（`build`）が倍精度でやり直す（DEBUG のログだけ）。毎サイクルそうなるので遅い（10.5 s） | 10.5 s |
+| 持ち帰った和に NaN | **（直す前: 警告なし。毎サイクル倍精度でやり直すので遅かった: 10.5 s）** 直した後は下の「カードの和が有限でない」 | NNN_NAN |
 | ストリームが終わらない（`cuStreamQuery` が NOT_READY のまま。上限を 3 秒にして） | `the GPU failed in the product of cycle 1 (the GPU did not finish the work on the card in 3 seconds)` | 11.2 s |
 | イベントが終わらない（`cuEventQuery`） | `... did not finish the work of a block in 3 seconds` | 11.2 s |
 | `--gpu --gpu`、`--gpu name`（名前の前） | 警告なし、GPU の行が 1 つ | 6.9 s |
@@ -445,6 +451,10 @@ CPU の run は 8.2 秒（R1 と wR2 の列は同じ）。偽のドライバの�
 | Microsoft Learn: `__stdcall` | 注 | 「ARM と x64 では `__stdcall` は受け付けられ、無視される」 | `WinDLL` を使う理由（`cuda.h` の `CUDAAPI` は `_WIN32` で `__stdcall`） |
 | `cuda.h`（12.9） | `cuStreamSynchronize`、`cuStreamQuery`、`cuEventSynchronize`、`cuEventQuery` の説明、`CUDAAPI`、`CUDA_ERROR_NOT_READY` | 待つ関数に時間の引数が無い。問い合わせは `NOT_READY` を返す。`CUDAAPI` は `_WIN32` で `__stdcall`、それ以外は空 | `Device.poll`、待ちの上限 |
 | CPython の `Lib/ctypes/__init__.py`（3.14 の源を読んだ） | `CDLL._load_library`（Windows） | `winmode` が None なら `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`（アプリのフォルダを含む）で、名前に `\` か `/` があれば `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` が足される。`winmode` を渡せば、そのとおり使われる | `winmode=0x800` を渡す |
+| CUDA Driver API 12.9.1（`docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/`） | Memory Management の `cuMemFree` | 「`cuMemAllocAsync` などで取った物以外の確保には、暗黙の同期をしうる」。`cuMemFreeHost` には待つかどうかの記述が無い。どちらにも「前の非同期の起動のエラーを返しうる」の注 | 返す呼び出しの限界（待ちの上限）、`give_back` が戻り値を見ない理由 |
+| 同（Stream Management、Event Management） | `cuStreamDestroy`、`cuEventDestroy` | 仕事の途中でも**すぐ戻り**、資源は仕事が終わってから自動で解放される。`cuEventDestroy` は完了を待たない | 返す前に待つ必要が無い物と有る物（メモリ）の区別 |
+| 同（Module Management、Primary Context Management） | `cuModuleUnload`、`cuDevicePrimaryCtxRelease` | 待つとも待たないとも書かれていない。Release は「最後の参照を外すと context は reset される」 | 返す順（module、最後に primary context） |
+| 同（API synchronization behavior） | 2 節 | 「どの CUDA の呼び出しも、内部の資源の取り合いなどで、止まったり同期したりしうる」 | 返す呼び出しに上限を置けないという限界 |
 | Olex2 のソース（`docs/findings/olex2.md`） | `refinement_observer` | ` ** … **` の行は警告として拾われ、`Warning` を含めばオレンジ、ほかは赤 | 警告の形（`** Warning: --gpu: … **`） |
 
 ## 残る疑問
@@ -454,10 +464,10 @@ CPU の run は 8.2 秒（R1 と wR2 の列は同じ）。偽のドライバの�
 - **カードの種類によらずビットが同じ**は、PTX が丸めを指定した演算（`fma.rn`、`add.rn`）だけでできていること（PTX の `grep`。`test_gpu_ptx.py` が毎回見る）と、ptxas が浮動小数点の順を替えないこと（PTX ISA の `add`/`mul` の節）に基づく理由づけで、**2 種類目のカードでは確かめていない**（この機械は 1080 Ti だけ）。同じカードで、JIT し直した PTX（`.version` の行だけが違う 4 つ。12.0 と 12.9 の PTX を含む）が同じビットの積を返したことは確かめた。
 - **Windows**（`nvcuda.dll`、WDDM）と **macOS 以外の ARM**（Jetson など）は未確認。Windows は偽のドライバの試験（名前の差し替えと、System32 のフルパス）と、GitHub のランナー（カードが無い）で「ドライバが無い」の道が動くことまで。
 - **Driver API のスレッド安全**の明言が文書に見つからなかった（上）。
-- **複数 GPU の順位づけ**は偽のドライバで試験しただけ。本物の 2 枚の機械では未確認。x4 のスロットの速いカードは、x16 の遅いカードに転送で負けうる（見積もりは FP32 の公称だけ）。
-- **カードが固まったとき**: 待ちには上限がある（60 秒）が、同期の呼び出し（`cuMemAlloc`、`cuMemHostAlloc`、`cuMemcpyDtoH`）と、ドライバの中で止まる呼び出しには上限を置けない。本物のカードを応答させなくする試験はしていない。
-- **GPU の和が NaN になる**ことは、画面にも .lst にも出ない（D-154 の安全策が倍精度でやり直す。毎サイクルそうなる）。カードの故障を疑うなら、DEBUG のログ（`takanawa.single`）。
-- **サイクルの途中で p が変わる入力**（`L.S. n nrf` で ANIS が遅れて始まる）は、`plan` が最初の p で判定する（あとで p が増えても、判定は替えない。`Product` は p が替われば作り直す）。
+- **複数 GPU の順位づけ**は偽のドライバ（2 枚、3 枚）で試験しただけ。本物の 2 枚の機械では未確認。x4 のスロットの速いカードは、x16 の遅いカードに転送で負けうる（見積もりは FP32 の公称だけ）。
+- **カードが固まったとき**: 待ちには上限がある（60 秒）が、同期の呼び出し（`cuMemAlloc`、`cuMemHostAlloc`、`cuMemcpyDtoH`）と、ドライバの中で止まる呼び出しには上限を置けない。本物のカードを応答させなくする試験はしていない。返す呼び出し（`cuMemFree` など）の中で固まるカードにも上限は置けない（上の「待ちの上限」）。
+- **GPU の和が有限でない**とき（カードの故障、カーネルの誤り）は、CPU の単精度の和を同じ行から作り直して、原因を見分ける（下「カードの和が有限でない」）。CPU の和も有限でない入力（EXTI の列が float の範囲を超える、など）は、カードのせいにせず何も言わない。**見分けは最初の 1 回で付く**ので、「2 回続いたら」にはしていない。
+- **サイクルの途中で p が変わる入力**（`L.S. n nrf` で ANIS が遅れて始まる）は、`plan` が最初の p で判定する（あとで p が増えても、判定は替えない。`Product` は p が替われば、古い方を閉じてから作り直す）。本物のカードで 1 回回した（下「レビューの指摘の直し」）。
 - **`.lst` の `GPU:` の行の場所**: 頭（`Command line parameters` の近く）でなく、最初のサイクルの前（上の「文面」）。持ち主が頭を望むなら、`.lst` を後から書き直す道（行の長さを決めておいて上書き）か、構造が分かるまで頭を溜める道になる。
 - **ドライバの JIT キャッシュ**: 読み込み専用の HOME や `CUDA_CACHE_DISABLE` では、実行ごとに 0.076 秒かかる（許せる）。キャッシュの大きさは 92 KB。
 - **cuBLAS の `sgemm`**の誤差は測っていない（`ssyrk` だけ）。
