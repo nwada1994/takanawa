@@ -43,21 +43,68 @@ def test_adjustment_checked_general_shapes_are_accepted(variant):
 
 
 @pytest.mark.parametrize('old,new', [
-    ('6.308 6.308 6.466', '6.308 6.4 6.466'),
-    ('BASF 0.15 0.2', 'BASF 0.15'),
-    ('BASF 0.15 0.2', 'BASF 0.8 0.8'),
-    ('BASF 0.15 0.2', 'BASF -0.1 0.2'),
-    ('TWIN ', 'DFIX 1.6 0.02 S1 O2\nTWIN '),
+    ('BASF 0.15 0.2', 'BASF 0.15'),                    # one value too few
+    ('BASF 0.15 0.2', 'BASF 1.4 0.4'),                 # the sum is above the range that was compared
+    ('BASF 0.15 0.2', 'BASF -0.3 0.2'),                # a value below it
+    ('TWIN ', 'XNPD\nTWIN '),
+    ('TWIN ', 'CGLS 5\nTWIN '),
+    ('TWIN ', 'SWAT\nTWIN '),
 ])
 def test_unverified_general_twin_forms_are_refused(old, new):
     ins, _ = probe_twin_three.make_input()
     assert policy.check(insfile.read(ins.replace(old, new))).errors
 
 
-def test_four_component_twin_with_sump_is_refused():
+@pytest.mark.parametrize('old,new', [
+    ('6.308 6.308 6.466', '6.308 6.4 6.466'),         # the law does not keep the metric of the lattice (the form factors are the
+                                                        # measured index's, as shelxl has them)
+    ('BASF 0.15 0.2', 'BASF 0.8 0.8'),                 # the sum is above 1
+    ('BASF 0.15 0.2', 'BASF -0.1 0.2'),
+    ('BASF 0.15 0.2', 'BASF 1.2 0.2'),
+    ('TWIN ', 'DFIX 1.6 0.02 S1 O2\nTWIN '),         # restraints: whatever their strength
+    ('TWIN ', 'FLAT 0.1 S1 O2 O3 C4\nSIMU C1\nEADP S1 O2\nTWIN '),
+    ('BASF 0.15 0.2\n', ''),                          # three fixed fractions
+])
+def test_general_twin_forms_that_were_refused_are_accepted_now(old, new):
+    ins, _ = probe_twin_three.make_input()
+    assert not any('TWIN' in e for e in policy.check(insfile.read(ins.replace(old, new))).errors), policy.check(insfile.read(ins.replace(old, new))).errors
+
+
+def test_four_component_twin_with_sump_is_accepted_like_the_others():
     ins, _ = probe_twin_negative.make_input()
-    ins = ins.replace('TWIN ', 'SUMP 0.2 0.05 1 2\nTWIN ')
-    assert any('SUMP' in error for error in policy.check(insfile.read(ins)).errors)
+    ins = ins.replace('TWIN ', 'SUMP 0.2 0.05 1 2 1 3 1 4\nTWIN ')
+    assert not any('SUMP' in error for error in policy.check(insfile.read(ins)).errors)
+
+
+@pytest.mark.parametrize('twin, found', [
+    ('TWIN 0 1 0 1 0 0 0 0 -1 1', 'PARAMETER OUT OF RANGE'),     # shelxl: n of 2 or more
+    ('TWIN 0 1 0 1 0 0 0 0 -1 0', 'PARAMETER OUT OF RANGE'),
+    ('TWIN 0 1 0 1 0 0 0 0 -1 -2', 'PARAMETER OUT OF RANGE'),    # a negative n is even and 4 or less
+    ('TWIN 0 1 0 1 0 0 0 0 -1 -3', 'PARAMETER OUT OF RANGE'),
+    ('TWIN 0 1 0 1 0 0 0 0 -1 -5', 'PARAMETER OUT OF RANGE'),
+    ('TWIN 2 0 0 0 1 0 0 0 1', 'PARAMETER OUT OF RANGE'),         # the nearest integer to |det| is 1
+    ('TWIN 1 0 0 0 1 0 0 0 0', 'PARAMETER OUT OF RANGE'),
+    ('TWIN 0.49 0 0 0 1 0 0 0 1', 'PARAMETER OUT OF RANGE'),
+    ('TWIN 1.5 0 0 0 1 0 0 0 1', 'PARAMETER OUT OF RANGE'),
+    ('TWIN 0 1 0 1 0 0 0 0 -1 2.5', 'whole number'),              # shelxl reads 2.5 as 2
+    ('TWIN 0 1 0 1 0 0 0 0', 'nine numbers'),
+    ('TWIN 0.5 0 0 0 1 0 0 0 1 3', 'not integers is verified for n = 2 and -4 only'),
+])
+def test_what_shelxl_stops_for_is_stopped_with_its_words(twin, found):
+    ins, _ = probe_twin_negative.make_input()
+    ins = ins.replace('TWIN 0 1 0 1 0 0 0 0 -1 -4\nBASF 0.15 0.15 0.15', twin + '\nBASF 0.15 0.15 0.15')
+    assert any(found in e for e in policy.check(insfile.read(ins)).errors), policy.check(insfile.read(ins)).errors
+
+
+@pytest.mark.parametrize('twin', ['TWIN 0.5 0 0 0 1 0 0 0 -1', 'TWIN 0.51 0 0 0 1 0 0 0 1', 'TWIN 1.49 0 0 0 1 0 0 0 1',
+                                  'TWIN 0 0.5 0 1 0 0 0 0 1', 'TWIN -1 0 0 0 -1 0 0.5 0 1', 'TWIN 1 0 3 0 1 0 0 0 1',
+                                  'TWIN 0.5 0 0 0 1 0 0 0 -1 -4'])
+def test_matrices_that_shelxl_takes_are_taken(twin):
+    ins, _ = probe_twin_general_refine.make_input()
+    ins = ins.replace('TWIN 0 1 0 1 0 0 0 0 -1 2', twin)
+    if ' -4' in twin:
+        ins = ins.replace('BASF 0.2', 'BASF 0.3 0.1 0.1')
+    assert not any('TWIN' in e for e in policy.check(insfile.read(ins)).errors), policy.check(insfile.read(ins)).errors
 
 
 @pytest.mark.parametrize('instructions', ['TWIN', 'TWIN\nBASF 0.3',
@@ -74,9 +121,8 @@ def test_verified_twin_shapes_pass_policy(instructions):
     ('BASF 0.3', 'BASF without TWIN'),
     ('TWIN\nBASF 0.2 0.3', 'WRONG NUMBER OF BASF COEFFICIENTS FOR TWIN'),
     ('TWIN\nBASF', 'WRONG NUMBER OF BASF COEFFICIENTS FOR TWIN'),
-    ('TWIN\nTWIN', 'only the inversion twin'),
-    ('TWIN 1 0 0 0 1 0 0 0 1', 'only the inversion twin'),
-    ('TWIN -1 0 0 0 -1 0 0 0 -1 -2', 'only the inversion twin'),
+    ('TWIN\nTWIN', 'only one instruction'),
+    ('TWIN -1 0 0 0 -1 0 0 0 -1 -2', 'PARAMETER OUT OF RANGE'),
     ('TWIN\nEXTI 0.1', 'TWIN with EXTI'),
     ('TWIN\nSUMP 0.3 0.05 1 2', 'TWIN with this SUMP'),
 ])
@@ -179,19 +225,20 @@ def test_twin_accepts_the_riding_codes_and_the_sump_that_were_compared(instructi
     assert not any('TWIN with' in e for e in errors(instructions)), errors(instructions)
 
 
-def test_twin_exyz_passes_policy_and_the_general_twin_still_refuses_it():
+def test_twin_exyz_passes_policy_and_so_does_the_general_twin_with_the_instructions_of_the_inversion_twin():
     assert not any('TWIN with' in e for e in errors('TWIN\nBASF 0.2\nEXYZ C1 C1'))
     ins, _ = probe_twin_three.make_input()
-    ins = ins.replace('TWIN ', 'SAME C1 C1\nTWIN ')
-    assert any('TWIN with SAME' in e for e in policy.check(insfile.read(ins)).errors)
+    ins = ins.replace('TWIN ', 'SAME S1 > O2\nCHIV 2.5 0.1 S1\nEXYZ S1 O2\nTWIN ')
+    assert not any('TWIN with' in e for e in policy.check(insfile.read(ins)).errors)
 
 
-def test_extinction_twin_requires_refined_fractions_and_no_sump():
+def test_extinction_twin_requires_refined_fractions():
     ins, _ = probe_twin_three.make_input()
     ins = ins.replace('TWIN ', 'EXTI 0.01\nTWIN ')
     assert not policy.check(insfile.read(ins)).errors
     assert policy.check(insfile.read(ins.replace('BASF 0.15 0.2\n', ''))).errors
-    assert policy.check(insfile.read(ins.replace('TWIN ', 'SUMP 0.45 0.1 1 2 1 3\nTWIN '))).errors
+    # (the SUMP of the BASF numbers, which the plain path and the inversion twin take, is taken)
+    assert not policy.check(insfile.read(ins.replace('TWIN ', 'SUMP 0.45 0.1 1 2 1 3\nTWIN '))).errors
 
 
 def _with_free_variable_occupancies(ins):
@@ -202,22 +249,20 @@ def _with_free_variable_occupancies(ins):
 
 @pytest.mark.parametrize('maker', [probe_twin_three.make_input, probe_twin_general_refine.make_input,
                                    probe_twin_negative.make_input])
-def test_general_twin_refuses_free_variable_occupancies(maker):
-    """The comparisons of the general twins had no free variable in an occupancy: the 28a
-    acceptance of the inversion twin does not carry over (review of step 28b)."""
+def test_general_twin_accepts_free_variable_occupancies(maker):
+    """Free variables of occupancies were compared with the general twins at 0.4.0 (docs/findings/twin.md): five forms in
+    five groups agree with shelxl, so the general twins take them as the inversion twin does."""
     ins, _ = maker()
     assert 'FVAR 1.0\n' in ins and '11.00000' in ins
     assert policy.check(insfile.read(ins)).errors == []
-    found = policy.check(insfile.read(_with_free_variable_occupancies(ins))).errors
-    assert any('free variable in an occupancy' in e for e in found), found
+    assert policy.check(insfile.read(_with_free_variable_occupancies(ins))).errors == []
 
 
-def test_general_twin_refuses_free_variable_occupancy_from_part():
+def test_general_twin_accepts_free_variable_occupancy_from_part():
     ins, _ = probe_twin_three.make_input()
     ins = ins.replace('FVAR 1.0\n', 'FVAR 1.0 0.5\n').replace('S1 3', 'PART 1 21\nS1 3').replace(
         'O2 2', 'PART 0\nO2 2')
-    found = policy.check(insfile.read(ins)).errors
-    assert any('free variable in an occupancy' in e for e in found), found
+    assert policy.check(insfile.read(ins)).errors == []
 
 
 def test_inversion_twin_still_accepts_free_variable_occupancies():

@@ -179,7 +179,7 @@ def shifted_hkl(hkl_text, scale, shift, fraction, noise, seed=1):
     return "\n".join(out) + "\n   0   0   0    0.00    0.00\n"
 
 
-def run_both(ins_text, hkl_text, workdir, name, mem="2g", flags=("-t1",)):
+def run_both(ins_text, hkl_text, workdir, name, mem="2g", flags=("-t1",), shelxl_may_stop=False):
     """shelxl and takanawa on the same input ({program: (standard output, name.lst)}); see
     listing_format_check.run_both."""
-    return lfc.run_both(ins_text, hkl_text, workdir, name, mem=mem, flags=flags)
+    return lfc.run_both(ins_text, hkl_text, workdir, name, mem=mem, flags=flags, shelxl_may_stop=shelxl_may_stop)

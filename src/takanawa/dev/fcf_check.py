@@ -142,8 +142,26 @@ class Report:
             and self.phase_over == 0 and self.fo2_over == 0 and self.sigma_over == 0 and self.status_over == 0
 
 
-def compare(shelxl_text, takanawa_text, name="case"):
+def tie_sorted(doc):
+    """`doc` with each run of consecutive rows that have the same index put in the order of their Fo^2 and sigma (LIST 4).  A general
+    twin's measurements whose first component is absent are written under the index of a component, and two of them can have the same
+    index in one block of rows; shelxl's order of such rows was not found (docs/findings/twin.md, 0.4.0)."""
+    rows, run = [], []
+    for row in doc.rows + [None]:
+        if row is not None and run and row.hkl == run[0].hkl:
+            run.append(row)
+            continue
+        rows += sorted(run, key=lambda r: (r.values["fo2"], r.values["sigma"]))
+        run = [] if row is None else [row]
+    doc.rows = rows
+    return doc
+
+
+def compare(shelxl_text, takanawa_text, name="case", ties=False):
+    """`ties`: the rows of a run that have the same index may be in any order (`tie_sorted`)."""
     a, b = read(shelxl_text), read(takanawa_text)
+    if ties:
+        a, b = tie_sorted(a), tie_sorted(b)
     rep = Report(name)
     if a.title != b.title:
         rep.header.append("title %r / %r" % (a.title, b.title))

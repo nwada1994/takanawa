@@ -374,15 +374,23 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     ignored = {id(record) for record in ins.after_hklf}
     if (strict and not hklf5_mode and any(id(record) not in ignored for record in ins.by_keyword("TWIN"))
             and model.xray_structure.space_group().is_centric()
-            and not policy.is_verified_general_twin(ins)):
+            and not policy.is_general_twin(ins)):
         raise policy.Refused(["TWIN with centrosymmetric symmetry is not verified yet"])
+    if strict and not hklf5_mode and policy.is_general_twin(ins):
+        from . import twin as twin_module
+        matrix, number = policy.general_twin(ins)
+        pair = twin_module.equivalent_components(model.xray_structure.space_group(), matrix, number)
+        if pair is not None:
+            raise policy.Refused(["TWIN components %d and %d are related by a symmetry operation of the space group, so they have "
+                                  "the same intensities and BASF cannot be determined (SHELXL's values there are not verified)"
+                                  % pair])
     abin_wanted = policy.abin_used(parsed)
     if abin_wanted:
-        if not hklf5_mode and any(id(record) not in ignored and not policy.is_inversion_twin(record.words)
-                                  for record in ins.by_keyword("TWIN")):
-            # (the policy refuses this in the takanawa command; a development tool that skips it must not give a
-            # TWIN of another law one A + iB for the index of the measurement.  The lines of an inversion twin and of
-            # HKLF 5 data have the A + iB of their own index: native_rows.abin_lines)
+        if not hklf5_mode and not (strict or experimental_twin) and any(
+                id(record) not in ignored and not policy.is_inversion_twin(record.words) for record in ins.by_keyword("TWIN")):
+            # (a development tool that skips the policy, and does not ask for the general twin, must not give a TWIN of another
+            # law one A + iB for the index of the measurement: the lines of a general twin have A + iB of their own,
+            # native_rows.twin_partial)
             raise ValueError("ABIN with a TWIN other than the inversion twin is not supported")
         if strict and model.xray_structure.space_group().is_centric() and ins.latt is not None and ins.latt < 0:
             # (a centre written as SYMM with LATT -n: whether shelxl takes A + iB as for LATT n was not compared)
@@ -588,13 +596,14 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     basf_records = [record for record in ins.by_keyword("BASF")
                     if id(record) not in after_hklf]
     twin_components = ()
+    twin_law_rows = None
     if twin_records:
         from cctbx import sgtbx, xray
-        general_twin = experimental_twin or (strict and policy.is_verified_general_twin(ins))
+        general_twin = experimental_twin or (strict and policy.is_general_twin(ins))
         if general_twin:
             if (experimental_twin and strict) or len(twin_records) != 1:
                 raise ValueError("experimental TWIN requires one instruction and strict=False")
-            from .twin import integer_components
+            from .twin import components_of, law_rows
             words = twin_records[0].words
             if len(words) not in (9, 10):
                 raise ValueError("experimental TWIN requires an explicit matrix")
@@ -605,7 +614,8 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
             fractions = ([float(word.replace('D', 'E').replace('d', 'e'))
                           for record in basf_records for word in record.words]
                          if basf_records else None)
-            twin_components = integer_components(matrix, int(number), fractions)
+            twin_components = components_of(matrix, int(number), fractions)
+            twin_law_rows = law_rows(matrix, int(number))
         elif len(twin_records) != 1 or not policy.is_inversion_twin(twin_records[0].words):
             # the policy refuses these in the takanawa command; a development tool that skips
             # it (strict=False) must not take another matrix, or a second TWIN, for the inversion
@@ -616,8 +626,33 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
             component = xray.twin_component(
                 sgtbx.rot_mx((-1, 0, 0, 0, -1, 0, 0, 0, -1)), value, bool(basf_records))
             twin_components = (component,)
+    if strict and twin_law_rows is not None:
+        import numpy as np
+        from . import twin as twin_module
+        from .reflections import representatives
+        base = representatives(np.array(list(fo_sq.indices()), dtype=np.int64).reshape(-1, 3), fo_sq.space_group(),
+                               not fo_sq.anomalous_flag())
+        matrix, number = policy.general_twin(ins)
+        pair = twin_module.equivalent_components(model.xray_structure.space_group(), matrix, number, base)
+        if pair is not None:
+            raise policy.Refused(["TWIN components %d and %d are related by a symmetry operation of the space group, so they have "
+                                  "the same intensities and BASF cannot be determined (SHELXL's values there are not verified)"
+                                  % pair])
+        # (counted on the merged data before the reflections whose every component is absent are left out, the free ones among them)
+        ties = report.noisy_twin_ties
+        if ties:
+            raise policy.Refused(["TWIN with a matrix whose numbers are not integers or multiples of 1/16 makes %d component indices within "
+                                  "%g of a half (x.5; %g where a number of the matrix has five decimals or more): whether SHELXL rounds "
+                                  "them up or down depends on the last digit of its single precision, which was not found "
+                                  "(docs/findings/twin.md); write the matrix with integers or with halves, quarters, ... "
+                                  "(multiples of 1/16)" % (ties, twin_module.TIE_DISTANCE, twin_module.TIE_DISTANCE_LONG)])
+        count = report.uncertain_twin_lines
+        if count:
+            raise policy.Refused(["TWIN with a matrix whose numbers are not integers makes %d component indices on a plane or "
+                                  "axis of the systematic absences that are neither integers nor halves: what SHELXL does "
+                                  "with them was not found (docs/findings/twin.md)" % count])
     refinement = Refinement(model, fo_sq, damping=damping, limse=limse,
-                            extinction=extinction, twin_components=twin_components, swat=swat,
+                            extinction=extinction, twin_components=twin_components, twin_law_rows=twin_law_rows, swat=swat,
                             hklf5=hklf5_set,
                             basf=[float(word.replace("D", "E").replace("d", "e")) for word in basf_values]
                             if hklf5_set is not None and has_basf else None,
@@ -628,7 +663,8 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     if partial is not None:
         # (the reflections of the refinement: shelxl asks for the A + iB of the classes that they are in, not of those that only free
         # reflections of R_free are in, which have none; docs/findings/rfree.md, ABIN)
-        entries = _classes_without_partial_factors(partial, fo_sq, hklf5_set, model, twinned=bool(twin_components))
+        entries = _classes_without_partial_factors(partial, fo_sq, hklf5_set, model, twinned=bool(twin_components),
+                                                   law_rows=twin_law_rows)
         if entries:
             _stop_for_missing_factors(refinement, entries, n_cycles, res_path)
     initial = refinement.evaluate()
@@ -695,7 +731,7 @@ def _partial_factors(fab_path, model):
         raise Stop(str(e)) from None
 
 
-def _classes_without_partial_factors(partial, fo_sq, hklf5_set, model, twinned=False):
+def _classes_without_partial_factors(partial, fo_sq, hklf5_set, model, twinned=False, law_rows=None):
     """[(index, component number)] of what name.fab has no A + iB for, in the order SHELXL names them.  HKLF 4 data: the classes of
     the data, each once, by the largest (l, k, h) of the class (the order of name.fcf); with an inversion twin (`twinned`) each of them is
     two entries, the second component's at -h first (` (twin component  2)`) and the reflection's own after it, and the count is of
@@ -704,6 +740,30 @@ def _classes_without_partial_factors(partial, fo_sq, hklf5_set, model, twinned=F
     order of the file (a class that many lines are in is named for each of them), with the batch number of the line (the number of its
     domain: the name has ' (twin component n)' at 2 or more); a systematically absent line asks for no class, and the lines of the
     groups that SHEL, OMIT or a systematic absence dropped are not asked for (docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`)."""
+    if hklf5_set is None and law_rows is not None:
+        # a general twin: the lines of every component of every reflection, the reflections in the order of name.fcf (the largest
+        # (l, k, h) of the class), the components of a reflection from the last to the first, a line named at the index that the matrix
+        # makes of the representative with the number of its component (one that the symmetry extinguishes asks for no class),
+        # docs/findings/twin.md, `ABIN and general twins`
+        import numpy as np
+        from . import twin as twin_module
+        sg = model.xray_structure.space_group()
+        base = reflections.representatives(np.array([tuple(h) for h in fo_sq.indices()], dtype=np.int64).reshape(-1, 3), sg,
+                                           not fo_sq.anomalous_flag())
+        base = base[np.lexsort((base[:, 0], base[:, 1], base[:, 2]))]
+        entries = []
+        parts = [(np.asarray(base), np.zeros(len(base), dtype=bool))]
+        for law in law_rows:
+            rounded, exact = twin_module.component_indices(base, law)
+            parts.append((rounded, twin_module.absent_real(sg, exact)))
+        wanted = [partial.missing(rounded) for rounded, _ in parts]
+        missing_sets = [set(m) for m in wanted]
+        for i in range(len(base)):
+            for k in range(len(parts), 0, -1):       # (the last component first, the reflection's own line after the others)
+                rounded, absent = parts[k - 1]
+                if i in missing_sets[k - 1] and not absent[i]:
+                    entries.append((tuple(int(v) for v in rounded[i]), k))
+        return entries
     if hklf5_set is None:
         indices = [tuple(int(v) for v in h) for h in fo_sq.indices()]
         sg = model.xray_structure.space_group()
@@ -1749,7 +1809,7 @@ def _final(out, result, tables=None):
                 listing_values.most_disagreeable_rows(listing_values.listing_level(ins)), with_free_flag=True):
             # the index is that of the .fcf: the largest (l, k, h) of the class; of HKLF 5 data the index of
             # the measurement as it is written (nothing is merged; step T-1a)
-            if refinement.hklf5 is None:
+            if refinement.hklf5 is None and getattr(refinement, "twin_law_rows", None) is None:
                 hkl = fcf.representative(hkl, sg, friedel=friedel)
             out.lst_only(listing.worst_row(hkl, fo_sq, abs(fc_sq), error_esd, fc_rel, d, starred=fc_sq < 0 or is_free))
     # shelxl writes the BOND tables before the FMAP and GRID lines, and a failure of the tables
@@ -2109,7 +2169,10 @@ def _print_difference_map(out, result):
     with FMAP 2 (shelxl calculates no map without FMAP); the Q peaks went to the
     .res, and their table with the nearest atoms and the shortest distances between
     the peaks follows in the .lst (`_print_peaks`; none with a negative PLAN)."""
-    if result.refinement.twin_components and fourier_map_is_made(result.refinement):
+    if (result.refinement.twin_components and result.refinement.twin_law_rows is None
+            and fourier_map_is_made(result.refinement)):
+        # (the map of a general twin is shelxl's: the Q peaks, the highest peak and the deepest hole and the R1 after merging
+        # agree on five twins of two to four components, docs/findings/twin.md, 0.4.0)
         out.stars("Twin difference Fourier map, R1 and Q peaks may differ from SHELXL")
     if result.difference_error is not None:
         out.stars(result.difference_error)
@@ -2217,10 +2280,16 @@ def note_message(note):
     return text if text.startswith("Warning:") else "Warning: %s" % text
 
 
-def _fcf_text(result, label):
-    """The .fcf for the LIST the .ins asks for (see list_code)."""
+def _fcf_document(result, label, vector_length=fcf.VECTOR_LENGTH):
+    """The Document of the .fcf for the LIST the .ins asks for (see list_code); `vector_length`: SHELXL's maximum vector length (the -c of
+    the command line less 1), which the blocks of the LIST 4 of a general twin are (fcf.listed_order)."""
     ins = result.refinement.model.ins
-    return fcf.write(fcf.document(result.refinement, ins, label, list_code(ins)))
+    return fcf.document(result.refinement, ins, label, list_code(ins), vector_length)
+
+
+def _fcf_text(result, label, vector_length=fcf.VECTOR_LENGTH):
+    """The .fcf for the LIST the .ins asks for (see list_code)."""
+    return fcf.write(_fcf_document(result, label, vector_length))
 
 
 def run(name, threads=None, stream=None, flags=None):
@@ -2363,7 +2432,11 @@ def run(name, threads=None, stream=None, flags=None):
             # warnings, as every line SHELXL does not write (D-89, D119)
             out.stars(note_message(note))
         try:
-            Path(name + ".fcf").write_text(_fcf_text(result, label), encoding="latin-1")
+            document = _fcf_document(result, label, _vector_length(tables))
+            Path(name + ".fcf").write_text(fcf.write(document), encoding="latin-1")
+            if document.tied_rows:
+                out.stars("Warning: LIST 4 of a general twin has %d rows written under the same index as another row of their block; "
+                          "their order may differ from SHELXL's" % document.tied_rows)
         except Exception as e:      # noqa: BLE001 - reported as shelxl reports errors
             out.stars("%s: %s" % (type(e).__name__, e))
         try:

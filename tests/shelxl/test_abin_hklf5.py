@@ -293,7 +293,7 @@ def stop_case(s, groups, dropped, basf=(0.3,), extra=("ABIN",), scale_of=None, l
 def assert_the_same_stop(tmp_path, ins, lines, fab, ls=0, expect=None):
     """Both programs stop with the same lines (the classes named, the count), the same format of name.lst and standard output, the
     same name.res (the input as a .res) and an empty name.fcf.  `expect`: the count of ` ** TERMINATED BECAUSE n ...` (0: no stop)."""
-    out = a.run_both(tmp_path, ins, lines, fab)
+    out = a.run_both(tmp_path, ins, lines, fab, shelxl_may_stop=bool(expect))
     assert a.stars_and_lines(out["shelxl"][0]) == a.stars_and_lines(out["takanawa"][0])
     assert a.stars_and_lines(out["shelxl"][1]) == a.stars_and_lines(out["takanawa"][1])
     stopped = [l for l in a.stars_and_lines(out["shelxl"][0]) if "TERMINATED" in l]
@@ -460,7 +460,7 @@ def test_a_line_of_name_fab_for_a_systematically_absent_index_is_not_added_as_in
 def test_a_twin_with_hklf5_and_abin_is_illegal_as_without_abin(tmp_path):
     for k, twin in enumerate(["TWIN", "TWIN -1 0 0 0 -1 0 0 0 -1", "TWIN 1 0 0 0 -1 0 0 0 -1 2"]):
         ins, lines, fab = case("P2(1)/c", extra=("ABIN", twin), lists=("LIST 4",))
-        out = a.run_both(tmp_path / str(k), ins, lines, fab)
+        out = a.run_both(tmp_path / str(k), ins, lines, fab, shelxl_may_stop=True)
         for which in (0, 1):
             assert t.stars_and_ruler(out["shelxl"][which]) == t.stars_and_ruler(out["takanawa"][which]) == (["** ILLEGAL TWIN/HKLF COMBINATION **"], [])
 

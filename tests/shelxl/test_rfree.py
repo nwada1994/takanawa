@@ -410,7 +410,7 @@ def test_the_classes_without_a_line_are_asked_for_by_the_reflections_of_the_refi
     assert len(dropped) == 3 * len(wanted), "the data have too few classes of that kind"
     kept = [r for r in fab.splitlines()[:-1] if reflections.representative(tuple(int(v) for v in r.split()[:3]), sg, friedel=True) not in dropped]
     short = "\n".join(kept) + "\n0 0 0 0 0\n"
-    out = ab.run_both(tmp_path / "short", ins, lines, short)
+    out = ab.run_both(tmp_path / "short", ins, lines, short, shelxl_may_stop=which != "free")
     if which == "free":
         # no stop, and what the run gives is what it gave with the complete file (each program's own: R1, wR2, GooF, R1(Free) and Nfree)
         numbers = lambda text: [l for l in text.splitlines() if l.strip().startswith(("R1", "wR2", "GooF", "Nfree"))]
@@ -442,6 +442,21 @@ def test_a_general_twin_of_two_components_with_r_free(tmp_path):
     ins, hkl = probe_twin_general_refine.make_input("plain")
     synthetic_free(tmp_path, ins, hkl.rstrip("\n").split("\n"),
                    known_check={"Flack x": None, "Parsons x": None, "absolute structure block": None})
+
+
+@slow
+@pytest.mark.parametrize("name", ["pm1_three", "c2c_two", "p212121_neg4"])
+def test_the_general_twins_of_0_4_0_with_r_free(tmp_path, name):
+    """Three of the forms of tests/shelxl/test_general_twin.py (three components in P-1, two with the lines that the centring
+    extinguishes in C2/c, four with the Friedel opposites in P2(1)2(1)2(1)): the free reflections are counted as shelxl counts them,
+    and R1(Free), the sums and the .fcf (LIST 4: the free reflections are `x`) are shelxl's.  No Flack x is written for a twin."""
+    import test_general_twin as gt
+    symbol, law, n, seed, fractions = gt.LAWS[name]
+    import twin_inputs as ti
+    ins, hkl, _ = ti.make(symbol, seed, law, n, fractions=list(fractions), cycles=6)
+    ins = ins.replace("HKLF 4", "LIST 4\nHKLF 4")
+    synthetic_free(tmp_path, ins, hkl.rstrip("\n").split("\n"), known_check={"Flack x": None, "Parsons x": None,
+                                                                              "absolute structure block": None})
 
 
 @slow

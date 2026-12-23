@@ -524,7 +524,8 @@ class Refinement:
 
     def __init__(self, model, fo_sq, damping=0.7, limse=15.0,
                  weighting_b="smtbx", riding_u="shelxl", may_parallelise=True,
-                 extinction=None, twin_components=(), swat=None, hklf5=None, basf=None, abin=None, free=None):
+                 extinction=None, twin_components=(), swat=None, hklf5=None, basf=None, abin=None, free=None,
+                 twin_law_rows=None):
         self.model = model
         # R_free (rfree.FreeSet): `fo_sq` is the work set, and `free.free` the reflections left out of it
         self.free = free
@@ -552,6 +553,13 @@ class Refinement:
         # seconds of the rows of name.lst's time profile that the cycles take (listing.py)
         self.timing = {"Structure factors and derivatives": 0.0, "Solve l.s. equations": 0.0}
         self.twin_components = tuple(twin_components)
+        # the matrices of the components after the first as the TWIN instruction has them (twin.law_rows); None: those of the components
+        self.twin_law_rows = None if twin_law_rows is None else [np.asarray(law) for law in twin_law_rows]
+        if self.twin_law_rows and native_rows.LIB is None:
+            from . import twin as twin_module
+            reason = twin_module.needs_kernel(model.xray_structure.unit_cell(), model.xray_structure.space_group(), self.twin_law_rows)
+            if reason:
+                raise NotImplementedError("a general TWIN with %s needs takanawa's C++ kernel (scripts/build_native.sh)" % reason)
         self.k_res = None       # osf^2 of an L.S. 0 run that keeps the osf of the input (job.py)
         self._restrained = bool(model.distance_restraints or model.chiv_restraints or model.sump_restraints or model.delu_restraints or model.rigu_restraints or model.similar_adp_restraints or any(len(g.atoms) > 3 for g in model.flat_restraints)) or any(len(g.pairs) > 1 for g in model.sadi_restraints) or any(
             name.endswith('proxies') and proxies is not None and len(proxies)
@@ -728,9 +736,14 @@ class Refinement:
             for instruction in shelx_restraints.read_instructions(model.ins):
                 if instruction.keyword == "XNPD":
                     self._u_floor = instruction.parameters[0]
-        # (HKLF 5: every line is calculated at its own index, so the floor is that of the highest resolution of all of
+        # (HKLF 5 and a general twin: every line is calculated at its own index, so the floor is that of the highest resolution of all of
         # them, the components' too)
-        self._calc_floor = adp.calc_floor(fo_sq.d_min() if hklf5 is None else min(fo_sq.d_min(), hklf5.d_min()))
+        d_min = fo_sq.d_min() if hklf5 is None else min(fo_sq.d_min(), hklf5.d_min())
+        if self.twin_law_rows:
+            # (a general twin: the lines of the components too, whose d is smaller where the matrix does not keep the metric of the lattice)
+            from . import twin as twin_module
+            d_min = min(d_min, twin_module.component_d_min(model.xray_structure.unit_cell(), fo_sq.space_group(), fo_sq, self.twin_law_rows))
+        self._calc_floor = adp.calc_floor(d_min)
         self._raise_input()
         self._setup()
 
@@ -802,6 +815,7 @@ class Refinement:
         # HKLF 5: the set that the rows of the measurements take the lines of their components from
         # (normal_eqns.hklf5_rows); its measurements are the observations of the least squares
         self.ls.hklf5 = self.hklf5
+        self.ls.twin_laws = self.twin_law_rows
         self.ls.swat = self.swat
         self.ls.distance_restraints = self.model.distance_restraints
         self.ls.sadi_restraints = self.model.sadi_restraints
@@ -833,6 +847,17 @@ class Refinement:
         if self._linear_transform is not None:
             self.ls.linear_covariance = self._linear_covariance
         if self._held:
+            if self.twin_components:
+                # an atom whose U is below the floor (in the input, or after the last cycle) takes the Debye-Waller correction (dwcut),
+                # which the lines of a twin do not carry (the BLAS-3 rows of normal_eqns refuse it, and at L.S. 0 the statistics would
+                # silently come from smtbx's own route, which makes other components than SHELXL does: a general twin with a matrix whose
+                # numbers are not integers, a centred lattice, a matrix that does not keep the point group).  `_setup` runs at the input
+                # and at the start of every cycle and of the final statistics
+                labels = [self.model.xray_structure.scatterers()[i].label for i in sorted(self._held)]
+                raise ValueError("TWIN with an atom whose U is below the floor of the Debye-Waller "
+                                 "exponent (%s%s, %s) is not verified yet"
+                                 % (labels[0], " and %d more" % (len(labels) - 1) if len(labels) > 1 else "",
+                                    "in the input" if not self.cycles else "after cycle %d" % len(self.cycles)))
             if self.twin_fractions:
                 # the correction is made at the index of the measurement; the components of an HKLF 5 group have
                 # their own indices (the rows of step T-1a carry no such correction)
@@ -847,6 +872,17 @@ class Refinement:
                 raise NotImplementedError("ABIN with an atom whose U is below the floor of the Debye-Waller "
                                           "exponent (%s) is not verified yet" % labels[0])
             self.ls.dw_correction = dwcut.Correction(self.model.xray_structure, self._held)
+        if self.twin_law_rows and not native_rows.usable(self.ls):
+            # a general twin that the kernel does not take (a weighting that is not SHELXL's, a mask, extinction of another program) falls to
+            # smtbx's own route, which has the components of the measured index and the number of the centring translations for an index
+            # that the lattice extinguishes: it is SHELXL's only where the matrices are integers that keep the metric and the point group,
+            # in a lattice with no centring
+            from . import twin as twin_module
+            reason = twin_module.needs_kernel(self.model.xray_structure.unit_cell(), self.model.xray_structure.space_group(),
+                                              self.twin_law_rows)
+            if reason:
+                raise NotImplementedError("a general TWIN with %s is calculated on takanawa's C++ kernel only, which this refinement "
+                                          "does not use" % reason)
 
     @property
     def basf_fractions(self):
@@ -1153,16 +1189,7 @@ class Refinement:
         self._setup()
         self.timing["Structure factors and derivatives"] += time.perf_counter() - setup_started
         sites_at_start = tuple(tuple(site) for site, _ in self._atoms())
-        if self._held and self.twin_components:
-            # an atom whose U is below the floor (in the input, or after the last cycle) takes
-            # the Debye-Waller correction (dwcut), which the BLAS-3 twin rows do not carry
-            # (normal_eqns); stop here with the atom instead of in the rows.  (HKLF 5 data stop
-            # in `_setup`, which has run above: `twin_fractions` are never empty then)
-            labels = [self.model.xray_structure.scatterers()[i].label for i in sorted(self._held)]
-            raise ValueError("TWIN with an atom whose U is below the floor of the Debye-Waller "
-                             "exponent (%s%s, %s) is not verified yet"
-                             % (labels[0], " and %d more" % (len(labels) - 1) if len(labels) > 1 else "",
-                                "in the input" if not self.cycles else "after cycle %d" % len(self.cycles)))
+        # (an atom whose U is below the floor stops a TWIN in `_setup`, which has run above)
         self._set_weighting()
         # the solver's shifts and the listing use one covariance matrix
         self._origin_was_applied = True
@@ -1879,6 +1906,14 @@ class Refinement:
         # starred, as SHELXL does (job.py; docs/findings/differential-stage34-fixes.md)
         d = np.asarray(fo.d_spacings().data().as_numpy_array())
         indices = fo.indices()
+        if getattr(self, "twin_law_rows", None) is not None:
+            # a general twin: the index of the .fcf, which is that of a component for a measurement whose first component is absent
+            # (the table is written under it: fcf.written_indices)
+            from . import fcf
+            group = self.model.xray_structure.space_group()
+            own = np.array(list(fo.indices()), dtype=np.int64).reshape(-1, 3)
+            reps = [tuple(int(v) for v in h) for h in reflections.representatives(own, group, not fo.anomalous_flag())]
+            indices = fcf.written_indices(self, reps)[0]
         if getattr(self, "hklf5", None) is not None:
             # a measurement is shown under its label (hklf5.Hklf5Set.labels), whose d is that of the label
             labels = self.hklf5.labels
@@ -1890,6 +1925,7 @@ class Refinement:
         if free is not None and free.n_free and getattr(self, "hklf5", None) is None:
             from . import fcf
             reps, intensity, m_free, _, _ = fcf.calculated_intensities(self, free.free, abin=False)
+            reps = fcf.written_indices(self, reps)[0]
             fo_free = np.asarray(free.free.data().as_numpy_array(), dtype=float)
             sigma_free = np.asarray(free.free.sigmas().as_numpy_array(), dtype=float)
             corrected = m_free * intensity
@@ -1929,7 +1965,8 @@ class Refinement:
         fc_sq = np.asarray(ls.fc_sq.data().as_numpy_array(), dtype=float)
         w = np.asarray(ls.weights.as_numpy_array(), dtype=float)
         wd2 = w * (fo_sq - k * fc_sq) ** 2
-        fo_amp = np.sqrt(np.maximum(fo_sq, 0.0))
+        # (a negative Fo^2 is |Fo| = sqrt(|Fo^2|) in the R1 of the groups of the analysis; the R1 of the refinement has 0 for it)
+        fo_amp = np.sqrt(np.abs(fo_sq))
         fc_amp = np.sqrt(np.maximum(k * fc_sq, 0.0))
         fo_scaled = fo_sq / k
         fc_shown = fc_sq
@@ -1954,14 +1991,96 @@ class Refinement:
         measurements under their labels (the index of a measurement may repeat)."""
         return self.hklf5.labelled() if self.hklf5 is not None else self.ls.observations.fo_sq
 
+    def written_rows(self):
+        """(written, own, moved) of the Fourier observations of a general twin: the index each is written under (fcf.written_indices), the
+        index of the measurement (`own`, as in the merged data), and where the two differ (`moved`: the measurement's first component is a
+        systematic absence and the index is that of a component that is present); None without a general twin."""
+        if self.twin_law_rows is None:
+            return None
+        from . import fcf
+        fo = self.fourier_observations()
+        group = self.model.xray_structure.space_group()
+        own = np.array(list(fo.indices()), dtype=np.int64).reshape(-1, 3)
+        reps = reflections.representatives(own, group, not fo.anomalous_flag())
+        written = np.array(fcf.written_indices(self, [tuple(h) for h in reps])[0], dtype=np.int64).reshape(-1, 3)
+        return written, own, np.any(written != reps, axis=1)
+
+    def fourier_indices(self):
+        """The indices that the Fourier data are classed and calculated at, for the observations of `fourier_observations`: their own,
+        and, in a general twin, for a measurement whose own index is a systematic absence, the index that the matrix of the first
+        component that is present makes of it (fcf.written_indices; the .fcf writes it under that index and shelxl takes it into the class
+        of that index)."""
+        rows = self.written_rows()
+        if rows is None:
+            return self.fourier_observations().indices()
+        return flex.miller_index([tuple(int(v) for v in h) for h in rows[0]])
+
+    def fourier_rank(self):
+        """The place of each Fourier observation of a general twin in the order of the .fcf (the largest (l, k, h) of the class of its own
+        index first); None without a general twin."""
+        rows = self.written_rows()
+        if rows is None:
+            return None
+        fo = self.fourier_observations()
+        reps = reflections.representatives(rows[1], self.model.xray_structure.space_group(), not fo.anomalous_flag())
+        rank = np.empty(len(reps), dtype=np.int64)
+        rank[np.lexsort((reps[:, 0], reps[:, 1], reps[:, 2]))] = np.arange(len(reps))
+        return rank
+
+    def line_f0(self, indices, own, lines=False):
+        """F0 (f'' set to zero) of the lines of a general twin at `indices` (n x 3) whose measurements have the indices `own`: the form
+        factors and the isotropic Debye-Waller factor at the measurement's own index, the anisotropic one and the phase at the line's (the
+        lines of the least squares, fourier_data.component_factors), with the A + iB of ABIN of the line (`lines`: at the line's own index,
+        as the lines of a component have it; else as a measurement at that index has it)."""
+        xs = self.model.xray_structure
+        cs = xs.crystal_symmetry()
+        zero = fourier.component_factors(indices, own, cs, xs, held=self._held, abin=False,
+                                         absent=np.zeros(len(indices), dtype=bool), zero_fdp=True)
+        partial = getattr(xs, "_takanawa_abin", None)
+        if partial is not None:
+            added = np.asarray(partial.at(indices, lines=lines), dtype=complex)
+            zero = zero + (np.real(added) if partial.centric else added)
+        return zero
+
+    def fourier_f0(self, fo, indices):
+        """|F0| of the Fourier observations `fo` at `indices` (fourier_indices): at the index of each, and, for a measurement of a general
+        twin that is written under the index of a component, F0 of that component's line (line_f0)."""
+        xs = self.model.xray_structure
+        f0 = fourier.f0_amplitudes(fo, xs, held=self._held, swat=self.swat, kept=self._kept_factors, indices=indices)
+        rows = self.written_rows()
+        if rows is None or not rows[2].any():
+            return f0
+        written, own, moved = rows
+        f0 = np.array(f0, dtype=float)
+        f0[moved] = np.abs(self.line_f0(written[moved], own[moved], lines=True))
+        return f0
+
+    def class_f0(self, data, indices):
+        """F0 (complex, f'' set to zero) of the classes of the Fourier data `data` at `indices` (n x 3, the class's index or the one
+        written): that of the structure at the index, except where the class's last member is a measurement of a general twin that is
+        written under the index of a component, which gives its line's F0 there (line_f0; the .fcf has its Fc and phase)."""
+        xs = self.model.xray_structure
+        indices = np.asarray(indices, dtype=np.int64).reshape(-1, 3)
+        zero = np.array(fourier.structure_factors(indices, xs.crystal_symmetry(), xs, held=self._held, parts="F0")[1], dtype=complex)
+        rows = self.written_rows()
+        if rows is None or data.last is None:
+            return zero
+        _, own, moved = rows
+        pick = moved[data.last]
+        if pick.any():
+            zero[pick] = self.line_f0(indices[pick], own[data.last[pick]])
+        return zero
+
     def _fourier_data_at_scale(self, scale):
         ls = self.ls
         fo = self.fourier_observations()
         xs = self.model.xray_structure
-        f0 = fourier.f0_amplitudes(fo, xs, held=self._held, swat=self.swat, kept=self._kept_factors)
+        indices = self.fourier_indices()
+        f0 = self.fourier_f0(fo, indices)
         if self.extinction is None:
-            return fourier.build(fo.indices(), fo.crystal_symmetry(), fo.data(), fo.sigmas(),
-                                 ls.fc_sq.data(), f0, scale, skip_unusable=self.hklf5 is not None)
+            return fourier.build(indices, fo.crystal_symmetry(), fo.data(), fo.sigmas(),
+                                 ls.fc_sq.data(), f0, scale, skip_unusable=self.hklf5 is not None or self.twin_law_rows is not None,
+                                 last_rank=self.fourier_rank())
         if self.basf_fractions:
             raw = np.asarray(ls.fc_sq.data(), dtype=float) / ls.extinction_multipliers
         else:
@@ -1969,8 +2088,9 @@ class Refinement:
             raw = np.abs(full) ** 2
         multipliers = [self.extinction.compute(h, float(value), False)[0]
                        for h, value in zip(fo.indices(), raw)]
-        return fourier.build(fo.indices(), fo.crystal_symmetry(), fo.data(), fo.sigmas(),
-                             raw, f0, scale, extinction_multipliers=multipliers, skip_unusable=self.hklf5 is not None)
+        return fourier.build(indices, fo.crystal_symmetry(), fo.data(), fo.sigmas(),
+                             raw, f0, scale, extinction_multipliers=multipliers, skip_unusable=self.hklf5 is not None or self.twin_law_rows is not None,
+                             last_rank=self.fourier_rank())
 
     def r1_after_friedel_merging(self):
         """(R1, n) over the Friedel classes of the Fourier data, as the listing
@@ -2265,7 +2385,9 @@ class Refinement:
                 if self._twin_n_f is None:
                     component, stop = reflections.hklf4_twst(ins)
                     component = None if stop else component
-                    self._twin_n_f = (n_f if component == 1 else reflections.laue_count(
+                    # (the set of the statistics has the systematic absences of the component left out: the data of a twin keep the
+                    # reflection that another component makes present, which is no point of the count)
+                    self._twin_n_f = (n_f if component == 1 and not self.twin_law_rows else reflections.laue_count(
                         reflections.twin_statistics_set(fo_sq, ins, component)))
                 n_f = self._twin_n_f
         return n_f

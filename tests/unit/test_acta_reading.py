@@ -302,31 +302,28 @@ def test_with_an_acta_data_without_an_equivalent_are_said_to_be_merged_on_the_te
 
 def general_twin_text(*lines, twin="TWIN 0 -1 0 1 -1 0 0 0 1 3"):
     """A hexagonal cell of P-1 with two atoms and the general twin of three components that the twin checks know
-    (is_verified_general_twin)."""
+    (is_general_twin)."""
     return "\n".join(["TITL twin", "CELL 0.75 10.0 10.0 12.0 90 90 60", "ZERR 2 0.001 0.001 0.001 0 0 0.01", "LATT 1",
                       "SFAC C O", "UNIT 2 2", "L.S. 3", *lines, "FVAR 1.0", "C1 1 0.2 0.3 0.4 11.0 0.02",
                       "O1 2 0.4 0.1 0.6 11.0 0.03", twin, "BASF 0.3 0.2", "HKLF 4", "END", ""])
 
 
-def test_acta_with_a_general_twin_is_a_warning_that_names_what_is_left_out_and_not_an_error():
+def test_acta_with_a_general_twin_keeps_its_fmap_2_now_that_the_general_twins_take_an_fmap():
+    """The difference map of a general twin was compared with shelxl at 0.4.0 (Q peaks, highest peak, deepest hole, R1 after merging:
+    docs/findings/twin.md), so nothing is left out and nothing is named."""
     ins = insfile.read(general_twin_text("ACTA"))
-    assert policy.is_verified_general_twin(ins) and policy.general_twin_refuses_fmap(ins)
+    assert policy.is_general_twin(ins) and not policy.general_twin_refuses_fmap(ins)
     v = policy.check(ins)
-    twin_errors = [e for e in v.errors if "FMAP" in e]
-    assert twin_errors == [] and v.errors == [], v.errors
-    named = [w for w in v.warnings if "FMAP" in w]
-    assert v.warnings[0].startswith(CIF_WARNING) and len(named) == 1
-    assert "FMAP 2" in named[0] and "no difference map" in named[0] and "Q peaks" in named[0]
-    assert named[0].endswith("(line %d)" % ins.acta.record.first_line)
-    # the outputs that need the map are not made; the rest of what ACTA implies is
-    assert fourier.settings(ins) is None
+    assert v.errors == [], v.errors
+    assert not any("FMAP" in w or "difference map" in w for w in v.warnings)
+    assert fourier.settings(ins).code == 2
     assert job.list_code(ins) == 4
 
 
-def test_a_written_fmap_with_a_general_twin_stops_the_run_as_before_and_acta_does_not_change_that():
+def test_a_written_fmap_with_a_general_twin_is_accepted():
     for lines in (["FMAP 2"], ["ACTA", "FMAP 2"], ["FMAP -2", "PLAN 5"]):
         v = policy.check(insfile.read(general_twin_text(*lines)))
-        assert any("TWIN with FMAP is not verified yet" in e for e in v.errors), (lines, v.errors)
+        assert not any("TWIN with FMAP" in e for e in v.errors), (lines, v.errors)
 
 
 def test_acta_keeps_its_fmap_2_with_the_twins_that_take_an_fmap_and_without_a_twin():
@@ -338,18 +335,18 @@ def test_acta_keeps_its_fmap_2_with_the_twins_that_take_an_fmap_and_without_a_tw
         assert not any("difference map" in w for w in policy.check(ins).warnings)
 
 
-def test_the_one_rule_of_the_general_twin_and_the_fmap_can_be_taken_away_at_once(monkeypatch):
-    # when a general twin takes an FMAP "FMAP" leaves the set of what is not verified: a written FMAP is no more refused, and the
-    # FMAP 2 of an ACTA is calculated
-    monkeypatch.setattr(policy, "GENERAL_TWIN_UNVERIFIED", policy.GENERAL_TWIN_UNVERIFIED - {"FMAP"})
+def test_the_one_rule_of_the_general_twin_and_the_fmap_can_be_put_back_at_once(monkeypatch):
+    # "FMAP" in the set of what a general twin was not compared with: a written FMAP is refused, and the FMAP 2 of an ACTA is left out
+    monkeypatch.setattr(policy, "GENERAL_TWIN_UNVERIFIED", frozenset({"FMAP"}))
     ins = insfile.read(general_twin_text("ACTA"))
-    assert not policy.general_twin_refuses_fmap(ins)
-    assert fourier.settings(ins).code == 2
-    assert not any("difference map" in w for w in policy.check(ins).warnings)
-    assert not any("TWIN with FMAP" in e for e in policy.check(insfile.read(general_twin_text("FMAP 2"))).errors)
+    assert policy.general_twin_refuses_fmap(ins)
+    assert fourier.settings(ins) is None
+    assert any("difference map" in w for w in policy.check(ins).warnings)
+    assert any("TWIN with FMAP" in e for e in policy.check(insfile.read(general_twin_text("FMAP 2"))).errors)
 
 
-def test_a_run_with_acta_and_a_general_twin_goes_through_without_the_map(tmp_path, capsys):
+
+def test_a_run_with_acta_and_a_general_twin_goes_through_with_the_map(tmp_path, capsys):
     # the whole command on made-up data of the general twin of three components: the refinement is not stopped by the ACTA, and what
     # needs the FMAP 2 is not written (no peaks in the .lst and the .res); the .fcf of LIST 4 and the warning are
     import os
@@ -371,10 +368,9 @@ def test_a_run_with_acta_and_a_general_twin_goes_through_without_the_map(tmp_pat
             assert cli.main([name]) == 0
             out = capsys.readouterr().out
             lst, res = (tmp_path / (name + ".lst")).read_text(), (tmp_path / (name + ".res")).read_text()
-            assert res.strip() and "Highest peak" not in lst and "Highest difference peak" not in res
-            assert ("ACTA implies an FMAP 2" in out) == bool(acta)
+            # (the map of a general twin is calculated where the ACTA asks for it, with no warning that it may differ)
+            assert res.strip() and ("Highest peak" in lst) == bool(acta) and ("Highest difference peak" in res) == bool(acta)
+            assert "ACTA implies an FMAP 2" not in out and "Twin difference Fourier" not in out
             assert (tmp_path / (name + ".fcf")).exists()
-        assert ("ACTA implies an FMAP 2, which is not verified with this TWIN" in
-                (tmp_path / "acta.lst").read_text())
     finally:
         os.chdir(old)

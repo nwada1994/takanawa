@@ -13,9 +13,10 @@ Version: takanawa @VERSION@ (@COMMIT@), built @BUILD_DATE@, Python @PYTHON@
 
 This Windows version was built on a Windows runner of GitHub Actions, and on
 the same runner it was checked to give the same output as the Python version
-for the inputs of 9 published COD structures. It has not yet been tried on a
-Windows machine of our own. If it does not work, please report what happened
-(the messages shown and the kind of input).
+for the inputs of 9 published COD structures. A build of 0.4.0 was also run on
+a PC with Windows 11 and an Intel processor, in the Command Prompt and from
+Olex2 1.5, and gave SHELXL's R1 for a published structure. If it does not work,
+please report what happened (the messages shown and the kind of input).
 This zip does not contain Microsoft's Visual C++ run-time. On the runner it
 ran with the Visual C++ run-time installed there. On a PC without it, install
 the "Visual C++ Redistributable" described below before running it.
@@ -122,23 +123,36 @@ adding a part between two marks to etc\scripts\customScripts.py (the file that
 Olex2 does not update) and by writing a small script in
 %LOCALAPPDATA%\takanawa\olex2. Windows asks for the rights of an administrator
 where it has to. A copy of the old customScripts.py stays beside it
-(customScripts.py.takanawa-backup): --remove-olex2 does not delete it. If no
-Olex2 is found, give its folder: takanawa.exe --setup-olex2
-"C:\path\to\Olex2-1.5". Restart Olex2. Olex2 starts takanawa by its file name
-from the PATH, as it starts shelxl; if the PATH has no takanawa.exe, the path of
-the file that you ran is added to the PATH of Olex2 while it runs, and if you
-move that file, run the command again. takanawa.exe --remove-olex2 takes the
-part and the script out again (a structure saved with takanawa as its refinement
-program cannot read its settings in an Olex2 without it); with a folder given,
-the script goes too, unless another Olex2 in the usual places has the part, so
-an Olex2 that was set up by its folder elsewhere then has the part but nothing
-to import (run --setup-olex2 again). Use the one file takanawa.exe in Olex2:
-Olex2 sets PYTHONHOME and LIBTBX_BUILD for the programs it starts, which the one
-file takes away. takanawa writes no CIF: make the CIF with shelxl. The script is
-read from your own folder: if you run Olex2 as an administrator, a program of
-yours that rewrites the script runs with those rights, so do not run Olex2 as an
-administrator. Only folders made like the Olex2 1.5 distribution and stand-ins
-for Olex2's own Python were used to try this, not Olex2.
+(customScripts.py.takanawa-backup): --remove-olex2 does not delete it; a file
+with the same content as a copy is not copied again. If no Olex2 is found, give
+its folder: takanawa.exe --setup-olex2 "C:\path\to\Olex2-1.5". Restart Olex2.
+Olex2 starts takanawa by its file name from the PATH, as it starts shelxl; if
+the PATH has no takanawa.exe, the path of the file that you ran is added to the
+PATH of Olex2 while it runs, and if you move that file, run the command again.
+takanawa.exe --remove-olex2 takes the part and the script out again (a structure
+saved with takanawa as its refinement program cannot read its settings in an
+Olex2 without it); with a folder given, the script goes too, unless another
+Olex2 in the usual places has the part, so an Olex2 that was set up by its
+folder elsewhere then has the part but nothing to import (run --setup-olex2
+again). Olex2 also keeps the program that was chosen last as the program of new
+structures, and it stays there when takanawa is taken out: before
+--remove-olex2, choose ShelXL (or olex2.refine) in Olex2 and close it; if
+takanawa is out already, choose ShelXL once, or opening a new structure ends
+with KeyError: 'takanawa'. --remove-olex2 tells you when the settings of Olex2
+(user.phil) still have takanawa; it does not change them. Use the one file
+takanawa.exe in Olex2: Olex2 sets PYTHONHOME and LIBTBX_BUILD for the programs
+it starts, which the one file takes away. takanawa writes no CIF: make the CIF
+with shelxl. If the box Client in the Refine part of Olex2 is ticked, Olex2 may
+stop with Failed to start the refinement before it starts takanawa (it does so
+for any program): untick it. Olex2 does not hand its Threads setting to takanawa
+(it does so only for shelxl, xl, shelxt and xt), so takanawa uses all the
+processors; to set the number, write -t8 (for example) in the Command line field
+of the settings of the method (L.S. or CGLS): it is saved for each structure and
+handed to takanawa as written. The script is read from your own folder: if you
+run Olex2 as an administrator, a program of yours that rewrites the script runs
+with those rights, so do not run Olex2 as an administrator. It was tried with
+Olex2 1.5 on Windows (setting up with the question of Windows, refinements from
+the screen, taking it out).
 
 - The line ends of the output (name.res, name.lst, name.fcf and the screen)
   are Windows line ends (CRLF). The line ends of the Windows version of shelxl
@@ -155,13 +169,22 @@ for Olex2's own Python were used to try this, not Olex2.
   result. Use shelxl for those.
 - Examples of what is supported: AFIX and HFIX, restraints (DFIX, SADI, SIMU,
   DELU, RIGU, FLAT, CHIV, SAME and others), PART and FVAR, EXTI, SWAT,
-  inversion twins and the verified forms of general twins (TWIN/BASF),
-  HKLF 5, TWST, ABIN (also with an inversion twin or HKLF 5), difference Fourier
-  and Q peaks.
+  twins (TWIN/BASF: the inversion twin and the general laws that SHELXL
+  takes), HKLF 5, TWST, ABIN (also with a twin or HKLF 5 data), difference
+  Fourier and Q peaks.
 - Examples of what is not supported: the CIF of ACTA (no CIF is written; the
   ACTA gives a warning and the run goes on), R_free with HKLF 5 data, FRAG fits
-  (AFIX m > 16), SPEC, MOVE, BUMP, twins of unverified forms, ABIN with a
-  general twin.
+  (AFIX m > 16), SPEC, MOVE, BUMP, twins of forms that were not compared
+  (components that symmetry makes equal; a matrix with numbers that are not
+  integers or multiples of 1/16 whose product with an index is within 0.00001
+  of a half, or that makes an index that is neither an integer nor a half on a
+  glide plane or a centring plane).
+- A known difference: for CH3 and OH groups without coordinates (HFIX 137 and
+  147), shelxl estimates the scale of the data for its search of the torsion
+  angle and takanawa takes the first free variable. Where that is not the
+  scale of the data, the angle differs: 10 % off moves a hydrogen atom by up to
+  0.08 A, 20 % by 0.15 A, and at 30 % or more an OH group can be in another
+  maximum (1 A or more; a CH3 group by up to 0.2 A).
 
 
 5. What is inside

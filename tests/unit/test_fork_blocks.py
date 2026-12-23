@@ -1155,11 +1155,14 @@ PATHS = {
     "dw": ("2243923", lambda model: {}, negative_u_atom),
     "exti": ("2243923", lambda model: {"extinction": extinction_of(model)}, None),
     "swat": ("2243923", lambda model: {"swat": swat_module.Swat(0.3, 3.0)}, None),
-    # the inversion twin of the command (2022948 has no centre), and a twin of three components (a 3-fold axis of 2243923)
+    # the inversion twin of the command (2022948 has no centre).  A twin of three components by the 3-fold axis of 2243923 (R-3) was here:
+    # its components have the same intensities (a symmetry operation makes them equal, a form that the policy refuses), so that the BASF
+    # columns of its rows are 0 in double and float noise in single precision, which the single route does not build (single.LostColumn);
+    # it is in test_native_paths.py, in double.  The form factors of a component are those of the measured index in the kernel, so a law
+    # that does not keep the metric differs from smtbx's route, and one that makes an index that the centring extinguishes does too, as
+    # shelxl has it: tests/unit/test_twin_rules.py
     "twin1": ("2022948", lambda model: {"twin_components": integer_components([-1, 0, 0, 0, -1, 0, 0, 0, -1], 2, [0.3])},
               None),
-    "twin2": ("2243923", lambda model: {"twin_components": integer_components([0, -1, 0, 1, -1, 0, 0, 0, 1], 3,
-                                                                            [0.2, 0.3])}, None),
     "dw+exti": ("2243923", lambda model: {"extinction": extinction_of(model)}, negative_u_atom),
     "exti+twin1": ("2022948", lambda model: {"extinction": extinction_of(model),
                                              "twin_components": integer_components([-1, 0, 0, 0, -1, 0, 0, 0, -1], 2,
@@ -1309,8 +1312,6 @@ def raise_value_error(*args, **kwargs):
     ("exti", lambda monkeypatch, ls: monkeypatch.setattr(normal_eqns, "extinction_gradient", raise_value_error)),
     ("swat", lambda monkeypatch, ls: monkeypatch.setattr(normal_eqns, "swat_gradient", raise_value_error)),
     ("twin1", lambda monkeypatch, ls: monkeypatch.setattr(ls, "one_h_linearisation",
-                                                          FailsEvery(ls.one_h_linearisation, 150))),
-    ("twin2", lambda monkeypatch, ls: monkeypatch.setattr(ls, "one_h_linearisation",
                                                           FailsEvery(ls.one_h_linearisation, 150))),
 ])
 def test_an_exception_in_a_worker_of_each_path_is_raised_by_the_parent_as_t1_raises_it(

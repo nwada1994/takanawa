@@ -1061,6 +1061,8 @@ def test_what_root_writes_keeps_the_owner_of_customscripts(tmp_path, monkeypatch
     olex2.set_up_folder(str(folder), silent, olex2.LINUX)
     assert given == []                                                # (a user's own file: nothing to give)
     olex2.take_out_folder(str(folder), silent, olex2.LINUX)
+    path.write_bytes(b"y = 2\n")                                       # (not the file that the first copy holds: a new copy)
+    path.chmod(0o600)
     as_root_for(monkeypatch)
     olex2.set_up_folder(str(folder), silent, olex2.LINUX)
     assert given == [owner, owner]

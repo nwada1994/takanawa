@@ -256,41 +256,43 @@ def is_inversion_twin(words):
             (len(words) == 9 or _number(words[9]) == 2)))
 
 
-def is_verified_general_twin(ins):
-    """The adjustment-tested lattice, symmetry, integer law and component counts."""
-    twins = [r for r in ins.by_keyword('TWIN') if r not in ins.after_hklf]
-    if len(twins) != 1:
-        return False
-    words = twins[0].words
+def twin_numbers(words):
+    """(matrix, n) of the words of a TWIN: nine numbers and one more (n, 2 when it is not there), or None for any other form."""
     if len(words) not in (9, 10) or not all(insfile.is_number(w) for w in words):
-        return False
-    matrix = tuple(_number(w) for w in words[:9])
-    number = _number(words[9]) if len(words) == 10 else 2
-    if not ins.cell or len(ins.cell) != 6:
-        return False
-    a, b, _, alpha, beta, gamma = ins.cell
-    if abs(a-b) > 1e-5 * max(abs(a), abs(b)) or abs(alpha-90) > 1e-4 or abs(beta-90) > 1e-4:
-        return False
-    symm = {s.upper().replace(' ', '') for s in ins.symm}
-    if (matrix == (0, 1, 0, 1, 0, 0, 0, 0, -1) and number in (2, -4)
-            and abs(gamma-90) < 1e-4 and ins.latt == -1):
-        return symm == {'X+1/2,-Y+1/2,-Z', '-X,Y+1/2,-Z+1/2', '-X+1/2,-Y,Z+1/2'}
-    return (matrix == (0, -1, 0, 1, -1, 0, 0, 0, 1) and number == 3
-            and abs(gamma-60) < 1e-4 and ins.latt == 1 and not symm)
+        return None
+    numbers = [_number(w) for w in words]
+    return np.array(numbers[:9]).reshape(3, 3), (numbers[9] if len(numbers) == 10 else 2.0)
 
 
-# What a general TWIN (is_verified_general_twin) was not compared with, so that the input is refused with it.  FMAP is one: a written
-# FMAP is refused, and the FMAP 2 that an ACTA implies is left out (general_twin_refuses_fmap).  When the general twins take an
-# FMAP, take "FMAP" out of this set and both stop at once.
-GENERAL_TWIN_UNVERIFIED = frozenset({"DFIX", "DANG", "SADI", "FLAT", "DELU", "SIMU", "RIGU", "ISOR", "AFIX", "HFIX", "EADP",
-                                     "FMAP", "PART"})
+def general_twin(ins):
+    """(matrix, n) of the TWIN of `ins` where it is a general twin of HKLF 4 (not the inversion twin): one TWIN before HKLF, nine
+    numbers and a whole number n (the form `_check_twin` goes on to check); None otherwise."""
+    after = {id(r) for r in ins.after_hklf}
+    twins = [r for r in ins.by_keyword('TWIN') if id(r) not in after]
+    if len(twins) != 1 or is_inversion_twin(twins[0].words):
+        return None
+    form = twin_numbers(twins[0].words)
+    if form is None or form[1] != int(form[1]):
+        return None
+    return form[0], int(form[1])
+
+
+def is_general_twin(ins):
+    """Whether `ins` has a general twin (`general_twin`)."""
+    return general_twin(ins) is not None
+
+
+# What a general TWIN was not compared with, so that the input is refused with it: nothing is left since 0.4.0 (every instruction that the
+# inversion twin takes was compared with the general twins, docs/findings/twin.md), but the one rule stays: put "FMAP" in this set
+# and a written FMAP is refused, and the FMAP 2 that an ACTA implies is left out (general_twin_refuses_fmap), at once.
+GENERAL_TWIN_UNVERIFIED = frozenset()
 
 
 def general_twin_refuses_fmap(ins):
     """Whether the input has a general twin, with which an FMAP is not verified (the one place of this rule: `_check_twin` refuses
     a written FMAP by it, and an ACTA gives no FMAP 2, so no difference map and no Q peaks, with it: `fourier.settings`,
     `_check_fourier`, docs/findings/acta.md)."""
-    return "FMAP" in GENERAL_TWIN_UNVERIFIED and is_verified_general_twin(ins)
+    return "FMAP" in GENERAL_TWIN_UNVERIFIED and is_general_twin(ins)
 
 
 def is_hklf5(ins):
@@ -389,6 +391,11 @@ def _check_hklf5(ins, verdict, after_hklf):
             break
 
 
+# the starting values of BASF (each, and their sum) of a general twin that were compared with shelxl (a sum above 1 and a value
+# below 0 included; the inversion twin takes 0 to 1 only)
+GENERAL_BASF_RANGE = (-0.2, 1.5)
+
+
 def _check_twin(ins, verdict, after_hklf):
     twins = [r for r in ins.by_keyword("TWIN") if id(r) not in after_hklf]
     fractions = [r for r in ins.by_keyword("BASF") if id(r) not in after_hklf]
@@ -396,45 +403,56 @@ def _check_twin(ins, verdict, after_hklf):
         if fractions:
             verdict.errors.append("BASF without TWIN: batch scales are not supported")
         return
-    general = is_verified_general_twin(ins)
+    form = general_twin(ins)
+    general = form is not None
     if len(twins) != 1 or (not general and not is_inversion_twin(twins[0].words)):
-        verdict.errors.append("TWIN: only the inversion twin and selected general twin forms are verified")
-    count = abs(int(_number(twins[0].words[9]))) if general and len(twins[0].words) == 10 else 2
+        verdict.errors.append(_twin_form_error(twins))
+    count = 2
+    if general:
+        matrix, n = form
+        count = abs(n)
+        _check_twin_law(verdict, matrix, n, twins[0])
     fraction_words = [w for r in fractions for w in r.words]
     if ((fractions and (len(fraction_words) != count - 1 or not all(insfile.is_number(w) for w in fraction_words)))
             or (not general and len(fractions) > 1)):
         verdict.errors.append("WRONG NUMBER OF BASF COEFFICIENTS FOR TWIN")
+    elif general:
+        # (the starting values of the general twins that were compared with shelxl, the sum above 1 and a value below 0 among
+        # them: docs/findings/twin.md, 0.4.0)
+        low, high = GENERAL_BASF_RANGE
+        for r in fractions:
+            for word in r.words:
+                if not low <= _number(word) <= high:
+                    verdict.errors.append("BASF %s outside %g to %g: a starting value outside the range is not verified yet "
+                                          "(%s)" % ((word, low, high, _at(r))))
+        total = sum(_number(w) for w in fraction_words)
+        if fractions and not low <= total <= high:
+            verdict.errors.append("BASF values summing outside %g to %g are not verified yet" % (low, high))
     else:
         for r in fractions:
             for word in r.words:
                 if not 0 <= _number(word) <= 1:
                     verdict.errors.append("BASF %s outside 0 to 1: a starting value outside the range "
                                           "is not verified yet (step 28b) (%s)" % (word, _at(r)))
-        if general and sum(_number(w) for w in fraction_words) > 1:
-            verdict.errors.append("TWIN with BASF fractions summing above 1 is not verified yet")
-    if general and count == 4 and not fractions:
-        verdict.errors.append("TWIN with four fixed fractions is not verified yet")
     if ins.latt > 0 and not general:
         verdict.errors.append("TWIN with centrosymmetric symmetry is not verified yet")
-    if not ins.ls_cycles or ins.merg != 2:
+    # (the inversion twin needs L.S. 1 or more and MERG 2; a general twin takes L.S. 0, with an osf that shelxl does not
+    # estimate, and MERG 3 as the plain path does)
+    if not general and (not ins.ls_cycles or ins.merg != 2):
         verdict.errors.append("TWIN requires L.S. 1 or more and MERG 2")
+    if general and not ins.ls_cycles:
+        osf = ins.fvar[0] if ins.fvar else 1.0
+        if not osf > 0 or is_osf_one(osf):
+            verdict.errors.append("TWIN with L.S. 0 and an overall scale factor (first FVAR) of 1.0 in single precision or not "
+                                  "positive: shelxl estimates it, not verified yet")
     blocked = {"EXTI", "SWAT", "XNPD", "CGLS"}
     has_exti = any(id(r) not in after_hklf for r in ins.by_keyword("EXTI"))
-    if general:
-        # the inversion twin takes these (sponge-combinations.md, A and C); the general twins were not compared with them
-        blocked |= {"EXYZ", "SAME", "CHIV"}
-    if has_exti and (general or is_inversion_twin(twins[0].words)):
+    if has_exti:
         blocked.discard("EXTI")
-        if general:
-            # the inversion twin with EXTI takes what it takes without EXTI (sponge-combinations.md, C); the general twins with
-            # EXTI were compared with BASF alone
-            blocked |= GENERAL_TWIN_UNVERIFIED | {"DAMP", "SUMP"}
         if not fractions:
             verdict.errors.append("TWIN with EXTI and fixed fractions is not verified yet")
     if general:
         blocked |= GENERAL_TWIN_UNVERIFIED
-        if count != 2:
-            blocked.add("DAMP")
     for r in ins.records:
         if r.kind == lexer.INSTRUCTION and r.keyword in blocked and id(r) not in after_hklf:
             verdict.errors.append("TWIN with %s is not verified yet (%s)" % (r.keyword, _at(r)))
@@ -442,35 +460,10 @@ def _check_twin(ins, verdict, after_hklf):
         if id(r) not in after_hklf and (not r.words or not insfile.is_number(r.words[0])
                                          or abs(_number(r.words[0])) != 2):
             verdict.errors.append("TWIN with this FMAP is not verified yet (%s)" % _at(r))
-    # the inversion twin, with EXTI or without, takes every AFIX and HFIX that the plain path takes (the checks of _check_afix and of
-    # the model builder stay; sponge-combinations.md, A and C); the general twins keep the forms that were compared
-    plain_inversion = not general
-    if not plain_inversion:
-        for r in ins.by_keyword("HFIX"):
-            if id(r) not in after_hklf and (len(r.words) != 2 or r.words[0] not in ("13", "23", "33", "43", "93", "137", "147")):
-                verdict.errors.append("TWIN with HFIX %s is not verified yet (%s)" %
-                                      (" ".join(r.words), _at(r)))
-        for r in ins.by_keyword("AFIX"):
-            if id(r) not in after_hklf and (len(r.words) != 1 or r.words[0] not in ("0", "13", "23", "33", "43", "93", "137", "147")):
-                verdict.errors.append("TWIN with AFIX %s is not verified yet (%s)" %
-                                      (" ".join(r.words), _at(r)))
-        afix_codes = {r.words[0] for r in ins.by_keyword("AFIX")
-                      if id(r) not in after_hklf and r.words}
-        hfix_codes = {r.words[0] for r in ins.by_keyword("HFIX")
-                      if id(r) not in after_hklf and r.words}
-        if "13" in afix_codes and (afix_codes | hfix_codes).intersection({"33", "147"}):
-            # each of them was compared alone, not the pair.  A HFIX 13 is in afix_codes through the
-            # AFIX 13 record that the reading of the HFIX puts into ins.records (insfile.py); see
-            # the note in _check_correction
-            verdict.errors.append("TWIN with AFIX 13 and AFIX/HFIX 33/147 is not verified yet")
+    # the twin takes every AFIX and HFIX that the plain path takes (the checks of _check_afix and of the model builder stay;
+    # sponge-combinations.md, A and C)
     if any(c.kind in ("fv", "fv_minus_1") for a in ins.atoms for c in [*a.site, *a.u]):
         verdict.errors.append("TWIN with free variables in coordinates or U is not verified yet")
-    if general and any(a.sof.kind in ("fv", "fv_minus_1") for a in ins.atoms):
-        # the inversion twin takes a free variable in the occupancy (step 28a); none of the
-        # general twins (other matrices, three or more components, a negative n) was compared
-        # with one (review of step 28b)
-        verdict.errors.append("TWIN with a free variable in an occupancy is not verified yet for "
-                              "the general twins")
     for a in ins.atoms:
         # some of the U of an anisotropic atom fixed (10.xxx) or zero: the linear-transform
         # path of the least squares, which has not been compared with TWIN (its BASF row would
@@ -491,27 +484,42 @@ def _check_twin(ins, verdict, after_hklf):
     for r in ins.by_keyword("SUMP"):
         if id(r) in after_hklf:
             continue
-        if plain_inversion:
-            # the inversion twin without EXTI takes the SUMP of the plain path (free variables: sponge-combinations.md, A).
-            # BASF is the number after the free variables: a term with it was compared with the coefficient 1 only, and a
-            # number beyond the free variables with no BASF is not a variable (compile_sump stops it)
-            first_basf = max(len(ins.fvar), 1) + 1
-            numbers = [_number(w) for w in r.words] if all(insfile.is_number(w) for w in r.words) else []
-            terms = list(zip(numbers[2::2], numbers[3::2]))
-            if (not numbers or len(numbers) % 2 or len(numbers) < 4
-                    or any(number >= first_basf and (not fractions or coefficient != 1) for coefficient, number in terms)):
-                verdict.errors.append("TWIN with this SUMP is not verified yet (%s)" % _at(r))
-            continue
-        allowed_sump = (len(r.words) == 4 and all(insfile.is_number(w) for w in r.words)
-                        and _number(r.words[2]) == 1 and _number(r.words[3]) == 2)
-        if general and count != 2:
-            allowed_sump = False
-        if general and count == 3 and len(r.words) == 6 and all(insfile.is_number(w) for w in r.words):
-            allowed_sump = tuple(_number(w) for w in r.words[2:]) == (1, 2, 1, 3)
-        if len(ins.fvar) > 1 or not fractions or not allowed_sump:
-            # compared: c, sigma, coefficient 1 and the number 2 (BASF); not the other coefficients
+        # the twin takes the SUMP of the plain path (free variables: sponge-combinations.md, A).  BASF is the number after
+        # the free variables: a term with it was compared with the coefficient 1 only, and a number beyond the free variables
+        # with no BASF is not a variable (compile_sump stops it)
+        first_basf = max(len(ins.fvar), 1) + 1
+        numbers = [_number(w) for w in r.words] if all(insfile.is_number(w) for w in r.words) else []
+        terms = list(zip(numbers[2::2], numbers[3::2]))
+        if (not numbers or len(numbers) % 2 or len(numbers) < 4
+                or any(number >= first_basf and (not fractions or coefficient != 1) for coefficient, number in terms)):
             verdict.errors.append("TWIN with this SUMP is not verified yet (%s)" % _at(r))
 
+
+def _twin_form_error(twins):
+    """The error of a TWIN that is not the inversion twin or a general twin."""
+    if len(twins) != 1:
+        return "TWIN: only one instruction is verified"
+    form = twin_numbers(twins[0].words)
+    if form is None:
+        return ("TWIN: nine numbers (the matrix, and the number of components n) are verified, or none for the inversion twin "
+                "(SHELXL stops with PARAMETER OUT OF RANGE for other numbers)")
+    return "TWIN: the number of components n must be a whole number (SHELXL reads 2.5 as 2)"
+
+
+def _check_twin_law(verdict, matrix, n, record):
+    """The matrix and the number of components of a general twin: what shelxl stops for (`PARAMETER OUT OF RANGE`, in its words),
+    and the forms that were not compared (in takanawa's words)."""
+    count = abs(n)
+    # shelxl: n is 2 or more, a negative n is even and at least 4 in absolute value (-2 and -3 stop, -4, -6, ... do not), and the
+    # nearest integer to |det| is 1 (0.5 <= |det| < 1.5: a matrix with det 2 or 0 stops, one with det 0.5 does not)
+    determinant = float(np.linalg.det(matrix))
+    if n < 2 and n > -4 or n < 0 and n % 2 or math.floor(abs(determinant) + 0.5) != 1:
+        verdict.errors.append("PARAMETER OUT OF RANGE (%s)" % _at(record))
+        return
+    ordinary = n if n > 0 else count // 2
+    if not np.array_equal(matrix, np.rint(matrix)) and ordinary > 2:
+        verdict.errors.append("TWIN with a matrix of numbers that are not integers is verified for n = 2 and -4 only (%s)"
+                              % _at(record))
 
 
 # ABIN (step T-3, D-130; docs/findings/hklf5-abin-twst.md): the partial structure factors of name.fab, added to F of every
@@ -568,10 +576,6 @@ def _check_abin(ins, verdict, after_hklf):
                                   "or with a number that is not an integer (%s)" % _at(r))
     if abin_used(ins):
         twins = [r for r in ins.by_keyword("TWIN") if id(r) not in after_hklf]
-        if any(not is_inversion_twin(r.words) for r in twins) and not is_hklf5(ins):
-            # (the inversion twin: A + iB of each line's own index, docs/findings/sponge-combinations.md, B; a TWIN with HKLF 5 data is
-            # `** ILLEGAL TWIN/HKLF COMBINATION **` whatever it is: job.refine_files stops with it, before it reads name.fab, as shelxl does)
-            verdict.errors.append("takanawa does not support ABIN with a TWIN other than the inversion twin yet (%s)" % _at(first))
         if ins.hklf is not None and ins.hklf_format not in (4, 5):
             verdict.errors.append("takanawa does not support ABIN with HKLF %s (%s)" % (ins.hklf_format, _at(first)))
         for r in ins.records:

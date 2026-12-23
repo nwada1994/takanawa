@@ -27,6 +27,7 @@ OUT = ROOT / "out" / "lsx"
 sys.path.insert(0, str(ROOT / "tests" / "shelxl"))
 
 from takanawa.dev import cifref, shelxl                          # noqa: E402
+from takanawa.dev.dmin import without_the_edge as dmin_edge          # noqa: E402
 from takanawa.shelx import lexer                                  # noqa: E402
 
 NAME = "x"
@@ -42,7 +43,7 @@ def noisy_data(text, dmin, seed, relative=0.0, anomalous=True):
     from cctbx.array_family import flex
     from takanawa.shelx import build
     xs = build.build(text).xray_structure
-    ms = miller.build_set(xs.crystal_symmetry(), anomalous_flag=anomalous, d_min=dmin)
+    ms = miller.build_set(xs.crystal_symmetry(), anomalous_flag=anomalous, d_min=dmin_edge(dmin))
     intensity = ms.structure_factors_from_scatterers(xs, algorithm="direct").f_calc().as_intensity_array()
     scale = 3000 / flex.max(intensity.data())
     rng = random.Random(seed)

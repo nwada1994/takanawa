@@ -633,7 +633,13 @@ def test_the_set_of_a_general_law_is_made_of_the_indices_that_each_component_mak
     laws, n = reflections.twin_laws(ins_of("TWIN 0 -1 0 1 -1 0 0 0 1 3", "BASF 0.3 0.2"))
     assert n == 3 and np.array_equal(laws[2], laws[1] @ laws[1]) and np.array_equal(laws[0], np.eye(3, dtype=int))
     assert reflections.twin_laws(ins_of()) is None
-    assert reflections.twin_laws(ins_of("TWIN 1 0 0")) is None and reflections.twin_laws(ins_of("TWIN 1.5 0 0 0 1 0 0 0 1")) is None
+    assert reflections.twin_laws(ins_of("TWIN 1 0 0")) is None
+    # a matrix with numbers that are not integers is used once only: the components are made with the nearest integer
+    # (twin.nint), where a third component would need the matrix twice
+    laws, n = reflections.twin_laws(ins_of("TWIN 1.5 0 0 0 1 0 0 0 1"))
+    assert n == 2 and laws[1][0][0] == 1.5
+    assert reflections.twin_laws(ins_of("TWIN 1.5 0 0 0 1 0 0 0 1 3", "BASF 0.3 0.2")) is None
+    assert reflections.twin_laws(ins_of("TWIN 0.5 0 0 0 1 0 0 0 -1 -4", "BASF 0.3 0.2 0.1")) is not None
 
 
 # ---- a run of the command -----------------------------------------------------------------------------

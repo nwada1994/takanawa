@@ -16,7 +16,7 @@ Use it for
 - refinement on F² while a model is being built, from ShelXle or from the command line (HKLF 4 data, and HKLF 5 in the
   forms that were checked)
 - disordered structures: PART, free variables, and the restraints DFIX, DANG, SADI, SAME, FLAT, CHIV, DELU, SIMU, RIGU, ISOR and SUMP
-- riding hydrogen atoms (AFIX, HFIX), EADP and EXYZ, inversion twins (TWIN, BASF), EXTI, SWAT, and solvent masks (ABIN)
+- riding hydrogen atoms (AFIX, HFIX), EADP and EXYZ, twins (TWIN, BASF: any law that shelxl takes), EXTI, SWAT, and solvent masks (ABIN)
 - a first look at the absolute structure: the Flack parameter by the classical fit and by Parsons' method
 - large structures such as crystalline sponges, where the time of a run matters (see the times below)
 - scripts and pipelines that need a refinement program whose source can be read and changed
@@ -26,8 +26,9 @@ Use something else for
 - the final refinement and the CIF for publication: shelxl (ACTA gives a warning that no CIF is written)
 - structure solution, powder or neutron data, and macromolecules
 - inputs with an instruction that takanawa does not support yet, among others R_free with HKLF 5 data,
-  AFIX m > 16 (a FRAG fit), SPEC, MOVE, BUMP, twins of forms not compared with shelxl, and ABIN with a
-  twin other than an inversion twin
+  AFIX m > 16 (a FRAG fit), SPEC, MOVE, BUMP, and twins of forms not compared with shelxl (components that symmetry
+  makes equal; matrices with numbers that are not integers or multiples of 1/16 whose products with an index fall
+  within 0.00001 of a half, or that make an index that is neither an integer nor a half on a glide or centring plane)
 
 An unsupported instruction that would change the result stops the run with an error line instead of giving a different
 result. Some of the instructions above are accepted only in the forms that were compared with shelxl; `docs/spec.md`
@@ -36,7 +37,7 @@ section 5 lists every instruction and its state.
 ## How close it is to SHELXL
 
 The 18 structures of `tests/data/cod/` (from the Crystallography Open Database, 3 to 515 parameters, centrosymmetric,
-chiral and polar) were refined by takanawa 0.2.0 and by SHELXL from the same `.ins` and `.hkl`, with 10 cycles and the
+chiral and polar) were refined by takanawa 0.4.0 and by SHELXL from the same `.ins` and `.hkl`, with 10 cycles and the
 same DISP values:
 
 | Value | Largest difference in the 18 structures |
@@ -93,8 +94,9 @@ library (libquadmath on macOS and Linux x86_64), its complete source as
 `takanawa-<version>-<platform>-lgpl-sources.tar.gz`.
 
 The oldest macOS and glibc are the versions that the program files declare (macOS 11.0
-and glibc 2.17 for 0.1.0 to 0.3.0; the text of the release has them). Each program has been tried only on the
-system it was built on (macOS 15 for Apple Silicon, Ubuntu 22.04 for Linux), not on the oldest one.
+and glibc 2.17 for 0.1.0 to 0.3.0; the text of the release has them). Each program has been tried on the
+system it was built on (macOS 15 for Apple Silicon, Ubuntu 22.04 for Linux), and the Windows one also on Windows 11 with
+an Intel processor and from Olex2 1.5, but not on the oldest system.
 
 ## Usage
 
@@ -107,20 +109,22 @@ takanawa name -t4        # shelxl's flags -a -b -c -g -m -t are accepted
 
 In ShelXle, give the path of takanawa in place of shelxl.
 
-In Olex2 (Windows, macOS, Linux), put takanawa on your PATH as you would shelxl, and run `takanawa --setup-olex2`
-(`takanawa.exe` on Windows) once, with Olex2 closed. It adds takanawa to the refinement programs of the Olex2 that it
-finds, by adding a part, between two marks, to `etc/scripts/customScripts.py` (which Olex2 does not update) and writing a
-small script in your own data folder; a copy of the old `customScripts.py` stays beside it. Restart Olex2.
-`takanawa --remove-olex2` takes it out again (a structure saved with takanawa as its refinement program cannot read its
-settings in an Olex2 without it). `takanawa --setup-olex2 /path/to/Olex2` (on macOS, the `olex2.app`) names an Olex2 that
-is not found. Where the file cannot be written: Windows asks for the rights of an administrator; macOS and Linux print the
-`sudo` line to run; a signed macOS application is left as it is. Olex2 starts a program by its file name from its own PATH,
-so an Olex2 that was not started from a shell (macOS, from the Finder) is also given the path of the file that ran the
-command. Use the one file of takanawa in Olex2 (not pip or conda): Olex2 starts a program with a `PYTHONHOME`,
-`LIBTBX_BUILD` and library path of its own, which the one file takes away. On macOS and Linux Olex2 does not start a takanawa whose path has a space
-in it. `--remove-olex2 <folder>` also takes the script away, unless another Olex2 in the usual places has the part.
-takanawa still writes no CIF. The commands were tried only with folders made like the three distributions of
-Olex2 1.5 and stand-ins for its Python, not in Olex2 itself (`docs/findings/olex2.md` has the steps for trying them).
+In Olex2 (tried in Olex2 1.5 on Windows; on macOS and Linux only with stand-ins for Olex2):
+
+1. Put the one file of takanawa on your PATH, as you would shelxl, in a folder without a space in its name.
+2. Close Olex2 and run `takanawa --setup-olex2` (`takanawa.exe` on Windows). It finds Olex2, or you name its folder:
+   `takanawa --setup-olex2 /path/to/Olex2` (on macOS, the `olex2.app`). Windows may ask for the rights of an administrator;
+   macOS and Linux print a `sudo` line where they are needed.
+3. Start Olex2. takanawa is among the refinement programs.
+
+- `Failed to start the refinement`: untick the box Client in the Refine part of Olex2.
+- takanawa uses all the processors; the Threads setting of Olex2 does not reach it. To set the number, write `-t8` in the
+  Command line field of the settings of the method (L.S. or CGLS).
+- To take takanawa out, first choose ShelXL in Olex2 and close it, then run `takanawa --remove-olex2`. If opening a structure
+  then ends with `KeyError: 'takanawa'`, choose ShelXL once.
+
+The command adds a marked part to `etc/scripts/customScripts.py` of Olex2, keeps a copy of the old file beside it, and writes a
+small script in your own data folder (`docs/findings/olex2.md`).
 
 In a script, do not rely on the exit code: as with shelxl it is 0 even when the run stops with an error. Errors and
 warnings are lines of the form `** ... **` on the standard output, and those that begin with `** Warning:` do not stop
@@ -142,6 +146,11 @@ the run. A warning (an ACTA in the `.ins`: takanawa writes no CIF), an error (as
 
 Without DISP lines in the `.ins`, f' and f'' come from the Sasaki table, which differs a little from SHELXL's values;
 takanawa says so in a warning.
+
+For CH3 and OH groups without coordinates (HFIX 137 and 147), SHELXL estimates the scale of the data for its search of the
+torsion angle, and takanawa takes the first free variable. Where that is not the scale of the data, the angle differs: 10 % off
+moves a hydrogen atom by up to 0.08 Å, 20 % by 0.15 Å, and at 30 % or more an OH group can be in another maximum (1 Å or
+more; a CH3 group by up to 0.2 Å).
 
 ## From source
 

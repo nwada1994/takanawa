@@ -50,6 +50,10 @@ class Options:
     # merging (they are in R(int) and the inconsistent equivalents, are not counted as rejected or as
     # violations) and drops them after it (docs/findings/listing-reflections.md, section 2.5)
     twin_composite: bool = False
+    # the matrices of the components of that TWIN (reflections.twin_laws, the identity first): after merging a reflection is dropped
+    # as a systematic absence only when the index of every component is absent (shelxl keeps one that another component makes
+    # present: an absent reflection of the first component that has intensity from the second)
+    twin_laws: tuple | None = None
 
 
 @dataclass
@@ -61,6 +65,11 @@ class Report:
     # violations' (docs/findings/listing-basics.md)
     n_absence_violations: int = 0
     n_merged: int = 0
+    # a general twin (reflections of the merged data before the ones whose every component is a systematic absence are left out, and
+    # so the free reflections of R_free too): the lines that a matrix with numbers that are not integers makes in a way that is not verified
+    # (twin.uncertain_lines) and those within twin.TIE_DISTANCE of a half (twin.noisy_ties)
+    uncertain_twin_lines: int = 0
+    noisy_twin_ties: int = 0
     r_int: float | None = None
     n_omitted_hkl: int = 0
     # sum sigma / sum I of the merged reflections, with the intensities as OMIT s leaves them (_r_sigma)
@@ -124,6 +133,26 @@ def representative(hkl, space_group, friedel):
     if friedel:
         members |= {tuple(-v for v in m) for m in members}
     return max(members, key=lambda m: (m[2], m[1], m[0]))
+
+
+def representatives(hkl, space_group, friedel):
+    """`representative` for the rows of an integer array (n x 3), made at once: the largest (l, k, h) among the symmetry
+    equivalents of each row (and their Friedel opposites when `friedel`)."""
+    hkl = np.asarray(hkl, dtype=np.int64).reshape(-1, 3)
+    best = None
+    members = [np.array(op.r().num(), dtype=np.int64).reshape(3, 3).T for op in space_group.smx()]
+    if friedel or space_group.is_centric():
+        members += [-m for m in members]
+    for matrix in members:
+        candidate = hkl @ matrix.T
+        if best is None:
+            best = candidate
+            continue
+        better = ((candidate[:, 2] > best[:, 2])
+                  | ((candidate[:, 2] == best[:, 2]) & ((candidate[:, 1] > best[:, 1])
+                  | ((candidate[:, 1] == best[:, 1]) & (candidate[:, 0] > best[:, 0])))))
+        best = np.where(better[:, None], candidate, best)
+    return best
 
 
 SIGMA_ZERO = 0.1       # shelxl's sigma for a reflection read with sigma 0 (D-32)
@@ -403,7 +432,12 @@ def prepare(raw, wavelength, options=None):
         report.r_int = merging.r_int()
         array = merging.array()
     if options.twin_composite:
-        array = array.remove_systematic_absences()
+        if options.twin_laws:
+            from . import twin as twin_module
+            reps = representatives(np.array(list(array.indices()), dtype=np.int64).reshape(-1, 3), array.space_group(), not array.anomalous_flag())
+            report.uncertain_twin_lines = twin_module.uncertain_lines(array.space_group(), reps, options.twin_laws[1:])
+            report.noisy_twin_ties = twin_module.noisy_ties(reps, options.twin_laws[1:])
+        array = _remove_absent_composites(array, options.twin_laws)
     report.n_merged = array.size()
     report.r_sigma = _r_sigma(array, options.omit_s)
 
@@ -578,11 +612,13 @@ def _words_of_twin(ins):
 
 
 def twin_laws(ins):
-    """(laws, n) of the TWIN of the instructions: the integer matrices of its components in SHELXL's order (the identity
+    """(laws, n) of the TWIN of the instructions: the matrices of its components in SHELXL's order (the identity
     first; for n > 0 the powers of the matrix, for a negative n the first |n|/2 powers and then the same with the sign
-    changed) as numpy arrays that make the index of the component from h as `law @ h`, and the n written (2 when there is
-    none).  None without a TWIN, and for a TWIN that is not nine integers and an integer n (the policy refuses it; a
-    development tool that skips the policy meets it in `job.refine_files`)."""
+    changed) as numpy arrays that make the index of the component from h as `law @ h` (and `twin.nint` of it, where the matrix has
+    numbers that are not integers: only where the matrix is used once, n = 2, -2 and -4), and the n written (2 when there is
+    none).  None without a TWIN, and for a TWIN that is not nine numbers and an integer n, and a power of a matrix with
+    numbers that are not integers (the policy refuses it; a development tool that skips the policy meets it in
+    `job.refine_files`)."""
     words = _words_of_twin(ins)
     if words is None:
         return None
@@ -593,14 +629,17 @@ def twin_laws(ins):
         return None
     numbers = [float(word.replace("D", "E").replace("d", "e")) for word in words]
     matrix = np.array(numbers[:9])
-    if not np.array_equal(matrix, np.rint(matrix)) or (len(numbers) == 10 and numbers[9] != int(numbers[9])):
+    if len(numbers) == 10 and numbers[9] != int(numbers[9]):
         return None
-    matrix = matrix.astype(np.int64).reshape(3, 3)
+    integral = bool(np.array_equal(matrix, np.rint(matrix)))
+    matrix = (matrix.astype(np.int64) if integral else matrix).reshape(3, 3)
     n = int(numbers[9]) if len(numbers) == 10 else 2
     if abs(n) < 2:
         return None
     count = abs(n)
     ordinary = count if n > 0 else count // 2
+    if not integral and ordinary > 2:
+        return None
     powers = [identity]
     for _ in range(1, ordinary):
         powers.append(powers[-1] @ matrix)
@@ -635,18 +674,46 @@ def twin_statistics_set(fo, ins, component):
     the data's own set; the indices that a law makes are put in the asymmetric unit (the Friedel opposites apart where `fo` has
     them apart) and the systematic absences among them are left out, as SHELXL's `(ignoring systematic absences)`."""
     twin = twin_laws(ins)
-    if twin is None or component == 1:
+    from . import twin as twin_module
+    if twin is None:
         return fo
+    if component == 1:
+        # the data's own set, without the reflections that are systematic absences of the first component (the merged data of a
+        # twin keep one that another component makes present)
+        indices = np.array(list(fo.indices()), dtype=np.int64).reshape(-1, 3)
+        absent = twin_module.absent_real(fo.space_group(), indices)
+        return fo.select(flex.bool((~absent).tolist())) if absent.any() else fo
     laws = twin[0] if component is None else [twin[0][component - 1]]
     indices = np.array(list(fo.indices()), dtype=np.int64).reshape(-1, 3)
-    made = np.concatenate([indices @ np.asarray(law).T for law in laws])
+    # (the matrices act on the representative of the class, the largest (l, k, h): where a matrix does not keep the point group the index
+    # that it makes depends on which equivalent it is given, and the least squares and the .fcf give it that one)
+    indices = representatives(indices, fo.space_group(), not fo.anomalous_flag())
+    parts = [twin_module.component_indices(indices, law) for law in laws]
+    made = np.concatenate([rounded for rounded, _ in parts])
     cs = fo.crystal_symmetry()
     anomalous = fo.anomalous_flag()
     lines = miller.set(cs, flex.miller_index([tuple(int(v) for v in h) for h in made]), anomalous_flag=anomalous)
-    present = ~np.asarray(lines.sys_absent_flags().data().as_numpy_array(), dtype=bool)
+    # (the absence is that of the index before it is rounded, which matters for a matrix with numbers that are not integers)
+    present = ~twin_module.absent_real(cs.space_group(), np.concatenate([exact for _, exact in parts]))
     unique = lines.select(flex.bool(present.tolist())).map_to_asu()
     rows = np.unique(np.array(list(unique.indices()), dtype=np.int64).reshape(-1, 3), axis=0)
     return miller.set(cs, flex.miller_index([tuple(int(v) for v in h) for h in rows]), anomalous_flag=anomalous)
+
+
+def _remove_absent_composites(array, laws):
+    """`array` without the reflections whose every component has a systematically absent index (the first component's is the
+    reflection's own); with no `laws` the reflections whose own index is absent."""
+    if not laws:
+        return array.remove_systematic_absences()
+    from . import twin as twin_module
+    group = array.space_group()
+    indices = np.array(list(array.indices()), dtype=np.int64).reshape(-1, 3)
+    base = representatives(indices, group, not array.anomalous_flag())
+    absent = np.ones(len(indices), dtype=bool)
+    for law in laws:
+        _, exact = twin_module.component_indices(base, law)
+        absent &= twin_module.absent_real(group, exact)
+    return array.select(flex.bool((~absent).tolist()))
 
 
 def twin_composite_of(ins):
@@ -655,6 +722,14 @@ def twin_composite_of(ins):
     after = {id(record) for record in ins.after_hklf}
     twins = [record for record in ins.by_keyword("TWIN") if id(record) not in after]
     return bool(twins) and not policy.is_inversion_twin(twins[0].words)
+
+
+def _laws_of_composite(ins):
+    """The matrices of the components of a TWIN other than the inversion (twin_laws), or None."""
+    if ins is None or not twin_composite_of(ins):
+        return None
+    laws = twin_laws(ins)
+    return None if laws is None else tuple(laws[0])
 
 
 def options_for(model, **overrides):
@@ -673,7 +748,8 @@ def options_for(model, **overrides):
         shel=rs["shel"],
         hklf_scale=rs["hklf_scale"],
         hklf_sigma_scale=rs.get("hklf_sigma_scale", 1.0),
-        twin_composite=model.ins is not None and twin_composite_of(model.ins))
+        twin_composite=model.ins is not None and twin_composite_of(model.ins),
+        twin_laws=_laws_of_composite(model.ins))
     for k, v in overrides.items():
         setattr(options, k, v)
     return options

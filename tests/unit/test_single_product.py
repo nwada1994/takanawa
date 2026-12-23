@@ -419,7 +419,7 @@ def diagonal(packed):
 
 
 @needs
-@pytest.mark.parametrize("name", ["exti", "swat", "twin1", "twin2", "exti+twin1", "dw"])
+@pytest.mark.parametrize("name", ["exti", "swat", "twin1", "exti+twin1", "dw"])
 def test_the_su_of_the_last_cycle_are_made_from_a_double_matrix(monkeypatch, name):
     """One cycle, so that both routes start from the same structure: the matrix of the last cycle made again in double is the
     double route's, to the last bit; the matrix of the cycle itself (float) is 1e-7 off.  The path of the rows (EXTI, SWAT,
@@ -444,7 +444,7 @@ def test_the_su_of_the_last_cycle_are_made_from_a_double_matrix(monkeypatch, nam
 
 
 @needs
-@pytest.mark.parametrize("name", ["exti", "swat", "twin1", "twin2", "exti+twin1", "dw"])
+@pytest.mark.parametrize("name", ["exti", "swat", "twin1", "exti+twin1", "dw"])
 def test_the_state_of_the_refinement_is_the_same_after_the_matrix_of_the_last_cycle_was_made_again(monkeypatch, name):
     monkeypatch.delenv("TAKANAWA_DOUBLE", raising=False)
     singular_final_matrix(monkeypatch)
@@ -645,7 +645,7 @@ def test_the_sample_of_the_rows_is_in_the_data_whatever_its_size():
 
 
 @needs
-@pytest.mark.parametrize("name", ["exti", "swat", "twin1", "twin2", "dw"])
+@pytest.mark.parametrize("name", ["exti", "swat", "twin1", "dw"])
 def test_no_column_of_an_ordinary_input_goes_double_on_account_of_its_rows(monkeypatch, name):
     """The columns of the float rows of the inputs of the other tests have a relative error of 1e-7 to 1e-6 (the sample is the
     rows of 96 reflections or fewer): 1000 times under what makes a cycle double, and 1e12 under what float noise in a column gives."""

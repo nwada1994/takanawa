@@ -154,7 +154,8 @@ def npd_axis_ins_text(ls_cycles=1, physical=False):
 
 
 def npd_axis_hkl_text():
-    return hkl_text(npd_axis_ins_text(physical=True), seed=5)
+    from takanawa.dev.dmin import without_the_edge
+    return hkl_text(npd_axis_ins_text(physical=True), d_min=without_the_edge(0.8), seed=5)
 
 
 # --- an isotropic U below zero in the input, and a riding U that follows a parent with a
@@ -197,7 +198,8 @@ def npd_iso_ins_text(ls_cycles=1, u=-0.45, physical=False):
 def npd_iso_hkl_text(d_min=0.4):
     """Data to d = 0.4 A: exp(2 pi^2 0.45 / d^2) has an exponent of 55 there, past the limit of 50 in
     smtbx's Debye-Waller factor."""
-    return hkl_text(npd_iso_ins_text(physical=True), d_min=d_min, seed=3)
+    from takanawa.dev.dmin import without_the_edge
+    return hkl_text(npd_iso_ins_text(physical=True), d_min=without_the_edge(d_min), seed=3)
 
 
 def npd_high_resolution_ins_text(aniso=False, ls_cycles=1, physical=False):

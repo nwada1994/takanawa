@@ -96,30 +96,43 @@ It adds takanawa to the refinement programs of the Olex2 that it finds
 adding a part between two marks to
 olex2.app/Contents/MacOS/etc/scripts/customScripts.py (the file that Olex2 does
 not update; a copy of the old file stays beside it, and --remove-olex2 does not
-delete it) and by writing a small script in ~/Library/Application
-Support/takanawa/olex2. The olex2.app of olex2.org is not signed, so changing
-the file does not break a signature; a signed application is left as it is. If
-the file cannot be written, the command prints the sudo line to run (run
-takanawa without sudo first; the line changes customScripts.py and nothing else
-of Olex2's or yours; the script is written for you by the command that printed
-the line; macOS may also ask you to allow your terminal to change applications:
-System Settings, Privacy & Security, App Management). To take takanawa out of a
-signed application, the command says which lines of customScripts.py to delete.
-Give the application if it is not found: takanawa --setup-olex2
-/path/to/olex2.app. Restart Olex2. Olex2 starts takanawa by its file name from
-its own PATH; an Olex2 that was started from the Finder does not have the PATH
-of your shell, so it is also given the path of the file that you ran; Olex2
-hands the path that it found to the system without quotes, so takanawa must be
-in a folder whose path has no space. takanawa --remove-olex2 takes the part and
-the script out again (a structure saved with takanawa as its refinement program
-cannot read its settings in an Olex2 without it); with a folder given, the
-script goes too, unless another Olex2 in the usual places has the part (an Olex2
-that was set up by its folder elsewhere then has the part but nothing to import:
-run --setup-olex2 again). Use the one file takanawa in Olex2: Olex2 sets
-PYTHONHOME, LIBTBX_BUILD and DYLD_LIBRARY_PATH for the programs it starts, which
-the one file takes away. takanawa writes no CIF: make the CIF with shelxl. Only
-folders made like the Olex2 1.5 distribution and stand-ins for Olex2's own
-Python were used to try this, not Olex2.
+delete it; a file with the same content as a copy is not copied again) and by
+writing a small script in ~/Library/Application Support/takanawa/olex2. The
+olex2.app of olex2.org is not signed, so changing the file does not break a
+signature; a signed application is left as it is. If the file cannot be written,
+the command prints the sudo line to run (run takanawa without sudo first; the
+line changes customScripts.py and nothing else of Olex2's or yours; the script
+is written for you by the command that printed the line; macOS may also ask you
+to allow your terminal to change applications: System Settings, Privacy &
+Security, App Management). To take takanawa out of a signed application, the
+command says which lines of customScripts.py to delete. Give the application if
+it is not found: takanawa --setup-olex2 /path/to/olex2.app. Restart Olex2. Olex2
+starts takanawa by its file name from its own PATH; an Olex2 that was started
+from the Finder does not have the PATH of your shell, so it is also given the
+path of the file that you ran; Olex2 hands the path that it found to the system
+without quotes, so takanawa must be in a folder whose path has no space.
+takanawa --remove-olex2 takes the part and the script out again (a structure
+saved with takanawa as its refinement program cannot read its settings in an
+Olex2 without it); with a folder given, the script goes too, unless another
+Olex2 in the usual places has the part (an Olex2 that was set up by its folder
+elsewhere then has the part but nothing to import: run --setup-olex2 again).
+Olex2 also keeps the program that was chosen last as the program of new
+structures, and it stays there when takanawa is taken out: before
+--remove-olex2, choose ShelXL (or olex2.refine) in Olex2 and close it; if
+takanawa is out already, choose ShelXL once, or opening a new structure ends
+with KeyError: 'takanawa'. --remove-olex2 tells you when the settings of Olex2
+(user.phil) still have takanawa; it does not change them. Use the one file
+takanawa in Olex2: Olex2 sets PYTHONHOME, LIBTBX_BUILD and DYLD_LIBRARY_PATH for
+the programs it starts, which the one file takes away. takanawa writes no CIF:
+make the CIF with shelxl. If the box Client in the Refine part of Olex2 is
+ticked, Olex2 may stop with Failed to start the refinement before it starts
+takanawa (it does so for any program): untick it. Olex2 does not hand its
+Threads setting to takanawa (it does so only for shelxl, xl, shelxt and xt), so
+takanawa uses all the processors; to set the number, write -t8 (for example) in
+the Command line field of the settings of the method (L.S. or CGLS): it is saved
+for each structure and handed to takanawa as written. Only folders made like the
+Olex2 1.5 distribution and stand-ins for Olex2's own Python were used to try
+this, not Olex2.
 
 
 4. What it does and does not do
@@ -132,13 +145,22 @@ Python were used to try this, not Olex2.
   result. Use shelxl for those.
 - Examples of what is supported: AFIX and HFIX, restraints (DFIX, SADI, SIMU,
   DELU, RIGU, FLAT, CHIV, SAME and others), PART and FVAR, EXTI, SWAT,
-  inversion twins and the verified forms of general twins (TWIN/BASF),
-  HKLF 5, TWST, ABIN (also with an inversion twin or HKLF 5), difference Fourier
-  and Q peaks.
+  twins (TWIN/BASF: the inversion twin and the general laws that SHELXL
+  takes), HKLF 5, TWST, ABIN (also with a twin or HKLF 5 data), difference
+  Fourier and Q peaks.
 - Examples of what is not supported: the CIF of ACTA (no CIF is written; the
   ACTA gives a warning and the run goes on), R_free with HKLF 5 data, FRAG fits
-  (AFIX m > 16), SPEC, MOVE, BUMP, twins of unverified forms, ABIN with a
-  general twin.
+  (AFIX m > 16), SPEC, MOVE, BUMP, twins of forms that were not compared
+  (components that symmetry makes equal; a matrix with numbers that are not
+  integers or multiples of 1/16 whose product with an index is within 0.00001
+  of a half, or that makes an index that is neither an integer nor a half on a
+  glide plane or a centring plane).
+- A known difference: for CH3 and OH groups without coordinates (HFIX 137 and
+  147), shelxl estimates the scale of the data for its search of the torsion
+  angle and takanawa takes the first free variable. Where that is not the
+  scale of the data, the angle differs: 10 % off moves a hydrogen atom by up to
+  0.08 A, 20 % by 0.15 A, and at 30 % or more an OH group can be in another
+  maximum (1 A or more; a CH3 group by up to 0.2 A).
 
 
 5. What is inside
