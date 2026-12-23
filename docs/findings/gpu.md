@@ -256,15 +256,177 @@ CUDA 12.9.1 の文書（`docs.nvidia.com/cuda/archive/12.9.1/`）と、インス
 - §12 (memory): *With p parameters the card holds 16 p² bytes (D and the scratch for a block made again in double) and 65 536 p bytes (eight slots) plus its context (about 160 MiB): 650 MiB at p = 4884.*
 - §11 or D-156: *PTX 8.8 needs a driver of r575 or newer (CUDA 12.9's); older drivers say CUDA_ERROR_UNSUPPORTED_PTX_VERSION and takanawa goes on with the CPU.*
 
+## 製品に入れた形（`takanawa --gpu`、2026-12-23）
+
+試作（上）を、`--gpu` という引数で使える製品の機能にした。ブランチ `feat/gpu-product`。CCDC の値は書かない（構造の番号で指す）。入力と結果は Linux の `~/tmp/tk/gpu2/`（git の外）。
+
+### 要約
+
+- **使い方**: `takanawa name --gpu`（名前の前でも後でもよい。`-t` などと一緒に使える。`.ins` に行は足さない）。`--gpu` の綴りはこれだけ（`--GPU`、`--gpu=1`、`-gpu` は ` ** Bad command line **`、終了コード 1。2 回書くのは 1 回と同じ）。環境変数 `TAKANAWA_GPU=always` は `--gpu` と同じで、小さい構造も GPU で作る（試験のため。試作の `TAKANAWA_GPU_TRIAL` は無い）。
+- **`--gpu` 無しは 1 バイトも変わらない**: main（50c3ff3）と、COD の 18 件と CCDC の 2 件（2333601、2506278）で、`.res`、`.lst`、`.fcf`、画面、終了コードを、時刻・時間・メモリの行を除いて比べた: **20 件全部で同じ**（`-t6`、`~/tmp/tk/gpu2/identity.py`）。
+- **時間**（`-t6`、CPU と GPU を交互に 5 回、中央値）: 2506278 は **26.31 → 16.76 秒**（CPU 26.03〜26.46、GPU 16.73〜16.78。合格の線 17 秒の中）、2333601 は 8.09 → 6.87 秒。小さい 3 件（COD の 2023249、2244034、2243923）は、10 回ずつの中央値で `--gpu` 付きと無しが**同じ**（差 +0.000 秒）。CCDC 2530724（L.S. 10）は CPU 252 秒、GPU 158 秒（1 回ずつ）。
+- **ドライバ**: PTX は CUDA 12.0 の nvcc で作り（`.version 8.0`）、**r525 以上**（Linux 525.60.13、Windows 527.41）で読める。12.9 の版（`.version 8.8`、r575 以上）と PTX は `.version` の行以外は同じで、580 のドライバで 4 通りの形の積の SHA-256 が一致し、速さも同じ。
+- **PTX は git に入れる**（`src/takanawa/product.ptx`、54,222 バイト）。頭の注釈に `product.cu` の SHA-256（改行を LF にして）、nvcc の版、命令を書き、`tests/unit/test_gpu_ptx.py` が源と合わないと落ちる。
+
+### 文面（実物）
+
+`.lst`（画面には出さない）:
+
+```
+ GPU: NVIDIA GeForce GTX 1080 Ti (product of the normal equations)
+ GPU: not used, the CPU is faster for a structure of this size
+ GPU: not used, there is no least-squares cycle (L.S. 0)
+ GPU: not used, the product is made in double precision (DAMP 0.5 is below 0.7)
+ GPU: not used, the product is made in double precision (TAKANAWA_DOUBLE is set)
+```
+
+画面と `.lst`（使えないとき、途中で失敗したとき。Olex2 が `Warning` を含む行をオレンジの警告にするので、takanawa の他の警告と同じ ` ** Warning: ... **` の形にした）:
+
+```
+ ** Warning: --gpu: no GPU used (macOS has no CUDA driver); the CPU does the work **
+ ** Warning: --gpu: no GPU used (the NVIDIA driver (libcuda.so.1) is not installed); the CPU does the work **
+ ** Warning: --gpu: no GPU used (the NVIDIA driver is too old for the kernel (PTX 8.0, driver r525 or newer is needed)); the CPU does the work **
+ ** Warning: --gpu: no GPU used (cuMemAlloc (18 MB): CUDA_ERROR_OUT_OF_MEMORY (out of memory)); the CPU does the work **
+ ** Warning: --gpu: the GPU failed in the product of cycle 2 (cuLaunchKernel: CUDA_ERROR_LAUNCH_FAILED (unspecified launch failure)); the CPU does the rest of the work **
+```
+
+`Command line parameters` の行の終わりに ` --gpu`（付けたときだけ。`TAKANAWA_GPU=always` では付けない）。
+
+**場所**: `.lst` の頭（`Command line parameters` の近く）には置けない。カードの名前は取れても、**使うか使わないか（小さいか）が決まるのは、.ins と .hkl を読んで模型を作ったあと**（p、測定の数、サイクル数が要る）で、その時には頭の部分（枠、`Command line parameters`、`Running N threads`、.ins のエコー）は書き終わっている（`.lst` は先頭から順に書くファイル。あとで書き直すと、途中で止まったとき見かけが壊れ、Windows では 2 つの handle で同じファイルを触る）。そこで**最初のサイクルの前**（`Default effective X-H ...` の表のあと、` Least-squares cycle   1 ...` の前。前後に空行 2 つ）に置いた。GPU を使う run では、その場所はカードの名前が決まる最初の和の計算の時、小さい構造では `gpu.plan`（最初の評価の前）の時で、どちらもサイクルの最初の行より前。警告は takanawa の他の警告と同じ作り（直前の行との間に空行 1 つ）。画面では、警告は最初の `wR2 = ... before cycle 1` の前に出る。
+
+### PTX: CUDA 12.0 の nvcc
+
+conda-forge の `cuda-nvcc=12.0`（12.0.76）と `gxx_linux-64=12`（12.4.0）、`cuda-cudart-dev=12.0` を `.tools/cuda120`（git の外、`env/` には何も足さない）に入れて作った。`scripts/build_ptx.sh` が既定でこれを使う。12.9 の PTX との違いは **`.version` の行（8.0 と 8.8）と `tk_config` の初期値の書き方（0 を明示するか）だけ**。命令の数も同じ（`fma.rn.f32` 512、`add.rn.f32` 64、`add.rn.f64` 33、丸めの指定の無い `add`、`mul` は 0）。
+
+- **ビット**: 580 のドライバで、12.9 の PTX と 12.0 の PTX で、乱数の行の積（n × p = 2048 × 515、1000 × 2442、300 × 130、2048 × 4884、どれも 3 塊）の SHA-256 が 4 つとも一致（`~/tmp/tk/gpu2/ptxcmp.py`）。
+- **速さ**: p = 2442 の 1 塊（転送を含む）が 12.9 で 3.35〜3.99 ms、12.0 で 3.34〜3.84 ms（ほかの作業が動いていて ±10%。差は見えない）。通しは 2506278 が 16.73〜16.78 秒（12.0 の PTX）で、試作（12.9）の 16.62〜16.86 秒と同じ。
+- **ドライバ**: PTX ISA 8.0 の Release History に「PTX ISA 8.0: CUDA 12.0, driver r525」（`docs.nvidia.com/cuda/archive/12.0.0/parallel-thread-execution/`）。CUDA 12.0 の Release Notes の表に、NVIDIA Linux Driver 525.60.13、NVIDIA Windows Driver 527.41。これより古いドライバは `CUDA_ERROR_UNSUPPORTED_PTX_VERSION`（222）を返し、`the NVIDIA driver is too old for the kernel (PTX 8.0, driver r525 or newer is needed)` の理由で CPU に戻る（偽のドライバで試験）。**`.version` の行だけを手で書き換えることはしない**。
+- **ptxas が命令の順を替えない**ことは試作と同じ理由づけ（PTX が `.rn` を付けた演算だけ）で、`test_the_ptx_fixes_the_order_of_the_additions` が PTX の中の `add`、`mul`、`fma`、`sub` に `.rn` が付いていること、`atom`、`red` が無いことを毎回見る。
+- 出力の PTX に NVIDIA のコードの本体（libdevice の関数）は入らない（`.func` が無い。`fmaf` など `.rn` の命令だけ）。
+
+### 立ち上げ: 小さい構造に損をさせない
+
+カードは、入力を読むのと重ねるため、プログラムの最初に別スレッドで開く案（持ち主の案）を、**そのとおり作って測った**。結果、**小さい構造が 0.05 秒損をした**（COD の 2243923、2244034、2023249 の 3 件とも +0.050〜+0.055 秒、`-t6`、10 回ずつの交互。許す線は 0.03 秒）。
+
+| 1 回の run の壁時間（COD 2243923、`-t6`、中央値） | 秒 | 差 |
+|---|---:|---:|
+| `--gpu` 無し | 0.470 | |
+| カードを最初に開く（`cuInit`、context、PTX） | 0.524 | +0.054 |
+| そのうち、最後のカードを返す `close` を外す（`atexit` を外す） | 0.520 | +0.050 |
+| `cuInit` だけ（context 無し）を最初に | 0.498 | +0.026 |
+| 最後に `os._exit`（Python の後始末を飛ばす） | 0.479 | +0.007 |
+
+損の中身は、**`job.run` の中ではなく、プロセスの終わり**（スクリプトの終わりからプロセスの終わりまで: CPU 0.046 秒、`--gpu` 0.095 秒。`cuInit` だけで +0.024 秒、context で +0.05 秒）で、ドライバが開いている間は Python の後始末が遅くなる。カードを返す `close`（0.025 秒）を外しても 0.01 秒しか減らない。`cuInit` は 0.04 秒、context は 0.05 秒、PTX の読み込みは（キャッシュがあれば）0.001 秒で、`job.run` の中ではほとんど隠れる（+0.007 秒）。
+
+そこで**カードを開く時を、構造が分かったときに替えた**。`job.refine_files` の、最初の評価（`Refinement.evaluate`）の前に、`gpu.plan(サイクル数, p, 測定の数, スレッド数)` を呼ぶ。
+
+- 小さい（W = サイクル数 × 測定の数 × p² が 1.5e11 × スレッド数 / 6 より小さい）なら、**カードに一切触らない**（`.lst` に 1 行）。損 **+0.000 秒**（COD の 3 件、10 回ずつの中央値）。
+- 大きいなら、その時にカードの context と PTX を別のスレッドで作り始める。最初の和（`normal_sums`）までの時間は、2506278 で **0.6 秒**（Linux。`plan` が 1.53 秒、最初の和が 2.15 秒。Mac の M1 では最初の評価が 0.4 秒）で、context と PTX は 0.067 秒（キャッシュがあるとき。キャッシュが無いと 0.14 秒、ドライバが眠っていた最初の起動で 0.4 秒）なので、**待たない**。2506278 の通しは 16.76 秒で、プログラムの最初に開く版と同じ。
+- ドライバのライブラリが開けるかどうか（Linux は `dlopen`、1 ms。Windows は System32 の `nvcuda.dll`）だけは、最初に見る。Mac では、構造の大きさによらず、「使えない」の警告が出る（`L.S. 0` でも）。
+- `gpu.begin("driver")`、`gpu.begin("card")` で、最初に始める版（持ち主の案）に戻せる（試験にある）。既定は `gpu.EARLY_STAGE = None`。
+
+**ページロックの置き場（スロット）を裏で確保する案は入れない**（測って、効かない）。2506278 で、スロット 8 個の確保は、最初のサイクルで 6 つのスレッドが同時にやり（壁時間 0.09 秒、各 0.03〜0.04 秒）、全部で 0.24 秒のスレッドの時間。先に確保するには p が要り、p が分かる時（`plan`）から最初の和までは 0.6 秒だが、スロットを作るスレッドは行を作るスレッドと同じ数のコアを取り合う。得は多くても 0.09 秒（全体の 0.5%）。
+
+### 小さい構造の判定
+
+`gpu.is_small`: W = サイクル数 × 測定の数 × p² < 1.5e11 × (スレッド数 / 6)。試作の式のまま。サイクル数は `L.S.` の数（CGLS も同じ。CGLS は小さい構造の判定には入るが、単精度の積を作る run なので GPU を使う。指示にあった「CGLS は単精度の積を 1 回も作らない」は、takanawa の CGLS ではそうでない: spec §8.1 のとおり CGLS の 1 サイクルも L.S. と同じ全行列を解く）。単精度の積を 1 回も作らない run: `L.S. 0`、`DAMP` が 0.7 より小さい、`TAKANAWA_DOUBLE=1`、C++ のカーネルか BLAS の `ssyrk` が無い、は `plan` が先に見て、カードに触らずに `.lst` に理由を書く。最初のサイクルが倍精度に落ちて、単精度の和が 1 回も作られなかったときは、サイクルが終わった時に `.lst` に書く（`gpu.end_cycles`）。
+
+### 良い方の GPU
+
+試作の案のとおり（`gpu.ranked`）: 計算能力 6.1 未満、計算モードが PROHIBITED、統合 GPU を除き、FP32 の公称の速さ（SM 数 × 1 SM のコア数 × 2 × クロック）の大きい順、同じなら全メモリ、同じならドライバの番号。`CUDA_VISIBLE_DEVICES` と `CUDA_DEVICE_ORDER` はドライバが読むので、takanawa は設定も変更もしない（試験で環境が変わらないことを見る）。**統合 GPU を除く判定は試作では書いただけで入っていなかった**（`integrated` を見ていなかった）ので入れた。
+
+1 位でカードが開けない（context が作れない: 別のプロセスが独占している、PTX を読めない）、または空きメモリが足りないときは、次の順位へ進む（`gpu.device`、`gpu.product`）。足りないかどうかは、構造が分かってからの `gpu.memory_needed` = D とスクラッチ（8p² ずつ）+ スロット（スレッド数 + 2 個の 4 · 行数 · p バイト）+ 余裕 256 MiB と、`cuMemGetInfo` の空きの比べ（context を作らないと空きは分からない）。どれも駄目なら、1 つの警告に、それぞれの理由を `カードの名前: 理由` で並べる（カードが 1 枚のときは名前を付けない）。1 位を開いたあとで 2 位に替わるときは、1 位の context を返してから開く。
+
+偽のドライバ（`tests/unit/gpu_fake.py`。ドライバの関数を ctypes の呼び出しと同じ引数で受ける Python の表）で、**2 枚と 3 枚の機械**（速さの順、メモリの順、番号の順）、**1 枚目が満杯**（空きが足りなくて 2 枚目へ。1 枚目の context が返っている）、**1 枚目が古い**（計算能力 6.1 未満で除く）、1 枚目の context が作れない、どれも駄目、を試験した。**本物の 2 枚の機械では試していない**（この機械は 1080 Ti だけ）。
+
+### 待ちの上限
+
+ドライバの `cuStreamSynchronize` と `cuEventSynchronize` には時間の引数が無い（`cuda.h` の文書: 「stream の仕事が全部終わるまで待つ」。待つ時間を決める道は文書に無い）。**待ちの上限を置ける道は、`cuStreamQuery` と `cuEventQuery`**（`CUDA_ERROR_NOT_READY` を返す）を見ながら寝ることだけで、takanawa はこれで待つ（`Device.poll`: 0.05 ms から 0.5 ms まで倍々に寝て見る。上限 60 秒 = `gpu.WAIT_LIMIT`。1 回の待ちは普通は数 ms）。上限を超えると `GpuError`（`the GPU did not finish ... in 60 seconds`）、そのカードは `hung` として、**ドライバにもう何も頼まない**（返す `close` でも、ストリームの完了を待たず、メモリを返さない。止まっているかもしれないカードに頼むと、そこで永久に待つため）。CPU の道でやり直し、画面と `.lst` に 1 行。
+
+**限界**: `cuMemAlloc`、`cuMemHostAlloc`、`cuMemcpyDtoH`（同期の関数）と `cuCtxSetCurrent` や、ドライバの中で止まって戻らない呼び出しには、上限を置けない（時間の引数が無く、問い合わせの関数も無い）。この機械で本物のカードを応答させなくすることはしていない（止まる条件）。偽のドライバ（`cuStreamQuery` が NOT_READY のまま）と、本物のドライバの関数を差し替えた run（`cuStreamQuery` と `cuEventQuery` が NOT_READY を返し続ける。上限を 3 秒にして）で、**3 秒後に警告 1 行を出し、CPU の結果（R1、wR2 が CPU の run と同じ）で終わる**ことを確かめた。Windows の WDDM の TDR（約 2 秒）では、ドライバが `CUDA_ERROR_LAUNCH_TIMEOUT` を返すので、それは普通の失敗（`GpuError`）として CPU に戻る。
+
+### Windows の `nvcuda.dll`
+
+- `System32` のものだけを、フルパス（`GetSystemDirectoryW` で取る。環境変数 `SystemRoot` は読まない）で開く: `ctypes.WinDLL(<System32>\nvcuda.dll, winmode=LOAD_LIBRARY_SEARCH_SYSTEM32)`。`LoadLibraryExW` の文書（Microsoft Learn）: **「完全なパスを指定すれば、その場所だけを探す」**、`LOAD_LIBRARY_SEARCH_SYSTEM32`（0x800）は「`%windows%\system32` で、その DLL と、その DLL が頼る DLL を探す。標準の探す場所は探さない」。作業フォルダ、実行ファイルのフォルダ、PATH にある `nvcuda.dll`（や、それが頼る DLL の偽物）は開かない。Python の `ctypes` の既定（`LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`）は実行ファイルのフォルダを含むので、`winmode` を渡す必要がある。実行ファイル（PyInstaller）の中でも同じ関数なので同じ。
+- 呼び出し規約: `cuda.h`（12.9）に `#ifdef _WIN32 #define CUDAAPI __stdcall`。**64 ビットの Windows では `__stdcall` はコンパイラに無視される**（Microsoft Learn の `__stdcall` の文書: 「ARM と x64 では `__stdcall` は受け付けられ、無視される」）ので、`CDLL` と `WinDLL` は同じ。takanawa は 64 ビットだけで、`WinDLL`（`__stdcall`）にした（32 ビットでも正しい）。
+- 試験: 名前の差し替えで、`WinDLL` に渡るのが System32 のフルパスと `winmode=0x800` であること、`CDLL` を使わないこと、`SystemRoot` を環境から読まないこと。**本物の Windows で動かしてはいない**（GitHub の Windows のランナーにはカードが無いので、「ドライバが無い」の道と、偽のドライバの試験が通ることまで）。
+
+### 後始末
+
+- カードを開いたプロセスから `fork` した子（`fork_blocks` の worker。C++ のカーネルの無い道だけで使われ、そのときは単精度の積が無いのでカードは開かない）が `Device.close` を呼んでも、何もしない（`pid` を覚えている）。
+- 例外（Ctrl-C を含む）: `normal_sums_gpu` は `GpuError` ならカードを返して CPU でやり直し、ほかの例外（`KeyboardInterrupt` を含む）はスロットを空きにして（`Product.abandon`）、そのまま出す。偽のドライバの試験は `KeyboardInterrupt`、`ValueError` で、例外が出て、次の和が正しいことを見る。
+- 終わり: カードは run のあとも開いたままプロセスの終わりまで持つ（同じプロセスの次の run が速い。試験が使う）。`atexit` の `Device.close` が、ストリームを待ってから、スロット、D、スクラッチ、module、ストリーム、primary context を返す。
+
+### 壊れ方の試験（本物のカード、本物のコマンドライン）
+
+`cli.main(["2333601", "-t6", "--gpu"])` を、ドライバの関数を 1 つだけ壊して回した（`~/tmp/tk/gpu2/failrun.py`、`fails.sh`、`fails2.sh`。COD でなく CCDC の 2333601 なので、結果は `out/` の側にだけ書いた）。**どれも、終了コード 0（shelxl と同じ）、最後の R1 と wR2 が CPU の run と同じ、警告は画面と .lst に 1 行ずつ、カードのメモリは 3 MiB に戻る（`nvidia-smi`）**:
+
+| 壊し方 | 画面と .lst の警告（短縮） | 時間 |
+|---|---|---:|
+| ドライバの名前が無い（`libcuda.so.1` を開けない） | `no GPU used (the NVIDIA driver (libcuda.so.1) is not installed)` | 9.1 s |
+| 古いドライバ（`cuModuleLoadDataEx` が 222） | `no GPU used (the NVIDIA driver is too old for the kernel (PTX 8.0, driver r525 or newer is needed))` | 8.1 s |
+| 最初の `cuMemAlloc`（D）が OOM | `no GPU used (cuMemAlloc (18 MB): CUDA_ERROR_OUT_OF_MEMORY ...)` | 8.2 s |
+| 途中（スロットの 4 つ目）が OOM | `the GPU failed in the product of cycle 1 (cuMemAlloc (11 MB): ...)` | 8.2 s |
+| 途中（スロットの 8 つ目）が OOM | 同上 | |
+| サイクル 2 の `cuLaunchKernel` が失敗（719） | `the GPU failed in the product of cycle 2 (cuLaunchKernel: CUDA_ERROR_LAUNCH_FAILED ...)` | 8.1 s |
+| サイクル 3 の `cuMemcpyHtoDAsync` が失敗 | `the GPU failed in the product of cycle 3 (cuMemcpyHtoDAsync: ...)` | 8.0 s |
+| 持ち帰った和に NaN | **警告なし**。非有限の和は D-154 の安全策（`build`）が倍精度でやり直す（DEBUG のログだけ）。毎サイクルそうなるので遅い（10.5 s） | 10.5 s |
+| ストリームが終わらない（`cuStreamQuery` が NOT_READY のまま。上限を 3 秒にして） | `the GPU failed in the product of cycle 1 (the GPU did not finish the work on the card in 3 seconds)` | 11.2 s |
+| イベントが終わらない（`cuEventQuery`） | `... did not finish the work of a block in 3 seconds` | 11.2 s |
+| `--gpu --gpu`、`--gpu name`（名前の前） | 警告なし、GPU の行が 1 つ | 6.9 s |
+| `--gpu=1`、`--GPU` | ` ** Bad command line **`、終了コード 1 | 0.1 s |
+| 名前なしの `--gpu` | 使い方、終了コード 0 | 0.1 s |
+| 実行中に `name.fin` ができる | 2 サイクル目で止まり、`name.fin` は消える。GPU の行がある。終了コード 0 | |
+| Ctrl-C（SIGINT）を 3 秒、5.5 秒、7.5 秒で | 終了コード 130、`KeyboardInterrupt` の traceback（CPU の run と同じ）。カードは 3 MiB に戻る（プロセスは残らない） | |
+
+CPU の run は 8.2 秒（R1 と wR2 の列は同じ）。偽のドライバの単体試験は、この全部と、スロットの確保、`cuMemHostAlloc`、`cuMemcpyDtoH`、`cuEventRecord` の失敗、倍精度の塊のスクラッチの OOM も、CPU の結果とバイト単位で同じになることを見る。
+
+### shelxl との比べ（spec §2）
+
+`scripts/compare_shelxl.py <CIF> --cycles 10`（shelxl は `-t1`、Linux の x86_64 の SHELXL 2025/1）を、takanawa の計算を GPU にして（`TAKANAWA_GPU=always`。2 件とも大きいので `--gpu` と同じ）回した。カードが使われたことは `gpu.USED`（どちらも 10 回の和がカードで作られた）で確かめた。
+
+| | 基準（spec §2）の外の行 | CPU の単精度（`--gpu` 無し、0.4.0 と同じ）との違い |
+|---|---:|---|
+| CCDC 2333601 | **0** | 基準の外は 0 で同じ。表の値は同じで、FVAR の su の 1/1000 以下の桁だけが違う |
+| CCDC 2506278 | 基準の外の行がある（統計量と水素原子の位置） | **CPU の単精度の run と同じ行、同じ値**。表の違いは FVAR 2 の su の 1/1000 以下の桁だけ |
+
+2506278 の基準の外の行は、`--gpu` 無しの takanawa でも同じ（spec §2 の基準の外の既知の差で、GPU が足した物ではない）。GPU の run は 2 回とも同じ値（決まった値）。
+
+### 実行ファイル（PyInstaller、Linux x86_64）
+
+`scripts/build_binary.sh`（linux-server。worktree の写しで）で 1 個のファイルが作れた（`bin/one_file/linux_x86_64/takanawa`、100.0 MB。0.4.0 は 105 MB。`check_left_out.py`: NVIDIA の部品は無い。フォルダに `_internal/takanawa/product.ptx` がある）。**`--gpu` が動く**（`libcuda.so.1` は機械のドライバを開く。ドライバの部品が頼るのは libm、libc、libdl、libpthread、librt だけ（`ldd`）で、フォルダの libstdc++ などを持ち込んで開けない、ということは起きていない）。時間は下の表。
+
+### 試験
+
+- **GPU の無い機械で通る**（偽のドライバ。`tests/unit/gpu_fake.py` と `test_gpu.py`、`test_gpu_run.py`、`test_gpu_ptx.py`、`test_cli.py`、`test_left_out.py`）: ドライバの有無と理由（Linux、macOS、Windows の名前の差し替え。Windows の `nvcuda.dll` は System32 のフルパスと `winmode=0x800`）、カードの選び方（速さ、メモリ、番号、除く 3 つ、1 枚目が開かない、1 枚目が満杯、どれも駄目）、古いドライバ、`cuInit` の失敗、待ちの上限（応答しないカード）、立ち上げのスレッドと取り消し（小さい構造は待たない）、`plan` の判定（L.S. 0、DAMP、`TAKANAWA_DOUBLE`、C++ のカーネル無し、小さい、大きい、`always`）、偽のカードの上の和が CPU の和と同じ（`yo`、`yc` はバイト単位で同じ。積は float の丸めの範囲）、倍精度の塊、途中の失敗（割り当て 3 通り、コピー、起動、イベント、持ち帰りの 6 通りで、CPU の結果とバイト単位で同じ）、スクラッチの OOM、`KeyboardInterrupt` と例外、`--gpu` の解釈と `Command line parameters`、`job.run` 全体（`.lst` の行、画面の警告の 1 行、同じ `.res`、`--gpu` 無しでドライバに触らない）、PTX が源と合うこと（SHA-256。改行に左右されない）、PTX の命令の丸め、PTX が `.gitignore` に無く、`.gitattributes` が LF、`takanawa.spec` が PTX を詰めること、NVIDIA の名前を `left_out.py` が全部の OS で除くこと。
+- **GPU のある機械だけ**（`needs_gpu`。本物のカード）: 積が倍精度の積と合う（5 通りの形）、`-t` と回数によらず同じビット、倍精度の塊、例外のあとにカードが使える、ドライバの関数を差し替えて失敗させた run が CPU の結果と同じ、`release` でメモリが戻る。
+- **Linux（GTX 1080 Ti）**: `tests/unit/test_gpu.py`、`test_gpu_run.py`、`test_gpu_ptx.py`、`test_cli.py` が全部通る（105 件）。
+
+### 確かめた文書（製品の作業）
+
+| 文書 | 節 | 確かめたこと | 効いた所 |
+|---|---|---|---|
+| PTX ISA 8.0（`docs.nvidia.com/cuda/archive/12.0.0/parallel-thread-execution/`） | Release History（PTX ISA と CUDA の版、ドライバの版の表） | 「PTX ISA 8.0: CUDA 12.0, driver r525」、「PTX ISA 5.0: CUDA 8.0, driver r361」、「PTX ISA 8.8: CUDA 12.9 の版（r575）」 | `gpu.PTX_DRIVER`、古いドライバの警告の文 |
+| CUDA Toolkit 12.0 Release Notes（`…/archive/12.0.0/cuda-toolkit-release-notes/`） | Component Versions の表 | NVIDIA Linux Driver 525.60.13、NVIDIA Windows Driver 527.41 | README、changes、読み物の「要るドライバ」 |
+| Microsoft Learn: `LoadLibraryExW` | 引数 `lpFileName`、`dwFlags` | 完全なパスなら**その場所だけ**を探す。`LOAD_LIBRARY_SEARCH_SYSTEM32`（0x800）は「`%windows%\system32` で DLL と、それが頼る DLL を探す。標準の場所は探さない」。`LOAD_LIBRARY_SEARCH_DEFAULT_DIRS` は、アプリのフォルダ、System32、利用者のフォルダの組 | `_open_library`（Windows） |
+| Microsoft Learn: `__stdcall` | 注 | 「ARM と x64 では `__stdcall` は受け付けられ、無視される」 | `WinDLL` を使う理由（`cuda.h` の `CUDAAPI` は `_WIN32` で `__stdcall`） |
+| `cuda.h`（12.9） | `cuStreamSynchronize`、`cuStreamQuery`、`cuEventSynchronize`、`cuEventQuery` の説明、`CUDAAPI`、`CUDA_ERROR_NOT_READY` | 待つ関数に時間の引数が無い。問い合わせは `NOT_READY` を返す。`CUDAAPI` は `_WIN32` で `__stdcall`、それ以外は空 | `Device.poll`、待ちの上限 |
+| CPython の `Lib/ctypes/__init__.py`（3.14 の源を読んだ） | `CDLL._load_library`（Windows） | `winmode` が None なら `LOAD_LIBRARY_SEARCH_DEFAULT_DIRS`（アプリのフォルダを含む）で、名前に `\` か `/` があれば `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR` が足される。`winmode` を渡せば、そのとおり使われる | `winmode=0x800` を渡す |
+| Olex2 のソース（`docs/findings/olex2.md`） | `refinement_observer` | ` ** … **` の行は警告として拾われ、`Warning` を含めばオレンジ、ほかは赤 | 警告の形（`** Warning: --gpu: … **`） |
+
 ## 残る疑問
 
-- **新しいカードの速さ**: PTX は `compute_61` のままドライバが JIT する。Turing 以降（FP32 が倍に増えた Ampere 以降を含む）で、スカラーの FMA + 共有メモリのこのカーネルがどれだけ出るかは、1080 Ti しか無いので測っていない（2 ブロック / SM の想定のレジスタ 112 個は、Ampere 以降のレジスタファイルと SM の構成では最良でない）。**新しいカードで JIT が効くことと速さは未確認**。
-- **古いドライバ**と `.version` の書き換え（上）。
-- **カードの種類によらずビットが同じ**は、PTX が丸めを指定した演算（`fma.rn`、`add.rn`）だけでできていること（PTX の `grep`）と、ptxas が浮動小数点の順を替えないこと（PTX ISA の `add`/`mul` の節）に基づく理由づけで、**2 種類目のカードでは確かめていない**（この機械は 1080 Ti だけ）。同じカードで、JIT し直した PTX（`.version` の行だけが違う 4 つ。キャッシュに無い別の画像として JIT される）が同じビットの積を返したことは確かめた。
-- **Windows**（`nvcuda.dll`、WDDM）と **macOS 以外の ARM**（Jetson など）は未確認。
+- **新しいカードの速さ**: PTX は `compute_61` のままドライバが JIT する。Turing 以降（FP32 が倍に増えた Ampere 以降を含む）で、スカラーの FMA + 共有メモリのこのカーネルがどれだけ出るかは、1080 Ti しか無いので測っていない（2 ブロック / SM の想定のレジスタ 112 個は、Ampere 以降のレジスタファイルと SM の構成では最良でない）。**新しいカードで JIT が効くことと速さは未確認**。小さい構造の判定の定数（W ≥ 1.5e11 × スレッド数 / 6）も 1080 Ti と Ryzen 5 3500 での値で、速いカードでは線が下がる。
+- **古いドライバ**: r525 より古いドライバ（Pascal の GTX 10 のドライバは 470、510 などのまま使っている人がいる）は、警告を出して CPU になる。`.version` を手で書き換えた PTX（5.0 から読める）は、580 のドライバで同じビットの積を返したが、古いドライバでは確かめていないので、入れていない。
+- **カードの種類によらずビットが同じ**は、PTX が丸めを指定した演算（`fma.rn`、`add.rn`）だけでできていること（PTX の `grep`。`test_gpu_ptx.py` が毎回見る）と、ptxas が浮動小数点の順を替えないこと（PTX ISA の `add`/`mul` の節）に基づく理由づけで、**2 種類目のカードでは確かめていない**（この機械は 1080 Ti だけ）。同じカードで、JIT し直した PTX（`.version` の行だけが違う 4 つ。12.0 と 12.9 の PTX を含む）が同じビットの積を返したことは確かめた。
+- **Windows**（`nvcuda.dll`、WDDM）と **macOS 以外の ARM**（Jetson など）は未確認。Windows は偽のドライバの試験（名前の差し替えと、System32 のフルパス）と、GitHub のランナー（カードが無い）で「ドライバが無い」の道が動くことまで。
 - **Driver API のスレッド安全**の明言が文書に見つからなかった（上）。
-- **複数 GPU の順位づけ**は 1 枚の機械で書いただけ。x4 のスロットの扱い。
+- **複数 GPU の順位づけ**は偽のドライバで試験しただけ。本物の 2 枚の機械では未確認。x4 のスロットの速いカードは、x16 の遅いカードに転送で負けうる（見積もりは FP32 の公称だけ）。
+- **カードが固まったとき**: 待ちには上限がある（60 秒）が、同期の呼び出し（`cuMemAlloc`、`cuMemHostAlloc`、`cuMemcpyDtoH`）と、ドライバの中で止まる呼び出しには上限を置けない。本物のカードを応答させなくする試験はしていない。
+- **GPU の和が NaN になる**ことは、画面にも .lst にも出ない（D-154 の安全策が倍精度でやり直す。毎サイクルそうなる）。カードの故障を疑うなら、DEBUG のログ（`takanawa.single`）。
+- **サイクルの途中で p が変わる入力**（`L.S. n nrf` で ANIS が遅れて始まる）は、`plan` が最初の p で判定する（あとで p が増えても、判定は替えない。`Product` は p が替われば作り直す）。
+- **`.lst` の `GPU:` の行の場所**: 頭（`Command line parameters` の近く）でなく、最初のサイクルの前（上の「文面」）。持ち主が頭を望むなら、`.lst` を後から書き直す道（行の長さを決めておいて上書き）か、構造が分かるまで頭を溜める道になる。
 - **ドライバの JIT キャッシュ**: 読み込み専用の HOME や `CUDA_CACHE_DISABLE` では、実行ごとに 0.076 秒かかる（許せる）。キャッシュの大きさは 92 KB。
 - **cuBLAS の `sgemm`**の誤差は測っていない（`ssyrk` だけ）。
 - **GPU の 2 ブロック / SM のバリアの待ち**など、カーネルをさらに 2 割ほど速くする余地はある（cuBLAS の `ssyrk` の約 0.7 → 0.9）が、通しは行の生成が律速で、2506278 では効かない。大きい p（4884 以上）で効く。
-- 通しの時間の合格（17 秒）は 0.3 秒の余裕。持ち主が重視するなら、行の生成か最後の倍精度の積に手を入れる。
+- 通しの時間の合格（17 秒）は 0.2 秒の余裕（16.73〜16.78 秒）。持ち主が重視するなら、行の生成か最後の倍精度の積に手を入れる。

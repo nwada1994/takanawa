@@ -167,6 +167,19 @@ def test_a_run_that_makes_no_single_precision_product_does_not_touch_the_card(tm
 
 
 @needs_cpu_kernel
+def test_cgls_cycles_make_the_same_single_precision_product_and_go_to_the_card(tmp_path, monkeypatch):
+    """A CGLS cycle is solved by the full matrix as an L.S. cycle is (spec §8.1), so the product is made in single precision and
+    the card makes it too: CGLS is not one of the runs that leave the card alone."""
+    fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver())
+    monkeypatch.setattr(gpu, "SMALL", 1.0)
+    code, screen, lst, res = run(tmp_path, flags={"gpu": True},
+                                 edit=lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "CGLS 4", text.replace("ACTA\n", "")))
+    assert code == 0 and fake.launched >= 4
+    assert lst.count(" GPU: NVIDIA Fake 1 (product of the normal equations)") == 1 and "GPU: not used" not in lst
+    gpu_fake.close(fake)
+
+
+@needs_cpu_kernel
 def test_taknawa_double_is_a_run_in_double_and_the_lst_says_so(tmp_path, monkeypatch):
     fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver())
     monkeypatch.setenv("TAKANAWA_DOUBLE", "1")
