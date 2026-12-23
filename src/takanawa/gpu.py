@@ -181,8 +181,25 @@ def driver():
     return _driver
 
 
+_disabled = None
+
+
+def disable(reason):
+    """The GPU is not used again in this process (a failure of the driver in the middle of a run: the caller made the work
+    again on the CPU, and does not try the card for every cycle); `enable()` takes it back."""
+    global _disabled
+    _disabled = reason
+
+
+def enable():
+    global _disabled
+    _disabled = None
+
+
 def unavailable():
     """None when a GPU can be used, else the reason, in words that can be shown to the user."""
+    if _disabled:
+        return _disabled
     try:
         driver()
     except GpuError as e:
@@ -276,7 +293,7 @@ class Device:
         handle = self.info.handle
         try:
             # waiting threads sleep (blocking synchronisation) instead of spinning: the threads that make the rows need the cores
-            # (cuDevicePrimaryCtxSetFlags fails when the context is active already: the flags it has are kept)
+            # (set before the context is retained; the driver 580 also takes the call on a context that is active already)
             drv.cuDevicePrimaryCtxSetFlags_v2(handle, CU_CTX_SCHED_BLOCKING_SYNC)
             drv.check(drv.cuDevicePrimaryCtxRetain(ctypes.byref(self.context), handle), "cuDevicePrimaryCtxRetain")
             self._retained = True
@@ -416,7 +433,11 @@ def device():
             reason = unavailable()
             if reason:
                 raise GpuError(reason)
-            _device = Device()
+            try:
+                _device = Device()
+            except GpuError as e:
+                disable(str(e))             # the module does not load, the card is busy, ...: not tried again for every cycle
+                raise
         return _device
 
 

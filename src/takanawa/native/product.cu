@@ -15,6 +15,8 @@
 //   - the file is compiled with -fmad=false, so that the compiler makes no fused multiply-add of its own; the additions of
 //     this file are written with __fadd_rn and __dadd_rn, which are never contracted, and the conversions are exact;
 //   - nothing is atomic, and no two thread blocks write the same element of D.
+// A thread block of 256 threads makes a tile of 128 rows x 64 columns of D, 8 x 4 elements per thread (112 registers, 24 KB of
+// shared memory, two thread blocks on a multiprocessor); a tile with no element on or above the diagonal ends at once.
 // Compile (scripts/build_ptx.sh):  nvcc -ptx -arch=compute_61 -fmad=false -O3 product.cu -o product.ptx
 // compute_61 (Pascal) is the oldest card of CUDA 12.9 that matters here; the driver compiles the PTX for any card of a
 // higher compute capability when the module is loaded (CUDA C++ Programming Guide, PTX Compatibility).
@@ -52,8 +54,8 @@ tk_product_upper(const float *__restrict__ A, double *__restrict__ D, int n, int
     __shared__ __align__(16) float As[2][TK_BK][TILE_I];
     __shared__ __align__(16) float Bs[2][TK_BK][TK_TJ];
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
-    // a warp is 8 rows x 4 columns of threads: it reads 8 float4 of A and 4 of B from the shared memory per row of the step,
-    // which the memory serves in one transaction each (all the addresses of a row are in one 128-byte line)
+    // a warp is 8 rows x 4 columns of threads: per row of the step it reads 8 different float4 of A and 4 of B from the shared
+    // memory (the layout of 2 rows x 16 columns made the same product about 15% slower: docs/findings/gpu.md, the trials)
     const int tx = (warp >> 1) * 4 + (lane & 3), ty = (warp & 1) * 8 + (lane >> 2);
     float pa[TK_BK / WARPS * 4], pb[TK_BK / WARPS * TK_TJ / 32];
     float acc[8][4], total[8][4];

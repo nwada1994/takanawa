@@ -87,6 +87,18 @@ def test_the_trial_is_not_entered_without_the_variable(monkeypatch):
     native_rows.normal_sums(40, fo, make_rows, 2, 64, False)       # double precision: never on the GPU
 
 
+def test_a_failure_in_the_middle_is_not_tried_again(monkeypatch):
+    """After a failure of the driver the card is not used again in the process (`disable`), and the reason is what
+    `unavailable()` says; `enable` takes it back."""
+    monkeypatch.setattr(gpu, "_disabled", None)
+    gpu.disable("the card went away")
+    assert gpu.unavailable() == "the card went away"
+    with pytest.raises(gpu.GpuError, match="went away"):
+        gpu.device()
+    gpu.enable()
+    assert gpu.unavailable() != "the card went away"
+
+
 @needs_cpu_kernel
 def test_a_gpu_that_cannot_be_used_leaves_the_cpu_result_as_it_was(monkeypatch):
     fo, make_rows = synthetic(300, 40)

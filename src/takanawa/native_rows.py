@@ -457,6 +457,7 @@ def normal_sums_gpu(p, fo, make_rows, workers, block):
     except gpu.GpuError as e:
         single.LOG.debug("the GPU failed, the CPU makes the product: %s", e)
         gpu.release()
+        gpu.disable(str(e))
         return None
     except BaseException:
         product.abandon()

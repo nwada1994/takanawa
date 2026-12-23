@@ -196,7 +196,7 @@ CUDA 12.9.1 の文書（`docs.nvidia.com/cuda/archive/12.9.1/`）と、インス
 | Programming Guide | 6.2.8.5 Streams | ストリームは「（別のホストスレッドが出してもよい）命令の列」で、**同じストリームの中は順に実行、別のストリームとは順不同** | 命令を出すのは 1 スレッドずつ・塊の順。イベントで 2 本のストリームの順を付ける |
 | Driver API | API synchronization behavior | ピンドメモリ → カードの `Async` は完全に非同期。ページ可能なメモリはホストに対して同期になりうる。カーネルの起動は非同期。memset の `Async` は常に非同期 | 行を直接ページロックに書く設計 |
 | Driver API | Stream synchronization behavior | レガシーの既定のストリームは、ブロックする他のストリームと暗黙に同期する。`CU_STREAM_NON_BLOCKING` は同期しない | 2 本とも `CU_STREAM_NON_BLOCKING` |
-| Driver API | Memory Management（`cuMemHostAlloc`、`cuMemFreeHost`、`cuMemGetInfo`、`cuMemsetD32Async`） | ページロックは控えめに（システムが遅くなる）。旗は PORTABLE、DEVICEMAP、WRITECOMBINED（WC は CPU が読むと遅い: 使わない）。解放は `cuMemFreeHost`。`cuMemsetD32Async` の N は 32 ビットの要素数。`cuMemGetInfo` は current context の空き | スロット数を絞る、旗なし、`2 p²` ワードの memset |
+| Driver API | Memory Management（`cuMemHostAlloc`、`cuMemFreeHost`、`cuMemGetInfo`、`cuMemsetD32Async`） | ページロックは控えめに（システムが遅くなる）。旗は PORTABLE、DEVICEMAP、WRITECOMBINED（WC は CPU が読むと遅い: 使わない）。解放は `cuMemFreeHost`。`cuMemsetD32Async` の N は 32 ビットの値の数（文書: 「N 個の 32 ビットの値」）。`cuMemGetInfo` は current context の空き | スロット数を絞る、旗なし、`2 p²` ワードの memset |
 | Driver API | Module Management（`cuModuleLoadDataEx`）と Data types の `CUjit_option`、`CUresult` | 画像は cubin、fatbin、または **NULL 終端の PTX**。ログのバッファは `CU_JIT_INFO/ERROR_LOG_BUFFER`（3〜6）。失敗は `CUDA_ERROR_INVALID_PTX`（218）、`CUDA_ERROR_UNSUPPORTED_PTX_VERSION`（222: 新しい toolchain の PTX）、`CUDA_ERROR_NO_BINARY_FOR_GPU` | `Device._load_module` のエラーの文 |
 | Driver API | Execution Control（`cuLaunchKernel`） | 引数は「各引数の値へのポインタ」の配列。起動はホストに対して非同期 | `Device.launch` |
 | `cuda.h`（12.9） | `#define` | `cuMemAlloc` → `cuMemAlloc_v2` など（上の 10 個）。`CUdeviceptr` は 64 ビットでは `unsigned long long`。**`__CUDA_API_PER_THREAD_DEFAULT_STREAM` を付けない限り**`_ptsz` の名は付かない | `_FUNCTIONS` の名前と型 |
@@ -258,6 +258,7 @@ CUDA 12.9.1 の文書（`docs.nvidia.com/cuda/archive/12.9.1/`）と、インス
 
 - **新しいカードの速さ**: PTX は `compute_61` のままドライバが JIT する。Turing 以降（FP32 が倍に増えた Ampere 以降を含む）で、スカラーの FMA + 共有メモリのこのカーネルがどれだけ出るかは、1080 Ti しか無いので測っていない（2 ブロック / SM の想定のレジスタ 112 個は、Ampere 以降のレジスタファイルと SM の構成では最良でない）。**新しいカードで JIT が効くことと速さは未確認**。
 - **古いドライバ**と `.version` の書き換え（上）。
+- **カードの種類によらずビットが同じ**は、PTX が丸めを指定した演算（`fma.rn`、`add.rn`）だけでできていること（PTX の `grep`）と、ptxas が浮動小数点の順を替えないこと（PTX ISA の `add`/`mul` の節）に基づく理由づけで、**2 種類目のカードでは確かめていない**（この機械は 1080 Ti だけ）。同じカードで、JIT し直した PTX（`.version` の行だけが違う 4 つ。キャッシュに無い別の画像として JIT される）が同じビットの積を返したことは確かめた。
 - **Windows**（`nvcuda.dll`、WDDM）と **macOS 以外の ARM**（Jetson など）は未確認。
 - **Driver API のスレッド安全**の明言が文書に見つからなかった（上）。
 - **複数 GPU の順位づけ**は 1 枚の機械で書いただけ。x4 のスロットの扱い。
