@@ -83,9 +83,10 @@ def run(directory, name, flags=(), mem=None, timeout=None):
 
 def x86():
     """Is the shelxl of this machine the x86_64 SHELXL 2025/1 of a Linux machine (platform.machine())?  On the Mac it is the arm64 one, in
-    a virtual machine.  The two print the last digit of a statistic differently now and then, sum in another order, stop in another
-    place of a conjugate gradient run or of the search of a weight, and end with another exit code when they crash
-    (docs/findings/shelxl-x86.md); a test that must allow for the one only asks this."""
+    a virtual machine.  On the same input the two give the same .res to the last digit or nearly (1e-5; a CH3 that turns on a flat
+    minimum 1e-4), but the last digit of a statistic, the count of a tie at 2 sigma, the sign of a zero eigenvalue, a grid point of the
+    search of a weight and the exit code of a crash are now and then another (docs/findings/shelxl-x86.md); a test that must allow for
+    the one only asks this."""
     return platform.machine().lower() in ("x86_64", "amd64")
 
 
