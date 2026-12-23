@@ -10,7 +10,7 @@ from libtbx import object_oriented_patterns as oop
 from scitbx.lstbx import normal_eqns
 from smtbx.refinement import least_squares
 
-from takanawa import origin, reflections, restraints
+from takanawa import blas, native_rows, origin, reflections, restraints
 from takanawa.dev import cifref, shelxl
 from takanawa.refine import Refinement, _regularize_unidentifiable_columns
 from takanawa.shelx import build
@@ -20,8 +20,8 @@ from takanawa.shelx import build
 # single precision of single.py (float32: up to 3e-7 of the largest element in these inputs) to 3e-6 for the matrix and the
 # right-hand side, and 1e-5 for the step and the covariance matrix that the damped matrix (condition numbers of a few
 # thousand) makes of it (up to 2e-7).
-TOLERANCES = {"double": {"matrix": 1e-12, "scale": 1e-14, "solution": 1e-12},
-              "single": {"matrix": 3e-6, "scale": 1e-6, "solution": 1e-5}}
+TOLERANCES = {"double": {"matrix": 1e-12, "scale": 1e-14, "solution": 1e-12, "single": False},
+              "single": {"matrix": 3e-6, "scale": 1e-6, "solution": 1e-5, "single": True}}
 
 
 @pytest.fixture(autouse=True, params=["double", "single"])
@@ -30,6 +30,8 @@ def precision(request, monkeypatch):
     if request.param == "double":
         monkeypatch.setenv("TAKANAWA_DOUBLE", "1")
     else:
+        if native_rows.LIB is None or blas.ssyrk() is None:
+            pytest.skip("the C++ kernel or the BLAS's ssyrk is not there: takanawa has no single-precision route")
         monkeypatch.delenv("TAKANAWA_DOUBLE", raising=False)
     return TOLERANCES[request.param]
 
@@ -175,6 +177,7 @@ def compare(tolerances, cod, riding_u, weighting_b, **kwargs):
         r._set_weighting()
         r.ls.build_up()
     a, b = product.ls, reference.ls
+    assert a.built_single is tolerances["single"]       # the product ran in the precision that the tolerances are for
     assert_relative(a.normal_matrix_packed_u(), b.normal_matrix_packed_u(), tolerances["matrix"])
     # The right-hand side is the small difference of two large vectors, k sum w Fo^2 dFc^2 and k^2 sum w Fc^2 dFc^2.  The
     # rows of the C++ kernel and of smtbx differ by their rounding (both are 1e-14 to 1e-13 from the values in 50-digit

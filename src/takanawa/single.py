@@ -20,6 +20,13 @@ The safeguards, which keep the results of shelxl's criteria (§2):
 - a cycle in which a column of the normal matrix kept less than 1e-4 of its diagonal after the scale factor was taken out
   (or after the linear constraints were applied) has digits of float noise in it (the floor of D-50 is made for double): it
   is made again in double too, and so are the cycles after it (`LostColumn`, `require_identified`);
+- a cycle in which a column of the float rows is mostly float noise (the derivative is 0 where the terms of the rows cancel: the
+  S atom at the centre of a structure without anomalous scattering, the coordinate along the polar axis of P2_1 where one atom
+  has all the intensity) is made again in double too, and so are the cycles after it: the float rows of a sample of the
+  reflections are compared with double ones (`native_rows.check_rows`, `require_digits`), and a column with a relative error of
+  1e-3 or more (5e-7 or less where the column is a derivative, 1e7 or more where it is noise) makes it double.  The noise has a
+  diagonal of about 1e-15 of the largest, which D-50's floor (eps64 n max diag) does not take out where there are few parameters,
+  and the elimination of the scale factor does not see it (the column is noise before it too);
 - a block of rows whose values leave float's range, and sums that are not finite, are made again in double
   (`native_rows.normal_sums`, `native_rows.build`).
 
@@ -38,6 +45,7 @@ LOG = logging.getLogger("takanawa.single")
 
 MIN_DAMP = 0.7      # SHELXL's default; below it the matrix is not damped enough for a float product
 MIN_KEPT = 1e-4     # of the diagonal of a column that the elimination of the scale factor (and the linear constraints) leave
+MAX_ROW_ERROR = 1e-3    # relative error (rms over the reflections of a sample) of a column of float rows against the double ones
 
 
 def disabled():
@@ -61,6 +69,21 @@ def require_identified(after, before, what):
     if lost.any():
         j = int(np.argmin(np.where(lost, after / np.where(before > 0, before, 1.0), np.inf)))
         raise LostColumn("%s: column %d keeps %.1e of its diagonal" % (what, j, after[j] / before[j]))
+
+
+def require_digits(error, signal, what):
+    """Raise LostColumn when a column of the float rows is mostly float noise: `error[j]` is the sum over the reflections of a
+    sample of (float row - double row)^2 of column j and `signal[j]` that of the double row's.  Where the derivative of the
+    intensity is really 0 in a column (the S atom at the centre of symmetry of a structure with no anomalous scattering, the
+    coordinate along the polar axis of P2_1 where one atom has all the intensity) the cancellation that makes it 0 is made by
+    the float rows with the error of the terms that cancel (about 1e-7 of them): the column is that noise, and D-50's floor, made
+    for double, does not take it out.  The ratio does not depend on the units of the column (a coordinate, a U*, an occupancy)
+    nor on the cell.  A column of 0 in both is exact."""
+    lost = error > MAX_ROW_ERROR ** 2 * signal
+    if lost.any():
+        ratio = np.where(lost, error / np.where(signal > 0, signal, np.finfo(float).tiny), 0.0)
+        j = int(np.argmax(ratio))
+        raise LostColumn("%s: column %d of the float rows has a relative error of %.1e" % (what, j, np.sqrt(ratio[j])))
 
 
 class Single:

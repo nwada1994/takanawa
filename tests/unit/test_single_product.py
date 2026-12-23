@@ -560,3 +560,129 @@ def test_the_columns_after_linear_constraints_are_asked_for_too_and_a_lost_one_m
         r.run(2)
     assert len(r.cycles) == 2 and not r.single.on and "after the linear constraints" in r.single.reason
     assert "double precision from now on" in caplog.text
+
+
+# ---- a column whose derivative is 0 where the terms cancel: the float rows have only their noise in it --------------------
+
+def cancelling_input(name):
+    """(.ins, .hkl) of a made-up structure with a column whose derivative is 0 (the data of the whole structure, 3 % noise):
+    A: P2(1), the model is the one heavy atom (Fe) of seven, so that the coordinate along the polar axis has no derivative
+    (one atom has all the phase along y); B, C: P1, S + 4 C placed centrosymmetrically about a centre that is not the origin,
+    without anomalous scattering, so that the coordinates of the S atom at the centre have no derivative.  `_aniso`: ANIS."""
+    import random
+    import fourier_synth as fs
+    from cctbx import sgtbx
+    kind, _, adp = name.partition("_")
+    if kind == "A":
+        sg, cell = sgtbx.space_group_info("P 1 21 1").group(), (8.1, 9.3, 11.2, 90.0, 101.5, 90.0)
+        rng = random.Random(11)
+        light = [(rng.choice(["C", "N", "O"]), [rng.random() for _ in range(3)], 1.0) for _ in range(6)]
+        heavy = ("FE", [0.21, 0.2, 0.31], 1.0)
+        model, data = [heavy], [heavy] + light
+    else:
+        sg, cell = sgtbx.space_group_info("P 1").group(), (7.3, 8.1, 9.4, 90.0, 90.0, 90.0)
+        centre = (0.137, 0.261, 0.423)
+
+        def at(v):
+            return [round((c + x) % 1.0, 5) for c, x in zip(centre, v)]
+
+        def pair(element, v):
+            return [(element, at(v), 1.0), (element, at([-x for x in v]), 1.0)]
+        model = data = [("S", at((0.0, 0.0, 0.0)), 1.0)] + pair("C", (0.41, 0.12, 0.05)) + pair("C", (0.33, 0.37, 0.22))
+    hkl = fs.hkl_text(fs.ins_text(cell, sg, data, False, ls=0).replace("FMAP 2\nPLAN 20\n", ""), 0.8, 3)
+    ins = fs.ins_text(cell, sg, model, False, ls=4).replace("FMAP 2\nPLAN 20\n", "")
+    return (ins.replace("L.S. 4", "L.S. 4\nANIS") if adp == "aniso" else ins), hkl
+
+
+def refinement_of_text(ins, hkl):
+    model = build.build(ins)
+    raw = reflections.read_hklf4(hkl, build.crystal_symmetry(model.ins))
+    fo, _ = reflections.prepare(raw, model.wavelength, reflections.options_for(model))
+    return Refinement(model, fo, damping=0.7, riding_u="shelxl", weighting_b="smtbx", may_parallelise=False)
+
+
+@needs
+@pytest.mark.parametrize("name", ["A_iso", "A_aniso", "B_iso", "C_aniso"])
+def test_a_column_of_float_noise_makes_the_cycle_double_and_the_run_is_the_double_run(monkeypatch, caplog, name):
+    """The derivative of the intensity along such a column is 0 where the terms of the rows cancel, and the float rows have the error
+    of the terms (1e-7 of them) in it: a diagonal of about 1e-15 of the largest, which is above D-50's floor (eps64 n max diag)
+    for the parameters of such a structure.  The refinement from the start of the double run moved a coordinate to y = -6900, and
+    wR2 0.76 against 0.086; the rows of a sample of the reflections are made in double too, and the column that has no digit in
+    float (a relative error of 1e8 where the others have 5e-7) makes the cycle, and the rest, double."""
+    ins, hkl = cancelling_input(name)
+    results = {}
+    for double in (True, False):
+        monkeypatch.setenv("TAKANAWA_DOUBLE", "1") if double else monkeypatch.delenv("TAKANAWA_DOUBLE", raising=False)
+        r = refinement_of_text(ins, hkl)
+        r.evaluate()
+        with caplog.at_level(logging.DEBUG, logger="takanawa.single"):
+            r.run(4)
+        sites = [tuple(s.site) + tuple(s.u_star) + (s.u_iso,) for s in r.model.xray_structure.scatterers()]
+        results[double] = (sites, r.ls.regularized_columns, r.evaluate().wr2, r.fvar())
+    assert not r.single.on and "float rows" in r.single.reason and "cycle 1," in r.single.reason
+    assert "double precision from now on" in caplog.text
+    (sites_d, columns_d, wr2_d, fvar_d), (sites_s, columns_s, wr2_s, fvar_s) = results[True], results[False]
+    assert columns_s == columns_d
+    assert np.abs(np.array(sites_s) - np.array(sites_d)).max() < 1e-9
+    assert wr2_s == pytest.approx(wr2_d, abs=1e-9) and fvar_s == pytest.approx(fvar_d, abs=1e-9)
+    assert all(abs(v) < 5 for site in sites_s for v in site[:3])        # (y = -6900 without the check)
+
+
+def test_a_column_of_the_float_rows_is_asked_for_its_digits_to_a_relative_error_of_a_thousandth():
+    # a column that is 0 in both is exact; errors of 1e-7 and 0.99e-3 (relative, so squared in the sums) pass
+    single.require_digits(np.array([0.0, 1e-14, (0.99e-3) ** 2]), np.array([0.0, 1.0, 1.0]), "a test")
+    for error, signal in ((1.01e-3 ** 2, 1.0), (4.0, 1.0), (1e-30, 0.0)):       # the last is noise where the double rows are 0
+        with pytest.raises(single.LostColumn, match="a test: column 1 of the float rows has a relative error of"):
+            single.require_digits(np.array([0.0, error]), np.array([1.0, signal]), "a test")
+
+
+@needs
+def test_the_sample_of_the_rows_is_in_the_data_whatever_its_size():
+    for n in (1, 3, 96, 97, 387, 100000):
+        for start, end in native_rows.sample_ranges(n):
+            assert 0 <= start < end <= n
+    assert native_rows.sample_ranges(96) == [(0, 96)] and len(native_rows.sample_ranges(100000)) == 3
+
+
+@needs
+@pytest.mark.parametrize("name", ["exti", "swat", "twin1", "twin2", "dw"])
+def test_no_column_of_an_ordinary_input_goes_double_on_account_of_its_rows(monkeypatch, name):
+    """The columns of the float rows of the inputs of the other tests have a relative error of 1e-7 to 1e-6 (the sample is the
+    rows of 96 reflections or fewer): 1000 times under what makes a cycle double, and 1e12 under what float noise in a column gives."""
+    monkeypatch.delenv("TAKANAWA_DOUBLE", raising=False)
+    seen = []
+    original = single.require_digits
+
+    def record(error, signal, what):
+        with np.errstate(divide="ignore", invalid="ignore"):
+            seen.append(float(np.sqrt(np.max(np.where(signal > 0, error / signal, np.where(error > 0, np.inf, 0.0))))))
+        original(error, signal, what)
+    monkeypatch.setattr(single, "require_digits", record)
+    cod_id, arguments, setup = PATHS[name]
+    r = refinement_of(cod_id, setup, **arguments(_model_of(cod_id)))
+    r.evaluate()
+    r.run(2)
+    assert r.single.on and seen and max(seen) < 1e-5
+
+
+@needs
+def test_the_su_made_again_for_the_last_cycle_are_those_of_the_cycle_that_is_last_now(monkeypatch):
+    """full_covariance keeps the matrix that it made again: one more cycle makes it another (`Refinement.cycle` forgets it)."""
+    singular_final_matrix(monkeypatch)
+    cod_id, arguments, setup = PATHS["exti"]
+    found = {}
+    for double in (True, False):
+        monkeypatch.setenv("TAKANAWA_DOUBLE", "1") if double else monkeypatch.delenv("TAKANAWA_DOUBLE", raising=False)
+        r = refinement_of(cod_id, setup, **arguments(_model_of(cod_id)))
+        r.evaluate()
+        r.run(1)
+        r.evaluate()
+        first = diagonal(r.full_covariance())
+        assert (r._last_cycle_double is not None) is (not double)
+        r.run(1)
+        r.evaluate()
+        assert r._last_cycle_double is None             # the new cycle's: not made again yet
+        found[double] = (first, diagonal(r.full_covariance()))
+    used = found[True][1] > 1e-12 * found[True][1].max()
+    assert np.abs(found[False][1][used] / found[True][1][used] - 1).max() < 1e-6       # that of the cycle that is last
+    assert np.abs(found[False][1][used] / found[False][0][used] - 1).max() > 1e-4       # not the su of the first cycle's matrix

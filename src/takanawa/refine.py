@@ -1061,6 +1061,8 @@ class Refinement:
         column that kept too little of its diagonal (single.LostColumn), the cycle is made again in double, and so are the
         cycles after it (single.py); when double fails too, the run stops as it always did."""
         # the state that the matrix of the last cycle can be made again from, in double, if the su have to come from it
+        # (and what was made from the one of the cycle before is not the last cycle's any more)
+        self._last_cycle_double = None
         self._start_of_cycle = self._parameters() if self.single.on else None
         try:
             return self._cycle()

@@ -372,6 +372,35 @@ def normal_sums(p, fo, make_rows, workers, block, float32=False):
     return normal, yo, yc
 
 
+def sample_ranges(n, size=32):
+    """The reflections (ranges start:end) whose float rows are compared with double ones: all of them where there are few, else
+    three ranges of `size` at a tenth, a half and nine tenths of the way through the data."""
+    if n <= 3 * size:
+        return [(0, n)]
+    return [(int(f * (n - size)), int(f * (n - size)) + size) for f in (0.1, 0.5, 0.9)]
+
+
+def check_rows(make_rows, n, p):
+    """single.LostColumn when a column of the rows in float is mostly noise (single.require_digits): the rows of a sample of the
+    reflections are made in float and in double, and the sums of squares of the differences and of the double rows are asked
+    of.  The sample is a few hundred reflections: its double rows take a thousandth or less of the build."""
+    error, signal = np.zeros(p), np.zeros(p)
+    for start, end in sample_ranges(n):
+        rows32, rows64 = np.empty((end - start, p), dtype=np.float32), np.empty((end - start, p))
+        try:
+            with np.errstate(over="ignore", invalid="ignore"):
+                make_rows(start, end, rows32)
+        except FloatRange:
+            return                  # the blocks beyond float's range are made again in double one by one (normal_sums)
+        if not np.isfinite(rows32).all():
+            return                  # and the sums that are not finite (build)
+        make_rows(start, end, rows64)
+        difference = rows32.astype(float) - rows64
+        error += np.einsum("ij,ij->j", difference, difference)
+        signal += np.einsum("ij,ij->j", rows64, rows64)
+    single.require_digits(error, signal, "the rows of a sample of the reflections")
+
+
 def block_product(design, w, fo, c, part):
     """The part of one block of rows in `part` = [matrix, yo, yc, matrix in double or None]: the upper triangle of the sum of
     w g g^T into the matrix (all of it is written), and w fo g and w c g added to yo and yc, for the rows g of `design` (their
@@ -649,7 +678,11 @@ def build(ls, objective_only):
             correction.chain(start, end, mixed[start:end], m[start:end], design)
             weights[start:end] = weigh(start, end, calculated[start:end], m[start:end])
             return weights[start:end], calculated[start:end]
+        if float32:
+            ls.built_single = True      # for `Refinement.cycle`, where the check below can make the cycle double
         with blas.threads(1):
+            if float32:
+                check_rows(make_rows, n, kernel.n_rows)
             ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), float32)
             if float32 and not all(np.isfinite(part).all() for part in ls.native_sums):
                 single.LOG.debug("the sums are not finite in single precision: made again in double")
