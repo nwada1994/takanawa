@@ -234,7 +234,7 @@ def _undetermined_scalars(target_scalars, rows):
     if not numbers:
         return ()
     columns = [target_scalars[n].parameter.index for n in numbers]
-    design = np.vstack([np.asarray(r.design)[:, columns] for r in rows])
+    design = np.vstack([r.columns(columns) for r in rows])
     if not design.shape[0]:
         return tuple(numbers)
     if np.linalg.matrix_rank(design) == len(columns):
@@ -299,18 +299,24 @@ def _stable_least_squares(*args, **kwargs):
                 self._swat_objective(exti_scale)
             diff = self.observations.fo_sq.data() - self.scale_factor() * self.fc_sq.data()
             self.data_Q = flex.sum(self.weights * diff * diff)
+            # the rows of the restraints: their derivatives only for a build that goes into the normal equations (and for the
+            # FVARs that the rows have to determine, whose check looks at them)
+            context = restraints.Context(self.xray_structure, self.reparametrisation)
+            derivatives = not objective_only
+            variables, gradients = self.variable_values(), self.variable_gradients()
+            scalar_derivatives = derivatives or bool(self.target_scalars)
             self.native_rows = restraints.evaluate_distances(
                 self.distance_restraints, self.xray_structure, self.reparametrisation,
-                self.variable_values(), self.variable_gradients())
+                variables, gradients, scalar_derivatives, context)
             self.chiv_rows = restraints.evaluate_chiv(
                 self.chiv_restraints, self.xray_structure, self.reparametrisation,
-                self.variable_values(), self.variable_gradients())
+                variables, gradients, scalar_derivatives, context)
             self.sump_rows = restraints.evaluate_sump(
-                self.sump_restraints, self.variable_values(), self.variable_gradients(),
+                self.sump_restraints, variables, gradients,
                 self.reparametrisation.n_independents)
             for number, scalar in self.target_scalars.items():
                 column = scalar.parameter.index
-                if not (np.any(self.native_rows.design[:, column]) or np.any(self.chiv_rows.design[:, column]) or np.any(self.sump_rows.design[:, column])):
+                if not (self.native_rows.touches(column) or self.chiv_rows.touches(column) or self.sump_rows.touches(column)):
                     raise ValueError('FVAR %d is used only by inactive or zero-coefficient '
                                      'distance targets; its su is undefined' % number)
             undetermined = _undetermined_scalars(
@@ -320,15 +326,15 @@ def _stable_least_squares(*args, **kwargs):
                                  'only a combination of them; its su is undefined'
                                  % ', '.join(str(n) for n in undetermined))
             self.delu_rows = restraints.evaluate_delu(
-                self.delu_restraints, self.xray_structure, self.reparametrisation)
+                self.delu_restraints, self.xray_structure, self.reparametrisation, derivatives, context)
             self.rigu_rows = restraints.evaluate_rigu(
-                self.rigu_restraints, self.xray_structure, self.reparametrisation)
+                self.rigu_restraints, self.xray_structure, self.reparametrisation, derivatives, context)
             self.similar_adp_rows = restraints.evaluate_similar_adp(
-                self.similar_adp_restraints, self.xray_structure, self.reparametrisation)
+                self.similar_adp_restraints, self.xray_structure, self.reparametrisation, derivatives, context)
             self.flat_rows = restraints.evaluate_flat(
-                self.flat_restraints, self.xray_structure, self.reparametrisation)
+                self.flat_restraints, self.xray_structure, self.reparametrisation, derivatives, context)
             self.sadi_rows = restraints.evaluate_equivalent_distances(
-                self.sadi_restraints, self.xray_structure, self.reparametrisation)
+                self.sadi_restraints, self.xray_structure, self.reparametrisation, derivatives, context)
             self.n_restraints = self.native_rows.reported_count + self.chiv_rows.reported_count + self.flat_rows.reported_count + self.sump_rows.reported_count + self.delu_rows.reported_count + self.rigu_rows.reported_count + self.similar_adp_rows.reported_count + self.sadi_rows.reported_count
             self.restraint_R = self.native_rows.sum_z2 + self.chiv_rows.sum_z2 + self.flat_rows.sum_z2 + self.sump_rows.sum_z2 + self.delu_rows.sum_z2 + self.rigu_rows.sum_z2 + self.similar_adp_rows.sum_z2 + self.sadi_rows.sum_z2
             self.restraint_factor = self.data_Q / self.observations.fo_sq.size() / self.sum_w_yo_sq()

@@ -4,6 +4,10 @@ Rows use delta = target - value and J = d(value - target)/dx. Their physical
 weights determine the normal equations; optional reporting weights determine R.
 The least-squares builder supplies lambda/A exactly once.
 The smtbx Jacobian retains its riding approximation (dfix-weights.md section 6).
+
+The rows are sparse (sparse_rows.py) and every kind of restraint makes its rows for all its items at once, in arrays
+(docs/findings/restraint-speed.md).  `distance_and_gradient`, `volume_and_gradient`, `adp_projection` and
+`adp_pair_value_and_gradient` are the formulas of one row; the tests compare the arrays with them.
 """
 from dataclasses import dataclass, replace
 from itertools import combinations
@@ -12,8 +16,8 @@ import numpy as np
 from cctbx import adptbx, sgtbx
 from cctbx.array_family import flex
 
-from . import blas
 from .shelx import insfile, restraints as source
+from .sparse_rows import Rows, assemble
 
 
 @dataclass(frozen=True)
@@ -31,34 +35,6 @@ class DisplayRow:
     flat_values: tuple = ()
     flat_index: int = 0
     display_group: int | None = None
-
-
-@dataclass
-class Rows:
-    delta: np.ndarray
-    design: np.ndarray
-    weights: np.ndarray
-    reported_count: int
-    display_rows: tuple = ()
-    reporting_weights: np.ndarray | None = None
-
-    @property
-    def sum_z2(self):
-        return float((self.weights if self.reporting_weights is None else self.reporting_weights) @ self.delta**2)
-
-    def add_to(self, packed, rhs, factor):
-        if not len(self.delta):
-            return
-        # only the columns that the rows touch: a few hundred of the parameters of a large structure
-        n = self.design.shape[1]
-        columns = np.flatnonzero(self.design.any(axis=0))
-        weighted = self.design[:, columns] * np.sqrt(self.weights)[:, None]
-        with blas.threads(1):       # the same bits with any -t
-            normal = factor * (weighted.T @ weighted)
-        i, j = np.nonzero(np.triu(normal))
-        rows = columns[i]
-        packed.add_selected(flex.size_t(rows * (2 * n - rows - 1) // 2 + columns[j]), flex.double(normal[i, j]))
-        rhs += flex.double(factor * (self.design.T @ (self.weights * self.delta)))
 
 
 RULE_DIVISOR = 100
@@ -79,13 +55,6 @@ def effective_sigma(sigma, delta):
     R and the restrained GooF keep 1/sigma'^2, sigma' being the sigma with its floor applied.
     """
     return np.maximum(sigma, np.abs(delta) / RULE_DIVISOR)
-
-
-def _rows(deltas, design, sigmas, n_columns, display):
-    """Rows whose normal-equation weights are 1/sigma_eff^2 and whose reported weights are 1/sigma'^2."""
-    deltas, sigmas = np.array(deltas, float), np.array(sigmas, float)
-    return Rows(deltas, np.array(design).reshape(len(deltas), n_columns), 1 / effective_sigma(sigmas, deltas)**2,
-                len(deltas), tuple(display), 1 / sigmas**2)
 
 
 @dataclass(frozen=True)
@@ -252,24 +221,6 @@ def volume_and_gradient(xs, atoms):
     return float(a @ np.cross(b, c)), full
 
 
-def evaluate_chiv(compiled, xs, rp, variables=None, variable_gradients=None):
-    variables, variable_gradients = variables or {}, variable_gradients or {}
-    jac = rp.jacobian_transpose_matching_grad_fc()
-    deltas, design, sigmas, display = [], [], [], []
-    for item in compiled:
-        value, full = volume_and_gradient(xs, item.atoms)
-        target = item.target.value(variables)
-        row = (jac * flex.double(full)).as_numpy_array().copy()
-        if item.target.variable is not None:
-            row -= item.target.coefficient * variable_gradients[item.target.variable]
-        deltas.append(target-value)
-        design.append(row)
-        sigmas.append(item.sigma)
-        display.append(DisplayRow('CHIV', item.atoms, target, value, item.sigma, item.record,
-                                  zero_target=item.target.variable is None and item.target.coefficient == 0))
-    return _rows(deltas, design, sigmas, jac.n_rows, display)
-
-
 @dataclass(frozen=True)
 class AdpPair:
     atoms: tuple
@@ -415,50 +366,6 @@ def compile_rigu(ins, xs):
     return tuple(pairs.values())
 
 
-def evaluate_rigu(compiled, xs, rp):
-    """RIGU rows; axes and sigmas are held fixed while differentiating U."""
-    jac = rp.jacobian_transpose_matching_grad_fc()
-    deltas, design, sigmas, display = [], [], [], []
-    cell = xs.unit_cell()
-    orth = np.array(cell.orthogonalization_matrix()).reshape(3, 3)
-    scale = adp_cell_scale(cell, compiled[0].record) if compiled else 1.
-    transform = np.diag((scale, scale, 1.))
-    reference = np.array((23., 37., 41.))
-    reference /= np.linalg.norm(reference)
-    for item in compiled:
-        a, b = (xs.scatterers()[ref.index] for ref in item.atoms)
-        vector = orth @ (np.array(b.site) - np.array(a.site))
-        distance = np.linalg.norm(vector)
-        if distance == 0:
-            raise ValueError('RIGU pair %s-%s has zero separation' % (a.label, b.label))
-        z = vector / distance
-        x = np.cross(z, reference)
-        norm = np.linalg.norm(x)
-        if norm < np.sin(np.radians(.3)):
-            raise ValueError('RIGU bond %s-%s is within 0.3 degrees of the unverified reference '
-                             'direction (23, 37, 41)' % (a.label, b.label))
-        x /= norm
-        y = np.cross(x, z)
-        ueq = sum(adptbx.u_star_as_u_iso(cell, atom.u_star) for atom in (a, b))
-        if 1 + ueq / .16 <= 0:
-            raise ValueError('RIGU pair has unverified nonpositive sigma factor')
-        factor = distance * np.sqrt(1 + ueq / .16)
-        dz = transform @ z
-        for power, axis in enumerate((z, x, y), 1):
-            if power == 1 and item.skip_zz:
-                continue
-            da = transform @ axis
-            coeff = (adp_u_star_coefficients(cell, da + dz)
-                     - adp_u_star_coefficients(cell, da - dz)) / 4
-            value, full = adp_pair_value_and_gradient(xs, item.atoms, coeff)
-            deltas.append(-value)
-            design.append(adp_independent_gradient(full, jac))
-            sigma = item.sigma * factor**power
-            sigmas.append(sigma)
-            display.append(DisplayRow('RIGU', item.atoms, 0., value, sigma, item.record, group=power))
-    return _rows(deltas, design, sigmas, jac.n_rows, display)
-
-
 def adp_projection(xs, atoms, record=None):
     """DELU projection and full U-star derivative, with direction held fixed."""
     cell = xs.unit_cell()
@@ -473,19 +380,6 @@ def adp_projection(xs, atoms, record=None):
     projected = np.array([t * direction[0], t * direction[1], direction[2]])
     coefficients = adp_u_star_coefficients(cell, projected)
     return adp_pair_value_and_gradient(xs, atoms, coefficients)
-
-
-def evaluate_delu(compiled, xs, rp):
-    jac = rp.jacobian_transpose_matching_grad_fc()
-    deltas, design, sigmas, display = [], [], [], []
-    for item in compiled:
-        value, full = adp_projection(xs, item.atoms, item.record)
-        deltas.append(-value)
-        design.append(adp_independent_gradient(full, jac))
-        sigmas.append(item.sigma)
-        display.append(DisplayRow('DELU', item.atoms, 0., value, item.sigma,
-                                  item.record, group=item.order))
-    return _rows(deltas, design, sigmas, jac.n_rows, display)
 
 
 # the names of the components of the SIMU and ISOR rows (DisplayRow.group)
@@ -593,54 +487,6 @@ def compile_similar_adp(ins, xs):
                     if key not in selected_rows or sigma < selected_rows[key].sigma:
                         selected_rows[key] = item
     return tuple(selected_rows.values())
-
-
-def evaluate_similar_adp(compiled, xs, rp):
-    cell = xs.unit_cell()
-    basis = np.eye(6)
-    cif = np.array([adptbx.u_star_as_u_cif(cell, tuple(v)) for v in basis]).T
-    ueq = np.array([adptbx.u_star_as_u_iso(cell, tuple(v)) for v in basis])
-    isotropic = np.array(adptbx.u_star_as_u_cif(cell, adptbx.u_iso_as_u_star(cell, 1.)))
-    jac = rp.jacobian_transpose_matching_grad_fc()
-    deltas, design, sigmas, display = [], [], [], []
-    for item in compiled:
-        matrix = cif if item.kind == 'SIMU' else cif - np.outer(isotropic, ueq)
-        components = [(number, coeff, u, u) for number, coeff, u in zip(range(1, 7), matrix, isotropic if item.kind == 'SIMU' else np.zeros(6))]
-        if item.kind == 'SIMU':
-            first, second = (xs.scatterers()[index].flags.use_u_aniso() for index in sorted(ref.index for ref in item.atoms))
-            if not first and not second:
-                # two isotropic atoms: one row, the difference of their U (`SIMU Uiso C1 C2` of shelxl)
-                components = [(0, np.zeros(6), 1., 1.)]
-            elif not first:
-                # an isotropic atom before an anisotropic one in the file: shelxl takes its U for the value of all six components, U23,
-                # U13 and U12 too, and the isotropic tensor for their derivatives; after one, the isotropic tensor for both
-                # (docs/findings/simu-isor.md)
-                components = [(number, coeff, 1., slope) for number, coeff, _, slope in components]
-        for component, coeff, iso_coeff, iso_slope in components:
-            full, value = np.zeros(xs.parameter_map().n_parameters), 0.
-            for sign, ref in zip((1, -1), item.atoms):
-                scatterer = xs.scatterers()[ref.index]
-                pm = xs.parameter_map()[ref.index]
-                if scatterer.flags.use_u_aniso():
-                    value += sign * float(coeff @ np.array(scatterer.u_star))
-                    if pm.u_aniso >= 0:
-                        full[pm.u_aniso:pm.u_aniso+6] += sign * coeff
-                else:
-                    value += sign * iso_coeff * scatterer.u_iso
-                    if pm.u_iso >= 0:
-                        full[pm.u_iso] += sign * iso_slope
-            deltas.append(-value)
-            design.append(adp_independent_gradient(full, jac))
-            sigmas.append(item.sigma)
-            atoms = item.atoms
-            displayed = value if item.kind == 'SIMU' else -value
-            if item.kind == 'SIMU' and atoms[0].index > atoms[1].index:
-                atoms = atoms[::-1]
-                displayed = -displayed
-            display.append(DisplayRow(item.kind, atoms, 0., displayed, item.sigma, item.record, group=component))
-    sigmas = np.array(sigmas, float)
-    return Rows(np.array(deltas, float), np.array(design).reshape(len(deltas), jac.n_rows),
-                1 / sigmas**2, len(deltas), tuple(display), 1 / sigmas**2)
 
 
 @dataclass(frozen=True)
@@ -774,27 +620,6 @@ def _flat_plane(ins, xs, instruction, atoms):
     return [Flat(atoms, max(instruction.parameters[0], .0001), instruction.record)]
 
 
-def evaluate_flat(groups, xs, rp):
-    jac = rp.jacobian_transpose_matching_grad_fc()
-    deltas, design, sigmas, display = [], [], [], []
-    for group in groups:
-        evaluated = []
-        for atom in group.atoms[3:]:
-            atoms = group.atoms[:3] + (atom,)
-            value, full = volume_and_gradient(xs, atoms)
-            deltas.append(-value)
-            design.append((jac * flex.double(full)).as_numpy_array().copy())
-            sigmas.append(group.sigma)
-            evaluated.append((abs(value), atoms, value))
-        if evaluated:
-            index = max(range(len(evaluated)), key=lambda i: evaluated[i][0])
-            _, atoms, value = evaluated[index]
-            display.append(DisplayRow('FLAT', atoms, 0., value, group.sigma, group.record,
-                                      flat_values=tuple(item[2] for item in evaluated),
-                                      flat_index=index))
-    return _rows(deltas, design, sigmas, jac.n_rows, display)
-
-
 @dataclass(frozen=True)
 class Sump:
     target: float
@@ -837,32 +662,6 @@ def compile_sump(ins):
             terms.append ( (coefficient, number) )
         result.append(Sump(numbers[0], max(numbers[1], .0001), tuple(terms), instruction.record))
     return tuple(result)
-
-
-def evaluate_sump(compiled, variables, gradients, n_independents):
-    deltas, design, weights, reporting, display = [], [], [], [], []
-    for item in compiled:
-        value = sum(coefficient * variables[number] for coefficient, number in item.terms)
-        row = sum((coefficient * gradients[number] for coefficient, number in item.terms),
-                  np.zeros(n_independents))
-        for _, number in item.terms:
-            if not np.any(gradients[number]):
-                # the term would count in the value but move nothing: the occupancies that this
-                # free variable sets are not refined here (unverified; docs/findings/sump.md)
-                raise ValueError('SUMP %g: FVAR %d has no derivative (its occupancies are not '
-                                 'refined); not verified' % (item.target, number))
-        delta = item.target - value
-        # shelxl puts the row into the normal equations with sigma_eff = max(sigma', |delta|/100),
-        # the sigma' = max(sigma, .0001) staying in the restraint statistics (docs/findings/sump.md)
-        sigma_eff = float(effective_sigma(item.sigma, delta))
-        deltas.append(delta)
-        design.append(row)
-        weights.append(1 / sigma_eff**2)
-        reporting.append(1 / item.sigma**2)
-        display.append(DisplayRow('SUMP', (), item.target, value, item.sigma, item.record,
-                                  variables=item.terms))
-    return Rows(np.array(deltas), np.array(design).reshape(len(deltas), n_independents),
-                np.array(weights), len(deltas), tuple(display), np.array(reporting))
 
 
 class FreeScalar:
@@ -1207,32 +1006,6 @@ def compile_sadi(ins, xs=None):
     return _assign_same_display(result, display_raw) if has_same else tuple(result)
 
 
-def evaluate_equivalent_distances(groups, xs, rp):
-    """All pairwise distance differences with separate fit and report weights."""
-    jac = rp.jacobian_transpose_matching_grad_fc()
-    deltas, design, weights, report, display = [], [], [], [], []
-    for group_index, group in enumerate(groups):
-        m = len(group.pairs)
-        if m < 2:
-            # A single distance makes no rows, so its distance is never needed.
-            continue
-        evaluated = [distance_and_gradient(xs, pair) for pair in group.pairs]
-        for i, j in combinations(range(m), 2):
-            di, gi = evaluated[i]
-            dj, gj = evaluated[j]
-            deltas.append(dj - di)
-            design.append((jac * flex.double(gi - gj)).as_numpy_array().copy())
-            report.append(1 / group.sigma**2)
-            weights.append((2 / m) / float(effective_sigma(group.sigma, dj - di))**2)
-            indices = group.display_indices or tuple(range(m))
-            pairs = group.display_pairs or group.pairs
-            display.append(DisplayRow('SADI', (pairs[i], pairs[j]),
-                                      dj, di, group.sigma, group.record, group_index,
-                                      (indices[i], indices[j]), display_group=group.display_group))
-    return Rows(np.array(deltas), np.array(design).reshape(len(deltas), jac.n_rows),
-                np.array(weights), len(deltas), tuple(display), np.array(report))
-
-
 def distance_and_gradient(xs, atoms):
     """Evaluate the explicitly selected images, without a nearest-image search."""
     orth = np.array(xs.unit_cell().orthogonalization_matrix()).reshape(3, 3)
@@ -1253,24 +1026,592 @@ def distance_and_gradient(xs, atoms):
     return distance, full
 
 
-def evaluate_distances(compiled, xs, reparametrisation, variables=None, variable_gradients=None):
+# ---------------------------------------------------------------------------------------------------------------------
+# The rows of each kind of restraint, for all its items at once (docs/findings/restraint-speed.md).
+#
+# `Context` holds what the rows of one build share: the structure as arrays and the Jacobian of the reparametrisation
+# (`chain` takes the derivatives of the full parameters to those of the independent ones).  What does not change over the
+# cycles (the numbers of the atoms of each item, their symmetry operations, the sigmas) is made once for a kind of restraint
+# and kept (`_plan`).  Every evaluate_* function takes `derivatives=False` for a build that is not made into the normal
+# equations: its values, weights and tables only.
+# ---------------------------------------------------------------------------------------------------------------------
+
+_PLANS = {}
+
+
+def _plan(compiled, name, make):
+    """The arrays of a tuple of compiled restraints, made once (the tuple is kept, so that its place is its own)."""
+    if not isinstance(compiled, tuple):
+        return make(compiled)
+    held = _PLANS.get((id(compiled), name))
+    if held is None or held[0] is not compiled:
+        if len(_PLANS) >= 64:
+            _PLANS.clear()
+        held = _PLANS[(id(compiled), name)] = (compiled, make(compiled))
+    return held[1]
+
+
+def _jacobian_columns(rp):
+    """The Jacobian of the full parameters as (starts, independent parameters, values): the entries of the full parameter c are
+    entries[starts[c]:starts[c + 1]]."""
+    from itertools import islice
+    jt = rp.jacobian_transpose_matching_grad_fc()
+    starts, rows, values = [0], [], []
+    for column in jt.cols():
+        for row, value in islice(column, column.non_zeroes):
+            rows.append(row)
+            values.append(value)
+        starts.append(len(rows))
+    return np.array(starts, dtype=np.int64), np.array(rows, dtype=np.int64), np.array(values, dtype=float)
+
+
+class Context:
+    """The structure of one build as arrays, for the rows of every kind of restraint."""
+
+    def __init__(self, xs, rp):
+        self.xs, self.rp = xs, rp
+        scatterers = xs.scatterers()
+        self.cell = xs.unit_cell()
+        self.orth = np.array(self.cell.orthogonalization_matrix()).reshape(3, 3)
+        self.sites = np.asarray(scatterers.extract_sites().as_double().as_numpy_array()).reshape(-1, 3)
+        self.u_star = np.asarray(scatterers.extract_u_star().as_double().as_numpy_array()).reshape(-1, 6)
+        self.u_iso = np.asarray(scatterers.extract_u_iso().as_numpy_array())
+        self.aniso = np.array(scatterers.extract_use_u_aniso().as_numpy_array(), dtype=bool)
+        pm = xs.parameter_map()
+        entries = [pm[i] for i in range(len(scatterers))]
+        self.site_column = np.array([e.site for e in entries], dtype=np.int64)
+        self.u_iso_column = np.array([e.u_iso for e in entries], dtype=np.int64)
+        self.u_aniso_column = np.array([e.u_aniso for e in entries], dtype=np.int64)
+        self.n_independent = rp.n_independents
+        self._jacobian = None
+
+    def chain(self, rows, columns, values):
+        """The entries (rows, columns of the full parameters, values) in the independent parameters: each full parameter
+        has the entries of its column of the Jacobian (a column that is -1 is a parameter that is not refined: no entries)."""
+        if self._jacobian is None:
+            self._jacobian = _jacobian_columns(self.rp)
+        starts, independent, factors = self._jacobian
+        kept = columns >= 0
+        if not kept.all():
+            rows, columns, values = rows[kept], columns[kept], values[kept]
+        first = starts[columns]
+        count = starts[columns + 1] - first
+        if (count == 1).all():
+            place = first
+        else:
+            owner = np.repeat(np.arange(len(columns)), count)
+            place = first[owner] + np.arange(len(owner)) - np.repeat(np.cumsum(count) - count, count)
+            rows, values = rows[owner], values[owner]
+        return rows, independent[place], values * factors[place]
+
+    def empty(self):
+        return Rows(np.zeros(0), np.zeros(0), np.zeros(0), self.n_independent, np.zeros(1, dtype=np.int64),
+                    np.zeros(0, dtype=np.int32), np.zeros(0))
+
+    def rows(self, delta, weights, reporting, display, parts):
+        """Rows with the entries `parts` (a list of (rows, columns, values) in the independent parameters), or without
+        any where `parts` is None."""
+        if parts is None:
+            return Rows(delta, weights, reporting, self.n_independent, display=display)
+        rows, columns, values = (np.concatenate(p) for p in zip(*parts)) if len(parts) > 1 else parts[0]
+        return Rows(delta, weights, reporting, self.n_independent, *assemble(len(delta), rows, columns, values),
+                    display=display)
+
+    def physical_rows(self, delta, sigma, display, parts):
+        """Rows whose normal-equation weights are 1/sigma_eff^2 and whose reported weights are 1/sigma'^2."""
+        return self.rows(delta, 1 / effective_sigma(sigma, delta)**2, 1 / sigma**2, display, parts)
+
+
+def _triples(base):
+    """The columns base, base + 1, base + 2 of each parameter group (all -1 where the group is not refined)."""
+    return np.where(base[:, None] >= 0, base[:, None] + np.arange(3), -1)
+
+
+def _sextuples(base):
+    return np.where(base[:, None] >= 0, base[:, None] + np.arange(6), -1)
+
+
+class Refs:
+    """The atoms that a kind of restraint names, one for each place of an item, as arrays: the number of the atom and its
+    symmetry operation (the numbers of the operation where it is not the identity)."""
+
+    def __init__(self, refs):
+        refs = tuple(refs)
+        self.index = np.array([ref.index for ref in refs], dtype=np.int64)
+        self.identity = np.array([ref.operation == source.IDENTITY for ref in refs], dtype=bool)
+        self.rotation = np.tile(np.eye(3), (len(refs), 1, 1))
+        self.translation = np.zeros((len(refs), 3))
+        parsed = {}
+        for place, ref in enumerate(refs):
+            if not self.identity[place]:
+                if ref.operation not in parsed:
+                    op = sgtbx.rt_mx(ref.operation)
+                    parsed[ref.operation] = (np.array(op.r().as_double()).reshape(3, 3), np.array(op.t().as_double()))
+                self.rotation[place], self.translation[place] = parsed[ref.operation]
+        self.all_identity = bool(self.identity.all())
+
+    def positions(self, ctx):
+        """The fractional coordinates of the images (`op * site` of smtbx)."""
+        sites = ctx.sites[self.index]
+        if not self.all_identity:
+            moved = ~self.identity
+            sites[moved] = np.einsum("nij,nj->ni", self.rotation[moved], sites[moved]) + self.translation[moved]
+        return sites
+
+    def fractional(self, gradient):
+        """A derivative in Cartesian coordinates of an image after the orthogonalisation, as one of the coordinates of the
+        atom: times the rotation of the operation."""
+        if self.all_identity:
+            return gradient
+        moved = ~self.identity
+        gradient = gradient.copy()
+        gradient[moved] = np.einsum("nj,njk->nk", gradient[moved], self.rotation[moved])
+        return gradient
+
+
+def _target_values(plan, variables):
+    """The targets of the items of a plan with `coefficient`, `variable` and `offset` (Target.value)."""
+    target = plan.coefficient.copy()
+    for i in plan.with_variable:
+        target[i] = plan.coefficient[i] * (variables[plan.variable[i]] + plan.offset[i])
+    return target
+
+
+def _variable_part(plan, rows, variable_gradients):
+    """The entries of -coefficient * (the derivative of the free variable) of the items `rows` (their numbers in the plan, in
+    order), as (rows, columns, values) of the independent parameters, or None."""
+    positions = {int(item): place for place, item in enumerate(rows)}
+    found = [(positions[i], plan.variable[i], plan.coefficient[i]) for i in plan.with_variable if i in positions]
+    if not found:
+        return None
+    parts = []
+    for place, number, coefficient in found:
+        gradient = variable_gradients[number]
+        columns = np.flatnonzero(gradient)
+        parts.append((np.full(len(columns), place), columns, -coefficient * gradient[columns]))
+    return tuple(np.concatenate(p) for p in zip(*parts))
+
+
+# --- DFIX, DANG, BUMP -------------------------------------------------------------------------------------------------
+
+class _DistancePlan:
+    def __init__(self, compiled):
+        self.a, self.b = Refs(item.atoms[0] for item in compiled), Refs(item.atoms[1] for item in compiled)
+        self.coefficient = np.array([item.target.coefficient for item in compiled], dtype=float)
+        self.variable = [item.target.variable for item in compiled]
+        self.with_variable = [i for i, v in enumerate(self.variable) if v is not None]
+        self.offset = np.array([item.target.offset for item in compiled], dtype=float)
+        self.lower = np.array([item.lower_bound for item in compiled], dtype=bool)
+        self.sigma = np.array([item.sigma for item in compiled], dtype=float)
+
+
+def distance_values(ctx, plan):
+    """(vector, distance) of each distance of a plan: the vector between the images in Cartesian coordinates."""
+    vector = (plan.a.positions(ctx) - plan.b.positions(ctx)) @ ctx.orth.T
+    distance = np.sqrt(np.einsum("ni,ni->n", vector, vector))
+    if not distance.all():
+        raise ValueError('Distance restraint has coincident selected atom images')
+    return vector, distance
+
+
+def evaluate_distances(compiled, xs, reparametrisation, variables=None, variable_gradients=None, derivatives=True,
+                       context=None):
     variables = variables or {}
     variable_gradients = variable_gradients or {}
-    jac = reparametrisation.jacobian_transpose_matching_grad_fc()
-    deltas, design, sigmas, display = [], [], [], []
+    ctx = context or Context(xs, reparametrisation)
+    if not len(compiled):
+        return ctx.empty()
+    plan = _plan(compiled, "distances", _DistancePlan)
+    vector, distance = distance_values(ctx, plan)
+    target = _target_values(plan, variables)
+    active = np.flatnonzero(~(plan.lower & (distance >= target)))     # a lower limit that is kept has no row
+    delta = (target - distance)[active]
+    sigma = plan.sigma[active]
+    shown = (active, target[active].tolist(), distance[active].tolist())
+
+    def display():
+        return [DisplayRow('BUMP' if compiled[i].lower_bound else compiled[i].kind, compiled[i].atoms, t, v,
+                           compiled[i].sigma, compiled[i].record) for i, t, v in zip(*shown)]
+
+    parts = None
+    if derivatives:
+        gradient = np.einsum("ni,ij->nj", vector, ctx.orth) / distance[:, None]
+        values = np.concatenate([plan.a.fractional(gradient)[active], -plan.b.fractional(gradient)[active]], axis=1)
+        columns = np.concatenate([_triples(ctx.site_column[plan.a.index[active]]),
+                                  _triples(ctx.site_column[plan.b.index[active]])], axis=1)
+        parts = [ctx.chain(np.repeat(np.arange(len(active)), 6), columns.ravel(), values.ravel())]
+        extra = _variable_part(plan, active, variable_gradients)
+        if extra is not None:
+            parts.append(extra)
+    return ctx.physical_rows(delta, sigma, display, parts)
+
+
+# --- CHIV and FLAT: the volume of 4 atoms -------------------------------------------------------------------------------
+
+def volumes(ctx, refs, derivatives=True):
+    """(volume, derivatives) of the scalar triple product of the atoms of `refs` (4 Refs of equal length: the atom that the
+    others are measured from, then 3).  The derivatives are those of the coordinates of each atom: an array (items, 4, 3)."""
+    xyz = [r.positions(ctx) @ ctx.orth.T for r in refs]
+    a, b, c = (p - xyz[0] for p in xyz[1:])
+    bc = np.cross(b, c)
+    volume = np.einsum("ni,ni->n", a, bc)
+    if not derivatives:
+        return volume, None
+    ga, gb, gc = bc, np.cross(c, a), np.cross(a, b)
+    gradients = (-ga - gb - gc, ga, gb, gc)
+    return volume, np.stack([r.fractional(g @ ctx.orth) for r, g in zip(refs, gradients)], axis=1)
+
+
+def _volume_entries(ctx, refs, gradient):
+    """The entries (rows, columns, values) of the independent parameters of the volume rows."""
+    columns = np.concatenate([_triples(ctx.site_column[r.index]) for r in refs], axis=1)
+    return ctx.chain(np.repeat(np.arange(len(columns)), 12), columns.ravel(), gradient.reshape(len(columns), 12).ravel())
+
+
+class _ChivPlan:
+    def __init__(self, compiled):
+        self.refs = [Refs(item.atoms[k] for item in compiled) for k in range(4)]
+        self.coefficient = np.array([item.target.coefficient for item in compiled], dtype=float)
+        self.variable = [item.target.variable for item in compiled]
+        self.with_variable = [i for i, v in enumerate(self.variable) if v is not None]
+        self.offset = np.array([item.target.offset for item in compiled], dtype=float)
+        self.sigma = np.array([item.sigma for item in compiled], dtype=float)
+
+
+def evaluate_chiv(compiled, xs, rp, variables=None, variable_gradients=None, derivatives=True, context=None):
+    variables, variable_gradients = variables or {}, variable_gradients or {}
+    ctx = context or Context(xs, rp)
+    if not len(compiled):
+        return ctx.empty()
+    plan = _plan(compiled, "chiv", _ChivPlan)
+    value, gradient = volumes(ctx, plan.refs, derivatives)
+    target = _target_values(plan, variables)
+    shown_targets, shown_values = target.tolist(), value.tolist()
+
+    def display():
+        return [DisplayRow('CHIV', item.atoms, t, v, item.sigma, item.record,
+                           zero_target=item.target.variable is None and item.target.coefficient == 0)
+                for item, t, v in zip(compiled, shown_targets, shown_values)]
+
+    parts = None
+    if derivatives:
+        parts = [_volume_entries(ctx, plan.refs, gradient)]
+        extra = _variable_part(plan, np.arange(len(compiled)), variable_gradients)
+        if extra is not None:
+            parts.append(extra)
+    return ctx.physical_rows(target - value, plan.sigma, display, parts)
+
+
+class _FlatPlan:
+    def __init__(self, groups):
+        self.groups = [g for g in groups if len(g.atoms) > 3]
+        rows = [(g.atoms[0], g.atoms[1], g.atoms[2], atom) for g in self.groups for atom in g.atoms[3:]]
+        self.refs = [Refs(row[k] for row in rows) for k in range(4)]
+        self.count = np.array([len(g.atoms) - 3 for g in self.groups], dtype=np.int64)
+        self.sigma = np.repeat([g.sigma for g in self.groups], self.count).astype(float)
+
+
+def evaluate_flat(groups, xs, rp, derivatives=True, context=None):
+    ctx = context or Context(xs, rp)
+    plan = _plan(groups, "flat", _FlatPlan)
+    if not len(plan.sigma):
+        return ctx.empty()
+    value, gradient = volumes(ctx, plan.refs, derivatives)
+    ends = np.cumsum(plan.count)
+
+    def display():
+        # one row for each plane: that of the largest volume (the first, where there are several)
+        result, start = [], 0
+        for group, end in zip(plan.groups, ends):
+            shown = value[start:end].tolist()
+            index = max(range(len(shown)), key=lambda i: abs(shown[i]))
+            result.append(DisplayRow('FLAT', group.atoms[:3] + (group.atoms[3 + index],), 0., shown[index], group.sigma,
+                                     group.record, flat_values=tuple(shown), flat_index=index))
+            start = end
+        return result
+
+    parts = [_volume_entries(ctx, plan.refs, gradient)] if derivatives else None
+    return ctx.physical_rows(-value, plan.sigma, display, parts)
+
+
+# --- ADP rows: DELU, RIGU, SIMU and ISOR ------------------------------------------------------------------------------
+
+def u_star_coefficients(ctx, cart_vector):
+    """`adp_u_star_coefficients` for each row of the array `cart_vector` (rows, 3): an array (rows, 6)."""
+    v = cart_vector @ ctx.orth
+    return np.stack([v[:, 0]**2, v[:, 1]**2, v[:, 2]**2, 2*v[:, 0]*v[:, 1], 2*v[:, 0]*v[:, 2], 2*v[:, 1]*v[:, 2]], axis=1)
+
+
+def _adp_pair_entries(ctx, a, b, coefficient):
+    """The entries of the rows that are `coefficient` times the U* of the atom a less the U* of b (a and b: the numbers of
+    the atoms, one for each row; the rows 0 to len(a) - 1), as (rows, columns, values) of the independent parameters."""
+    columns = np.concatenate([_sextuples(ctx.u_aniso_column[a]), _sextuples(ctx.u_aniso_column[b])], axis=1)
+    values = np.concatenate([coefficient, -coefficient], axis=1)
+    return ctx.chain(np.repeat(np.arange(len(a)), 12), columns.ravel(), values.ravel())
+
+
+def _pair_values(ctx, a, b, coefficient):
+    return (np.einsum("ni,ni->n", coefficient, ctx.u_star[a]) - np.einsum("ni,ni->n", coefficient, ctx.u_star[b]))
+
+
+class _PairPlan:
+    def __init__(self, compiled):
+        self.a = np.array([item.atoms[0].index for item in compiled], dtype=np.int64)
+        self.b = np.array([item.atoms[1].index for item in compiled], dtype=np.int64)
+        self.sigma = np.array([item.sigma for item in compiled], dtype=float)
+        self.skip_zz = np.array([item.skip_zz for item in compiled], dtype=bool)
+
+
+def evaluate_delu(compiled, xs, rp, derivatives=True, context=None):
+    ctx = context or Context(xs, rp)
+    if not len(compiled):
+        return ctx.empty()
+    plan = _plan(compiled, "delu", _PairPlan)
+    vector = (ctx.sites[plan.a] - ctx.sites[plan.b]) @ ctx.orth.T
+    length = np.sqrt(np.einsum("ni,ni->n", vector, vector))
+    if not length.all():
+        raise ValueError('DELU pair has zero separation')
+    direction = vector / length[:, None]
+    t = adp_cell_scale(ctx.cell, compiled[0].record)
+    coefficient = u_star_coefficients(ctx, np.stack([t * direction[:, 0], t * direction[:, 1], direction[:, 2]], axis=1))
+    value = _pair_values(ctx, plan.a, plan.b, coefficient)
+    values = value.tolist()
+
+    def display():
+        return [DisplayRow('DELU', item.atoms, 0., v, item.sigma, item.record, group=item.order)
+                for item, v in zip(compiled, values)]
+
+    parts = [_adp_pair_entries(ctx, plan.a, plan.b, coefficient)] if derivatives else None
+    return ctx.physical_rows(-value, plan.sigma, display, parts)
+
+
+RIGU_REFERENCE = np.array((23., 37., 41.)) / np.linalg.norm((23., 37., 41.))
+
+
+def evaluate_rigu(compiled, xs, rp, derivatives=True, context=None):
+    """RIGU rows; axes and sigmas are held fixed while differentiating U."""
+    ctx = context or Context(xs, rp)
+    if not len(compiled):
+        return ctx.empty()
+    plan = _plan(compiled, "rigu", _PairPlan)
+    cell = ctx.cell
+    scale = adp_cell_scale(cell, compiled[0].record)
+    vector = (ctx.sites[plan.b] - ctx.sites[plan.a]) @ ctx.orth.T
+    distance = np.sqrt(np.einsum("ni,ni->n", vector, vector))
+    with np.errstate(all="ignore"):
+        z = vector / distance[:, None]
+        x = np.cross(z, RIGU_REFERENCE)
+        norm = np.sqrt(np.einsum("ni,ni->n", x, x))
+        ueq = ctx.u_star[plan.a] @ _UEQ(cell) + ctx.u_star[plan.b] @ _UEQ(cell)
+        bad = (distance == 0) | (norm < np.sin(np.radians(.3))) | (1 + ueq / .16 <= 0)
+    if bad.any():
+        # the first item with a fault, and its first fault (as the items were taken one after the other)
+        i = int(np.argmax(bad))
+        a, b = (xs.scatterers()[k] for k in (plan.a[i], plan.b[i]))
+        if distance[i] == 0:
+            raise ValueError('RIGU pair %s-%s has zero separation' % (a.label, b.label))
+        if norm[i] < np.sin(np.radians(.3)):
+            raise ValueError('RIGU bond %s-%s is within 0.3 degrees of the unverified reference '
+                             'direction (23, 37, 41)' % (a.label, b.label))
+        raise ValueError('RIGU pair has unverified nonpositive sigma factor')
+    x /= norm[:, None]
+    y = np.cross(x, z)
+    factor = distance * np.sqrt(1 + ueq / .16)
+    transform = np.array((scale, scale, 1.))
+    dz = z * transform
+    kept = np.ones((len(compiled), 3), dtype=bool)
+    kept[plan.skip_zz, 0] = False                       # (the rows of an item, z then x then y)
+    item = np.repeat(np.arange(len(compiled)), 3)[kept.ravel()]
+    power = np.tile((1, 2, 3), len(compiled))[kept.ravel()]
+    axes = np.stack([z * transform, x * transform, y * transform], axis=1).reshape(-1, 3)[kept.ravel()]
+    dz = dz[item]
+    coefficient = (u_star_coefficients(ctx, axes + dz) - u_star_coefficients(ctx, axes - dz)) / 4
+    a, b = plan.a[item], plan.b[item]
+    value = _pair_values(ctx, a, b, coefficient)
+    sigma = plan.sigma[item] * factor[item]**power
+    values, sigmas = value.tolist(), sigma.tolist()
+
+    def display():
+        return [DisplayRow('RIGU', compiled[i].atoms, 0., v, s, compiled[i].record, group=int(p))
+                for i, p, v, s in zip(item.tolist(), power.tolist(), values, sigmas)]
+
+    parts = [_adp_pair_entries(ctx, a, b, coefficient)] if derivatives else None
+    return ctx.physical_rows(-value, sigma, display, parts)
+
+
+def _UEQ(cell):
+    """The Ueq (adptbx.u_star_as_u_iso) of a U*, as the coefficients of its 6 components."""
+    return np.array([adptbx.u_star_as_u_iso(cell, tuple(v)) for v in np.eye(6)])
+
+
+class _SimilarPlan:
+    def __init__(self, compiled):
+        self.simu = np.array([item.kind == 'SIMU' for item in compiled], dtype=bool)
+        self.a = np.array([item.atoms[0].index for item in compiled], dtype=np.int64)
+        self.b = np.array([item.atoms[-1].index for item in compiled], dtype=np.int64)     # (an ISOR row has the one atom)
+        self.sigma = np.array([item.sigma for item in compiled], dtype=float)
+        self.reversed = np.array([item.kind == 'SIMU' and item.atoms[0].index > item.atoms[1].index for item in compiled],
+                                 dtype=bool)
+
+
+def evaluate_similar_adp(compiled, xs, rp, derivatives=True, context=None):
+    ctx = context or Context(xs, rp)
+    if not len(compiled):
+        return ctx.empty()
+    plan = _plan(compiled, "similar", _SimilarPlan)
+    cell = ctx.cell
+    basis = np.eye(6)
+    cif = np.array([adptbx.u_star_as_u_cif(cell, tuple(v)) for v in basis]).T
+    ueq = _UEQ(cell)
+    isotropic = np.array(adptbx.u_star_as_u_cif(cell, adptbx.u_iso_as_u_star(cell, 1.)))
+    m = len(compiled)
+    # for each item and each of the 6 components: the coefficients of U*, and the numbers that stand for U of an isotropic atom
+    # (the value takes iso_coefficient times its U, its derivative is iso_slope)
+    matrix = np.where(plan.simu[:, None, None], cif, cif - np.outer(isotropic, ueq))        # (item, component, 6)
+    iso_coefficient = np.where(plan.simu[:, None], isotropic, 0.)                            # (item, component)
+    iso_slope = iso_coefficient.copy()
+    low, high = np.minimum(plan.a, plan.b), np.maximum(plan.a, plan.b)
+    first, second = ctx.aniso[low], ctx.aniso[high]
+    # an isotropic atom before an anisotropic one in the file: its U is the value of all six components, its derivative the
+    # isotropic tensor (docs/findings/simu-isor.md)
+    leading = plan.simu & ~first & second
+    iso_coefficient[leading] = 1.
+    both_isotropic = plan.simu & ~first & ~second
+    number = np.tile(np.arange(1, 7), (m, 1))
+    number[both_isotropic, 0] = 0
+    matrix[both_isotropic, 0] = 0.                       # two isotropic atoms: one row, the difference of their U
+    iso_coefficient[both_isotropic, 0] = 1.
+    iso_slope[both_isotropic, 0] = 1.
+    kept = np.ones((m, 6), dtype=bool)
+    kept[both_isotropic, 1:] = False
+    item = np.repeat(np.arange(m), 6)[kept.ravel()]
+    component = number.ravel()[kept.ravel()]
+    coefficient = matrix.reshape(-1, 6)[kept.ravel()]
+    iso_coefficient, iso_slope = iso_coefficient.ravel()[kept.ravel()], iso_slope.ravel()[kept.ravel()]
+    a, b, simu = plan.a[item], plan.b[item], plan.simu[item]
+
+    def term(atom, sign):
+        """sign times the value that the atom adds: its U* by the coefficients, or its U for an isotropic atom."""
+        return np.where(ctx.aniso[atom], sign * np.einsum("ni,ni->n", coefficient, ctx.u_star[atom]),
+                        (sign * iso_coefficient) * ctx.u_iso[atom])
+
+    value = term(a, 1.)
+    value = np.where(simu, value + term(b, -1.), value)       # (an ISOR row has the atom a only)
+    sigma = plan.sigma[item]
+    shown = np.where(simu, value, -value)
+    shown = np.where(plan.reversed[item], -shown, shown)
+    shown_values = shown.tolist()
+
+    def display():
+        result = []
+        for i, k, v in zip(item.tolist(), component.tolist(), shown_values):
+            it = compiled[i]
+            result.append(DisplayRow(it.kind, it.atoms[::-1] if plan.reversed[i] else it.atoms, 0., v, it.sigma, it.record,
+                                     group=k))
+        return result
+
+    parts = None
+    if derivatives:
+        def entries(atom, sign, present):
+            columns, values = np.full((len(item), 6), -1), np.zeros((len(item), 6))
+            anisotropic = ctx.aniso[atom] & present
+            columns[anisotropic] = _sextuples(ctx.u_aniso_column[atom[anisotropic]])
+            values[anisotropic] = sign * coefficient[anisotropic]
+            isotropic_atom = ~ctx.aniso[atom] & present
+            columns[isotropic_atom, 0] = ctx.u_iso_column[atom[isotropic_atom]]
+            values[isotropic_atom, 0] = sign * iso_slope[isotropic_atom]
+            return columns, values
+        (columns_a, values_a), (columns_b, values_b) = entries(a, 1., np.ones(len(item), dtype=bool)), entries(b, -1., simu)
+        parts = [ctx.chain(np.repeat(np.arange(len(item)), 12), np.concatenate([columns_a, columns_b], axis=1).ravel(),
+                           np.concatenate([values_a, values_b], axis=1).ravel())]
+    return ctx.rows(-value, 1 / sigma**2, 1 / sigma**2, display, parts)
+
+
+# --- SADI and SAME -------------------------------------------------------------------------------------------------------
+
+class _EquivalentPlan:
+    def __init__(self, groups):
+        self.groups = [(number, g) for number, g in enumerate(groups) if len(g.pairs) >= 2]
+        pairs = [pair for _, g in self.groups for pair in g.pairs]
+        self.a, self.b = Refs(p[0] for p in pairs), Refs(p[1] for p in pairs)
+        first, local_i, local_j, size, sigma = [], [], [], [], []
+        start = 0
+        for _, g in self.groups:
+            m = len(g.pairs)
+            i, j = np.triu_indices(m, 1)
+            first.append(np.stack([start + i, start + j], axis=1))
+            local_i.append(i)
+            local_j.append(j)
+            size.append(np.full(len(i), m))
+            sigma.append(np.full(len(i), g.sigma))
+            start += m
+        self.rows = np.concatenate(first) if first else np.zeros((0, 2), dtype=np.int64)
+        self.local = np.stack([np.concatenate(local_i), np.concatenate(local_j)], axis=1) if first else self.rows
+        self.size = np.concatenate(size) if first else np.zeros(0, dtype=np.int64)
+        self.sigma = np.concatenate(sigma) if first else np.zeros(0)
+        self.row_group = np.repeat(np.arange(len(self.groups)), [len(g.pairs) * (len(g.pairs) - 1) // 2
+                                                                  for _, g in self.groups])
+
+
+def evaluate_equivalent_distances(groups, xs, rp, derivatives=True, context=None):
+    """All pairwise distance differences with separate fit and report weights."""
+    ctx = context or Context(xs, rp)
+    plan = _plan(groups, "equivalent", _EquivalentPlan)
+    if not len(plan.rows):
+        return ctx.empty()
+    vector, distance = distance_values(ctx, plan)
+    i, j = plan.rows[:, 0], plan.rows[:, 1]
+    delta = distance[j] - distance[i]
+    weights = (2 / plan.size) / effective_sigma(plan.sigma, delta)**2
+    reporting = 1 / plan.sigma**2
+    shown_targets, shown_values = distance[j].tolist(), distance[i].tolist()
+
+    def display():
+        result = []
+        for r, (li, lj) in enumerate(plan.local.tolist()):
+            number, group = plan.groups[plan.row_group[r]]
+            indices = group.display_indices or tuple(range(len(group.pairs)))
+            pairs = group.display_pairs or group.pairs
+            result.append(DisplayRow('SADI', (pairs[li], pairs[lj]), shown_targets[r], shown_values[r], group.sigma, group.record,
+                                     number, (indices[li], indices[lj]), display_group=group.display_group))
+        return result
+
+    parts = None
+    if derivatives:
+        gradient = np.einsum("ni,ij->nj", vector, ctx.orth) / distance[:, None]
+        per_distance = np.concatenate([plan.a.fractional(gradient), -plan.b.fractional(gradient)], axis=1)
+        columns = np.concatenate([_triples(ctx.site_column[plan.a.index]), _triples(ctx.site_column[plan.b.index])], axis=1)
+        values = np.concatenate([per_distance[i], -per_distance[j]], axis=1)
+        columns = np.concatenate([columns[i], columns[j]], axis=1)
+        parts = [ctx.chain(np.repeat(np.arange(len(i)), 12), columns.ravel(), values.ravel())]
+    return ctx.rows(delta, weights, reporting, display, parts)
+
+
+# --- SUMP -------------------------------------------------------------------------------------------------------------
+
+def evaluate_sump(compiled, variables, gradients, n_independents):
+    deltas, design, weights, reporting, display = [], [], [], [], []
     for item in compiled:
-        value, full = distance_and_gradient(xs, item.atoms)
-        target = item.target.value(variables)
-        if item.lower_bound and value >= target:
-            continue
-        deltas.append(target - value)
-        row = (jac * flex.double(full)).as_numpy_array().copy()
-        if item.target.variable is not None:
-            row -= item.target.coefficient * variable_gradients[item.target.variable]
+        value = sum(coefficient * variables[number] for coefficient, number in item.terms)
+        row = sum((coefficient * gradients[number] for coefficient, number in item.terms),
+                  np.zeros(n_independents))
+        for _, number in item.terms:
+            if not np.any(gradients[number]):
+                # the term would count in the value but move nothing: the occupancies that this
+                # free variable sets are not refined here (unverified; docs/findings/sump.md)
+                raise ValueError('SUMP %g: FVAR %d has no derivative (its occupancies are not '
+                                 'refined); not verified' % (item.target, number))
+        delta = item.target - value
+        # shelxl puts the row into the normal equations with sigma_eff = max(sigma', |delta|/100),
+        # the sigma' = max(sigma, .0001) staying in the restraint statistics (docs/findings/sump.md)
+        sigma_eff = float(effective_sigma(item.sigma, delta))
+        deltas.append(delta)
         design.append(row)
-        sigmas.append(item.sigma)
-        display.append(DisplayRow('BUMP' if item.lower_bound else item.kind, item.atoms, target, value,
-                                  item.sigma, item.record))
-    return _rows(deltas, design, sigmas, jac.n_rows, display)
-
-
+        weights.append(1 / sigma_eff**2)
+        reporting.append(1 / item.sigma**2)
+        display.append(DisplayRow('SUMP', (), item.target, value, item.sigma, item.record,
+                                  variables=item.terms))
+    if not deltas:
+        return Rows(np.zeros(0), np.zeros(0), np.zeros(0), n_independents, np.zeros(1, dtype=np.int64),
+                    np.zeros(0, dtype=np.int32), np.zeros(0))
+    return Rows.from_dense(deltas, design, weights, reporting, tuple(display))
