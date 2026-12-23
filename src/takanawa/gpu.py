@@ -642,6 +642,7 @@ def _start_thread(stage):
     global _thread
     if _thread is not None and _thread.is_alive():
         return
+    _cancel.clear()
     _thread = threading.Thread(target=_open_the_card, args=(stage,), name="takanawa-gpu-start", daemon=True)
     _thread.start()
 

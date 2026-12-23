@@ -130,8 +130,7 @@ NVIDIA driver, an old driver, too little free memory of the card, an error in
 the middle of the run), takanawa goes on with the CPU and says so in one line
 on the screen and in name.lst (** Warning: --gpu: no GPU used (...) **); the
 exit code is that of a run without --gpu. On a GeForce GTX 1080 Ti and a
-6-core Ryzen 5 3500 a structure of 2442 parameters and 89240 reflections (10
-cycles, -t6) takes 17 s instead of 26 s; one of 1529 parameters 6.9 s instead
+6-core Ryzen 5 3500 a structure of 2442 parameters (10 cycles, -t6) takes 17 s instead of 26 s; one of 1529 parameters 6.9 s instead
 of 8.1 s. Cards newer than that one were not tried, and Windows only with a
 stand-in for the driver (the first report from a Windows PC with a card is
 welcome).
