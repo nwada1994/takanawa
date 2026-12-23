@@ -62,7 +62,12 @@ takanawa が 2 つの SHELXL の間にいるのは R1(all) だけで、ほかは
 
 ## 6. 全部の試験を回して見つかったもの
 
-（全部の試験を回したあとに書く。）
+Linux で、比べの道具が raise する形と、止まった実行の記録のプラグインを付けて、既定の試験と `-m slow` を回した。
+
+- **止まっていたのに通った試験**: 1 件だけ。`test_warning_split.py::test_exti_parameter_uncertainty[1-1-False]` が、Linux のデータ（上の 2）で x86_64 の SHELXL が止まる（`REFINEMENT UNSTABLE - CANNOT INVERT L.S. MATRIX`）のに、警告の有無だけを見て通っていた。入力のデータを直したら（`npd_axis_hkl_text` の `without_the_edge`）止まらなくなった。Mac のデータは同じ。ほかに、Mac の SHELXL でも止まっていた試験は無い。
+- **raise したのは、止まることを確かめる試験だけ**: 既定の試験で 61 件、`-m slow` で 6 件（`ShelxlStopped`）。どれも SHELXL の止まりの文言を比べる試験で、`shelxl_may_stop=True` を渡した。入力を直した試験は無く、直して SHELXL と合わなくなった試験も無い。
+- **直接 `shelxl.run` を呼ぶ試験の止まり**: 既定の試験で 54 の試験関数（333 回）、`-m slow` で 16（154 回）が止まった実行を出した。名前と中身で読むと、どれも止まりの文言（` ** BAD AFIX ...`、`UNIT MISSING`、`TERMINATED BECAUSE ...`、`No reflections with given TWST component number` など）を SHELXL と比べる試験で、止まらなければ落ちる。「止まって何も比べていない」試験は見つからなかった。
+- **結果**: 既定の試験は 7788 件が通り、失敗は無い（38 件 skip、2 件 xfail）。`-m slow` は 1718 件が通り、上の 6 件（`test_rfree.py` の `classes_without_a_line` の 4 件と `test_npd_cod.py` の負の Ueq の 2 件、止まりの試験への `shelxl_may_stop` の付け忘れ）が落ちた。直して、この 10 件（パラメータを含む）を Linux と Mac で回して通った。Mac では、触った試験のファイル（20 件の元の失敗、止まりの試験 207 件、単体の試験 5196 件）が通った。
 
 ## 7. 試験の許しの一覧（`shelxl.x86()` は `platform.machine()` が x86_64 のとき）
 
