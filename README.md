@@ -87,7 +87,7 @@ The program is not signed, so the system asks about it once. On macOS a download
 `xattr -d com.apple.quarantine takanawa` once, and a copy that Terminal fetches needs nothing:
 
 ```sh
-curl -L https://github.com/nwada1994/takanawa/releases/download/v0.3.0/takanawa-0.3.0-applesilicon.tar.gz | tar xz
+curl -L https://github.com/nwada1994/takanawa/releases/download/v0.4.0/takanawa-0.4.0-applesilicon.tar.gz | tar xz
 ```
 
 On Windows SmartScreen asks once ("More info", then "Run"). The Windows zip does not contain Microsoft's Visual C++ run-time:
@@ -97,7 +97,7 @@ library (libquadmath on macOS and Linux x86_64), its complete source as
 `takanawa-<version>-<platform>-lgpl-sources.tar.gz`.
 
 The oldest macOS and glibc are the versions that the program files declare (macOS 11.0
-and glibc 2.17 for 0.1.0 to 0.3.0; the text of the release has them). Each program has been tried on the
+and glibc 2.17 for 0.1.0 to 0.4.0; the text of the release has them). Each program has been tried on the
 system it was built on (macOS 15 for Apple Silicon, Ubuntu 22.04 for Linux), and the Windows one also on Windows 11 with
 an Intel processor and from Olex2 1.5, but not on the oldest system.
 
