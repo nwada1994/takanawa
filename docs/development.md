@@ -67,7 +67,9 @@ env/bin/python scripts/regress.py tests/data/*.cif   # deposited CIF -> refine -
 ```
 
 By default takanawa makes the rows of the normal equations and the product of each block of rows in single precision
-(`src/takanawa/single.py`, `docs/findings/fp32.md`; the final su, `L.S. 0` and a `DAMP` below 0.7 are double). With
+(`src/takanawa/single.py`, `docs/findings/fp32.md`; the final su and the su of the last cycle, `L.S. 0` and a `DAMP` below 0.7 are
+double, and a cycle whose matrix has no Cholesky factor or has a column that the scale factor leaves nothing of is made again in
+double). With
 `TAKANAWA_DOUBLE=1` in the environment everything is double: for comparing the two routes, and for a test that fixes a
 value of the double route. `scripts/dev/compare_single.py` runs the two on prepared inputs and gives the differences.
 

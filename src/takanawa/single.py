@@ -4,13 +4,15 @@ The rows of the least squares (Fc and its derivatives, from the C++ kernel in fl
 off in double) and the product of each block of rows (sum w g g^T, `ssyrk` on float32 rows) are made in single precision.
 Everything else is double: the sum over the blocks, the right-hand side, the restraint rows, the origin row, the
 regularisation, the Cholesky factor and the solution, the inverse, the final statistics, the .fcf and the difference
-Fourier.  Where the C++ kernel or the BLAS's `ssyrk` is missing, and for the data that the kernel does not take (HKLF 5 with
-ABIN, ...), the route is the double one.
+Fourier.  Where the C++ kernel or the BLAS's `ssyrk` is missing, and for the data that the kernel does not take (a twin or HKLF 5
+data with the Debye-Waller correction), the route is the double one.
 
 The safeguards, which keep the results of shelxl's criteria (§2):
 
 - the matrix of the final su (one build, after the last cycle) is made in double, rows and product (`for_final_su` of the
-  least-squares object, native_rows.build): L.S. 0 is double throughout;
+  least-squares object, native_rows.build): L.S. 0 is double throughout.  Where the matrix of the final structure has no factor
+  and the su are those of the last cycle's matrix, that matrix is made again in double from the parameters at the start of the
+  cycle (`Refinement._last_cycle_in_double`);
 - a refinement whose DAMP (the first number) is below 0.7 is double from the start (the damping of the diagonal is what
   keeps the condition number of the normal matrix where a float product carries it);
 - a cycle whose normal matrix has no Cholesky factor is made again in double, and so are the cycles after it
