@@ -29,6 +29,7 @@ from __future__ import annotations
 import atexit
 import collections
 import ctypes
+import functools
 import logging
 import os
 import sys
@@ -153,22 +154,56 @@ class Cancelled(GpuError):
     """The card was being opened in the thread that `begin` starts, and the run no longer wants it (a small structure)."""
 
 
+def _one_line(text, limit=200):
+    """`text` on one line, cut at `limit` characters (a log of the driver is several lines of any length)."""
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+def _as_error(error):
+    """`error` as a GpuError: a failure that is not the driver's answer (an OSError of reading the PTX, a UnicodeDecodeError of a
+    name or a log, a ctypes error, a RuntimeError of a thread that cannot be made) is a reason not to use the card as the others
+    are, said in one line."""
+    if isinstance(error, GpuError):
+        return error
+    return GpuError(_one_line("%s: %s" % (type(error).__name__, error)))
+
+
+def _driver_calls(method):
+    """What a method that calls into the driver raises is a GpuError (`_as_error`): the callers have one kind of failure to
+    answer with the work on the CPU.  (KeyboardInterrupt and the like are not Exceptions and pass.)"""
+    @functools.wraps(method)
+    def call(*args, **kwargs):
+        try:
+            return method(*args, **kwargs)
+        except GpuError:
+            raise
+        except Exception as e:      # noqa: BLE001
+            raise _as_error(e) from e
+    return call
+
+
 class Driver:
     """The functions of the driver library with their argument types (a 64-bit value is never cut to an int)."""
 
     def __init__(self, library):
         self.library = library
         for name, argtypes in _FUNCTIONS.items():
-            function = getattr(library, name)
+            try:
+                function = getattr(library, name)
+            except AttributeError:      # "undefined symbol" (Linux), "function not found" (Windows): a driver older than CUDA 11
+                raise OSError("the NVIDIA driver is too old (it has no %s); driver r%d or newer is needed" % (
+                    name, max(PTX_DRIVER.values()))) from None
             function.argtypes = argtypes
             function.restype = _c_int
             setattr(self, name, function)
 
     def message(self, code):
         name, text = ctypes.c_char_p(), ctypes.c_char_p()
-        if self.cuGetErrorName(code, ctypes.byref(name)) or self.cuGetErrorString(code, ctypes.byref(text)):
+        if self.cuGetErrorName(code, ctypes.byref(name)) or self.cuGetErrorString(code, ctypes.byref(text)) or not name.value \
+                or text.value is None:
             return "CUDA error %d" % code
-        return "%s (%s)" % (name.value.decode(), text.value.decode())
+        return "%s (%s)" % (name.value.decode(errors="replace"), text.value.decode(errors="replace"))
 
     def check(self, code, what):
         if code:
@@ -223,8 +258,8 @@ def library():
             raise GpuError(_library_reason)
         try:
             _library = Driver(_open_library())
-        except (OSError, AttributeError) as e:
-            _library_reason = str(e)
+        except Exception as e:      # noqa: BLE001 - the library is not there, is too old, or ctypes cannot open it
+            _library_reason = str(e) if isinstance(e, OSError) else _as_error(e).args[0]
             raise GpuError(_library_reason) from None
         return _library
 
@@ -251,8 +286,8 @@ def driver():
             loaded.check(loaded.cuDeviceGetCount(ctypes.byref(count)), "cuDeviceGetCount")
             if count.value == 0:
                 raise OSError("the driver sees no NVIDIA GPU")
-        except (OSError, GpuError) as e:
-            _driver_reason = str(e)
+        except Exception as e:      # noqa: BLE001 - cuInit or the count of the devices fail in a way that is not the driver's answer
+            _driver_reason = str(e) if isinstance(e, (OSError, GpuError)) else _as_error(e).args[0]
             raise GpuError(_driver_reason) from None
         _driver = loaded
         return _driver
@@ -296,7 +331,7 @@ class Info:
         self.handle = handle.value
         name = ctypes.create_string_buffer(256)
         drv.check(drv.cuDeviceGetName(name, 256, handle.value), "cuDeviceGetName")
-        self.name = name.value.decode()
+        self.name = name.value.decode(errors="replace")
         total = _c_size()
         drv.check(drv.cuDeviceTotalMem_v2(ctypes.byref(total), handle.value), "cuDeviceTotalMem")
         self.total_memory = total.value
@@ -400,15 +435,18 @@ class Device:
     def _load_module(self):
         drv = self.drv
         started = time.perf_counter()
-        text = PTX.read_bytes() + b"\0"
+        try:
+            text = PTX.read_bytes() + b"\0"
+        except OSError as e:
+            raise GpuError("the kernel (%s) cannot be read: %s" % (PTX.name, e.strerror or e)) from None
         info_log, error_log = ctypes.create_string_buffer(8192), ctypes.create_string_buffer(8192)
         options = (_c_int * 4)(CU_JIT_INFO_LOG_BUFFER, CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES, CU_JIT_ERROR_LOG_BUFFER,
                                 CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES)
         values = (_c_void * 4)(ctypes.addressof(info_log), 8192, ctypes.addressof(error_log), 8192)
         code = drv.cuModuleLoadDataEx(ctypes.byref(self.module), text, 4, options, values)
         if code:
-            raise GpuError(self._load_error(code, error_log.value.decode()), code)
-        self.jit_log = info_log.value.decode()
+            raise GpuError(self._load_error(code, error_log.value.decode(errors="replace")), code)
+        self.jit_log = info_log.value.decode(errors="replace")
         self.product = _c_void()
         self.add_double = _c_void()
         drv.check(drv.cuModuleGetFunction(ctypes.byref(self.product), self.module, b"tk_product_upper"), "cuModuleGetFunction")
@@ -433,8 +471,9 @@ class Device:
                 version, ", driver r%d or newer is needed" % needs if needs else "")
         if code == CUDA_ERROR_NO_BINARY_FOR_GPU:
             return "the kernel cannot be compiled for this GPU (%s)" % self.info.name
-        return "the driver cannot load the kernel: %s %s" % (self.drv.message(code), log.strip())
+        return " ".join(filter(None, ["the driver cannot load the kernel: " + self.drv.message(code), _one_line(log)]))
 
+    @_driver_calls
     def bind(self):
         """Make the context current in the calling thread (cuCtxSetCurrent), once per thread."""
         if not getattr(self._local, "bound", False):
@@ -454,10 +493,23 @@ class Device:
         self.drv.check(self.drv.cuMemAlloc_v2(ctypes.byref(pointer), nbytes), "cuMemAlloc (%.0f MB)" % (nbytes / 2 ** 20))
         return pointer.value
 
+    def give_back(self, function, *arguments):
+        """A call of the driver that only gives something back (cuMemFree, cuStreamDestroy, ...): its answer is not looked at and
+        it never raises, so that what is left is returned all the same when the card has failed (a card that has failed answers
+        every call with the same error).  The calls that free memory may wait for the work of the card (Driver API, `cuMemFree`:
+        "may perform implicit synchronization"), and have no time limit: `close` has waited for the queues with one before."""
+        try:
+            self.bind()
+        except GpuError:
+            pass
+        try:
+            function(*arguments)
+        except Exception:       # noqa: BLE001
+            LOG.debug("%s failed", getattr(function, "__name__", function), exc_info=True)
+
     def free(self, pointer):
         if pointer:
-            self.bind()
-            self.drv.cuMemFree_v2(pointer)
+            self.give_back(self.drv.cuMemFree_v2, pointer)
 
     def alloc_host(self, nbytes):
         """Page-locked host memory (cuMemHostAlloc, no flags): the address."""
@@ -468,8 +520,7 @@ class Device:
 
     def free_host(self, pointer):
         if pointer:
-            self.bind()
-            self.drv.cuMemFreeHost(pointer)
+            self.give_back(self.drv.cuMemFreeHost, pointer)
 
     def event(self, timing=False):
         self.bind()
@@ -480,7 +531,7 @@ class Device:
 
     def destroy_event(self, event):
         if event:
-            self.drv.cuEventDestroy_v2(event)
+            self.give_back(self.drv.cuEventDestroy_v2, event)
 
     def launch(self, function, grid, block, arguments, stream):
         """cuLaunchKernel with `arguments` a list of ctypes values (c_uint64 for a device pointer, c_int)."""
@@ -520,38 +571,55 @@ class Device:
     def close(self):
         """Return the module, the streams and the context (and the buffers that the Product made on it): the work that is
         queued on the streams is waited for first, so that nothing is freed under a running kernel.  Never raises.  A card that
-        did not answer (`hung`) is not asked for anything: what it holds stays with it until the process ends.  A child that
-        was forked from the process that opened the card does nothing."""
+        did not answer (`hung`) is not asked for anything: what it holds stays with it until the process ends.  A card that
+        answers with an error is not waited for: what is left is given back one call at a time, the answers ignored, and the
+        primary context last, always (a card that failed once answers every call with that error).  A child that was forked from
+        the process that opened the card does nothing."""
         if self.closed:
             return
         self.closed = True
         global _device
+        drv = self.drv
+        if os.getpid() == self.pid and not self.hung:
+            try:
+                drv.cuCtxSetCurrent(self.context)
+            except Exception:       # noqa: BLE001
+                LOG.debug("cuCtxSetCurrent failed", exc_info=True)
+            self.wait_for_the_queues()
         if self.hung or os.getpid() != self.pid:
             for product in list(self.products):
                 product.forget()
             self.products = []
-            if _device is self:
-                _device = None
-            return
-        drv = self.drv
-        try:
-            drv.cuCtxSetCurrent(self.context)
-            for stream in (self.copy_stream, self.compute_stream):
-                if stream:
-                    self.poll(lambda stream=stream: drv.cuStreamQuery(stream), "the work that is queued")
+        else:
             for product in list(self.products):
                 product.close()
             for stream in (self.copy_stream, self.compute_stream):
                 if stream:
-                    drv.cuStreamDestroy_v2(stream)
+                    self.give_back(drv.cuStreamDestroy_v2, stream)
             if self.module:
-                drv.cuModuleUnload(self.module)
+                self.give_back(drv.cuModuleUnload, self.module)
             if getattr(self, "_retained", False):
-                drv.cuDevicePrimaryCtxRelease_v2(self.info.handle)
-        except Exception:       # noqa: BLE001
-            LOG.debug("closing the GPU failed", exc_info=True)
+                self.give_back(drv.cuDevicePrimaryCtxRelease_v2, self.info.handle)
         if _device is self:
             _device = None
+
+    def wait_for_the_queues(self):
+        """Before the memory is freed: wait for the work that is queued, with the limit of `poll`.  An error of the card ends the
+        wait (the card does not run the work, and the calls that give back go on); a card that does not answer is `hung`."""
+        try:
+            self.bind()
+        except GpuError:
+            pass
+        for stream in (self.copy_stream, self.compute_stream):
+            if stream and not self.hung:
+                try:
+                    self.poll(lambda stream=stream: self.drv.cuStreamQuery(stream), "the work that is queued")
+                except GpuError as e:
+                    LOG.debug("the queue is not waited for: %s", e)
+                    return
+                except Exception:       # noqa: BLE001
+                    LOG.debug("the queue is not waited for", exc_info=True)
+                    return
 
 
 _device = None
@@ -600,15 +668,16 @@ def device(info=None):
                     break
                 except Cancelled:
                     raise
-                except GpuError as e:
+                except Exception as e:      # noqa: BLE001 - GpuError, or what is not the driver's answer (`_as_error`)
                     LOG.debug("%s cannot be used: %s", candidate.name, e)
-                    failures.append(str(e) if len(order) == 1 else "%s: %s" % (candidate.name, e))
+                    failures.append(_as_error(e).args[0] if len(order) == 1 else "%s: %s" % (candidate.name, _as_error(e).args[0]))
             else:
                 raise GpuError("; ".join(failures))
         except Cancelled:
             raise
         except GpuError as e:
-            disable(str(e))                 # the module does not load, the card is busy, ...: not tried again for every cycle
+            if info is None:                # (a card that `product` asks for by name is one of several: it may try another)
+                disable(str(e))             # the module does not load, the card is busy, ...: not tried again for every cycle
             raise
         return _device
 
@@ -645,7 +714,11 @@ def _start_thread(stage):
         return
     _cancel.clear()
     _thread = threading.Thread(target=_open_the_card, args=(stage,), name="takanawa-gpu-start", daemon=True)
-    _thread.start()
+    try:
+        _thread.start()
+    except RuntimeError as e:       # no thread can be made (the system's limit): the first sum opens the card itself, as it waits
+        LOG.debug("the thread that opens the card cannot be started: %s", e)
+        _thread = None
 
 
 def begin(stage=None):
@@ -692,11 +765,13 @@ def finish():
     configure(False)
 
 
-def memory_needed(p, rows, workers):
+def memory_needed(p, rows, workers, blocks=None):
     """The bytes that a Product of p parameters takes on the card, and that must be free besides the headroom: the sum D and the
     scratch for a block made again in double (8 p^2 each) and a slot of `rows` rows of float32 for each of the threads and two
-    more (docs/findings/gpu.md, "Memory")."""
-    return 16 * p * p + (workers + 2) * 4 * rows * p + HEADROOM
+    more, but for no more than there are blocks (`blocks`, when known: a block takes one slot at most; docs/findings/gpu.md,
+    "Memory")."""
+    slots = workers + 2 if blocks is None else min(workers + 2, max(blocks, 1))
+    return 16 * p * p + slots * 4 * rows * p + HEADROOM
 
 
 class Slot:
@@ -751,6 +826,7 @@ class Product:
         per = 4 * self.rows * self.p
         return 8 * self.p * self.p * (1 + (self.scratch != 0)) + len(self.slots) * per, len(self.slots) * per
 
+    @_driver_calls
     def take(self):
         """A free slot (made when there is none; the driver's calls are made by the calling thread)."""
         self.device.bind()
@@ -762,18 +838,21 @@ class Product:
             self.slots.append(slot)
         return slot
 
+    @_driver_calls
     def reuse(self, slot):
         """The thread is going to write into the slot: wait for the kernel that read it last."""
         if slot.busy:
             self.device.wait_event(slot.done)
             slot.busy = False
 
+    @_driver_calls
     def start(self):
         """D = 0, before the first block (queued in the stream of the kernels)."""
         d = self.device
         d.bind()
         d.drv.check(d.drv.cuMemsetD32Async(self.d_pointer, 0, 2 * self.p * self.p, d.compute_stream), "cuMemsetD32Async")
 
+    @_driver_calls
     def add(self, slot, n):
         """Queue D += the upper triangle of the product of the first n rows of the slot: the copy to the card in the stream
         of the copies, the kernel after it in the stream of the kernels.  Called in the order of the blocks, by one thread."""
@@ -788,6 +867,7 @@ class Product:
         slot.busy = True
         USED["blocks"] += 1
 
+    @_driver_calls
     def add_double(self, matrix):
         """D += the upper triangle of `matrix` (p x p float64, C order), for a block that the host made in double.  Waits
         for it (it is rare), so that the matrix may be freed when this returns."""
@@ -802,6 +882,7 @@ class Product:
         d.synchronize(d.compute_stream)
         USED["blocks in double"] += 1
 
+    @_driver_calls
     def finish(self, out):
         """Wait for everything queued, and copy D into `out` (p x p float64, C order)."""
         d, drv = self.device, self.device.drv
@@ -814,11 +895,13 @@ class Product:
         USED["sums"] += 1
 
     def abandon(self):
-        """After a failure: wait for what is queued, so that no buffer is under a running kernel, and mark every slot free."""
-        try:
-            self.device.synchronize()
-        except GpuError:
-            pass
+        """After a failure: wait for what is queued, so that no buffer is under a running kernel (not for a card that did not
+        answer: `hung`), and mark every slot free."""
+        if not self.device.hung:
+            try:
+                self.device.synchronize()
+            except Exception:       # noqa: BLE001 - GpuError, or what ctypes raises: the card is not asked more
+                LOG.debug("the work that is queued is not waited for", exc_info=True)
         for slot in self.slots:
             slot.busy = False
         with self.lock:
@@ -831,33 +914,32 @@ class Product:
         self.scratch = self.d_pointer = 0
 
     def close(self):
+        """Return the buffers, after the work that is queued (`Device.close`: an error of the card ends the wait, and each buffer is
+        given back by a call of its own whose answer is ignored; a card that does not answer is not asked)."""
         if self.closed:
             return
         self.closed = True
         d = self.device
-        try:
-            d.bind()
-            for stream in (d.copy_stream, d.compute_stream):
-                if stream:
-                    d.poll(lambda stream=stream: d.drv.cuStreamQuery(stream), "the work that is queued")
+        d.wait_for_the_queues()
+        if d.hung:
+            self.forget()
+        else:
             for slot in self.slots:
                 slot.close()
             d.free(self.scratch)
             d.free(self.d_pointer)
-        except Exception:       # noqa: BLE001
-            LOG.debug("closing the product failed", exc_info=True)
         self.slots, self.idle = [], []
         self.scratch = self.d_pointer = 0
         if self in d.products:
             d.products.remove(self)
 
 
-def product(p, rows, workers=6):
-    """The Product of the process for p parameters and blocks of at most `rows` rows, on the best card that has the memory (the
-    one that is kept when p and `rows` are those of the last).  The card that is open (the best that could be opened) comes
-    first; when its free memory is not enough, or something fails on it, the others of `ranked()` follow; GpuError when none
-    can be used, with what each said."""
-    need = memory_needed(p, rows, workers)
+def product(p, rows, workers=6, blocks=None):
+    """The Product of the process for p parameters and blocks of at most `rows` rows (`blocks` of them in all, if that is known:
+    `memory_needed`), on the best card that has the memory (the one that is kept when p and `rows` are those of the last).  The
+    card that is open (the best that could be opened) comes first; when its free memory is not enough, or something fails on it,
+    the others of `ranked()` follow; GpuError when none can be used, with what each said."""
+    need = memory_needed(p, rows, workers, blocks)
     first = device()                    # waits for the thread of `begin`; raises with the reason when no card opens
     order = [first.info] + [info for info in ranked() if info.ordinal != first.info.ordinal]
     failures = []
@@ -867,12 +949,12 @@ def product(p, rows, workers=6):
             for kept in d.products:
                 if kept.p == p and kept.rows == rows and not kept.closed:
                     return kept
+            for kept in list(d.products):       # (one that cannot be used again holds memory that the new one may need)
+                kept.close()
             free, total = d.memory()
             if free < need:
                 raise GpuError("%d MiB of the %d MiB of memory are free, and %d MiB are needed" % (
                     free // 2 ** 20, total // 2 ** 20, need // 2 ** 20))
-            for kept in list(d.products):
-                kept.close()
             return Product(d, p, rows)
         except Cancelled:
             raise
@@ -908,6 +990,7 @@ class Plan:
         self.cycles = None
         self.state = None
         self.sums = 0               # sums of the normal equations that were asked for (the cycle in which a failure happened)
+        self.on_card = False        # the last sum was made by the card (`choose`, native_rows.normal_sums_gpu)
         self.name = None
 
 
@@ -949,7 +1032,7 @@ def plan(n_cycles, double_reason, native, p, n, workers):
     what can be decided: no card (the reason is said), no sum in single precision at all (L.S. 0, DAMP below 0.7, TAKANAWA_DOUBLE,
     no C++ kernel: the card is left alone and the .lst says why), a structure too small (one line), or the card is wanted and
     its context and kernel are made now, in the background.  `double_reason` is why the run is double or None, `native` that the
-    C++ kernel and the BLAS's ssyrk are there."""
+    C++ kernel and the BLAS's ssyrk are there and the kernel takes the input (native_rows.usable)."""
     if not wanted() or PLAN.state is not None:
         return
     PLAN.cycles = n_cycles
@@ -960,7 +1043,7 @@ def plan(n_cycles, double_reason, native, p, n, workers):
     elif double_reason:
         not_used("the product is made in double precision (%s)" % double_reason)
     elif not native:
-        not_used("the product is made in double precision (the C++ kernel is missing)")
+        not_used("the product is made in double precision (no C++ kernel for this input)")
     elif not (PLAN.always or environment_always()) and is_small(n_cycles, n, p, workers):
         PLAN.state = "cpu"
         cancel_start()
@@ -994,6 +1077,7 @@ def choose(p, n, rows, workers):
     decides and writes the line of the .lst (or the warning); later calls give the Product again (a kept one); a card that fails
     now is given up for the rest of the run (`failed`)."""
     plan = PLAN
+    plan.on_card = False
     if plan.state == "cpu" or not wanted():
         return None
     plan.sums += 1
@@ -1009,12 +1093,13 @@ def choose(p, n, rows, workers):
             return None
     try:
         _go.set()
-        made = product(p, rows, workers)
-    except GpuError as e:
+        made = product(p, rows, workers, -(-n // rows) if rows else None)
+    except Exception as e:      # noqa: BLE001 - GpuError, or what is not the driver's answer (`_as_error`): the CPU either way
+        error = _as_error(e)
         if first:
-            _give_up(NOT_FOUND % e)
+            _give_up(NOT_FOUND % error)
             return None
-        failed(e)
+        failed(error)
         return None
     if first:
         plan.state = "gpu"
@@ -1030,3 +1115,16 @@ def failed(error):
     disable(str(error))
     PLAN.state = "cpu"
     _say(PLAN.warn, FAILED % (PLAN.sums, error))
+
+
+def not_finite(cpu_is_finite):
+    """The sums that the card made are not finite (native_rows.build made them again on the CPU in single precision, to see whose
+    doing it is: `cpu_is_finite` says whether the CPU's are).  If they are, it is the card's: it is given up as for any failure in the
+    middle (`failed`; the CPU's sums are the cycle's).  If they are not finite either, the rows of the input are the cause (a column
+    of EXTI beyond float's range): the card is not blamed and nothing is said, but its sums would be thrown away in every cycle, so
+    the CPU makes the rest."""
+    if cpu_is_finite:
+        failed(GpuError("the sums of the GPU were not finite, those of the CPU are"))
+    else:
+        PLAN.state = "cpu"
+        release()

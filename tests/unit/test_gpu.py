@@ -68,11 +68,14 @@ class Say:
         return self
 
 
-@pytest.fixture
-def fake(monkeypatch):
-    driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver())
+@pytest.fixture(params=[False, True], ids=["eager", "lazy"])
+def fake(monkeypatch, request):
+    """The fake driver, as a card that does the work at once and as one that is slow to start (`lazy`: it runs the copies and the
+    kernels when something asks for the stream or the event, and no sooner)."""
+    driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(lazy=request.param))
     yield driver
     gpu_fake.close(driver)
+    assert driver.violations == []
 
 
 # ---- no driver, no card: nothing is needed
@@ -140,8 +143,11 @@ def test_without_the_gpu_nothing_of_it_is_looked_at(monkeypatch):
     """Without `--gpu` and TAKANAWA_GPU=always `normal_sums` does not look at the card (no driver is opened), for any precision."""
     fo, make_rows = synthetic(300, 40)
 
+    looked = []
+
     def refuse(*args, **kwargs):
-        raise AssertionError("the GPU was looked at")
+        looked.append(args)
+        raise AssertionError("the GPU was looked at")      # (a failure of the card is the CPU's work: the call is what counts)
     for name in ("product", "device", "library", "driver"):
         monkeypatch.setattr(gpu, name, refuse)
     native_rows.normal_sums(40, fo, make_rows, 2, 64, True)
@@ -150,10 +156,14 @@ def test_without_the_gpu_nothing_of_it_is_looked_at(monkeypatch):
     native_rows.normal_sums(40, fo, make_rows, 2, 64, True)
     monkeypatch.setenv("TAKANAWA_GPU", "yes")        # only `always` is a value
     native_rows.normal_sums(40, fo, make_rows, 2, 64, True)
+    assert not looked
     monkeypatch.setenv("TAKANAWA_GPU", "always")
-    with pytest.raises(AssertionError):
-        native_rows.normal_sums(40, fo, make_rows, 2, 64, True)
+    native_rows.normal_sums(40, fo, make_rows, 2, 64, True)
+    assert looked
+    looked.clear()
     native_rows.normal_sums(40, fo, make_rows, 2, 64, False)       # double precision: never on the GPU
+    native_rows.normal_sums(40, fo, make_rows, 2, 64, True, card=False)     # nor where the caller says no card
+    assert not looked
 
 
 def test_a_failure_in_the_middle_is_not_tried_again(monkeypatch):
@@ -428,7 +438,7 @@ def test_the_cycles_say_when_the_card_has_nothing_to_do(fake):
             (0, None, True, "GPU: not used, there is no least-squares cycle (L.S. 0)"),
             (10, "DAMP 0.5 is below 0.7", True, "GPU: not used, the product is made in double precision (DAMP 0.5 is below 0.7)"),
             (10, "TAKANAWA_DOUBLE is set", True, "GPU: not used, the product is made in double precision (TAKANAWA_DOUBLE is set)"),
-            (10, None, False, "GPU: not used, the product is made in double precision (the C++ kernel is missing)")):
+            (10, None, False, "GPU: not used, the product is made in double precision (no C++ kernel for this input)")):
         say = Say().configure()
         gpu.begin()
         gpu.plan(cycles, reason, native, 5000, 10 ** 6, 6)

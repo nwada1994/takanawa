@@ -159,10 +159,16 @@ class Listing:
         """A line of takanawa's own in name.lst only that is no warning (the `GPU:` line): a paragraph of its own, with a blank line
         before it (written now, ahead of the waiting blank lines) and a blank line after it, which is one of the blank lines of the
         heading that comes next (`gap`): the blank lines between the two lines that shelxl writes next to each other stay as many as
-        shelxl's, which the format checks count (listing_format_check)."""
-        self.apart_from_lines_above()
+        shelxl's, which the format checks count (listing_format_check).  The blank line is borrowed only when a blank line was
+        written before the note (after a warning there is none, and the heading keeps all of its own); a borrowing that no
+        heading took (the run stops before it) is given back by `end_borrowing`."""
+        wrote = self.apart_from_lines_above()
         self.lst_warning(text)
-        self._borrowed = 1
+        self._borrowed = 1 if wrote else 0
+
+    def end_borrowing(self):
+        """No heading comes that would take the blank line of a note (the run stopped): the next `gap` is what it asks for."""
+        self._borrowed = 0
 
     def lst_stars(self, message):
         """A ' ** ... ** ' line in name.lst only (shelxl writes some warnings there alone)."""
@@ -175,9 +181,11 @@ class Listing:
     def apart_from_lines_above(self):
         """A blank line in name.lst before the warnings that follow, unless the last line is blank or a warning
         already (a warning is written ahead of the waiting blank lines, so under a table's last row it would
-        otherwise stand with no blank line between)."""
+        otherwise stand with no blank line between).  Whether a blank line was written."""
         if self._last.strip() and not self._last.lstrip().startswith("**"):
             self.lst_warning("")
+            return True
+        return False
 
     def flush(self):
         """What is still in the buffers of name.lst and of the terminal, written out (before a fork)."""
@@ -681,7 +689,8 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
             _stop_for_missing_factors(refinement, entries, n_cycles, res_path)
     # for `--gpu`: the structure is known, so the card is wanted or not before the first evaluation (gpu.plan)
     if gpu.wanted():
-        gpu.plan(n_cycles, refinement.single.reason, native_rows.LIB is not None and blas.ssyrk() is not None,
+        gpu.plan(n_cycles, refinement.single.reason,
+                 native_rows.LIB is not None and blas.ssyrk() is not None and native_rows.usable(refinement.ls),
                  refinement.n_parameters, refinement.ls.observations.fo_sq.size(), fork_blocks.SETTINGS.workers)
     initial = refinement.evaluate()
     cycles = refinement.run(n_cycles, callback=log,
@@ -2482,6 +2491,7 @@ def run(name, threads=None, stream=None, flags=None):
         fork_blocks.configure()
         gpu.finish()
         out.flush_early()
+        out.end_borrowing()
         if closing:
             # no 'Please cite' paragraph between the profile and the frame (spec §9.3)
             out.stdout_only()

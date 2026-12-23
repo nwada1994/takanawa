@@ -6,8 +6,16 @@ order of the calls, the cards and their memory, the errors, the waits.
 
     fake = FakeDriver([dict(name="Card A", gflops=..., ...), ...])
     fake.fail("cuMemAlloc_v2", after=2, code=2)         # the third call of cuMemAlloc_v2 and the ones after it fail with 2
+    fake.fail("cuLaunchKernel", after=2, code=719, sticky=True)     # ... and then every call of the driver fails with 719
+    fake.raises("cuMemAlloc_v2", OSError("..."), after=1)           # the call raises (what ctypes does for a bad pointer)
     fake.stuck("cuStreamQuery")                         # the queries never say that the work is done
     gpu_fake.install(monkeypatch, fake)                 # gpu.py uses it; `install` also puts back what gpu.py keeps
+
+`FakeDriver(lazy=True)` is a card that is slow to start: the copies, the kernels and the memsets are kept in the queue of their
+stream and run only when something asks for them (a query or a synchronisation, `cuStreamWaitEvent` for the stream that waits,
+in the order of the events), reading the host memory and the card's at that time, as a real card does.  A host buffer that is
+written again before its copy has run, or a kernel that runs before the copy it waits for, gives wrong sums; memory that is freed
+under queued work is in `violations`.
 """
 
 import ctypes
@@ -44,13 +52,24 @@ def card(name="NVIDIA Fake 1", sms=28, cores_clock_khz=1_480_000, capability=(6,
 class FakeDriver:
     """The library of the driver: `FakeDriver(devices)`; `max_ptx` is the highest PTX `.version` that it reads."""
 
-    def __init__(self, devices=None, max_ptx=(8, 8), init_error=0):
+    def __init__(self, devices=None, max_ptx=(8, 8), init_error=0, lazy=False, missing=()):
         self.devices = devices if devices is not None else [card()]
         self.max_ptx = max_ptx
         self.init_error = init_error
+        self.lazy = lazy
+        self.missing = set(missing)     # functions that this (old) driver does not have: ctypes says "undefined symbol"
         self.lock = threading.RLock()
+        self.exec_lock = threading.RLock()      # the card runs one thing at a time, in the order of its queues
+        self.queues = {}                # stream -> [(the addresses that the work touches, what it does)] (lazy)
+        self.records = {}               # event -> the number of times that it was recorded
+        self.completed = {}             # event -> the number of those records that the card has reached
+        self.event_stream = {}
+        self.violations = []            # memory that was freed while work that touches it was queued
+        self.poison = None              # a function that changes the sum D after each product kernel (a card that is wrong)
+        self.broken = 0                 # after a call of `fail(..., sticky=True)`: the error that every call of the driver answers
         self.calls = {}
-        self.failures = {}              # name -> (calls to let through, error code)
+        self.failures = {}              # name -> (calls to let through, error code, sticky)
+        self.exceptions = {}            # name -> (calls to let through, the exception that the call raises)
         self.stuck_names = set()
         self.memory = {}                # address -> numpy array (the memory of the card and the page-locked memory)
         self.allocated = {}             # device -> bytes allocated on it
@@ -65,10 +84,17 @@ class FakeDriver:
 
     # -- what the tests control
 
-    def fail(self, name, after=0, code=719):
-        """The calls of `name` after the first `after` of them (counted from now) answer `code`."""
+    def fail(self, name, after=0, code=719, sticky=False):
+        """The calls of `name` after the first `after` of them (counted from now) answer `code`; with `sticky` the first of them
+        breaks the context: every call of the driver that follows (but the questions about the errors) answers `code` too, as
+        the driver does after an error that it cannot recover from (the launch failure, an illegal address)."""
         with self.lock:
-            self.failures[name] = (self.calls.get(name, 0) + after, code)
+            self.failures[name] = (self.calls.get(name, 0) + after, code, sticky)
+
+    def raises(self, name, exception, after=0):
+        """The calls of `name` after the first `after` of them raise `exception` (ctypes: an ArgumentError, an OSError)."""
+        with self.lock:
+            self.exceptions[name] = (self.calls.get(name, 0) + after, exception)
 
     def stuck(self, *names):
         self.stuck_names.update(names)
@@ -83,7 +109,7 @@ class FakeDriver:
     # -- the library, as ctypes shows it
 
     def __getattr__(self, name):
-        if not name.startswith("cu"):
+        if not name.startswith("cu") or name in self.__dict__.get("missing", ()):
             raise AttributeError(name)
         implementation = getattr(type(self), "_" + name, None)
         if implementation is None:
@@ -93,9 +119,17 @@ class FakeDriver:
             with self.lock:
                 count = self.calls[name] = self.calls.get(name, 0) + 1
                 self.log.append(name)
+                if self.broken and name not in ("cuGetErrorName", "cuGetErrorString"):
+                    return self.broken
                 limit = self.failures.get(name)
                 if limit is not None and count > limit[0]:
+                    if limit[2]:
+                        self.broken = limit[1]
+                        self.queues.clear()         # the card runs nothing any more
                     return limit[1]
+                raised = self.exceptions.get(name)
+                if raised is not None and count > raised[0]:
+                    raise raised[1]
             # a handle that gpu.py keeps as a ctypes object (a c_void_p) comes as its number, as the driver would see it
             args = [a.value if isinstance(a, ctypes._SimpleCData) else a for a in args]
             return implementation(self, *args)
@@ -140,7 +174,8 @@ class FakeDriver:
         return 0
 
     def _cuDeviceGetName(self, buffer, size, handle):
-        buffer.value = self.devices[handle]["name"].encode()
+        name = self.devices[handle]["name"]
+        buffer.value = name if isinstance(name, bytes) else name.encode()        # (bytes: a name that is not UTF-8)
         return 0
 
     def _cuDeviceTotalMem_v2(self, out, handle):
@@ -183,9 +218,6 @@ class FakeDriver:
         self._out(out).value = getattr(self.current, "context", None)
         return 0
 
-    def _cuCtxSynchronize(self):
-        return 0
-
     # -- memory
 
     def _cuMemGetInfo_v2(self, free, total):
@@ -206,10 +238,17 @@ class FakeDriver:
             self._out(out).value = array.ctypes.data
         return 0
 
+    def _queued_on(self, pointer, size):
+        """Whether work that touches the memory at `pointer` is in a queue (lazy)."""
+        return any(pointer <= address < pointer + size for queue in self.queues.values() for touches, _ in queue
+                   for address in touches)
+
     def _cuMemFree_v2(self, pointer):
         with self.lock:
             array, device = self.memory.pop(pointer)
             self.allocated[device] -= array.size
+            if self._queued_on(pointer, array.size):
+                self.violations.append("device memory freed under queued work")
         return 0
 
     def _cuMemHostAlloc(self, out, size, flags):
@@ -221,15 +260,41 @@ class FakeDriver:
 
     def _cuMemFreeHost(self, pointer):
         with self.lock:
-            self.memory.pop(pointer)
+            array, _ = self.memory.pop(pointer)
+            if self._queued_on(pointer, array.size):
+                self.violations.append("page-locked memory freed under queued work")
         return 0
+
+    def _enqueue(self, stream, touches, action):
+        """The work goes to the queue of `stream` (lazy), or is done now."""
+        if not self.lazy:
+            action()
+            return
+        with self.lock:
+            self.queues.setdefault(stream, []).append((touches, action))
+
+    def _run(self, stream, until=None):
+        """Do the work that is queued on `stream`, in order; with `until` = (event, record number) up to the record of that event."""
+        with self.exec_lock:
+            while True:
+                with self.lock:
+                    queue = self.queues.get(stream)
+                    if not queue or (until is not None and self.completed.get(until[0], 0) >= until[1]):
+                        return
+                    _, action = queue.pop(0)
+                action()
+
+    def _run_all(self):
+        for stream in list(self.queues):
+            self._run(stream)
 
     def _copy(self, destination, source, size):
         ctypes.memmove(destination, source, size)
         return 0
 
     def _cuMemcpyHtoDAsync_v2(self, destination, source, size, stream):
-        return self._copy(destination, source, size)
+        self._enqueue(stream, (destination, source), lambda: self._copy(destination, source, size))
+        return 0
 
     def _cuMemcpyHtoD_v2(self, destination, source, size):
         return self._copy(destination, source, size)
@@ -238,10 +303,11 @@ class FakeDriver:
         return self._copy(destination, source, size)
 
     def _cuMemcpyDtoHAsync_v2(self, destination, source, size, stream):
-        return self._copy(destination, source, size)
+        self._enqueue(stream, (destination, source), lambda: self._copy(destination, source, size))
+        return 0
 
     def _cuMemsetD32Async(self, pointer, value, count, stream):
-        ctypes.memset(pointer, value & 0xFF, 4 * count)        # (the product starts from 0)
+        self._enqueue(stream, (pointer,), lambda: ctypes.memset(pointer, value & 0xFF, 4 * count))        # (the product starts from 0)
         return 0
 
     # -- the module and the kernel
@@ -270,17 +336,30 @@ class FakeDriver:
     def _cuLaunchKernel(self, function, gx, gy, gz, bx, by, bz, shared, stream, params, extra):
         def argument(i, kind):
             return kind.from_address(params[i]).value
+        # (the driver copies the arguments when the kernel is launched, the work is done when the card gets to it)
         if function == 0x5001:
             a, d, n, p = (argument(0, ctypes.c_uint64), argument(1, ctypes.c_uint64), argument(2, ctypes.c_int),
                           argument(3, ctypes.c_int))
-            rows = np.ctypeslib.as_array((ctypes.c_float * (n * p)).from_address(a)).reshape(n, p)
-            sums = np.ctypeslib.as_array((ctypes.c_double * (p * p)).from_address(d)).reshape(p, p)
-            sums += np.triu((rows.T @ rows).astype(np.float64))
+
+            def work():
+                rows = np.ctypeslib.as_array((ctypes.c_float * (n * p)).from_address(a)).reshape(n, p)
+                sums = np.ctypeslib.as_array((ctypes.c_double * (p * p)).from_address(d)).reshape(p, p)
+                sums += np.triu((rows.T @ rows).astype(np.float64))
+                if self.poison is not None:
+                    self.poison(sums)
+            touches = (a, d)
         else:
             d, s, p = argument(0, ctypes.c_uint64), argument(1, ctypes.c_uint64), argument(2, ctypes.c_int)
-            sums = np.ctypeslib.as_array((ctypes.c_double * (p * p)).from_address(d)).reshape(p, p)
-            sums += np.triu(np.ctypeslib.as_array((ctypes.c_double * (p * p)).from_address(s)).reshape(p, p))
-        self.launched += 1
+
+            def work():
+                sums = np.ctypeslib.as_array((ctypes.c_double * (p * p)).from_address(d)).reshape(p, p)
+                sums += np.triu(np.ctypeslib.as_array((ctypes.c_double * (p * p)).from_address(s)).reshape(p, p))
+            touches = (d, s)
+
+        def launched():
+            work()
+            self.launched += 1
+        self._enqueue(stream, touches, launched)
         return 0
 
     # -- streams and events (the work is done when it is asked for)
@@ -298,21 +377,50 @@ class FakeDriver:
         return self._handle(out)
 
     def _cuStreamSynchronize(self, stream):
+        self._run(stream)
         return 0
 
     def _cuStreamQuery(self, stream):
-        return NOT_READY if "cuStreamQuery" in self.stuck_names else 0
-
-    def _cuEventQuery(self, event):
-        return NOT_READY if "cuEventQuery" in self.stuck_names else 0
-
-    def _cuEventSynchronize(self, event):
+        if "cuStreamQuery" in self.stuck_names:
+            return NOT_READY
+        self._run(stream)
         return 0
 
+    def _cuEventQuery(self, event):
+        if "cuEventQuery" in self.stuck_names:
+            return NOT_READY
+        self._reach(event, self.records.get(event, 0))
+        return 0
+
+    def _cuEventSynchronize(self, event):
+        self._reach(event, self.records.get(event, 0))
+        return 0
+
+    def _cuCtxSynchronize(self):
+        self._run_all()
+        return 0
+
+    def _reach(self, event, record):
+        """Do the work of the stream of `event` up to its `record`-th record."""
+        stream = self.event_stream.get(event)
+        if stream is not None:
+            self._run(stream, until=(event, record))
+
     def _cuStreamWaitEvent(self, stream, event, flags):
+        """The work that is queued on `stream` after this waits for the record that `event` has now (its own stream is run up to it)."""
+        record = self.records.get(event, 0)
+        if record:
+            self._enqueue(stream, (), lambda: self._reach(event, record))
         return 0
 
     def _cuEventRecord(self, event, stream):
+        with self.lock:
+            record = self.records[event] = self.records.get(event, 0) + 1
+            self.event_stream[event] = stream
+
+        def reached():
+            self.completed[event] = record
+        self._enqueue(stream, (), reached)
         return 0
 
     def _cuEventElapsedTime(self, out, start, end):
