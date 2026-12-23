@@ -2,6 +2,10 @@
 
 The text under a version goes into the notes of its GitHub release (scripts/dev/release_notes.py).
 
+## 0.5.0
+
+**Faster with many restraints.** The restraints are put into the normal matrix without the many zeros of their rows. In a structure of 6611 parameters with many RIGU and SIMU they take 1.3 s instead of 75 s in 10 cycles (the whole run 172 s instead of 244 s, on a Ryzen 5 3500 with 6 threads), and the largest use of memory is 4.0 GB instead of 5.8 GB. The results are the same but for rounding in the last digits.
+
 ## 0.4.0
 
 **Faster for larger structures.** The normal matrix is now calculated in single precision. On an Apple M1 (8 threads, 10 cycles) a structure of 2442 parameters takes 27 s instead of 39 s and one of 1529 parameters 7.0 s instead of 8.7 s; below about 500 parameters little changes. The last matrix, which gives the s.u.s, stays in double precision, and so does every cycle where single precision is not safe: `DAMP` below 0.7, a matrix that cannot be factorised, a parameter that the data do not determine. On 19 structures the refined values differ from those of double precision by less than 0.0001 s.u. The last printed digit can differ from 0.3.0. `TAKANAWA_DOUBLE=1` in the environment turns single precision off.
