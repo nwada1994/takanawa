@@ -51,6 +51,7 @@ WAIT_LIMIT = 60.0       # seconds that a wait for the card may take (a block tak
 SMALL = 1.5e11
 HEADROOM = 256 * 2 ** 20            # free memory that is left on the card besides what the product asks for
 LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x800
+EARLY_STAGE = None      # what `begin` starts at the start of a run: None (nothing: `plan` does it), "driver" (cuInit) or "card"
 
 
 _c_int, _c_uint, _c_size, _c_void = ctypes.c_int, ctypes.c_uint, ctypes.c_size_t, ctypes.c_void_p
@@ -617,30 +618,59 @@ def release():
         _device.close()
 
 
-def begin():
-    """Start opening the driver and the card in a thread of its own, so that it is done while the input is read (0.06 s with the
-    kernel in the driver's cache, 0.14 s without; 0.26 s for the first start of a card that was asleep).  Nothing is started
-    where the driver is not there (the reason is `PLAN.early`)."""
+_go = threading.Event()         # the structure is big enough for the card: the thread of `begin` goes on to make the context
+
+
+def _open_the_card(stage):
+    """The thread of `begin`/`start_card`: with `stage` "driver" only the driver is started (cuInit, the devices), and the
+    context and the kernel wait for `_go`; with "card" the card is opened at once."""
+    try:
+        if stage == "driver":
+            driver()
+            _go.wait()
+            _stop_if_cancelled()
+        device()
+    except Cancelled:
+        LOG.debug("the GPU is not wanted")
+    except GpuError as e:
+        LOG.debug("the GPU is not opened: %s", e)
+    except BaseException:       # noqa: BLE001
+        LOG.debug("the GPU is not opened", exc_info=True)
+
+
+def _start_thread(stage):
     global _thread
+    if _thread is not None and _thread.is_alive():
+        return
+    _thread = threading.Thread(target=_open_the_card, args=(stage,), name="takanawa-gpu-start", daemon=True)
+    _thread.start()
+
+
+def begin(stage=None):
+    """The start of a run that was asked for the card: whether the driver's library is there (a dlopen, 1 ms; if not, the reason is
+    `PLAN.early` and nothing more is done).  `stage` "driver" or "card" also starts a thread that opens the driver (cuInit, 0.04 s,
+    0.26 s for the first start of a card that was asleep) or the card too (the context 0.05 s and the module 0.001 s with the
+    driver's cache, 0.08 s without) while the input is read; by default nothing is started before the structure is known
+    (`plan`), because what a start leaves open costs a small structure 0.02 to 0.05 s at its end (docs/findings/gpu.md)."""
     _cancel.clear()
+    _go.clear()
     PLAN.early = None
     try:
         library()
     except GpuError as e:
         PLAN.early = str(e)
         return
-    if _thread is not None and _thread.is_alive():
-        return
+    if stage:
+        _start_thread(stage)
 
-    def open_the_card():
-        try:
-            device()
-        except GpuError as e:
-            LOG.debug("the GPU is not opened: %s", e)
-        except BaseException:       # noqa: BLE001
-            LOG.debug("the GPU is not opened", exc_info=True)
-    _thread = threading.Thread(target=open_the_card, name="takanawa-gpu-start", daemon=True)
-    _thread.start()
+
+def start_card():
+    """The structure is big enough for the card: the context and the kernel are made in a thread of their own (the one of `begin`
+    when it waits), while the run goes on with what comes before its first sum."""
+    if _device is not None and not _device.closed:
+        return
+    _go.set()
+    _start_thread("card")
 
 
 def cancel_start():
@@ -649,6 +679,7 @@ def cancel_start():
     thread = _thread
     if thread is not None and thread.is_alive():
         _cancel.set()
+        _go.set()
         thread.join(timeout=5)
 
 
@@ -910,19 +941,30 @@ def is_small(cycles, n, p, workers):
     return cycles * n * p * p < SMALL * max(workers, 1) / 6
 
 
-def begin_cycles(n_cycles, double_reason, native):
-    """The start of the cycles (`Refinement.run`): the number of them, and whether any sum will be made in single precision at
-    all; if not, the card is left alone and the .lst says why.  `double_reason` is why the run is double (DAMP below 0.7,
-    TAKANAWA_DOUBLE) or None, `native` that the C++ kernel and the BLAS's ssyrk are there."""
-    if not wanted():
+def plan(n_cycles, double_reason, native, p, n, workers):
+    """The structure is known (job.refine_files, before the first evaluation, 0.4 s ahead of the first sum for the largest
+    structures): n_cycles, the number p of parameters, the number n of measurements and the threads of the CPU.  Decides at once
+    what can be decided: no card (the reason is said), no sum in single precision at all (L.S. 0, DAMP below 0.7, TAKANAWA_DOUBLE,
+    no C++ kernel: the card is left alone and the .lst says why), a structure too small (one line), or the card is wanted and
+    its context and kernel are made now, in the background.  `double_reason` is why the run is double or None, `native` that the
+    C++ kernel and the BLAS's ssyrk are there."""
+    if not wanted() or PLAN.state is not None:
         return
     PLAN.cycles = n_cycles
-    if n_cycles == 0:
+    if PLAN.early:
+        _give_up(NOT_FOUND % PLAN.early)
+    elif n_cycles == 0:
         not_used("there is no least-squares cycle (L.S. 0)")
     elif double_reason:
         not_used("the product is made in double precision (%s)" % double_reason)
     elif not native:
         not_used("the product is made in double precision (the C++ kernel is missing)")
+    elif not (PLAN.always or environment_always()) and is_small(n_cycles, n, p, workers):
+        PLAN.state = "cpu"
+        cancel_start()
+        _say(PLAN.inform, SMALL_LINE)
+    else:
+        start_card()
 
 
 def end_cycles(double_reason):
@@ -964,6 +1006,7 @@ def choose(p, n, rows, workers):
             _say(plan.inform, SMALL_LINE)
             return None
     try:
+        _go.set()
         made = product(p, rows, workers)
     except GpuError as e:
         if first:

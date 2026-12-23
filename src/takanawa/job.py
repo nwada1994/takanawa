@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import __version__, abin, adp, atom_listing, cellsummary, cycle_tables, fcf, fork_blocks, fourier, geometry_listing, gpu, grids, hklf5, hydrogen_listing, listing, listing_values, peaks_listing, reflections, restraint_summary, rfree, rms, torsion, variance, weighting
+from . import __version__, abin, adp, atom_listing, blas, cellsummary, cycle_tables, fcf, fork_blocks, fourier, geometry_listing, gpu, grids, hklf5, hydrogen_listing, listing, listing_values, native_rows, peaks_listing, reflections, restraint_summary, rfree, rms, torsion, variance, weighting
 from . import swat as swat_module
 
 gl = geometry_listing       # the tables of the geometry (CONF, RTAB, MPLA, HTAB)
@@ -674,6 +674,9 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                                                    law_rows=twin_law_rows)
         if entries:
             _stop_for_missing_factors(refinement, entries, n_cycles, res_path)
+    # for `--gpu`: the structure is known, so the card is wanted or not before the first evaluation (gpu.plan)
+    gpu.plan(n_cycles, refinement.single.reason, native_rows.LIB is not None and blas.ssyrk() is not None,
+             refinement.n_parameters, refinement.ls.observations.fo_sq.size(), fork_blocks.SETTINGS.workers)
     initial = refinement.evaluate()
     cycles = refinement.run(n_cycles, callback=log,
                             should_stop=_name_fin_requests_stop(stop_file))
@@ -2320,7 +2323,7 @@ def run(name, threads=None, stream=None, flags=None):
         out.stars("Warning: " + text)
     gpu.configure(wanted, gpu.environment_always(), inform=lambda text: out.lst_note(" " + text), warn=gpu_warns)
     if wanted:
-        gpu.begin()
+        gpu.begin(gpu.EARLY_STAGE)
     # shelxl closes the run with its 'finished' box, except when it cannot open
     # the .ins or the .hkl
     closing = True

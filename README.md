@@ -112,6 +112,31 @@ takanawa name -t4        # shelxl's flags -a -b -c -g -m -t are accepted
 
 In ShelXle, give the path of takanawa in place of shelxl.
 
+On a computer with an NVIDIA graphics card, `--gpu` makes a large structure faster (before or after the name, with the other
+flags, nothing added to the `.ins`):
+
+```sh
+takanawa name --gpu
+```
+
+- What it makes: the product of the normal equations, the largest part of a cycle for a structure of a thousand parameters or
+  more, on the card, in single precision with the safeguards of 0.4.0. The refined values are those of the run without `--gpu`
+  to far less than their s.u.; without `--gpu` nothing changes, not a byte of the output.
+- What it needs: a card of the GTX 10 generation (Pascal) or a newer one, and the NVIDIA driver r525 or newer (Linux 525.60,
+  Windows 527.41; the one that goes with the card). Nothing else is installed: the program carries its kernel as text that the
+  driver compiles for the card, and uses no CUDA library. Linux and Windows; macOS has no CUDA, and there `--gpu` says so in one
+  line and runs on the CPU.
+- How much it helps, in seconds on a GeForce GTX 1080 Ti with the 6-core Ryzen 5 3500 of the table above, `-t6`, 10 cycles:
+  CCDC 2506278 (2442 parameters) 26 → 17, CCDC 2333601 (1529 parameters) 8.1 → 6.9. It pays from about 800 parameters at 10
+  cycles. A smaller structure is left to the CPU, and name.lst says so in one line (`GPU: not used, the CPU is faster for a
+  structure of this size`), so `--gpu` can stay set in a GUI. The `.lst` names the card when it is used.
+- When no card can be used (no driver, an old driver, too little free memory on the card, an error in the middle of the run),
+  takanawa goes on with the CPU, says so in one line on the screen and in name.lst (`** Warning: --gpu: no GPU used (...); the CPU
+  does the work **`), and the exit code is that of a run without `--gpu`. With several cards the faster one is used;
+  `CUDA_VISIBLE_DEVICES` chooses among them as for any CUDA program.
+- Not tried yet: cards newer than the GTX 10 generation, a Windows PC with a card (only a stand-in for the driver was), and Olex2
+  (write `--gpu` in the Command line field of the settings of the method, as `-t8`). Reports are welcome.
+
 In Olex2 (tried in Olex2 1.5 on Windows; on macOS and Linux only with stand-ins for Olex2):
 
 1. Put the one file of takanawa on your PATH, as you would shelxl, in a folder without a space in its name.

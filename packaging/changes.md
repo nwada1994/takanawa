@@ -2,6 +2,20 @@
 
 The text under a version goes into the notes of its GitHub release (scripts/dev/release_notes.py).
 
+## 0.5.0
+
+**Faster for large structures on a computer with an NVIDIA card: `takanawa name --gpu`.** The product of the normal matrix, the largest part of a cycle of a large structure, is made on the graphics card; the rest is as before, in single precision with the safeguards of 0.4.0. On a GeForce GTX 1080 Ti with a 6-core Ryzen 5 3500 (`-t6`, 10 cycles) a structure of 2442 parameters takes 17 s instead of 26 s, and one of 1529 parameters 6.9 s instead of 8.1 s. It is one executable for both: nothing is installed but the NVIDIA driver that goes with the card (r525 or newer: Linux 525.60, Windows 527.41), for a card of the GTX 10 generation or newer; the program carries its kernel as text that the driver compiles. There is no line for it in the `.ins` (it would stop shelxl), so it can stay in the Command line of ShelXle or of Olex2.
+
+- A structure that is too small for the card (roughly below 800 parameters at 10 cycles) is left to the CPU, with one line in name.lst.
+- Where no card can be used (no driver, a driver that is too old, too little free memory on the card, an error in the middle of the run), takanawa goes on with the CPU and says so in one line on the screen and in name.lst. On a Mac it always says so: macOS has no CUDA.
+- With several cards the faster one is used (`CUDA_VISIBLE_DEVICES` chooses among them as for any CUDA program).
+- Without `--gpu` nothing changes: the output is the same byte for byte (but for the times).
+- Not tried yet: cards newer than the GTX 10 generation, a Windows PC with a card (only a stand-in for the driver was), and Olex2 (write `--gpu` in the Command line field of the settings of the method). Please report how it goes.
+
+**Corrected**
+
+- Windows: after several first starts of the one file at the same moment, a folder `<version>~new<number>` could stay in the cache folder (a virus scanner held a file of the one that was not needed); it is now removed.
+
 ## 0.4.0
 
 **Faster for larger structures.** The normal matrix is now calculated in single precision. On an Apple M1 (8 threads, 10 cycles) a structure of 2442 parameters takes 27 s instead of 39 s and one of 1529 parameters 7.0 s instead of 8.7 s; below about 500 parameters little changes. The last matrix, which gives the s.u.s, stays in double precision, and so does every cycle where single precision is not safe: `DAMP` below 0.7, a matrix that cannot be factorised, a parameter that the data do not determine. On 19 structures the refined values differ from those of double precision by less than 0.0001 s.u. The last printed digit can differ from 0.3.0. `TAKANAWA_DOUBLE=1` in the environment turns single precision off.

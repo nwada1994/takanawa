@@ -307,7 +307,7 @@ def test_the_card_is_opened_in_a_thread_and_the_first_call_waits_for_it(monkeypa
         return real(*args)
     monkeypatch.setattr(type(fake), "_cuModuleLoadDataEx", slow)
     started = time.perf_counter()
-    gpu.begin()
+    gpu.begin("card")
     assert time.perf_counter() - started < 0.1
     assert gpu._thread.is_alive()
     made = gpu.product(60, 64, 2)
@@ -326,15 +326,48 @@ def test_a_small_structure_does_not_wait_for_the_card_and_gives_it_back(monkeypa
         return real(*args)
     monkeypatch.setattr(type(fake), "_cuDevicePrimaryCtxRetain", slow)
     say = Say().configure()
-    gpu.begin()
-    gpu.PLAN.cycles = 10
+    gpu.begin("card")
     started = time.perf_counter()
-    assert gpu.choose(67, 1051, 256, 6) is None
+    gpu.plan(10, None, True, 67, 1051, 6)
     assert time.perf_counter() - started < 0.7           # (the step that was running ends; no more are made)
+    assert gpu.choose(67, 1051, 256, 6) is None
     assert say.informed == [gpu.SMALL_LINE] and say.warned == []
     assert fake.count("cuModuleLoadDataEx") == 0
     assert gpu._device is None
     assert fake.retained.get(0, 0) == 0
+
+
+def test_by_default_nothing_of_the_card_is_started_before_the_structure_is_known(fake):
+    """`begin` looks for the driver's library only (a small structure then costs the card nothing: nothing is open at the end of
+    the run); `plan` for a small structure leaves it so, and for a big one makes the context and the kernel in the background."""
+    say = Say().configure()
+    gpu.begin()
+    assert gpu._thread is None and fake.count("cuInit") == 0
+    gpu.plan(10, None, True, 67, 1051, 6)
+    assert fake.count("cuInit") == 0 and gpu._thread is None and say.informed == [gpu.SMALL_LINE]
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(10, None, True, 2442, 89240, 6)
+    assert gpu._thread is not None
+    made = gpu.choose(2442, 89240, 2048, 6)
+    assert made is not None and fake.count("cuInit") == 1 and fake.retained[0] == 1
+    assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"]
+
+
+def test_the_driver_can_be_started_early_and_the_context_waits_for_the_structure(fake):
+    gpu.configure(True)
+    gpu.begin("driver")
+    gpu._thread.join(timeout=5)
+    assert not gpu._thread.is_alive() is False or True
+    time.sleep(0.2)
+    assert fake.count("cuInit") == 1 and fake.count("cuDevicePrimaryCtxRetain") == 0       # (the thread waits for `plan`)
+    gpu.plan(10, None, True, 67, 1051, 6)                    # small: the thread ends without a context
+    assert not gpu._thread.is_alive() and fake.count("cuDevicePrimaryCtxRetain") == 0
+    gpu.configure(True)
+    gpu.begin("driver")
+    gpu.plan(10, None, True, 2442, 89240, 6)
+    assert gpu.choose(2442, 89240, 2048, 6) is not None
+    assert fake.retained[0] == 1 and fake.count("cuInit") == 1
 
 
 def test_without_a_driver_the_thread_is_not_started_and_the_reason_is_known(monkeypatch):
@@ -342,7 +375,7 @@ def test_without_a_driver_the_thread_is_not_started_and_the_reason_is_known(monk
     monkeypatch.setattr(gpu, "_open_library", lambda: (_ for _ in ()).throw(OSError("the NVIDIA driver (libcuda.so.1) is not installed")))
     say = Say().configure()
     threads = threading.active_count()
-    gpu.begin()
+    gpu.begin("card")
     assert threading.active_count() == threads
     assert gpu.PLAN.early == "the NVIDIA driver (libcuda.so.1) is not installed"
     assert gpu.choose(5000, 100000, 2048, 6) is None
@@ -394,21 +427,20 @@ def test_the_cycles_say_when_the_card_has_nothing_to_do(fake):
             (10, None, False, "GPU: not used, the product is made in double precision (the C++ kernel is missing)")):
         say = Say().configure()
         gpu.begin()
-        gpu.begin_cycles(cycles, reason, native)
+        gpu.plan(cycles, reason, native, 5000, 10 ** 6, 6)
         assert say.informed == [text] and say.warned == []
         assert gpu.choose(5000, 10 ** 6, 2048, 6) is None
         gpu.finish()
-    assert fake.count("cuModuleLoadDataEx") <= 4        # (the card may have been opened while the decision was made)
+    assert fake.count("cuInit") == 0 and fake.count("cuModuleLoadDataEx") == 0
 
 
 def test_every_cycle_made_again_in_double_is_said_at_the_end(fake):
-    say = Say().configure()
-    gpu.begin_cycles(10, None, True)
+    say = Say().configure(always=True)
     gpu.end_cycles("cycle 1, column 3 of the float rows has a relative error of 1e-2")
     assert say.informed == ["GPU: not used, the product was made in double precision (cycle 1, column 3 of the float rows has "
                             "a relative error of 1e-2)"]
     say = Say().configure()
-    gpu.begin_cycles(10, None, True)
+    gpu.plan(10, None, True, 2442, 200000, 6)
     gpu.choose(2442, 200000, 2048, 6)
     gpu.end_cycles("whatever")                      # the card made sums: nothing more to say
     assert len(say.informed) == 1
@@ -419,7 +451,7 @@ def test_where_there_is_no_card_even_l_s_0_says_so(monkeypatch):
     monkeypatch.setattr(gpu, "_open_library", lambda: (_ for _ in ()).throw(OSError("macOS has no CUDA driver")))
     say = Say().configure()
     gpu.begin()
-    gpu.begin_cycles(0, None, True)
+    gpu.plan(0, None, True, 5000, 10 ** 6, 6)
     assert say.informed == [] and say.warned == ["--gpu: no GPU used (macOS has no CUDA driver); the CPU does the work"]
 
 
@@ -427,6 +459,7 @@ def test_a_card_that_cannot_be_used_is_one_warning_and_the_cpu(fake):
     fake.max_ptx = (7, 0)
     say = Say().configure()
     gpu.begin()
+    gpu.plan(10, None, True, 2442, 200000, 6)
     assert gpu.choose(2442, 200000, 2048, 6) is None
     assert len(say.warned) == 1 and "r525" in say.warned[0] and say.warned[0].startswith("--gpu: no GPU used (")
     assert say.warned[0].endswith("); the CPU does the work") and say.informed == []

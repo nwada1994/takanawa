@@ -39,10 +39,10 @@ USAGE = """\
  Reads name.ins and name.hkl and writes name.res and name.lst, as shelxl.
  -t sets the number of threads; -a, -b, -c, -g and -m are shelxl's flags,
  accepted and ignored.
- --gpu makes the product of the normal equations on an NVIDIA GPU (Linux and
- Windows, a card of the GTX 10 generation or newer; a structure that is too
- small for it, and a computer without such a card, are left to the CPU, with a
- line in name.lst).
+ --gpu makes the product of the normal equations on an NVIDIA GPU (a card of
+ the GTX 10 generation or newer and its driver; not on a Mac). A structure that
+ is too small for it, and a computer without such a card, are left to the CPU,
+ with a line in name.lst.
  --setup-olex2 adds takanawa to the refinement programs of the Olex2 that it
  finds, or of the one in the folder given (put takanawa on the PATH, as
  shelxl); --remove-olex2 takes it out again.

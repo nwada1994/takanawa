@@ -109,6 +109,33 @@ With the folder in PATH ("Environment Variables" in the settings: add
 C:\takanawa to the user's Path), type takanawa.exe name from
 anywhere.
 
+With an NVIDIA graphics card, a large structure is made faster by --gpu (before
+or after the name):
+
+    C:\takanawa\takanawa.exe name --gpu
+
+It makes the product of the normal equations, the part of a cycle that takes
+the most time for a structure of some thousand parameters, on the card. It
+needs a card of the GTX 10 generation (Pascal, compute capability 6.1) or a
+newer one, and the NVIDIA driver 527.41 or newer (what the card needs anyway;
+no CUDA toolkit is needed, and nothing is installed). With several cards the
+faster one is used (CUDA_VISIBLE_DEVICES chooses among them, as for any CUDA
+program). The result is that of the same run without --gpu, to the last digits
+that a run on another number of threads can change; the .ins is not changed. A
+structure of fewer than about 800 parameters (with 10 cycles, a little more
+with fewer) is faster on the CPU: it is left there, and the .lst says so in
+one line ("GPU: not used, ..."), so --gpu can stay in the Command line of a
+program that calls takanawa. Where there is no card that can be used (no
+NVIDIA driver, an old driver, too little free memory of the card, an error in
+the middle of the run), takanawa goes on with the CPU and says so in one line
+on the screen and in name.lst (** Warning: --gpu: no GPU used (...) **); the
+exit code is that of a run without --gpu. On a GeForce GTX 1080 Ti and a
+6-core Ryzen 5 3500 a structure of 2442 parameters and 89240 reflections (10
+cycles, -t6) takes 17 s instead of 26 s; one of 1529 parameters 6.9 s instead
+of 8.1 s. Cards newer than that one were not tried, and Windows only with a
+stand-in for the driver (the first report from a Windows PC with a card is
+welcome).
+
 In ShelXle, set the path of the SHELXL executable in the settings to
 C:\takanawa\takanawa.exe (where you put it). To go back to shelxl,
 set the path back.
