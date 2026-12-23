@@ -1101,19 +1101,22 @@ def test_the_substituent_of_x_that_orients_a_group_is_that_of_shelxl_and_the_sto
 
 
 def image_ins(kind, group_lines, parent="C", hfix=None):
-    """P3 (the group on it) bonded to the symmetry equivalent of C2 (an inversion centre or a two-fold axis along y), which has the substituent C3
-    in the asymmetric unit."""
+    """P3 (the group on it) bonded to the symmetry equivalent of C2 (an inversion centre, a two-fold axis along y, a mirror plane or a lattice
+    translation along a: the `kind`), which has the substituent C3 in the asymmetric unit."""
     rng = random.Random(3)
-    op = (lambda f: np.array([-f[0], -f[1], -f[2]])) if kind == "inversion" else (lambda f: np.array([-f[0], f[1], -f[2]]))
+    op = {"inversion": lambda f: np.array([-f[0], -f[1], -f[2]]), "axis": lambda f: np.array([-f[0], f[1], -f[2]]),
+          "mirror": lambda f: np.array([f[0], -f[1], f[2]]), "translation": lambda f: np.array([f[0] + 1.0, f[1], f[2]])}[kind]
+    back = (lambda f: np.array([f[0] - 1.0, f[1], f[2]])) if kind == "translation" else op      # takes P3 to its place by C2
     c2 = np.array([0.30, 0.25, 0.20])
     c2_cartesian = np.array(UC.orthogonalize(tuple(c2)))
     x_image = np.array(UC.orthogonalize(tuple(op(c2))))
-    away = np.array((-3.0, -2.75, -2.4) if kind == "inversion" else (-1.0, 0.2, -0.8))
+    away = np.array({"inversion": (-3.0, -2.75, -2.4), "axis": (-1.0, 0.2, -0.8), "mirror": (-1.0, -2.75, -0.8), "translation": (2.0, 1.0, 0.6)}[kind])
     p3 = x_image + 1.52 * away / np.linalg.norm(away)
-    p3_image = np.array(UC.orthogonalize(tuple(op(np.array(UC.fractionalize(tuple(p3)))))))
+    p3_image = np.array(UC.orthogonalize(tuple(back(np.array(UC.fractionalize(tuple(p3)))))))
     ghost = p3_image + 1.4 * np.cross(away, [0.0, 0.0, 1.0]) / np.linalg.norm(np.cross(away, [0.0, 0.0, 1.0]))
     c3 = nerf(ghost, p3_image, c2_cartesian, 1.52, 112.0, 60.0)
-    lines = header([], symmetry=("LATT 1",) if kind == "inversion" else ("LATT -1", "SYMM -X, Y, -Z"))
+    symmetry = {"inversion": ("LATT 1",), "axis": ("LATT -1", "SYMM -X, Y, -Z"), "mirror": ("LATT -1", "SYMM X, -Y, Z"), "translation": ("LATT -1",)}[kind]
+    lines = header([], symmetry=symmetry)
     if hfix:
         lines.insert(lines.index("UNIT 14 20 2 2") + 1, hfix)
     lines.append(atom_line("P3", OR_SFAC[parent], frac(p3), "11.0", aniso(rng, 0.04)))
@@ -1165,6 +1168,25 @@ def test_a_group_on_a_parent_bonded_to_a_symmetry_equivalent_of_x_stops_as_shelx
     assert re.match(r"\*\* " + text, stars["shelxl"][0]), stars
     assert stars["takanawa"] == stars["shelxl"]
     assert r["shelxl"]["fcf"] == r["takanawa"]["fcf"]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("kind", ["mirror", "translation"])
+@pytest.mark.parametrize("mn", [133, 137, 143, 147])
+def test_hfix_13n_and_14n_on_a_parent_bonded_to_a_mirror_or_translation_equivalent_of_x_crash_shelxl_and_are_refused(kind, mn, tmp_path):
+    """The same where X is the equivalent of C2 by a mirror plane or by a lattice translation (and not only an inversion centre or a two-fold
+    axis): SHELXL crashes (exit code 139, no listing), and takanawa refuses with the same words."""
+    from takanawa.shelx import policy
+    hfix = "HFIX %d P3" % mn
+    ins = image_ins(kind, [], "O" if mn // 10 == 14 else "C", hfix=hfix)
+    directory = tmp_path / "shelxl"
+    directory.mkdir()
+    (directory / "x.ins").write_text(ins, encoding="latin-1")
+    (directory / "x.hkl").write_text(model_data(ins.replace(hfix + "\n", "")), encoding="latin-1")
+    process = shelxl.run(directory, "x", flags=("-t1",), mem="2g")
+    assert process.returncode == 139 and not (directory / "x.lst").read_text(encoding="latin-1").strip()
+    with pytest.raises(policy.Refused, match="SHELXL fails"):
+        build.build(ins)
 
 
 @pytest.mark.parametrize("kind,mn", [("ethane", 133), ("ethane", 137), pytest.param("peroxide", 147, marks=pytest.mark.slow)])
