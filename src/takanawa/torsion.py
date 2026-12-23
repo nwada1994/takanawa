@@ -7,8 +7,10 @@ Single-reflection controls identify the coefficients as epsilon times
 contributes zero.  epsilon is the order of the rotational stabilizer of h (not the
 number of centring translations).  These are the initial-search coefficients,
 not the weights of the ordinary FMAP synthesis (docs/findings/hfix-initial-map.md).
-The input scale is still used here; SHELXL's separate initial scale estimate and
-its sampling of the circle are not established.  In particular COD 2022795 C7
+The input scale (the first FVAR) is still used here; SHELXL does not take it, it estimates the scale
+from the data (its table of the search is the same at 0.95 and 1.05 times the FVAR; takanawa's hydrogen atoms move by 0.08 A at 0.9 and 1.1
+times it), and the estimate and its sampling of the circle are not established: where the FVAR is not the scale of the data (a CH3 group
+0.4 A from SHELXL's where it is 14 % too large) the angles differ, with a twin or without one (docs/findings/twin.md, 0.4.0).  In particular COD 2022795 C7
 is not yet within the acceptance criterion.
 """
 

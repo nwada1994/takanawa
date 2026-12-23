@@ -122,8 +122,7 @@ Python were used to try this, not Olex2.
   (components that symmetry makes equal; a matrix with numbers that are not
   integers or multiples of 1/16 whose product with an index is within 0.00001 of a half, or that
   makes an index that is neither an integer nor a half on a glide plane or a
-  centring plane; CH3 and OH groups without coordinates, HFIX 137 and 147, with
-  an atom whose f'' is above 0.71 in a group with no centre).
+  centring plane).
 
 
 5. What is inside

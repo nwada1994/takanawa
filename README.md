@@ -28,8 +28,7 @@ Use something else for
 - inputs with an instruction that takanawa does not support yet, among others R_free with HKLF 5 data,
   AFIX m > 16 (a FRAG fit), SPEC, MOVE, BUMP, and twins of forms not compared with shelxl (components that symmetry
   makes equal; matrices with numbers that are not integers or multiples of 1/16 whose products with an index fall within 0.00001 of a half, or
-  that make an index that is neither an integer nor a half on a glide or centring plane; HFIX 137 and 147 without
-  coordinates with an atom whose f'' is above 0.71 in a group with no centre)
+  that make an index that is neither an integer nor a half on a glide or centring plane)
 
 An unsupported instruction that would change the result stops the run with an error line instead of giving a different
 result. Some of the instructions above are accepted only in the forms that were compared with shelxl; `docs/spec.md`
