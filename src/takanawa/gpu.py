@@ -19,6 +19,7 @@ time (native_rows.InOrder), in the order of the blocks.
 from __future__ import annotations
 
 import atexit
+import collections
 import ctypes
 import logging
 import os
@@ -32,6 +33,7 @@ import numpy as np
 LOG = logging.getLogger("takanawa.gpu")
 
 PTX = Path(__file__).resolve().parent / "_product.ptx"      # scripts/build_ptx.sh
+USED = collections.Counter()        # what this process made on the card: sums, blocks, blocks in double (for tests and probes)
 
 _c_int, _c_uint, _c_size, _c_void = ctypes.c_int, ctypes.c_uint, ctypes.c_size_t, ctypes.c_void_p
 _ptr = ctypes.POINTER
@@ -512,6 +514,7 @@ class Product:
                  [_dev_ptr(slot.pointer), _dev_ptr(self.d_pointer), _c_int(n), _c_int(self.p)], d.compute_stream)
         drv.check(drv.cuEventRecord(slot.done, d.compute_stream), "cuEventRecord")
         slot.busy = True
+        USED["blocks"] += 1
 
     def add_double(self, matrix):
         """D += the upper triangle of `matrix` (p x p float64, C order), for a block that the host made in double.  Waits
@@ -525,6 +528,7 @@ class Product:
         d.launch(d.add_double, ((count + 255) // 256, 1, 1), (256, 1, 1),
                  [_dev_ptr(self.d_pointer), _dev_ptr(self.scratch), _c_int(self.p)], d.compute_stream)
         d.synchronize(d.compute_stream)
+        USED["blocks in double"] += 1
 
     def finish(self, out):
         """Wait for everything queued, and copy D into `out` (p x p float64, C order)."""
@@ -535,6 +539,7 @@ class Product:
             slot.busy = False
         with self.lock:
             self.idle = list(self.slots)
+        USED["sums"] += 1
 
     def abandon(self):
         """After a failure: wait for what is queued, so that no buffer is under a running kernel, and mark every slot free."""

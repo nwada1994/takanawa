@@ -153,6 +153,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 - [`profile-breakdown.md`](profile-breakdown.md): Where the time goes now (BLAS-3, smtbx objective passes, the per-reflection loop, evaluate, the final covariance) on four inputs at -t1/-t8, with Amdahl ceilings for a Rust loop and for the single-pass cycle. Also: the number of .py files does not matter (25 ms of the 0.5 s import). (issue #3; record only, the spike code is not in the repository)
 - [`speed.md`](speed.md): The speed survey: where the time goes in large and small inputs, and three proposed fixes. (step P-0)
 - [`rust-kernel-v2.md`](rust-kernel-v2.md): A Rust F-and-derivatives kernel spike: the naive loop loses to smtbx linearise, op pairing and an f0 cache win about 10-20%, f32 mixing does not help, and rayon scales. (issue #3; record only, the spike code is not in the repository)
+- [`gpu.md`](gpu.md): The trial of the product of the normal equations on an NVIDIA GPU (issue #10, D-156): takanawa's own CUDA kernel (PTX, the driver API through ctypes, no NVIDIA library), its speed and accuracy against cuBLAS and the CPU's `ssyrk`, the whole run of five structures with the GPU, the size from which the GPU pays, the bits that do not depend on `-t`, and how to choose among several GPUs.
 
 ## Comparisons and tests
 

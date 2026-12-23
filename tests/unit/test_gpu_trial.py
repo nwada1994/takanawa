@@ -113,7 +113,9 @@ def test_the_product_on_the_gpu_is_that_of_the_cpu(monkeypatch, n, p, block):
     cpu = native_rows.normal_sums(p, fo, make_rows, 2, block, True)
     reference = native_rows.normal_sums(p, fo, make_rows, 2, block, False)
     monkeypatch.setenv("TAKANAWA_GPU_TRIAL", "1")
+    before = gpu.USED["blocks"]
     on_gpu = native_rows.normal_sums(p, fo, make_rows, 3, block, True)
+    assert gpu.USED["blocks"] - before == (n + block - 1) // block          # the blocks went to the card
     assert np.array_equal(np.tril(on_gpu[0], -1), np.zeros((p, p)))         # nothing below the diagonal, as on the CPU
     assert scaled_error(on_gpu[0], reference[0]) < 1e-5
     assert scaled_error(on_gpu[0], reference[0]) < 4 * max(scaled_error(cpu[0], reference[0]), 1e-7)

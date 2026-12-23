@@ -7,6 +7,7 @@ scripts/build_ptx.sh:
     probe_gpu_product.py product --p 515 1529 2442 4884 10000 --n 2048   # random rows: time, TFLOPS, memory, accuracy
     probe_gpu_product.py startup                                         # cuInit, context, the JIT of the PTX (1st, 2nd)
     probe_gpu_product.py split WORKDIR NAME [-t6]                         # a run of takanawa with the walls of its parts
+    probe_gpu_product.py capture WORKDIR NAME                             # real rows of the first cycle: accuracy of the products
 
 cuBLAS is used from the conda environment of the CUDA toolchain (CUDA_TOOLS, default .tools/cuda129 of the checkout or of the
 main checkout); the product of takanawa does not need it.  One flop count for every product: n p^2 (a syrk of n rows of p
@@ -157,6 +158,8 @@ def command_product(args):
     print(" ".join("%9s" % h for h in header))
     for p in args.p:
         n = args.n
+        for kept in list(dev.products):
+            kept.close()
         free0, _ = dev.memory()
         rows = rng.standard_normal((n, p)).astype(np.float32)
         product = gpu.product(p, n)
@@ -179,6 +182,14 @@ def command_product(args):
         product.finish(d_host)
         free1, _ = dev.memory()
         used = (free0 - free1) / 2 ** 20
+        # the buffers of a real run (8 slots for 6 threads, and the scratch for a block made again in double): measured
+        slots = [slot] + [product.take() for _ in range(7)]
+        scratch = dev.alloc(8 * p * p)
+        free2, total = dev.memory()
+        used_full = (free0 - free2) / 2 ** 20
+        smi = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"], capture_output=True,
+                             text=True).stdout.split()
+        dev.free(scratch)
         # cuBLAS
         c_pointer = dev.alloc(4 * p * p)
         syrk = timed_stream(dev, dev.compute_stream, lambda: cublas.ssyrk(slot.pointer, c_pointer, n, p), args.reps)
@@ -202,6 +213,10 @@ def command_product(args):
         row = (p, n, own, flops / own / 1e9, syrk, flops / syrk / 1e9, gemm, 2 * flops / gemm / 1e9, h2d,
                4 * n * p / h2d / 1e6, empty, cpu1 * 1e3, cpu6 * 1e3, used, err_own, err_cublas, err_cpu)
         print(" ".join(("%9d" % v if isinstance(v, int) else "%9.3g" % v) for v in row), flush=True)
+        print("          memory of a real run (D, 8 slots, scratch): %.0f MB allocated (%.0f MB of %.0f MB); nvidia-smi says %s MB "
+              "with the context" % (used_full, used_full, total / 2 ** 20, smi[0] if smi else "?"), flush=True)
+        for kept in slots[1:]:
+            product.idle.append(kept)
     cublas.close()
     gpu.release()
 
@@ -276,6 +291,69 @@ def command_split(args):
         print("%9.3f s %6d  %s" % (totals[key], counts[key], key), file=sys.stderr)
 
 
+def command_capture(args):
+    """Refine NAME (the .ins and .hkl in WORKDIR, one cycle, one thread) on the CPU's float32 route, keep some blocks of rows of the
+    first cycle (the rows as they go into `ssyrk`: float32, multiplied by sqrt(w)), and make their product four ways: the double
+    product of the same float32 rows (the reference), the CPU's `ssyrk`, cuBLAS's `ssyrk`, and takanawa's kernel.  The rows stay in
+    memory and are not written out."""
+    from takanawa import cli, native_rows as nr
+    wanted, kept, state = set(args.blocks), {}, {"calls": 0, "done": False, "last": None}
+    original, original_sums = nr.block_product, nr.normal_sums
+
+    def block_product(design, w, fo, c, part):
+        original(design, w, fo, c, part)
+        if design.dtype == np.float32 and not state["done"]:
+            if state["calls"] in wanted:
+                kept[state["calls"]] = design.copy()
+            state["last"] = design.copy()
+            state["calls"] += 1
+
+    def normal_sums(*a, **k):
+        try:
+            return original_sums(*a, **k)
+        finally:
+            state["done"] = True
+    nr.block_product, nr.normal_sums = block_product, normal_sums
+    os.chdir(args.workdir)
+    text = Path(args.name + ".ins").read_text(encoding="latin-1")
+    import re
+    text = re.sub(r"(?im)^L\.S\.\s+\d+", "L.S. 1", text)
+    Path(args.name + ".ins").write_text(text, encoding="latin-1")
+    sys.argv = ["takanawa", args.name, "-t1"]
+    try:
+        cli.main()
+    except SystemExit:
+        pass
+    kept["last (%d rows)" % len(state["last"])] = state["last"]
+    dev = gpu.device()
+    cublas = Cublas()
+    cublas.stream(dev.compute_stream)
+    print("blocks of %s: %d in the first cycle" % (args.name, state["calls"]))
+    print("%-18s %6s %6s | %-34s | %-34s | %-34s" % ("block", "n", "p", "own (Frobenius, max/sqrt(CiiCjj))", "cuBLAS ssyrk", "CPU ssyrk"))
+    for key, rows in kept.items():
+        n, p = rows.shape
+        reference = reference_product(rows)
+        product = gpu.product(p, max(n, 1))
+        slot = product.take()
+        slot.host[:n] = rows
+        product.start()
+        product.add(slot, n)
+        own = np.empty((p, p))
+        product.finish(own)
+        c_pointer = dev.alloc(4 * p * p)
+        cublas.ssyrk(slot.pointer, c_pointer, n, p)
+        dev.synchronize()
+        theirs = np.empty((p, p), dtype=np.float32)
+        dev.drv.check(dev.drv.cuMemcpyDtoH_v2(theirs.ctypes.data, c_pointer, 4 * p * p), "dtoh")
+        dev.free(c_pointer)
+        cpu = np.empty((p, p), dtype=np.float32)
+        cpu_ssyrk(rows, cpu)
+        errors = [upper_error(own, reference), upper_error(theirs.T, reference), upper_error(cpu, reference)]
+        print("%-18s %6d %6d | %-34s | %-34s | %-34s" % (key, n, p, *("%.2e %.2e" % e for e in errors)), flush=True)
+    cublas.close()
+    gpu.release()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -287,6 +365,10 @@ def main():
     product.add_argument("--reference-limit", type=int, default=5000)
     product.add_argument("--ptx")
     startup = sub.add_parser("startup")
+    capture = sub.add_parser("capture")
+    capture.add_argument("workdir")
+    capture.add_argument("name")
+    capture.add_argument("--blocks", type=int, nargs="+", default=[0, 10, 20])
     split = sub.add_parser("split")
     split.add_argument("workdir")
     split.add_argument("name")
@@ -294,7 +376,7 @@ def main():
     args = parser.parse_args()
     if getattr(args, "ptx", None):
         gpu.PTX = Path(args.ptx)
-    {"product": command_product, "startup": command_startup, "split": command_split}[args.command](args)
+    {"product": command_product, "startup": command_startup, "split": command_split, "capture": command_capture}[args.command](args)
 
 
 if __name__ == "__main__":
