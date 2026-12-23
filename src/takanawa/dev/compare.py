@@ -392,7 +392,7 @@ def compare(ins_text, hkl_text, workdir, name="cmp", mem=None, experimental_twin
     res_s = res_path.read_text(encoding="latin-1") if res_path.exists() else ""
     if not res_s or lst.wr2 is None:
         if not shelxl_may_stop:
-            raise shelxl.ShelxlStopped("shelxl on %s wrote no .res" % name)
+            raise shelxl.ShelxlStopped("shelxl on %s wrote no .res or no final statistics that can be read" % name)
         result.rows.append(Row("shelxl finished", False, None, "-", False, summary=True))
         return result
     try:

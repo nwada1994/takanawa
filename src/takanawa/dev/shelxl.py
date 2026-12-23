@@ -107,15 +107,16 @@ class ShelxlStopped(RuntimeError):
 
 
 def finished(lst_text):
-    """Did the run go through?  name.lst has the statistics of the final structure factor calculation (`wR2 = ... for all data`)."""
-    return read_listing(lst_text).wr2 is not None
+    """Did the run go through?  name.lst has the final structure factor calculation (its statistics, `wR2 = ... for all data`; a number too
+    large for its field prints as stars and has no value for read_listing, but the heading is there).  A stop leaves the listing before it."""
+    return "Final Structure Factor Calculation" in lst_text or read_listing(lst_text).wr2 is not None
 
 
 def require_finished(lst_text, what="shelxl", process=None):
     """Raise ShelxlStopped unless `finished(lst_text)`; the message has the ' ** ... **' lines of the listing and the exit code."""
-    listing = read_listing(lst_text)
-    if listing.wr2 is not None:
+    if finished(lst_text):
         return
+    listing = read_listing(lst_text)
     detail = "; ".join(listing.errors) or "no ' ** ' line in the listing"
     code = "" if process is None else " (exit code %s)" % process.returncode
     raise ShelxlStopped("%s stopped before the final statistics%s: %s" % (what, code, detail))
