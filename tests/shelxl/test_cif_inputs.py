@@ -1175,7 +1175,7 @@ def test_a_group_on_a_parent_bonded_to_a_symmetry_equivalent_of_x_stops_as_shelx
 @pytest.mark.parametrize("mn", [133, 137, 143, 147])
 def test_hfix_13n_and_14n_on_a_parent_bonded_to_a_mirror_or_translation_equivalent_of_x_crash_shelxl_and_are_refused(kind, mn, tmp_path):
     """The same where X is the equivalent of C2 by a mirror plane or by a lattice translation (and not only an inversion centre or a two-fold
-    axis): SHELXL crashes (exit code 139, no listing), and takanawa refuses with the same words."""
+    axis): SHELXL crashes (a segmentation fault: exit code 139 on the Mac, 174 on x86_64 Linux; no listing), and takanawa refuses with the same words."""
     from takanawa.shelx import policy
     hfix = "HFIX %d P3" % mn
     ins = image_ins(kind, [], "O" if mn // 10 == 14 else "C", hfix=hfix)
@@ -1184,7 +1184,7 @@ def test_hfix_13n_and_14n_on_a_parent_bonded_to_a_mirror_or_translation_equivale
     (directory / "x.ins").write_text(ins, encoding="latin-1")
     (directory / "x.hkl").write_text(model_data(ins.replace(hfix + "\n", "")), encoding="latin-1")
     process = shelxl.run(directory, "x", flags=("-t1",), mem="2g")
-    assert process.returncode == 139 and not (directory / "x.lst").read_text(encoding="latin-1").strip()
+    assert shelxl.crashed(process) and not (directory / "x.lst").read_text(encoding="latin-1").strip()
     with pytest.raises(policy.Refused, match="SHELXL fails"):
         build.build(ins)
 
@@ -1192,7 +1192,7 @@ def test_hfix_13n_and_14n_on_a_parent_bonded_to_a_mirror_or_translation_equivale
 @pytest.mark.parametrize("kind,mn", [("ethane", 133), ("ethane", 137), pytest.param("peroxide", 147, marks=pytest.mark.slow)])
 def test_hfix_13n_and_14n_where_x_is_the_equivalent_of_the_parent_itself_crash_shelxl_and_are_refused(kind, mn, tmp_path):
     """The parent bonded to its own equivalent (the C-C bond of ethane across an inversion centre: HFIX 133 and 137; the O-O bond of hydrogen
-    peroxide on a two-fold axis: HFIX 147): SHELXL 2025/1 crashes (exit code 139, no listing) as it does where X is the equivalent of another
+    peroxide on a two-fold axis: HFIX 147): SHELXL 2025/1 crashes (a segmentation fault: exit code 139 on the Mac, 174 on x86_64 Linux; no listing) as it does where X is the equivalent of another
     atom, and takanawa says so (docs/findings/cif-inputs.md, 2.1.4)."""
     from takanawa.shelx import policy
     ins = own_image_ins(kind, "HFIX %d %s1" % (mn, "C" if kind == "ethane" else "O"))
@@ -1201,7 +1201,7 @@ def test_hfix_13n_and_14n_where_x_is_the_equivalent_of_the_parent_itself_crash_s
     (directory / "x.ins").write_text(ins, encoding="latin-1")
     (directory / "x.hkl").write_text(model_data(ins), encoding="latin-1")
     process = shelxl.run(directory, "x", flags=("-t1",), mem="2g")
-    assert process.returncode == 139 and not (directory / "x.lst").read_text(encoding="latin-1").strip()
+    assert shelxl.crashed(process) and not (directory / "x.lst").read_text(encoding="latin-1").strip()
     with pytest.raises(policy.Refused, match="SHELXL fails"):
         build.build(ins)
 
@@ -1245,7 +1245,7 @@ def test_a_ch3_and_an_oh_of_no_coordinates_stop_for_every_n_of_the_afix_as_they_
 @pytest.mark.parametrize("kind", ["inversion", pytest.param("axis", marks=pytest.mark.slow)])
 @pytest.mark.parametrize("mn", slow_after_first([130, 131, 132, 133, 134, 137, 138, 140, 141, 142, 143, 144, 147, 148]))
 def test_hfix_13n_and_14n_on_a_parent_bonded_to_an_equivalent_of_x_crash_shelxl_and_are_refused(kind, mn, tmp_path):
-    """SHELXL 2025/1 crashes (exit code 139, no listing) on HFIX 13n and 14n where the parent is bonded to a symmetry equivalent of X (an
+    """SHELXL 2025/1 crashes (a segmentation fault: exit code 139 on the Mac, 174 on x86_64 Linux; no listing) on HFIX 13n and 14n where the parent is bonded to a symmetry equivalent of X (an
     inversion centre or a two-fold axis; all 14 mn were tried on the inversion centre), as it does not on the AFIX of the same mn
     with coordinates; takanawa says so and stops."""
     from takanawa.shelx import policy
@@ -1256,7 +1256,7 @@ def test_hfix_13n_and_14n_on_a_parent_bonded_to_an_equivalent_of_x_crash_shelxl_
     (directory / "x.ins").write_text(ins, encoding="latin-1")
     (directory / "x.hkl").write_text(model_data(ins.replace(hfix + "\n", "")), encoding="latin-1")
     process = shelxl.run(directory, "x", flags=("-t1",), mem="2g")
-    assert process.returncode == 139 and not (directory / "x.lst").read_text(encoding="latin-1").strip()
+    assert shelxl.crashed(process) and not (directory / "x.lst").read_text(encoding="latin-1").strip()
     with pytest.raises(policy.Refused, match="SHELXL fails"):
         build.build(ins)
 

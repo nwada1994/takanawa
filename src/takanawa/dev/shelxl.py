@@ -80,6 +80,46 @@ def run(directory, name, flags=(), mem=None, timeout=None):
                               text=True, timeout=timeout)
 
 
+# exit codes of a shelxl that crashed: 139 is 128 + SIGSEGV, what the launcher on the Mac gives; the x86_64 SHELXL 2025/1 of a Linux machine
+# ends with 174, the code of the Fortran runtime's `forrtl: severe (174): SIGSEGV, segmentation fault occurred`; a run killed by the signal
+# itself has a negative code in Python
+SEGV_EXIT_CODES = (139, 174)
+
+
+def crashed(process):
+    """Did shelxl end with a segmentation fault (a CompletedProcess of `run`)?  The code is not the same on the two kinds of SHELXL
+    (SEGV_EXIT_CODES), so a test that expects a crash looks at this, not at one code."""
+    return process.returncode < 0 or process.returncode in SEGV_EXIT_CODES
+
+
+class ShelxlStopped(RuntimeError):
+    """shelxl stopped (a ' ** ... **' error, a crash) before it wrote the statistics of a run that went through: what it left is not what a
+    comparison with takanawa is about, and a test that looked at some of it only would pass on nothing."""
+
+
+def finished(lst_text):
+    """Did the run go through?  name.lst has the statistics of the final structure factor calculation (`wR2 = ... for all data`)."""
+    return read_listing(lst_text).wr2 is not None
+
+
+def require_finished(lst_text, what="shelxl", process=None):
+    """Raise ShelxlStopped unless `finished(lst_text)`; the message has the ' ** ... **' lines of the listing and the exit code."""
+    listing = read_listing(lst_text)
+    if listing.wr2 is not None:
+        return
+    detail = "; ".join(listing.errors) or "no ' ** ' line in the listing"
+    code = "" if process is None else " (exit code %s)" % process.returncode
+    raise ShelxlStopped("%s stopped before the final statistics%s: %s" % (what, code, detail))
+
+
+def run_finished(directory, name, flags=(), mem=None, timeout=None):
+    """`run`, then ShelxlStopped unless the run went through (for a run whose output is taken as it is, to start another from)."""
+    process = run(directory, name, flags=flags, mem=mem, timeout=timeout)
+    lst = Path(directory) / (name + ".lst")
+    require_finished(lst.read_text(encoding="latin-1") if lst.exists() else "", "shelxl on %s" % name, process)
+    return process
+
+
 # ---------------------------------------------------------------- .lst
 
 @dataclass

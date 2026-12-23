@@ -347,8 +347,12 @@ def learn_disp(ins_text, hkl_text, directory, name, mem=None, fab_text=None):
     return shelxl.dispersion_from_cif(cif.read_text(encoding="latin-1"))
 
 
-def compare(ins_text, hkl_text, workdir, name="cmp", mem=None, experimental_twin=False, fab_text=None):
-    """Run both programs in workdir/shelxl and workdir/takanawa and compare.  `fab_text`: the name.fab of an ABIN input."""
+def compare(ins_text, hkl_text, workdir, name="cmp", mem=None, experimental_twin=False, fab_text=None, shelxl_may_stop=False):
+    """Run both programs in workdir/shelxl and workdir/takanawa and compare.  `fab_text`: the name.fab of an ABIN input.
+
+    If shelxl does not go through (it stops with an error, it crashes), the run raises ShelxlStopped: a test that looks at some rows
+    only would otherwise compare nothing and pass (a misplaced DISP line stopped shelxl so for a whole test of twins).  `shelxl_may_stop`:
+    the comparison has a row `shelxl finished` that fails instead, for a test of a run where shelxl is to stop."""
     workdir = Path(workdir)
     result = Comparison(name)
     ins = insfile.read(ins_text)
@@ -375,15 +379,20 @@ def compare(ins_text, hkl_text, workdir, name="cmp", mem=None, experimental_twin
 
     # one thread: with several, shelxl's sums (and so the last printed digit
     # of wR2) vary from run to run (docs/findings/command-line.md)
-    shelxl.run(dirs["shelxl"], name, flags=("-t1",), mem=mem)
-    lst = shelxl.read_listing(
-        (dirs["shelxl"] / (name + ".lst")).read_text(encoding="latin-1"))
+    process = shelxl.run(dirs["shelxl"], name, flags=("-t1",), mem=mem)
+    lst_path = dirs["shelxl"] / (name + ".lst")
+    lst_text = lst_path.read_text(encoding="latin-1") if lst_path.exists() else ""
+    if not shelxl_may_stop:
+        shelxl.require_finished(lst_text, "shelxl on %s" % name, process)
+    lst = shelxl.read_listing(lst_text)
     # ' ** ... ** ' lines; shelxl finished if it wrote the final statistics
     # (when it stops, the .res may be empty or, after some errors, written)
     result.shelxl_errors = list(lst.errors)
     res_path = dirs["shelxl"] / (name + ".res")
     res_s = res_path.read_text(encoding="latin-1") if res_path.exists() else ""
     if not res_s or lst.wr2 is None:
+        if not shelxl_may_stop:
+            raise shelxl.ShelxlStopped("shelxl on %s wrote no .res" % name)
         result.rows.append(Row("shelxl finished", False, None, "-", False, summary=True))
         return result
     try:

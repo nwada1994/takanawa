@@ -39,3 +39,27 @@ def test_disp_is_learnt_from_shelxl(tmp_path):
     assert added, c.notes
     for element in ("C ", "H ", "N ", "O ", "Co "):
         assert element in added[0], added
+
+
+def _disp_after_unit(ins):
+    """The .ins with its DISP lines after UNIT, where shelxl stops (` ** DISP MUST COME BETWEEN SFAC AND UNIT **`,
+    docs/findings/listing-basics.md)."""
+    lines = ins.splitlines()
+    disp = [line for line in lines if line.startswith("DISP")]
+    rest = [line for line in lines if not line.startswith("DISP")]
+    at = next(i for i, line in enumerate(rest) if line.startswith("UNIT"))
+    return "\n".join(rest[:at + 1] + disp + rest[at + 1:]) + "\n"
+
+
+def test_a_comparison_where_shelxl_stops_raises_instead_of_comparing_some_rows(tmp_path):
+    # a test that looked at some rows of the comparison only passed on a run where shelxl had stopped (a misplaced DISP line)
+    ins = _disp_after_unit(probe.ins_text(ls_cycles=2))
+    with pytest.raises(shelxl.ShelxlStopped, match="DISP MUST COME BETWEEN SFAC AND UNIT"):
+        compare.compare(ins, probe.hkl_text(ins), tmp_path, name="stop", mem="2g")
+
+
+def test_a_comparison_where_shelxl_is_to_stop_says_so_in_a_row_that_fails(tmp_path):
+    ins = _disp_after_unit(probe.ins_text(ls_cycles=2))
+    c = compare.compare(ins, probe.hkl_text(ins), tmp_path, name="stop", mem="2g", shelxl_may_stop=True)
+    assert [r.item for r in c.failures] == ["shelxl finished"], compare.format_comparison(c)
+    assert any("DISP MUST COME" in e for e in c.shelxl_errors)

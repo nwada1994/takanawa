@@ -568,10 +568,11 @@ def check(shelxl_stdout, shelxl_lst, takanawa_stdout, takanawa_lst, name="case",
     return report
 
 
-def run_both(ins_text, hkl_text, workdir, name, mem="2g", fab_text=None):
+def run_both(ins_text, hkl_text, workdir, name, mem="2g", fab_text=None, shelxl_may_stop=False):
     """shelxl and takanawa on the same input, both with one thread: returns
     {program: (standard output, name.lst)}, the symmetry of the input, and the
-    ties at 2 sigma of takanawa's reflections (D-53, compare.takanawa_ties)."""
+    ties at 2 sigma of takanawa's reflections (D-53, compare.takanawa_ties).
+    ShelxlStopped if shelxl does not go through, unless `shelxl_may_stop` (a run where it is to stop)."""
     workdir = Path(workdir)
     ins = insfile.read(ins_text)
     have = {k.upper() for k in ins.disp}
@@ -591,6 +592,8 @@ def run_both(ins_text, hkl_text, workdir, name, mem="2g", fab_text=None):
     proc = shelxl.run(workdir / "shelxl", name, flags=("-t1",), mem=mem)
     out["shelxl"] = (proc.stdout, (workdir / "shelxl" / (name + ".lst")).read_text(
         encoding="latin-1"))
+    if not shelxl_may_stop:
+        shelxl.require_finished(out["shelxl"][1], "shelxl on %s" % name, proc)
     buf = io.StringIO()
     job.run(str(workdir / "takanawa" / name), threads=1, stream=buf)
     out["takanawa"] = (buf.getvalue(), (workdir / "takanawa" / (name + ".lst")).read_text(

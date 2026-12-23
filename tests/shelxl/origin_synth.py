@@ -46,7 +46,7 @@ def converged(ins, hkl, directory, name="pre", mem="2g"):
     d.mkdir(parents=True, exist_ok=True)
     (d / (name + ".ins")).write_text(ins, encoding="latin-1")
     (d / (name + ".hkl")).write_text(hkl, encoding="latin-1")
-    shelxl.run(d, name, flags=("-t1",), mem=mem)
+    shelxl.run_finished(d, name, flags=("-t1",), mem=mem)
     return (d / (name + ".res")).read_text(encoding="latin-1")
 
 
