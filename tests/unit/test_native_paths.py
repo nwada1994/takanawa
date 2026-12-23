@@ -1,13 +1,14 @@
 """Every path of the rows on the C++ kernel against smtbx's pass and the rows of normal_eqns: the Debye-Waller correction,
 EXTI, SWAT, the twins of an inversion and of a general law, HKLF 5 (with EXTI and with groups of dropped groups), ABIN, and
-the combinations that are accepted.  The inputs are those of test_fork_blocks.py."""
+the combinations that are accepted.  The inputs are those of test_fork_blocks.py (ABIN with HKLF 5 data: those of test_abin_factors.py)."""
 
 import numpy as np
 import pytest
 from cctbx.array_family import flex
+from test_abin_factors import hklf5_synthetic
 from test_fork_blocks import PATHS, _model_of, refinement_of, hklf5_structure      # noqa: F401 (a fixture)
 
-from takanawa import native_rows
+from takanawa import job, native_rows
 
 pytestmark = pytest.mark.skipif(native_rows.LIB is None, reason="the C++ kernel is not built")
 
@@ -103,3 +104,29 @@ def test_a_mask_of_another_program_is_left_to_smtbx():
     assert not native_rows.usable(r.ls)
 
 
+
+
+@pytest.mark.parametrize("extra", [("ABIN", "BASF 0.3"), ("ABIN", "BASF 0.3", "EXTI 0.01")])
+def test_abin_with_hklf5_in_single_precision_is_that_of_double(tmp_path, monkeypatch, extra):
+    """No other route makes the normal equations of ABIN with HKLF 5 data (the rows of normal_eqns refuse them: A + iB of the
+    index of each line is the C++ kernel's), so the kernel in double is what the single-precision route is compared with, to
+    the tolerance of the single route against smtbx's (1e-5 of the largest).  Fc^2 of the double route is held to the
+    formula by test_abin_factors.py, and the whole refinement to shelxl by tests/shelxl/test_abin_hklf5.py."""
+    monkeypatch.setenv("TAKANAWA_DOUBLE", "1")
+    hklf5_synthetic(tmp_path, ls=0, extra=extra)
+    r = job.refine_files(tmp_path / "t.ins", tmp_path / "t.hkl", tmp_path / "t.res", strict=True).refinement
+    found = {}
+    for mode in ("double", "single"):
+        monkeypatch.setenv("TAKANAWA_DOUBLE", "1") if mode == "double" else monkeypatch.delenv("TAKANAWA_DOUBLE")
+        found[mode] = state(r, True)
+        assert r.ls.built_single is (mode == "single")
+    assert r.abin is not None and r.hklf5 is not None and r.ls.abin_f is not None
+    assert found["double"].keys() == found["single"].keys()
+    for name, value in found["double"].items():
+        size = np.max(np.abs(value))
+        if name == "rhs":
+            size = max(size, found["double"]["scale"][0] * np.max(np.abs(found["double"]["cross"])) / found["double"]["sum w Fo^4"][0])
+        elif name in ("objective", "data_Q"):       # a sum of squares of residuals that are float noise where the data fit
+            size = found["double"]["sum w Fo^4"][0] / (1 if name == "data_Q" else found["double"]["sum w Fo^4"][0])
+        assert np.max(np.abs(found["single"][name] - value)) <= 1e-5 * size, name
+    assert np.any(found["single"]["matrix"] != found["double"]["matrix"])

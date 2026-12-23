@@ -16,11 +16,22 @@ from takanawa.refine import Refinement, _regularize_unidentifiable_columns
 from takanawa.shelx import build
 
 
-@pytest.fixture(autouse=True)
-def double_precision(monkeypatch):
-    """The product is compared with smtbx's BLAS-2 equations to 1e-12: the double route.  (The rows and the product in
-    single precision of single.py have 1e-7; tests/unit/test_native_paths.py compares them with smtbx's to 1e-5.)"""
-    monkeypatch.setenv("TAKANAWA_DOUBLE", "1")
+# What the product is compared with smtbx's BLAS-2 equations to: the double route to 1e-12, and the rows and the product in
+# single precision of single.py (float32: up to 3e-7 of the largest element in these inputs) to 3e-6 for the matrix and the
+# right-hand side, and 1e-5 for the step and the covariance matrix that the damped matrix (condition numbers of a few
+# thousand) makes of it (up to 2e-7).
+TOLERANCES = {"double": {"matrix": 1e-12, "scale": 1e-14, "solution": 1e-12},
+              "single": {"matrix": 3e-6, "scale": 1e-6, "solution": 1e-5}}
+
+
+@pytest.fixture(autouse=True, params=["double", "single"])
+def precision(request, monkeypatch):
+    """The route of the product: double (TAKANAWA_DOUBLE=1) or single precision, as takanawa is."""
+    if request.param == "double":
+        monkeypatch.setenv("TAKANAWA_DOUBLE", "1")
+    else:
+        monkeypatch.delenv("TAKANAWA_DOUBLE", raising=False)
+    return TOLERANCES[request.param]
 
 
 class Reference(least_squares.crystallographic_ls_class(
@@ -88,7 +99,7 @@ def array(a):
     return a.as_numpy_array()
 
 
-def assert_relative(a, b, tolerance=1e-12, size=1):
+def assert_relative(a, b, tolerance, size=1):
     a, b = array(a), array(b)
     assert np.max(np.abs(a - b), initial=0) <= tolerance * np.max(np.abs(b), initial=size)
 
@@ -96,25 +107,25 @@ def assert_relative(a, b, tolerance=1e-12, size=1):
 @pytest.mark.parametrize("cod", ["2022948", "2243994", "2023249"])
 @pytest.mark.parametrize("riding_u", ["shelxl", "smtbx"])
 @pytest.mark.parametrize("weighting_b", ["smtbx", "fo-scale"])
-def test_product_matches_blas2(cod, riding_u, weighting_b):
-    compare(cod, riding_u, weighting_b)
+def test_product_matches_blas2(precision, cod, riding_u, weighting_b):
+    compare(precision, cod, riding_u, weighting_b)
 
 
 @pytest.mark.parametrize("count", [100, 2047, 2048, 2049, 4095, 4096, 4097])
-def test_block_boundaries(count):
-    compare("2243994", "shelxl", "smtbx", count=count)
+def test_block_boundaries(precision, count):
+    compare(precision, "2243994", "shelxl", "smtbx", count=count)
 
 
-def test_negative_adps():
-    compare("2022948", "shelxl", "smtbx", npd=True)
+def test_negative_adps(precision):
+    compare(precision, "2022948", "shelxl", "smtbx", npd=True)
 
 
-def test_restraint_manager_contribution():
-    compare("2022948", "shelxl", "smtbx", restrained=True)
+def test_restraint_manager_contribution(precision):
+    compare(precision, "2022948", "shelxl", "smtbx", restrained=True)
 
 
-def test_unidentifiable_columns():
-    compare("2022811", "shelxl", "smtbx", zero_column=True)
+def test_unidentifiable_columns(precision):
+    compare(precision, "2022811", "shelxl", "smtbx", zero_column=True)
 
 
 def test_refuses_a_nonempty_f_mask():
@@ -152,7 +163,7 @@ def test_refuses_hklf5_twin_fractions():
         refinement.ls.build_up()
 
 
-def compare(cod, riding_u, weighting_b, **kwargs):
+def compare(tolerances, cod, riding_u, weighting_b, **kwargs):
     product = load(cod, riding_u, weighting_b, **kwargs)
     reference = load(cod, riding_u, weighting_b, **kwargs)
     reference.ls = Reference(reference.fo_sq.as_xray_observations(),
@@ -164,19 +175,19 @@ def compare(cod, riding_u, weighting_b, **kwargs):
         r._set_weighting()
         r.ls.build_up()
     a, b = product.ls, reference.ls
-    assert_relative(a.normal_matrix_packed_u(), b.normal_matrix_packed_u())
+    assert_relative(a.normal_matrix_packed_u(), b.normal_matrix_packed_u(), tolerances["matrix"])
     # The right-hand side is the small difference of two large vectors, k sum w Fo^2 dFc^2 and k^2 sum w Fc^2 dFc^2.  The
     # rows of the C++ kernel and of smtbx differ by their rounding (both are 1e-14 to 1e-13 from the values in 50-digit
     # arithmetic, docs/findings/native-kernel.md), so the difference is measured against the size of those vectors.
     size = a.scale_factor() * np.max(np.abs(a.scale_cross[0])) / a.sum_w_yo_sq()
-    assert_relative(a.opposite_of_gradient(), b.opposite_of_gradient(), size=size)
+    assert_relative(a.opposite_of_gradient(), b.opposite_of_gradient(), tolerances["matrix"], size=size)
     assert a.regularized_columns == b.regularized_columns
     assert a.n_restraints == b.n_restraints
     if kwargs.get("restrained"):
         assert a.n_restraints > 0
     if kwargs.get("zero_column"):
         assert a.regularized_columns
-    assert a.scale_factor() == pytest.approx(b.scale_factor(), rel=1e-14)
+    assert a.scale_factor() == pytest.approx(b.scale_factor(), rel=tolerances["scale"])
     shifts, covariances = [], []
     for r in (product, reference):
         ls = r.ls
@@ -191,5 +202,5 @@ def compare(cod, riding_u, weighting_b, **kwargs):
         shift *= r.limse / ratio
         shifts.append(shift)
         covariances.append(cov)
-    assert_relative(shifts[0], shifts[1])
-    assert_relative(covariances[0], covariances[1])
+    assert_relative(shifts[0], shifts[1], tolerances["solution"])
+    assert_relative(covariances[0], covariances[1], tolerances["solution"])

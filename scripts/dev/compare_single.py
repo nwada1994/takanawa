@@ -3,9 +3,9 @@ TAKANAWA_DOUBLE=1 (docs/findings/fp32.md).
 
     PYTHONPATH=src env/bin/python scripts/dev/compare_single.py CASE_DIR... [--ls 0 1 10] [--threads 8] [--out out/single]
 
-A CASE_DIR holds input.ins and input.hkl (the deposited structure with DISP; out/fp32/<case> of the study has them).  Each
-case is refined for each number of cycles in a process of its own, once with the environment as it is and once with
-TAKANAWA_DOUBLE=1; what is compared is the final structure (every x, y, z, occupancy and U in su of the double run, every su
+A CASE_DIR holds input.ins and input.hkl (the deposited structure with DISP; out/fp32/<case> of the study has them), and
+input.fab where the .ins has ABIN.  Each case is refined for each number of cycles in a process of its own, once with the
+environment as it is and once with TAKANAWA_DOUBLE=1; what is compared is the final structure (every x, y, z, occupancy and U in su of the double run, every su
 relative to the double run's, from the matrix of the final su), R1, wR2, GooF and the number of the cycles up to a shift
 of 1e-3 su.  The table goes to the output as markdown; the results of the runs are kept in <out>/<case>/ls<n>/<mode>.json.
 """
@@ -34,6 +34,8 @@ def worker(case_dir, cycles, threads, destination):
         text = shelxl.edited((case_dir / "input.ins").read_text(encoding="latin-1"), drop={"ACTA"}, ls_cycles=cycles)
         (folder / "m.ins").write_text(text, encoding="latin-1")
         shutil.copy(case_dir / "input.hkl", folder / "m.hkl")
+        if (case_dir / "input.fab").exists():       # ABIN
+            shutil.copy(case_dir / "input.fab", folder / "m.fab")
         fork_blocks.configure(threads)
         started = time.perf_counter()
         result = job.refine_files(folder / "m.ins", strict=True)
