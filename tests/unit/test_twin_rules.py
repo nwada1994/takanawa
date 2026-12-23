@@ -358,3 +358,116 @@ def test_the_observation_of_a_twin_is_divided_by_the_share_of_the_first_componen
     # no second component: all of the intensity is the first one's
     alone = torsion.first_component_share(model, fo, xs, f1, (matrices, [1.0, 0.0]))
     assert np.allclose(alone[np.abs(f1) > 0], 1.0)
+
+
+@pytest.mark.parametrize('symbol, law, general', [
+    ('P 21 21 21', (-1, 0, 0, 0, -1, 0, 0, 0, -1), False),      # the inversion twin: the search is as it was before the general twins
+    ('P 21 21 21', (0, 1, 0, 1, 0, 0, 0, 0, -1), True),
+])
+def test_only_the_observation_of_a_general_twin_is_divided_by_the_share_of_the_first_component(monkeypatch, symbol, law, general):
+    from takanawa import reflections, torsion
+    from takanawa.shelx import build
+    ins, hkl, _ = ti.make(symbol, 305, law, 2, fractions=[0.55, 0.45], cycles=0)
+    model = build.build(ins)
+    raw = reflections.read_hklf4(hkl, build.crystal_symmetry(model.ins))
+    fo, _ = reflections.prepare(raw, model.wavelength, reflections.options_for(model))
+    assert torsion.is_general_twin(model) is general
+    calls = []
+    original = torsion.first_component_share
+    monkeypatch.setattr(torsion, 'first_component_share', lambda *args: calls.append(1) or original(*args))
+    torsion.difference_coefficients(model, fo, {0})
+    assert bool(calls) is general
+
+
+def test_the_smallest_d_of_the_components_is_that_of_the_indices_that_the_matrices_make():
+    """a = 9, b = 11: the exchange of h and k makes (2, 1, 1) of (1, 2, 1), whose d is smaller than that of the measurement."""
+    exchange = np.array([[0, 1, 0], [1, 0, 0], [0, 0, 1]])
+    _, merged = _merged('P 21 21 21', (9.0, 11.0, 12.0, 90, 90, 90), [(1, 2, 1)], '0 1 0 1 0 0 0 0 1')
+    cell = merged.unit_cell()
+    d = twin.component_d_min(cell, merged.space_group(), merged, [exchange])
+    assert abs(d - 1 / np.sqrt(4 / 81 + 1 / 121 + 1 / 144)) < 1e-9
+    assert d < merged.d_min() - 0.1
+    # a matrix that keeps the metric makes the d of the measurement
+    assert abs(twin.component_d_min(cell, merged.space_group(), merged, [np.diag([-1, -1, 1])]) - merged.d_min()) < 1e-9
+
+
+@pytest.mark.skipif(native_rows.LIB is None, reason='the C++ kernel is not built')
+def test_the_floor_of_the_debye_waller_exponent_is_taken_at_the_d_of_the_components(tmp_path):
+    from takanawa import adp, job
+    ins, hkl, _ = ti.make('P 21 21 21', 306, (0, 1, 0, 1, 0, 0, 0, 0, 1), 2, fractions=[0.6, 0.4], cycles=1, cell=(9.0, 11.0, 12.0, 90, 90, 90))
+    (tmp_path / 'a.ins').write_text(ins)
+    (tmp_path / 'a.hkl').write_text(hkl)
+    refinement = job.refine_files(tmp_path / 'a.ins', strict=True).refinement
+    measured = adp.calc_floor(refinement.fo_sq.d_min())
+    assert refinement._calc_floor > measured                # (the floor is negative: a smaller d is closer to 0)
+    components = twin.component_d_min(refinement.fo_sq.unit_cell(), refinement.fo_sq.space_group(), refinement.fo_sq, refinement.twin_law_rows)
+    assert refinement._calc_floor == adp.calc_floor(components)
+
+
+def _line_factor(xs, measured, own_index):
+    """F of a line from the arithmetic of the formula: the form factors (f0 + f' + i f'') and the isotropic Debye-Waller factor at the
+    measured index, the phases of the symmetry operations at the line's own index (the atoms are isotropic)."""
+    uc = xs.unit_cell()
+    registry = xs.scattering_type_registry()
+    d_star_sq = uc.d_star_sq(tuple(int(v) for v in measured))
+    total = 0j
+    for sc in xs.scatterers():
+        assert sc.flags.use_u_iso()
+        form = registry.gaussian(sc.scattering_type).at_d_star_sq(d_star_sq) + sc.fp + 1j * sc.fdp
+        phase = 0j
+        for op in xs.space_group():
+            r = np.array(op.r().as_double()).reshape(3, 3)
+            t = np.array(op.t().as_double())
+            phase += np.exp(2j * np.pi * (np.array(own_index) @ (r @ np.array(sc.site) + t)))
+        total += sc.occupancy * form * np.exp(-2 * np.pi ** 2 * sc.u_iso * d_star_sq) * phase
+    return total
+
+
+@pytest.mark.skipif(native_rows.LIB is None, reason='the C++ kernel is not built')
+@pytest.mark.parametrize('symbol, law, n, fractions', [('C 1 2/c 1', (1, 0, 1, 0, -1, 0, 0, 0, -1), 2, [0.55, 0.45]),
+                                                      ('Hall: B 2yb', (0, 0, 1, 0, 1, 0, -1, 0, -1), 3, [0.4, 0.25, 0.35])])
+def test_a_measurement_whose_first_component_is_absent_is_the_sum_of_the_components_that_are_present(tmp_path, symbol, law, n, fractions):
+    """Fc^2 of the .fcf (LIST 4) is the mixture of |F|^2 of the lines that are present, from the formula: the first component of a
+    measurement whose own index the centring extinguishes has F = 0 (cctbx's sum has the factor of the centring translations, which does not
+    make it 0: without the rule the intensity of those measurements has the first component's |F|^2 too)."""
+    from takanawa import fcf, job
+    ins, hkl, _ = ti.make(symbol, 9, law, n, fractions=fractions, cycles=1, absent=True)
+    (tmp_path / 'a.ins').write_text(ins)
+    (tmp_path / 'a.hkl').write_text(hkl)
+    refinement = job.refine_files(tmp_path / 'a.ins', strict=True).refinement
+    xs = refinement.model.xray_structure
+    sg = xs.space_group()
+    reps, intensity, _, _, _ = fcf.calculated_intensities(refinement, refinement.ls.observations.fo_sq, abin=False)
+    absent = [sg.is_sys_absent(h) for h in reps]
+    assert any(absent) and not all(absent)
+    laws = [np.eye(3, dtype=int)] + [np.asarray(row) for row in refinement.twin_law_rows]
+    assert all(np.array_equal(row, np.rint(row)) for row in laws)
+    values = [1 - sum(c.value for c in refinement.twin_components)] + [c.value for c in refinement.twin_components]
+    expected = []
+    for h in reps:
+        total = 0.0
+        for value, row in zip(values, laws):
+            line = tuple(int(v) for v in row.astype(int) @ np.array(h))
+            if not sg.is_sys_absent(line):
+                total += value * abs(_line_factor(xs, h, line)) ** 2
+        expected.append(total)
+    assert np.allclose(intensity, expected, rtol=1e-9, atol=1e-9)
+    # (the mutant: F of the first component at the index that the centring extinguishes is not 0 in cctbx's sum)
+    from takanawa import fourier_data
+    h = [r for r, a in zip(reps, absent) if a][0]
+    assert abs(fourier_data.structure_factors([h], xs.crystal_symmetry(), xs, parts='F')[0][0]) > 1e-3
+
+
+def test_the_f0_of_a_class_of_a_general_twin_is_that_of_its_last_member_in_the_order_of_the_fcf():
+    """fourier_data.build: members of one class with other F0 (the lines of other components) give the class the F0 of the one that comes
+    last in the order of the .fcf (`last_rank`); the mean of them is what a class of an ordinary twin has (without `last_rank`)."""
+    sym = sgtbx.space_group_info('P 21 21 21').any_compatible_crystal_symmetry(volume=1000)
+    indices = [(1, 2, 3), (1, 2, 3), (4, 5, 6)]
+    kwargs = dict(symmetry=sym, fo_sq=[100.0, 120.0, 50.0], sigmas=[5.0, 5.0, 5.0], fc_sq=[90.0, 110.0, 40.0], f0=[10.0, 14.0, 7.0], k=1.0)
+    from takanawa import fourier_data
+    plain = fourier_data.build(indices, **kwargs)
+    assert list(plain.f0) == [12.0, 7.0] and plain.last is None
+    for rank, expected in (([5, 2, 0], 10.0), ([2, 5, 0], 14.0)):
+        data = fourier_data.build(indices, last_rank=rank, **kwargs)
+        assert list(data.f0) == [expected, 7.0]
+        assert list(data.last)[0] == rank.index(max(rank[:2]))

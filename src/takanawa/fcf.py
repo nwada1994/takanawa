@@ -295,6 +295,14 @@ def _f000(ins, xs):
     return f000_from_atoms(ins, xs) if value is None else value
 
 
+def without_absent_first_components(sg, reps, factors):
+    """`factors` (F of the first component at the representatives `reps`) with 0 where the measurement's own index is a systematic absence
+    of the space group `sg`: the first component of such a measurement has no structure factor (A + iB of ABIN neither: the least squares has
+    the same, native_rows.Lines.absent), and the measurement is kept for another component that is present."""
+    from . import twin
+    return np.where(twin.absent_real(sg, np.array(reps, dtype=np.int64).reshape(-1, 3)), 0.0, factors)
+
+
 def calculated_intensities(refinement, fo, abin=True):
     """(representatives, |F|^2, extinction multipliers, F, A) of the merged reflections `fo` (a miller array: those of the
     refinement, or the free ones) for the current model, as LIST 4 has them: the representatives are the indices the .fcf
@@ -315,10 +323,7 @@ def calculated_intensities(refinement, fo, abin=True):
     components = getattr(refinement, "twin_components", ())
     mates = []
     if getattr(refinement, "twin_law_rows", None) is not None:
-        # the first component of a measurement whose own index is a systematic absence has F = 0 (A + iB of ABIN too: the least squares
-        # has the same, native_rows.Lines.absent)
-        from . import twin
-        full = np.where(twin.absent_real(sg, np.array(reps, dtype=np.int64).reshape(-1, 3)), 0.0, full)
+        full = without_absent_first_components(sg, reps, full)
     if components:
         from . import twin
         rows = getattr(refinement, "twin_law_rows", None)

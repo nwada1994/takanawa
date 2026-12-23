@@ -66,13 +66,18 @@ def twin_of(model):
 MAX_FDP_OF_A_TWIN = 1.0
 
 
+def is_general_twin(model):
+    """Whether the TWIN of the model's instructions is a general twin (policy.is_general_twin) and not the inversion twin."""
+    from .shelx import policy
+    ins = getattr(model, "ins", None)
+    return ins is not None and policy.is_general_twin(ins)
+
+
 def twin_refusal(model):
     """Why the torsion angles of CH3 and OH groups without coordinates cannot be searched in a general twin as SHELXL searches them (the
     sentence of the refusal), or None: a TWIN other than the inversion twin, a group with no centre and an atom with f'' above
     MAX_FDP_OF_A_TWIN."""
-    from .shelx import policy
-    ins = getattr(model, "ins", None)
-    if ins is None or twin_of(model) is None or not policy.is_general_twin(ins):
+    if twin_of(model) is None or not is_general_twin(model):
         return None
     xs = model.xray_structure
     if xs.space_group().is_centric():
@@ -125,8 +130,10 @@ def difference_coefficients(model, fo_sq, atoms_out):
     osf = model.free_variables[0] if model.free_variables else 1.0
     osf = osf if osf > 0 else 1.0
     fo = np.sqrt(np.maximum(np.array(fo_sq.data()), 0.0)) / osf
+    # (a general twin only: the inversion twin's search is as it was before the general twins, in which the observation was not divided; the
+    # hydrogen atoms moved by 0.001 A where it was, which is neither better nor worse than SHELXL's: docs/findings/twin.md, 0.4.0)
     twin = twin_of(model)
-    if twin is not None:
+    if twin is not None and is_general_twin(model):
         fo = fo * np.sqrt(first_component_share(model, fo_sq, xs.select(keep), fc_data, twin))
     weight = relative_sigma_weights(fo_sq.data(), fo_sq.sigmas())
     # epsilon counts rotations that leave h unchanged.  It excludes centring
