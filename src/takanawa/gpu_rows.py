@@ -41,6 +41,7 @@ GATHER = 128                    # threads of a block of tk_rows_gather
 WARPS = 8                       # reflections (warps) of a block of tk_rows_f
 ALIGN = 256
 HEADROOM = 64 * 2 ** 20
+CUDA_ERROR_OUT_OF_MEMORY = 2
 MAX_OPS = 24                    # (TK_MAX_OPS: the 192 operations of Fm-3m make 24 without the inversion and the centring)
 
 
@@ -385,6 +386,9 @@ class Rows:
         with the correction), or None where a value left float's range."""
         started = time.perf_counter()
         d, count = self.device, end - start
+        if not 0 < count <= min(self.block, self.n):
+            raise ValueError("the card makes the rows of a block at a time: %d reflections are not 1 to %d" % (
+                count, min(self.block, self.n)))
         d.bind()
         d.drv.check(d.drv.cuMemsetD32Async(self.flag, 0, 1, d.compute_stream), "cuMemsetD32Async")
         self._launch_block(start, count, False)
@@ -431,6 +435,7 @@ class Rows:
         drv.check(drv.cuMemcpyDtoH_v2(ctypes.addressof(flag), self.flag, 4), "cuMemcpyDtoH")
         if flag.value:
             return None
+        gpu.USED["rows sums"] += 1
         drv.check(drv.cuMemcpyDtoH_v2(out2.ctypes.data, self.out, 32 * self.n), "cuMemcpyDtoH")
         drv.check(drv.cuMemcpyDtoH_v2(yoyc.ctypes.data, self.yo, 16 * self.p), "cuMemcpyDtoH")
         self.timing["download"] += time.perf_counter() - waited
@@ -464,6 +469,13 @@ def begin(product, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, b
                 free // 2 ** 20, need // 2 ** 20)
             LOG.debug("the rows are not made on the card: %s", ls.native["gpu_rows_refused"])
             return None
-        kept = ls.native["gpu_rows"] = Rows(product, structure, fo, sigma, add, kernel, block)
+        try:
+            kept = ls.native["gpu_rows"] = Rows(product, structure, fo, sigma, add, kernel, block)
+        except GpuError as e:
+            if e.code != CUDA_ERROR_OUT_OF_MEMORY:
+                raise
+            ls.native["gpu_rows_refused"] = str(e)           # (what was made of the buffers is given back: Rows.close)
+            LOG.debug("the rows are not made on the card: %s", e)
+            return None
     kept.prepare(kernel, scale, a, b, correction)
     return kept

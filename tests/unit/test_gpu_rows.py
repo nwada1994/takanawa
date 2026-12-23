@@ -1,0 +1,370 @@
+"""The rows of the normal equations made on the card (gpu_rows.py, native/rows.cu; `takanawa --gpu`, docs/findings/gpu.md "The rows on
+the card").  The kernels run on the CPU in the fake driver (gpu_fake.py `rows=True`, gpu_rows_fake.py: the rows of the C++ kernel in
+double, in the arrangement of the card), which checks everything around them on every machine: the Jacobian by independent
+parameter, the arrangement of the derivatives of the atoms, the numbers of the least squares, the order of the launches, the
+corrections of the extinction and of SWAT, the sample of `check_rows`, the way back to the CPU when the card fails or a value leaves
+float's range.  Those marked `needs_gpu` run the real kernels where the driver and a card are there, against the CPU's rows in
+single precision (each part to 1e-5 of the largest, as the tests of test_native_paths.py)."""
+
+import ctypes
+
+import numpy as np
+import pytest
+from test_fork_blocks import PATHS, _model_of, refinement_of
+from test_native_paths import state, with_abin
+
+import gpu_fake
+import gpu_rows_fake
+from takanawa import blas, gpu, gpu_rows, native_rows, single
+
+needs_gpu = pytest.mark.skipif(gpu.unavailable() is not None, reason="no usable NVIDIA GPU: %s" % gpu.unavailable())
+needs_cpu_kernel = pytest.mark.skipif(native_rows.LIB is None or blas.ssyrk() is None,
+                                      reason="the C++ kernel or the BLAS's ssyrk is missing")
+pytestmark = needs_cpu_kernel
+
+# the paths whose rows the card makes, and those that it does not (the card then does the product of the rows of the CPU)
+ON_THE_CARD = ["plain", "exti", "swat", "abin", "abin+exti"]
+NOT_ON_THE_CARD = ["dw", "twin1"]
+
+
+@pytest.fixture(autouse=True)
+def plan(monkeypatch):
+    gpu.cancel_start()
+    gpu.release()
+    monkeypatch.delenv("TAKANAWA_GPU", raising=False)
+    monkeypatch.delenv("TAKANAWA_DOUBLE", raising=False)
+    monkeypatch.setattr(gpu, "PLAN", gpu.Plan())
+    yield
+    gpu.enable()
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
+    yield driver
+    gpu_fake.close(driver)
+
+
+def refinement(kind):
+    if kind == "plain":
+        return refinement_of("2243923")
+    if kind == "abin":
+        return with_abin("2243923")
+    if kind == "abin+exti":
+        cod_id, arguments, setup = PATHS["exti"]
+        r = refinement_of(cod_id, setup, **arguments(_model_of(cod_id)))
+        r.abin_f = with_abin(cod_id).abin_f
+        return r
+    cod_id, arguments, setup = PATHS[kind]
+    return refinement_of(cod_id, setup, **arguments(_model_of(cod_id)))
+
+
+def close_to(got, expected, tolerance=1e-5):
+    """Each part of the normal equations to `tolerance` of the largest value of the expected (single.py's rows and product)."""
+    assert got.keys() == expected.keys()
+    for name, value in expected.items():
+        size = np.max(np.abs(value))
+        if name == "rhs":       # the difference of two large vectors
+            size = max(size, expected["scale"][0] * np.max(np.abs(expected["cross"])) / expected["sum w Fo^4"][0])
+        assert np.max(np.abs(got[name] - value)) <= tolerance * size, name
+
+
+def fresh_counts():
+    return {key: gpu.USED[key] for key in ("blocks", "sums", "rows sums", "blocks in double")}
+
+
+# ---- the host's side of the arrangement, without any card
+
+def test_fixed_point_numbers_are_turns_modulo_one():
+    turns = np.array([0.0, 0.25, 0.5, 0.75, 1.0, -0.25, 3.125, -2.875, 1.0 - 1e-12, -1e-12, 1.0 / 12])
+    fixed = gpu_rows.fixed_point(turns)
+    assert fixed.dtype == np.uint32
+    assert list(fixed[:6]) == [0, 2 ** 30, 2 ** 31, 3 * 2 ** 30, 0, 3 * 2 ** 30]
+    back = fixed.astype(float) / 2 ** 32
+    expected = turns - np.floor(turns)
+    assert np.max(np.abs(((back - expected + 0.5) % 1.0) - 0.5)) <= 2.0 ** -33      # (modulo 1: a value just below 1 is 0 here)
+    # the sums wrap around: 3 / 4 + 1 / 2 is 1 / 4 turns
+    assert (int(fixed[3]) + int(fixed[2])) % 2 ** 32 == 2 ** 30
+    # the same turns as float turns in [-1/2, 1/2): what the kernel makes of the wrapped sum
+    assert (float(np.int32(np.uint32(fixed[3]))) * 2.0 ** -32) == -0.25
+
+
+def test_the_derivatives_of_an_atom_are_twelve_floats_and_a_column_has_one_place():
+    assert gpu_rows.BLOCK == 12
+    r = refinement("plain")
+    r._setup()
+    kernel = native_rows._kernel(r.ls, True)
+    place = gpu_rows.block_columns(kernel)
+    found = place[place >= 0]
+    assert len(found) == len(set(found.tolist()))           # a place is the one of a single column
+    assert found.max() < gpu_rows.BLOCK * kernel.model.n_atoms
+    keep = kernel.keep
+    for j in range(kernel.model.n_atoms):
+        if keep["c_site"][j] >= 0:
+            assert list(place[keep["c_site"][j]:keep["c_site"][j] + 3]) == [12 * j, 12 * j + 1, 12 * j + 2]
+        if keep["c_uaniso"][j] >= 0:
+            assert list(place[keep["c_uaniso"][j]:keep["c_uaniso"][j] + 6]) == [12 * j + 5 + d for d in range(6)]
+        if keep["c_uiso"][j] >= 0:
+            assert place[keep["c_uiso"][j]] == 12 * j + 3
+        if keep["c_occ"][j] >= 0:
+            assert place[keep["c_occ"][j]] == 12 * j + 4
+
+
+@pytest.mark.parametrize("kind", ["plain", "dw"])
+def test_the_jacobian_by_independent_parameter_makes_the_cpus_columns_from_the_blocks(kind):
+    """sum over the entries of a row of the Jacobian, in the arrangement of the card, is J^T grad of the full parameters."""
+    r = refinement(kind)
+    r._setup()
+    kernel = native_rows._kernel(r.ls, True)
+    pointers, places, values = gpu_rows.gather_form(kernel)
+    assert pointers[0] == 0 and pointers[-1] == len(places) == len(values) and len(pointers) == kernel.n_rows + 1
+    assert places.dtype == np.int32 and values.dtype == np.float32
+    rng = np.random.default_rng(2)
+    full = rng.normal(size=kernel.n_grad)
+    place = gpu_rows.block_columns(kernel)
+    blocks = np.zeros(gpu_rows.BLOCK * kernel.model.n_atoms)
+    blocks[place[place >= 0]] = full[place >= 0]
+    mine = np.array([blocks[places[pointers[i]:pointers[i + 1]]] @ values[pointers[i]:pointers[i + 1]].astype(float)
+                     for i in range(kernel.n_rows)])
+    jacobian = native_rows.dense_matrix(r.ls.reparametrisation.jacobian_transpose_matching_grad_fc())
+    # (a parameter that no atom owns, a column of the Jacobian that is not in the blocks, has no entry: the CPU has 0 for it)
+    expected = jacobian @ np.where(place >= 0, full, 0.0)
+    assert np.max(np.abs(mine - expected)) <= 1e-6 * np.max(np.abs(expected))
+    assert (np.diff(pointers) <= gpu_rows.LIGHT).all() or kind == "plain"      # (the riding hydrogens: few entries)
+
+
+def test_what_the_card_does_not_take_has_its_reason():
+    r = refinement("dw")
+    r._setup()
+    r._set_weighting()
+    r.ls.build_up()
+    kernel = native_rows._kernel(r.ls, True)
+    lines = r.ls.native["lines"]
+    structure = r.ls.native["structure"]
+    assert "Debye-Waller" in gpu_rows.unsupported(r.ls, lines, kernel, structure)
+    r = refinement("twin1")
+    r._setup()
+    r.ls.build_up()
+    kernel = native_rows._kernel(r.ls, True)
+    assert "twin" in gpu_rows.unsupported(r.ls, r.ls.native["lines"], kernel, r.ls.native["structure"])
+    r = refinement("plain")
+    r._setup()
+    r.ls.build_up()
+    kernel = native_rows._kernel(r.ls, True)
+    assert gpu_rows.unsupported(r.ls, r.ls.native["lines"], kernel, r.ls.native["structure"]) is None
+
+
+def test_the_launch_arguments_are_what_the_kernels_are_compiled_to_read():
+    """RowsParams of rows.cu: the sizes that the ptxas of the PTX reports (784 bytes of constant bank with the 320 of the driver's own
+    are 464 of arguments), and the places of the integers that the kernels count by."""
+    names = [name for name, _ in gpu_rows.Params._fields_]
+    assert names.index("n_atoms") > names.index("x_ext") and names.index("flag") < names.index("scale")
+    assert ctypes.sizeof(gpu_rows.Params) == 464 and ctypes.sizeof(gpu_rows.Params) % 8 == 0
+    assert ctypes.sizeof(gpu_rows.Params().t_inv) == 16
+
+
+# ---- the rows on the card (the fake one, and the real one where there is one)
+
+@pytest.fixture(params=["fake", pytest.param("real", marks=needs_gpu)])
+def card(request, monkeypatch):
+    if request.param == "fake":
+        driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
+        yield "fake"
+        gpu_fake.close(driver)
+    else:
+        gpu.release()
+        gpu.enable()
+        yield "real"
+        gpu.release()
+
+
+@pytest.mark.parametrize("kind", ON_THE_CARD)
+def test_the_rows_on_the_card_are_the_normal_equations_of_the_cpu(card, monkeypatch, kind):
+    expected = state(refinement(kind), True)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    before = fresh_counts()
+    got = state(refinement(kind), True)
+    after = fresh_counts()
+    assert after["rows sums"] - before["rows sums"] >= 1, "the card did not make the rows"
+    assert after["sums"] - before["sums"] >= 1
+    close_to(got, expected)
+
+
+@pytest.mark.parametrize("kind", NOT_ON_THE_CARD)
+def test_what_the_card_does_not_take_is_made_as_before(card, monkeypatch, kind):
+    expected = state(refinement(kind), True)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    before = fresh_counts()
+    got = state(refinement(kind), True)
+    after = fresh_counts()
+    assert after["rows sums"] == before["rows sums"], "the card made the rows of a path that it does not take"
+    assert after["sums"] - before["sums"] >= 1                  # (the product of the CPU's rows is on the card)
+    close_to(got, expected)
+
+
+def test_the_rows_from_the_card_are_the_same_in_every_run_and_for_any_number_of_threads(card, monkeypatch):
+    from takanawa import fork_blocks
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    runs, workers_before = [], fork_blocks.SETTINGS.workers
+    try:
+        for workers in (1, 6, 6, 2):
+            fork_blocks.configure(workers)
+            runs.append(state(refinement("plain"), True))
+    finally:
+        fork_blocks.configure(workers_before)
+    for other in runs[1:]:
+        for name, value in runs[0].items():
+            assert value.tobytes() == other[name].tobytes(), name
+
+
+def test_the_sample_of_check_rows_is_the_cards_rows(card, monkeypatch):
+    """`check_rows` is given the float rows of the card for the sample (and compares them with double rows)."""
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    seen = []
+    original = native_rows.check_rows
+
+    def check_rows(make_rows, n, p, float_rows=None):
+        seen.append(float_rows)
+        return original(make_rows, n, p, float_rows)
+    monkeypatch.setattr(native_rows, "check_rows", check_rows)
+    state(refinement("plain"), True)
+    assert seen and all(f is not None for f in seen)
+
+
+def test_a_column_that_is_mostly_noise_in_the_cards_rows_is_found_by_the_check(monkeypatch, fake):
+    """The rows that `check_rows` compares are the card's: a card whose rows are wrong in a column makes the cycle double."""
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    original = gpu_rows.Rows.sample
+
+    def sample(self, start, end):
+        rows = original(self, start, end)
+        rows[:, 3] += 1.0 + np.abs(rows[:, 3]).max()            # a column that is not the derivative at all
+        return rows
+    r = refinement("plain")
+    monkeypatch.setattr(gpu_rows.Rows, "sample", sample)
+    r._setup()
+    with pytest.raises(single.LostColumn):
+        r.ls.build_up()
+
+
+def test_what_the_card_leaves_the_refinement_with_is_the_cpus(card, monkeypatch):
+    """After the cycle: Fc^2 and the weights of every reflection come from the card (calculated, weights, m)."""
+    expected = state(refinement("exti"), True)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    got = state(refinement("exti"), True)
+    for name in ("Fc^2", "weights", "m", "objective", "scale"):
+        assert np.max(np.abs(got[name] - expected[name])) <= 1e-5 * np.max(np.abs(expected[name])), name
+
+
+# ---- failures: the CPU does the rest, with one line
+
+@pytest.mark.parametrize("name, after, code", [("cuLaunchKernel", 2, 719), ("cuLaunchKernel", 9, 719), ("cuMemAlloc_v2", 3, 2),
+                                               ("cuMemHostAlloc", 0, 2), ("cuMemcpyHtoD_v2", 0, 719),
+                                               ("cuMemsetD32Async", 1, 719), ("cuMemcpyDtoH_v2", 3, 719)])
+def test_a_failure_of_the_card_in_the_rows_is_the_cpu_result_and_one_line(fake, monkeypatch, name, after, code):
+    expected = state(refinement("plain"), True)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    informed, warned = [], []
+    gpu.configure(True, True, inform=informed.append, warn=warned.append)
+    fake.fail(name, after=after, code=code)
+    r = refinement("plain")
+    got = state(r, True)
+    assert len(warned) == 1 and warned[0].startswith("--gpu: ")
+    close_to(got, expected, 1e-12)               # (the CPU's rows and product: the same bits as the CPU route)
+    for key, value in expected.items():
+        assert got[key].tobytes() == value.tobytes(), key
+    assert fake.bytes_held() == 0 and gpu._device is None
+
+
+def test_a_value_beyond_floats_range_in_the_rows_makes_the_cycle_the_way_it_was_made_before(fake, monkeypatch):
+    """The card raises its flag: the sums of the cycle are made by the CPU's rows and the card's product (what `--gpu` did before the
+    rows were on the card), with no warning."""
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    informed, warned = [], []
+    gpu.configure(True, True, inform=informed.append, warn=warned.append)
+    original = gpu_rows_fake.f_and_derivatives
+    count = []
+
+    def flagged(p):
+        original(p)
+        if p.start > 0:
+            ctypes.c_int.from_address(p.flag).value = 1
+            count.append(p.start)
+    expected = state(refinement("plain"), True)
+    r = refinement("plain")
+    monkeypatch.setattr(gpu_rows_fake, "f_and_derivatives", flagged)
+    before = fresh_counts()
+    got = state(r, True)
+    after = fresh_counts()
+    assert count and after["rows sums"] == before["rows sums"]          # (no sum of the rows was made)
+    assert after["sums"] - before["sums"] == 2              # (the sum that was thrown away, and the product of the CPU's rows)
+    assert warned == []
+    close_to(got, expected, 1e-5)
+
+
+def test_an_interrupt_in_the_middle_of_the_rows_leaves_the_card_usable(fake, monkeypatch):
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    original = gpu_rows.Rows._launch_block
+    calls = []
+
+    def launch(self, start, count, weigh):
+        calls.append(start)
+        if weigh and len(calls) > 2:
+            raise KeyboardInterrupt
+        return original(self, start, count, weigh)
+    r = refinement("plain")
+    monkeypatch.setattr(gpu_rows.Rows, "_launch_block", launch)
+    with pytest.raises(KeyboardInterrupt):
+        state(r, True)
+    monkeypatch.setattr(gpu_rows.Rows, "_launch_block", original)
+    before = fresh_counts()
+    got = state(refinement("plain"), True)
+    assert fresh_counts()["rows sums"] - before["rows sums"] >= 1
+    assert np.all(np.isfinite(got["matrix"]))
+
+
+def test_the_memory_of_the_rows_is_given_back_at_the_end_of_the_run(fake, monkeypatch):
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    r = refinement("plain")
+    state(r, True)
+    held = fake.bytes_held()
+    assert held > 0 and any(isinstance(x, gpu_rows.Rows) for x in gpu._device.extras)
+    gpu.finish()
+    assert not any(not x.closed for x in gpu._device.extras)
+    assert fake.bytes_held() < held
+    gpu.release()
+    assert fake.bytes_held() == 0
+
+
+def test_a_card_that_has_not_the_memory_for_the_rows_does_the_product_only(fake, monkeypatch):
+    """The card has the memory for the sum but not for the rows (an allocation of the rows fails): the rows are the CPU's, the card
+    does the product, and nothing is said (a reason in the DEBUG log), and it is not tried again in the run."""
+    expected = state(refinement("plain"), True)
+    r = refinement("plain")
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    informed, warned = [], []
+    gpu.configure(True, True, inform=informed.append, warn=warned.append)
+
+    def no_memory(self, *args, **kwargs):               # (an allocation of the rows that the card cannot make)
+        raise gpu.GpuError("cuMemAlloc (1 MB): CUDA_ERROR_OUT_OF_MEMORY (out of memory)", 2)
+    monkeypatch.setattr(gpu_rows.Rows, "__init__", no_memory)
+    before = fresh_counts()
+    got = state(r, True)
+    after = fresh_counts()
+    assert after["rows sums"] == before["rows sums"] and after["sums"] > before["sums"]
+    assert warned == [] and gpu.unavailable() is None
+    close_to(got, expected)
+
+
+def test_a_card_without_the_kernels_of_the_rows_does_the_product_only(monkeypatch):
+    plain = gpu_fake.FakeDriver()
+    gpu_fake.install(monkeypatch, plain)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    r = refinement("plain")
+    before = fresh_counts()
+    got = state(r, True)
+    after = fresh_counts()
+    assert after["rows sums"] == before["rows sums"] and after["sums"] - before["sums"] == 1
+    assert gpu._device.rows_kernels is None
+    assert np.all(np.isfinite(got["matrix"]))
+    gpu_fake.close(plain)

@@ -63,7 +63,12 @@ def command_compare(args):
         state["made"] = made
         if not state.get("done") and made is not None:      # the first cycle only, while the card is open
             state["done"] = True
-            analyse(args, state, made)
+            try:
+                analyse(args, state, made)
+            except BaseException:       # noqa: BLE001
+                import traceback
+                traceback.print_exc()
+                raise SystemExit(1)
         return made
     gpu_rows.Rows.sums = sums
     sys.argv = ["takanawa", args.name, "-t6", "--gpu"]
@@ -78,6 +83,7 @@ def command_compare(args):
 def analyse(args, state, made):
     from takanawa import gpu, native_rows as nr
     make_rows, n, p, card = state["make_rows"], state["n"], state["p"], state["rows_object"]
+    args.size = min(args.size, card.block)          # (a block of the card is as long as that)
     print("n = %d, p = %d, card sums %.3f s, USED %s" % (n, p, state["card_seconds"], dict(gpu.USED)))
     # the rows of a sample of reflections
     print("\nrows of %d ranges of %d reflections, against the double rows (largest over columns of the rms difference / rms; "

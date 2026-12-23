@@ -1,47 +1,59 @@
-"""The PTX of the CUDA kernel (src/takanawa/product.ptx, made from native/product.cu by scripts/build_ptx.sh) is in git, so that
-nobody needs an NVIDIA tool to run takanawa, build the executable or run the tests.  What these tests keep: the PTX is that of
-the source (a change of product.cu without `scripts/build_ptx.sh` fails here), it is the `.version` that the driver table says
-and the instructions that fix the order of the additions, and nothing of NVIDIA's libraries is asked for or packed."""
+"""The PTX of the CUDA kernels (src/takanawa/product.ptx and rows.ptx, made from native/product.cu and rows.cu by
+scripts/build_ptx.sh) is in git, so that nobody needs an NVIDIA tool to run takanawa, build the executable or run the tests.
+What these tests keep: the PTX is that of the source (a change of a .cu without `scripts/build_ptx.sh` fails here), it is the
+`.version` that the driver table says and the instructions that fix the order of the additions, and nothing of NVIDIA's
+libraries is asked for or packed."""
 
 import hashlib
 import re
 from pathlib import Path
 
-from takanawa import gpu
+import pytest
+
+from takanawa import gpu, gpu_rows
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "src/takanawa/native/product.cu"
 PTX = ROOT / "src/takanawa/product.ptx"
+KERNELS = ["product", "rows"]
 
 
-def header(name):
+def paths(name):
+    return ROOT / ("src/takanawa/native/%s.cu" % name), ROOT / ("src/takanawa/%s.ptx" % name)
+
+
+def header(name, kernel="product"):
     """The value of a line of the header that scripts/build_ptx.sh writes (`// product.cu sha256 (line ends LF): <hex>`)."""
-    text = PTX.read_text(encoding="latin-1")
+    text = paths(kernel)[1].read_text(encoding="latin-1")
     found = re.search(r"^// %s[^:\n]*: *(.+)$" % re.escape(name), text, re.M)
-    assert found, "the header of product.ptx has no line `%s`" % name
+    assert found, "the header of %s.ptx has no line `%s`" % (kernel, name)
     return found.group(1).strip()
 
 
-def test_the_ptx_is_that_of_the_source():
-    """The hash in the header is that of product.cu with its line ends made LF, so that a checkout with CRLF (Windows) has the
-    same hash.  Fails when product.cu was changed and `scripts/build_ptx.sh` was not run (on a machine with CUDA 12.0's nvcc:
-    docs/development.md)."""
-    text = SOURCE.read_bytes().replace(b"\r\n", b"\n")
-    assert hashlib.sha256(text).hexdigest() == header("product.cu sha256"), "run scripts/build_ptx.sh: product.cu changed"
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_the_ptx_is_that_of_the_source(kernel):
+    """The hash in the header is that of the source with its line ends made LF, so that a checkout with CRLF (Windows) has the
+    same hash.  Fails when a .cu was changed and `scripts/build_ptx.sh` (`scripts/build_ptx.sh rows`) was not run (on a machine
+    with CUDA 12.0's nvcc: docs/development.md)."""
+    text = paths(kernel)[0].read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(text).hexdigest() == header("%s.cu sha256" % kernel, kernel), \
+        "run scripts/build_ptx.sh%s: %s.cu changed" % ("" if kernel == "product" else " " + kernel, kernel)
 
 
-def test_the_hash_does_not_depend_on_the_line_ends_of_the_checkout():
-    text = SOURCE.read_bytes().replace(b"\r\n", b"\n")
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_the_hash_does_not_depend_on_the_line_ends_of_the_checkout(kernel):
+    text = paths(kernel)[0].read_bytes().replace(b"\r\n", b"\n")
     assert hashlib.sha256(text.replace(b"\n", b"\r\n").replace(b"\r\n", b"\n")).hexdigest() == hashlib.sha256(text).hexdigest()
-    assert b"\r" not in text, "product.cu has a lone CR, which the hash of the header would count"
+    assert b"\r" not in text, "%s.cu has a lone CR, which the hash of the header would count" % kernel
 
 
-def test_the_ptx_is_text_with_a_header_that_says_how_it_was_made():
-    data = PTX.read_bytes()
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_the_ptx_is_text_with_a_header_that_says_how_it_was_made(kernel):
+    data = paths(kernel)[1].read_bytes()
     assert b"\r" not in data and b"\0" not in data
     data.decode("ascii")
     assert len(data) < 120_000
-    text = PTX.read_text(encoding="latin-1")
+    text = paths(kernel)[1].read_text(encoding="latin-1")
     assert re.search(r"^// nvcc -ptx -arch=compute_61 -fmad=false -O3 ", text, re.M)
     assert re.search(r"^// Cuda compilation tools, release 12\.0, V12\.0\.\d+; host compiler gcc 12\.", text, re.M)   # the older nvcc: PTX that r525 reads
 
@@ -52,8 +64,10 @@ def test_the_version_of_the_ptx_is_one_whose_driver_is_known():
     version = gpu.ptx_version()
     assert version == "8.0"
     assert gpu.PTX_DRIVER[version] == 525
-    text = PTX.read_text(encoding="latin-1")
-    assert re.search(r"^\.target sm_61$", text, re.M) and re.search(r"^\.address_size 64$", text, re.M)
+    for kernel in KERNELS:
+        text = paths(kernel)[1].read_text(encoding="latin-1")
+        assert re.search(r"^\.version 8\.0$", text, re.M), kernel
+        assert re.search(r"^\.target sm_61$", text, re.M) and re.search(r"^\.address_size 64$", text, re.M), kernel
 
 
 def test_the_ptx_fixes_the_order_of_the_additions():
@@ -68,6 +82,21 @@ def test_the_ptx_fixes_the_order_of_the_additions():
     assert not re.search(r"\b(?:atom|red)\.", text)                   # no atomic: one thread block writes an element of D
 
 
+def test_the_ptx_of_the_rows_fixes_the_rounding_of_every_operation():
+    """The rows are made in float with the series of rows.cpp: every addition, multiplication, division, fused multiply-add and
+    root of the PTX has its rounding written, and there is no approximate sine, cosine, exponential, reciprocal or root of the
+    card (nor an atomic addition, a function of NVIDIA's library, or an instruction that a card of another make would round
+    another way): the rows are the same bits on every card."""
+    text = paths("rows")[1].read_text(encoding="latin-1")
+    instructions = re.findall(r"^\s+((?:add|sub|mul|fma|div|mad|sqrt|rcp)[.\w]*(?:f32|f64))\b", text, re.M)
+    assert instructions
+    assert all(".rn." in name for name in instructions), sorted(set(instructions))
+    assert not re.search(r"\.approx|\bsin\.|\bcos\.|\bex2\.|\blg2\.|\brsqrt\.|\b(?:atom|red)\.|\.func\b|\.ftz", text)
+    assert len(re.findall(r"^\.visible \.entry ", text, re.M)) == 4
+    for name in ("tk_rows_f", "tk_rows_heavy", "tk_rows_gather", "tk_rows_sums"):
+        assert re.search(r"\b%s\b" % name, text), name
+
+
 def test_the_kernels_and_the_configuration_are_there():
     text = PTX.read_text(encoding="latin-1")
     for name in ("tk_product_upper", "tk_add_upper_double", "tk_config"):
@@ -77,12 +106,15 @@ def test_the_kernels_and_the_configuration_are_there():
 
 def test_the_ptx_is_in_git_and_taken_into_the_executable():
     """Not ignored by git (a generated file that is committed), written with LF, and a data file of the PyInstaller folder."""
-    assert "product.ptx" not in (ROOT / ".gitignore").read_text()
     attributes = (ROOT / ".gitattributes").read_text()
-    assert re.search(r"^\*\.cu +text +eol=lf$", attributes, re.M) and "src/takanawa/product.ptx text eol=lf" in attributes
     spec = (ROOT / "packaging/takanawa.spec").read_text()
-    assert "product.ptx" in spec and '"takanawa"' in spec
-    assert gpu.PTX == PTX
+    assert re.search(r"^\*\.cu +text +eol=lf$", attributes, re.M)
+    for kernel in KERNELS:
+        assert "%s.ptx" % kernel not in (ROOT / ".gitignore").read_text()
+        assert "src/takanawa/%s.ptx text eol=lf" % kernel in attributes
+        assert "%s.ptx" % kernel in spec and "%s.ptx" % kernel in (ROOT / "pyproject.toml").read_text()
+    assert '"takanawa"' in spec
+    assert gpu.PTX == PTX and gpu_rows.PTX == paths("rows")[1]
 
 
 def test_no_nvidia_package_or_library_is_imported_or_named_by_takanawa():

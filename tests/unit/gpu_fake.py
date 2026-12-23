@@ -45,7 +45,8 @@ def card(name="NVIDIA Fake 1", sms=28, cores_clock_khz=1_480_000, capability=(6,
 class FakeDriver:
     """The library of the driver: `FakeDriver(devices)`; `max_ptx` is the highest PTX `.version` that it reads."""
 
-    def __init__(self, devices=None, max_ptx=(8, 8), init_error=0):
+    def __init__(self, devices=None, max_ptx=(8, 8), init_error=0, rows=False):
+        self.rows = rows                # the kernels of the rows (rows.cu) are there, made by gpu_rows_fake.py
         self.devices = devices if devices is not None else [card()]
         self.max_ptx = max_ptx
         self.init_error = init_error
@@ -257,11 +258,13 @@ class FakeDriver:
         return 0
 
     FUNCTIONS = {b"tk_product_upper": 0x5001, b"tk_add_upper_double": 0x5002}
+    ROWS_FUNCTIONS = {b"tk_rows_f": 0x5003, b"tk_rows_heavy": 0x5004, b"tk_rows_gather": 0x5005, b"tk_rows_sums": 0x5006}
 
     def _cuModuleGetFunction(self, out, module, name):
-        if name not in self.FUNCTIONS:
+        functions = {**self.FUNCTIONS, **(self.ROWS_FUNCTIONS if self.rows else {})}
+        if name not in functions:
             return 500          # CUDA_ERROR_NOT_FOUND: this driver does not know the kernels of the rows (gpu_rows.attach)
-        self._out(out).value = self.FUNCTIONS[name]
+        self._out(out).value = functions[name]
         return 0
 
     def _cuModuleGetGlobal_v2(self, address, size, module, name):
@@ -275,7 +278,10 @@ class FakeDriver:
     def _cuLaunchKernel(self, function, gx, gy, gz, bx, by, bz, shared, stream, params, extra):
         def argument(i, kind):
             return kind.from_address(params[i]).value
-        if function == 0x5001:
+        if function in self.ROWS_FUNCTIONS.values():
+            import gpu_rows_fake
+            gpu_rows_fake.launch({v: k for k, v in self.ROWS_FUNCTIONS.items()}[function].decode(), params)
+        elif function == 0x5001:
             a, d, n, p = (argument(0, ctypes.c_uint64), argument(1, ctypes.c_uint64), argument(2, ctypes.c_int),
                           argument(3, ctypes.c_int))
             rows = np.ctypeslib.as_array((ctypes.c_float * (n * p)).from_address(a)).reshape(n, p)

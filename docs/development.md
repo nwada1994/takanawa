@@ -24,23 +24,24 @@ TAKANAWA_PYTHON=3.12 scripts/bootstrap.sh     # another Python for the env
 
 ## The GPU (`takanawa --gpu`)
 
-`--gpu` makes the product of the normal equations (and the sum over the blocks of reflections) on an NVIDIA card (spec D-156,
-`docs/findings/gpu.md`). The kernel is `src/takanawa/native/product.cu`; what runs is its PTX, `src/takanawa/product.ptx`, which
-**is in git**: the NVIDIA driver compiles that text for the card when `--gpu` starts, so nothing of NVIDIA (no CUDA toolkit,
+`--gpu` makes the rows of the normal equations, their product and the sum over the blocks of reflections on an NVIDIA card (spec
+D-156, D-158, `docs/findings/gpu.md`). The kernels are `src/takanawa/native/product.cu` (the product) and `rows.cu` (the rows); what
+runs is their PTX, `src/takanawa/product.ptx` and `rows.ptx`, which **are in git**: the NVIDIA driver compiles that text for the card when `--gpu` starts, so nothing of NVIDIA (no CUDA toolkit,
 no cuBLAS) is needed to run takanawa, build the executable or run the tests, and the executable has none. `gpu.py` reaches the
 driver by `ctypes` (`libcuda.so.1`, `nvcuda.dll` of System32) and uses nothing else.
 
-Making the PTX is needed only when `product.cu` changes, on a Linux x86_64 machine, with the conda-forge packages of CUDA 12.0
+Making the PTX is needed only when `product.cu` or `rows.cu` changes, on a Linux x86_64 machine, with the conda-forge packages of CUDA 12.0
 in a folder of their own (not in `env/`, and not in git):
 
 ```sh
 .tools/bin/micromamba create -p .tools/cuda120 -c conda-forge --override-channels cuda-nvcc=12.0 gxx_linux-64=12 cuda-cudart-dev=12.0
 scripts/build_ptx.sh          # writes src/takanawa/product.ptx; CUDA_TOOLS=<folder> if it is elsewhere than .tools/cuda120
+scripts/build_ptx.sh rows     # writes src/takanawa/rows.ptx
 ```
 
 CUDA 12.0's nvcc is the one that is used because its PTX has `.version 8.0`, which the drivers of r525 (CUDA 12.0, 2022) and
 newer read; CUDA 12.9's PTX is the same but for `.version 8.8`, which needs r575. CUDA 13 cannot make code for Pascal (the
-GTX 10 cards). The first lines of the PTX say what it was made from (the SHA-256 of `product.cu` with its line ends made LF), and
+GTX 10 cards). The first lines of the PTX say what it was made from (the SHA-256 of the source with its line ends made LF), and
 `tests/unit/test_gpu_ptx.py` fails when the two differ, so a change of the source that was not followed by `scripts/build_ptx.sh`
 is found by every test run (also on a runner without a card). The order of the additions of the kernel is fixed in the source and
 in the PTX (`fma.rn`, `add.rn`, no atomic), so the sums are the same for any `-t`, any run and any card.
