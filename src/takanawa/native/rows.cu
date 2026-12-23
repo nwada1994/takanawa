@@ -260,6 +260,7 @@ tk_rows_f(const RowsParams P) {
     const float centring = (float)P.n_ltr;
     const int nt = P.n_types, ns = P.n_ops;
     if (lane < TK_MAX_SCALES) sums[w][lane] = 0.0;
+    __syncwarp();
     // the derivatives of I with respect to the parameters of the atoms, in blocks of 12 floats in the order of the atoms: 32 atoms
     // (the lanes) at a time are put together in shared memory and written as one stretch (the blocks of 48 bytes that the lanes
     // would write one by one are what the memory system takes badly: 3 times the time of the whole rest of the kernel); the lines

@@ -1,5 +1,5 @@
 // takanawa: the PTX of src/takanawa/native/rows.cu, made by scripts/build_ptx.sh (docs/development.md); not to be edited.
-// rows.cu sha256 (line ends LF): 4e54f7e61e078f48a3059e8c235fca14d134121f37fb1b83953d88a5e4c2529f
+// rows.cu sha256 (line ends LF): c835db077e4ef8e5da3c94367685caca7485c3b92e72ea21c5efd8d12323f873
 // Cuda compilation tools, release 12.0, V12.0.76; host compiler gcc 12.4.0 (conda-forge)
 // nvcc -ptx -arch=compute_61 -fmad=false -O3 -Wno-deprecated-gpu-targets -ccbin g++  rows.cu
 //
@@ -96,6 +96,7 @@ $L__BB0_5:
 	st.shared.u64 	[%r129], %rd62;
 
 $L__BB0_7:
+	bar.warp.sync 	-1;
 	setp.lt.s32 	%p8, %r543, 1;
 	mov.u16 	%rs11, 0;
 	@%p8 bra 	$L__BB0_97;
