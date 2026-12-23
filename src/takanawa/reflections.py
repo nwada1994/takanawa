@@ -155,6 +155,19 @@ def representatives(hkl, space_group, friedel):
     return best
 
 
+def index_array(indices):
+    """The indices (a flex.miller_index, or a list or an array of triples) as an integer array (n x 3)."""
+    if isinstance(indices, flex.miller_index):
+        return np.rint(indices.as_vec3_double().as_double().as_numpy_array()).astype(np.int64).reshape(-1, 3)
+    return np.asarray(indices, dtype=np.int64).reshape(-1, 3)
+
+
+def representative_tuples(indices, space_group, friedel):
+    """`representative` of every index of `indices` (see `index_array`), as a list of tuples of ints: the same as a loop of
+    `representative`, made at once (`representatives`)."""
+    return [tuple(row) for row in representatives(index_array(indices), space_group, friedel).tolist()]
+
+
 SIGMA_ZERO = 0.1       # shelxl's sigma for a reflection read with sigma 0 (D-32)
 LIST_LIMIT = 50        # `Why rejected (first 50 of each listed)`, `Inconsistent equivalents (first 50 only)`
 # an equivalent is inconsistent when the esd of its mean (the internal sigma) exceeds this many times

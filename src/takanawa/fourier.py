@@ -192,13 +192,12 @@ def limit_plane_indices(h, f, indices, space_group, grid):
     contribute to its phase.  The limit belongs to the Fourier plane, not to the
     metric or a named space group (docs/findings/qpeaks.md section 19).
     """
-    from .reflections import representative
+    from .reflections import index_array, representatives as class_representatives
     h = np.asarray(h, dtype=np.int64).reshape(-1, 3)
     f = np.asarray(f, dtype=complex)
     if not len(indices):
         return h[:0], f[:0]
-    representatives = np.array([representative(i, space_group, friedel=True)
-                                for i in indices], dtype=np.int64)
+    representatives = class_representatives(index_array(indices), space_group, True)
     limits = np.abs(representatives).max(axis=0)
     plane = grid.physical_axes()[1:]
     keep = (np.abs(h[:, plane]) <= limits[list(plane)]).all(axis=1)

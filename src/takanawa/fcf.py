@@ -34,7 +34,7 @@ import numpy as np
 from cctbx import miller
 
 from . import swat as swat_module
-from .reflections import representative
+from .reflections import representative, representative_tuples
 
 # the centring vectors of LATT |n| in shelxl's order (the first is none)
 CENTRING = {
@@ -315,10 +315,9 @@ def calculated_intensities(refinement, fo, abin=True):
     xs = refinement.model.xray_structure
     cs = xs.crystal_symmetry()
     sg = cs.space_group()
-    classes = [tuple(int(v) for v in h) for h in fo.indices()]
     # the LIST 4 classes are the merged data: Friedel opposites are one class
     # only when they are merged (MERG 3; MERG 2 keeps them apart)
-    reps = [representative(h, sg, friedel=not fo.anomalous_flag()) for h in classes]
+    reps = representative_tuples(fo.indices(), sg, friedel=not fo.anomalous_flag())
     full, _ = fourier_data.structure_factors(reps, cs, xs, held=refinement._held, parts="F", abin=abin)
     components = getattr(refinement, "twin_components", ())
     mates = []
@@ -466,7 +465,7 @@ def document(refinement, ins, name, list_code, vector_length=VECTOR_LENGTH):
     header_only = []        # the free reflections that LIST 6 leaves out (the resolution of the header has them)
     if list_code == 6:
         data = refinement.fourier_data()
-        reps = [representative(h, sg, friedel=True) for h in data.indices]
+        reps = representative_tuples(data.indices, sg, friedel=True)
         if refinement.hklf5 is not None:
             # HKLF 5 data: the header maximum is that of the mixed intensity (below), so that only F0 is calculated; the
             # extinction is in the Fo^2 and sigma of `data` (Refinement.fourier_data), and SWAT is not verified with HKLF 5 data
@@ -497,7 +496,7 @@ def document(refinement, ins, name, list_code, vector_length=VECTOR_LENGTH):
         free = getattr(refinement, "free", None)
         if free is not None and free.n_free and refinement.hklf5 is None:
             # LIST 6 has none of the free reflections, but the header (the maximum |F| and the resolution) counts them
-            free_reps = [representative(tuple(int(v) for v in h), sg, friedel=True) for h in free.free.indices()]
+            free_reps = representative_tuples(free.free.indices(), sg, friedel=True)
             header_only = list(free_reps)
             f_free, _ = fourier_data.structure_factors(free_reps, cs, xs, held=refinement._held, parts="F", abin=False)
             f_mate, _ = fourier_data.structure_factors([tuple(-v for v in r) for r in free_reps], cs, xs,

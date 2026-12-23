@@ -18,7 +18,7 @@ import numpy as np
 from cctbx import miller
 from cctbx.array_family import flex
 
-from .reflections import representative
+from .reflections import representative_tuples
 
 
 def flags_from_batches(ins):
@@ -63,7 +63,7 @@ def order_of_the_fcf(fo_sq):
     only when the data are merged over it)."""
     space_group = fo_sq.space_group()
     friedel = not fo_sq.anomalous_flag()
-    keys = [representative(tuple(int(v) for v in h), space_group, friedel) for h in fo_sq.indices()]
+    keys = representative_tuples(fo_sq.indices(), space_group, friedel)
     return sorted(range(len(keys)), key=lambda i: (keys[i][2], keys[i][1], keys[i][0])), keys
 
 
