@@ -166,6 +166,7 @@ def _as_error(error):
     are, said in one line."""
     if isinstance(error, GpuError):
         return error
+    LOG.debug("a failure that is not the driver's answer", exc_info=error)
     return GpuError(_one_line("%s: %s" % (type(error).__name__, error)))
 
 
@@ -593,13 +594,14 @@ class Device:
         else:
             for product in list(self.products):
                 product.close()
-            for stream in (self.copy_stream, self.compute_stream):
-                if stream:
-                    self.give_back(drv.cuStreamDestroy_v2, stream)
-            if self.module:
-                self.give_back(drv.cuModuleUnload, self.module)
-            if getattr(self, "_retained", False):
-                self.give_back(drv.cuDevicePrimaryCtxRelease_v2, self.info.handle)
+            if not self.hung:                   # (a product waits for its own work first, and the card may stop to answer there)
+                for stream in (self.copy_stream, self.compute_stream):
+                    if stream:
+                        self.give_back(drv.cuStreamDestroy_v2, stream)
+                if self.module:
+                    self.give_back(drv.cuModuleUnload, self.module)
+                if getattr(self, "_retained", False):
+                    self.give_back(drv.cuDevicePrimaryCtxRelease_v2, self.info.handle)
         if _device is self:
             _device = None
 
@@ -951,6 +953,8 @@ def product(p, rows, workers=6, blocks=None):
                     return kept
             for kept in list(d.products):       # (one that cannot be used again holds memory that the new one may need)
                 kept.close()
+            if d.hung:                          # (the wait before the memory was freed ended without an answer)
+                raise GpuError("the GPU did not answer when the memory of an earlier product was given back")
             free, total = d.memory()
             if free < need:
                 raise GpuError("%d MiB of the %d MiB of memory are free, and %d MiB are needed" % (

@@ -695,3 +695,26 @@ def test_a_run_with_a_riding_u_of_a_negative_stored_ueq_does_not_stop(tmp_path, 
 def test_list_code_is_the_last_list_before_hklf(tail, code):
     text = RES.replace("HKLF 4\nEND", tail)
     assert job.list_code(insfile.read(text)) == code
+
+
+def test_the_first_labels_of_a_warning_are_those_of_all_the_labels(monkeypatch):
+    """job._first_row_labels names the first rows as _distinct_labels does the labels of all of them, with the labels made for
+    the first rows and the rows that can share one with them."""
+    from types import SimpleNamespace
+    import numpy as np
+    from takanawa import job
+
+    def label(row, ins, centre=None):
+        return "%s %s (value=%.8g target=%.8g sigma=%.8g)" % (row.kind, row.name, row.value, row.target, row.sigma)
+
+    monkeypatch.setattr(job, "_row_label", label)
+    rng = np.random.default_rng(5)
+    for n in (4, 60, 400, 3000):
+        for pool in (3, 40, 100000):
+            rows = [SimpleNamespace(kind=("RIGU", "SIMU")[int(rng.integers(2))], name="C%d" % int(rng.integers(pool)),
+                                    value=float(rng.integers(pool)) * 0.01 + (1e-12 if rng.random() < 0.3 else 0.0),
+                                    target=0.0, sigma=0.0004 * int(rng.integers(1, 3))) for _ in range(n)]
+            rows[1] = SimpleNamespace(**vars(rows[0]))        # the same label twice among the first ones
+            rows[n - 1] = SimpleNamespace(**vars(rows[0]))
+            expected = job._distinct_labels([label(row, None) for row in rows])[:3]
+            assert job._first_row_labels(rows, None) == (expected, n)

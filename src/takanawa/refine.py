@@ -31,7 +31,8 @@ from scitbx.lstbx import normal_eqns_solving
 from smtbx.refinement import constraints, least_squares
 from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
 
-from . import adp, blas, cycle_tables, dwcut, extinction, gpu, inverse, lapack, listing, native_rows, origin, reflections, restraints, single
+from . import adp, blas, cycle_tables, dwcut, extinction, gpu, inverse, lapack, listing, native_rows, native_tables, origin, reflections
+from . import restraints, single
 from . import hklf5 as hklf5_module
 from . import swat as swat_module
 from . import fourier_data as fourier
@@ -234,7 +235,7 @@ def _undetermined_scalars(target_scalars, rows):
     if not numbers:
         return ()
     columns = [target_scalars[n].parameter.index for n in numbers]
-    design = np.vstack([np.asarray(r.design)[:, columns] for r in rows])
+    design = np.vstack([r.columns(columns) for r in rows])
     if not design.shape[0]:
         return tuple(numbers)
     if np.linalg.matrix_rank(design) == len(columns):
@@ -299,18 +300,24 @@ def _stable_least_squares(*args, **kwargs):
                 self._swat_objective(exti_scale)
             diff = self.observations.fo_sq.data() - self.scale_factor() * self.fc_sq.data()
             self.data_Q = flex.sum(self.weights * diff * diff)
+            # the rows of the restraints: their derivatives only for a build that goes into the normal equations (and for the
+            # FVARs that the rows have to determine, whose check looks at them)
+            context = restraints.Context(self.xray_structure, self.reparametrisation)
+            derivatives = not objective_only
+            variables, gradients = self.variable_values(), self.variable_gradients()
+            scalar_derivatives = derivatives or bool(self.target_scalars)
             self.native_rows = restraints.evaluate_distances(
                 self.distance_restraints, self.xray_structure, self.reparametrisation,
-                self.variable_values(), self.variable_gradients())
+                variables, gradients, scalar_derivatives, context)
             self.chiv_rows = restraints.evaluate_chiv(
                 self.chiv_restraints, self.xray_structure, self.reparametrisation,
-                self.variable_values(), self.variable_gradients())
+                variables, gradients, scalar_derivatives, context)
             self.sump_rows = restraints.evaluate_sump(
-                self.sump_restraints, self.variable_values(), self.variable_gradients(),
+                self.sump_restraints, variables, gradients,
                 self.reparametrisation.n_independents)
             for number, scalar in self.target_scalars.items():
                 column = scalar.parameter.index
-                if not (np.any(self.native_rows.design[:, column]) or np.any(self.chiv_rows.design[:, column]) or np.any(self.sump_rows.design[:, column])):
+                if not (self.native_rows.touches(column) or self.chiv_rows.touches(column) or self.sump_rows.touches(column)):
                     raise ValueError('FVAR %d is used only by inactive or zero-coefficient '
                                      'distance targets; its su is undefined' % number)
             undetermined = _undetermined_scalars(
@@ -320,15 +327,15 @@ def _stable_least_squares(*args, **kwargs):
                                  'only a combination of them; its su is undefined'
                                  % ', '.join(str(n) for n in undetermined))
             self.delu_rows = restraints.evaluate_delu(
-                self.delu_restraints, self.xray_structure, self.reparametrisation)
+                self.delu_restraints, self.xray_structure, self.reparametrisation, derivatives, context)
             self.rigu_rows = restraints.evaluate_rigu(
-                self.rigu_restraints, self.xray_structure, self.reparametrisation)
+                self.rigu_restraints, self.xray_structure, self.reparametrisation, derivatives, context)
             self.similar_adp_rows = restraints.evaluate_similar_adp(
-                self.similar_adp_restraints, self.xray_structure, self.reparametrisation)
+                self.similar_adp_restraints, self.xray_structure, self.reparametrisation, derivatives, context)
             self.flat_rows = restraints.evaluate_flat(
-                self.flat_restraints, self.xray_structure, self.reparametrisation)
+                self.flat_restraints, self.xray_structure, self.reparametrisation, derivatives, context)
             self.sadi_rows = restraints.evaluate_equivalent_distances(
-                self.sadi_restraints, self.xray_structure, self.reparametrisation)
+                self.sadi_restraints, self.xray_structure, self.reparametrisation, derivatives, context)
             self.n_restraints = self.native_rows.reported_count + self.chiv_rows.reported_count + self.flat_rows.reported_count + self.sump_rows.reported_count + self.delu_rows.reported_count + self.rigu_rows.reported_count + self.similar_adp_rows.reported_count + self.sadi_rows.reported_count
             self.restraint_R = self.native_rows.sum_z2 + self.chiv_rows.sum_z2 + self.flat_rows.sum_z2 + self.sump_rows.sum_z2 + self.delu_rows.sum_z2 + self.rigu_rows.sum_z2 + self.similar_adp_rows.sum_z2 + self.sadi_rows.sum_z2
             self.restraint_factor = self.data_Q / self.observations.fo_sq.size() / self.sum_w_yo_sq()
@@ -730,6 +737,8 @@ class Refinement:
         # an isotropic one), where that is not the one calculated with (see _raise_input)
         self._held = {}
         self._kept_factors = fourier.KeptFactors()    # F0 at the observed indices of one structure (fourier_data.py)
+        self._fourier_kept = None       # (key, FourierData) of the last _fourier_data_at_scale of a plain refinement
+        self._bijvoet_pairs = None      # (the merged reflections, their number of Friedel pairs): _bijvoet_pairs_of
         self._u_floor = adp.U_FLOOR
         if model.ins is not None:
             from .shelx import restraints as shelx_restraints
@@ -2071,11 +2080,33 @@ class Refinement:
             zero[pick] = self.line_f0(indices[pick], own[data.last[pick]])
         return zero
 
+    def _fourier_key(self, scale, fo, indices):
+        """What the Fourier data of a plain refinement (no twin, no HKLF 5, no EXTI, no SWAT, no ABIN) are made of: the scale, the
+        calculated intensities, the structure (what KeptFactors tells the structure by) and the observations; None for the others,
+        whose data are made again each time."""
+        xs = self.model.xray_structure
+        if (self.twin_law_rows is not None or self.hklf5 is not None or self.extinction is not None or self.swat is not None
+                or self.twin_fractions or getattr(xs, "_takanawa_abin", None) is not None):
+            return None
+        import hashlib
+        arrays = (self.ls.fc_sq.data(), fo.data(), fo.sigmas())
+        digest = hashlib.blake2b(b"".join(a.as_numpy_array().tobytes() for a in arrays), digest_size=16).digest()
+        return (scale, digest, self._kept_factors._state_of(indices, fo.crystal_symmetry(), xs, self._held))
+
     def _fourier_data_at_scale(self, scale):
         ls = self.ls
         fo = self.fourier_observations()
         xs = self.model.xray_structure
         indices = self.fourier_indices()
+        key = self._fourier_key(scale, fo, indices)
+        if key is not None and self._fourier_kept is not None and self._fourier_kept[0] == key:
+            # (the difference map, the .fcf and the R1 after merging take the same data of the final structure)
+            return self._fourier_kept[1]
+        data = self._fourier_data_made_at_scale(scale, ls, fo, xs, indices)
+        self._fourier_kept = None if key is None else (key, data)
+        return data
+
+    def _fourier_data_made_at_scale(self, scale, ls, fo, xs, indices):
         f0 = self.fourier_f0(fo, indices)
         if self.extinction is None:
             return fourier.build(indices, fo.crystal_symmetry(), fo.data(), fo.sigmas(),
@@ -2271,15 +2302,24 @@ class Refinement:
         self.build_covariance()
         scale = self.su_scale()
         try:
-            cov = self.covariance_ls().covariance_matrix().matrix_packed_u_as_symmetric().as_numpy_array()
+            packed = self.covariance_ls().covariance_matrix()
         except RuntimeError as error:
             if not _cholesky_failure(error) or self._last_cycle is None or self._linear_transform is not None:
                 raise
             ls, _, scale = self._last_cycle_in_double()
-            cov = ls.covariance_matrix().matrix_packed_u_as_symmetric().as_numpy_array()
+            packed = ls.covariance_matrix()
             self.covariance_of_last_cycle = True
-        return {n: math.sqrt(max(float(row @ cov @ row), 0)) * scale
-                for n, row in self.free_variable_gradients().items()}
+        size = packed.size()
+        order = (math.isqrt(8 * size + 1) - 1) // 2
+        if native_tables.available() and order * (order + 1) // 2 == size:
+            # the packed triangle is read where it is (the dense matrix of 6611 parameters is 350 MB); the product with a
+            # vector differs from the BLAS's in the order of the additions only
+            values = packed.as_numpy_array()
+            return {number: math.sqrt(max(float(native_tables.symmetric_product(values, order, 1.0, row) @ row), 0)) * scale
+                    for number, row in self.free_variable_gradients().items()}
+        cov = packed.matrix_packed_u_as_symmetric().as_numpy_array()
+        return {number: math.sqrt(max(float(row @ cov @ row), 0)) * scale
+                for number, row in self.free_variable_gradients().items()}
 
     def fvar(self):
         """The FVAR values to write: the overall scale factor osf (Fo^2 = osf^2
@@ -2364,6 +2404,14 @@ class Refinement:
             return float("nan")
         return ratio ** 0.5
 
+    def _bijvoet_pairs_of(self, fo_sq):
+        """The number of Friedel pairs among the merged reflections `fo_sq` (a search that takes 3 ms for 120000 reflections, and the
+        su are asked for 5 times in a cycle): made once for each set."""
+        kept = self._bijvoet_pairs
+        if kept is None or kept[0] is not fo_sq:
+            kept = self._bijvoet_pairs = (fo_sq, fo_sq.n_bijvoet_pairs())
+        return kept[1]
+
     def _n_f_of_su(self):
         """n_F of `su_scale`: the number of the reflections that the su counts.  With R_free these are all the merged
         reflections, the free ones too (docs/findings/rfree.md)."""
@@ -2381,7 +2429,7 @@ class Refinement:
                 self._hklf5_n_f = hklf5_module.n_f(self.hklf5, fo_sq.crystal_symmetry(), component)
             n_f = self._hklf5_n_f
         else:
-            n_f = n - fo_sq.n_bijvoet_pairs() if fo_sq.anomalous_flag() else n
+            n_f = n - self._bijvoet_pairs_of(fo_sq) if fo_sq.anomalous_flag() else n
             if self.twin_components and ins is not None and reflections.twin_laws(ins) is not None:
                 if self._twin_n_f is None:
                     component, stop = reflections.hklf4_twst(ins)

@@ -643,6 +643,29 @@ def test_a_product_that_cannot_be_used_again_is_closed_before_the_free_memory_is
     assert fake.bytes_held() == 8 * p2 * p2
 
 
+def test_a_card_that_does_not_answer_when_an_old_product_is_given_back_gets_no_new_one(monkeypatch, fake):
+    monkeypatch.setattr(gpu, "WAIT_LIMIT", 0.2)
+    gpu.product(60, 64, 2).start()
+    fake.stuck("cuStreamQuery")
+    fake.leaks = True
+    asked = fake.count("cuMemAlloc_v2"), fake.count("cuMemGetInfo_v2")
+    with pytest.raises(gpu.GpuError, match="did not answer"):
+        gpu.product(90, 64, 2)
+    assert (fake.count("cuMemAlloc_v2"), fake.count("cuMemGetInfo_v2")) == asked
+
+
+def test_a_card_that_stops_to_answer_while_it_is_given_back_is_asked_nothing_more(monkeypatch, fake):
+    """The queues end with an error (no wait), and then a product does not get an answer: the calls that may hang are left out."""
+    made = gpu.product(60, 64, 2)
+    device = made.device
+    monkeypatch.setattr(device, "wait_for_the_queues", lambda: None)
+    monkeypatch.setattr(made, "close", lambda: setattr(device, "hung", True))
+    fake.leaks = True
+    device.close()
+    for name in ("cuStreamDestroy_v2", "cuModuleUnload", "cuDevicePrimaryCtxRelease_v2"):
+        assert fake.count(name) == 0
+
+
 def test_the_slots_that_are_counted_are_no_more_than_the_blocks(fake):
     """A block takes one slot at most: a structure of 3 blocks asks for 3 slots, not for the threads and two more."""
     p, rows = 500, 256

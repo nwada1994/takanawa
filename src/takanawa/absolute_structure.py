@@ -158,14 +158,15 @@ def _opposite_intensities(refinement, indices):
     from cctbx.array_family import flex
 
     from . import native_rows
+    from .reflections import index_array, miller_indices
 
     xs = refinement.model.xray_structure
-    opposite = flex.miller_index([tuple(-v for v in h) for h in indices])
+    opposite = miller_indices(-index_array(indices))
     native = native_rows.structure_factors(xs, opposite)
     # ABIN: the structure factor at -h is F(-h) + the conjugate of A + iB at h (the Friedel law of the part's density; not A + iB at -h,
     # which, where B is not 0, is the value of another operation; docs/findings/hklf5-abin-twst.md, `ABIN and HKLF 5`, 6)
     partial = getattr(xs, '_takanawa_abin', None)
-    added = (np.conj(partial.at(np.array([tuple(h) for h in indices], dtype=np.int64).reshape(-1, 3)))
+    added = (np.conj(partial.at(index_array(indices)))
              if partial is not None else None)
     if added is None:
         inverted = (miller.set(xs.crystal_symmetry(), opposite, anomalous_flag=True)
@@ -204,13 +205,12 @@ def ordinary(refinement):
         return None
     inverted = _opposite_intensities(refinement, fo.indices())
     scale = ls.scale_factor()
-    weights = ls.weights
-    observed, sigmas, corrected = fo.data(), fo.sigmas(), ls.fc_sq.data()
+    # (numpy arrays at once: np.asarray() of a flex array walks it in Python, in every function that takes one)
+    weights = ls.weights.as_numpy_array()
+    observed, sigmas, corrected = (a.as_numpy_array() for a in (fo.data(), fo.sigmas(), ls.fc_sq.data()))
     if refinement.k_res is not None:
         from . import extinction
-        corrected = np.asarray(ls.fc_sq.data())
-        observed = np.asarray(fo.data())
-        weights = extinction.weights(observed, fo.sigmas(), corrected,
+        weights = extinction.weights(observed, sigmas, corrected,
                                      extinction.b_multipliers(refinement), refinement.k_res,
                                      refinement.a, refinement.b)
         scale = np.sum(weights * observed * corrected) / np.sum(weights * corrected * corrected)

@@ -1235,11 +1235,10 @@ class _RestraintTables:
                     if id(row) not in seen:
                         seen.add(id(row))
                         rows_named.append(row)
-                labels = _distinct_labels([_row_label(row, self.ins)
-                                           for row in rows_named])
-                shown = ', '.join(labels[:3]) or '(no rows)'
-                if len(labels) > 3:
-                    shown += ', +%d more' % (len(labels) - 3)
+                labels, count = _first_row_labels(rows_named, self.ins)
+                shown = ', '.join(labels) or '(no rows)'
+                if count > 3:
+                    shown += ', +%d more' % (count - 3)
                 details.append('%s: %s' % (reason, shown))
             self.out.stars('Warning: takanawa restraint table cycle %d uncertainty: %s'
                            % (cycle, '; '.join(details)))
@@ -2176,6 +2175,40 @@ def _centre_name(ref, ins):
     """The central atom of a DANG row: its name, and its symmetry operation when it is not the identity."""
     name = listing.restraint_atom(ref, ins)
     return name if ref.operation == IDENTITY else '%s (op %s)' % (name, ref.operation)
+
+
+def _first_row_labels(rows, ins, shown=3):
+    """([the first `shown` labels of _distinct_labels([_row_label(row, ins) for row in rows])], the number of rows), made
+    without the label of every row (a table of RIGU and SIMU has more than a hundred thousand, and the warning names three):
+    the labels are made for the first rows and for the rows that can have the same label as one of them, the rows of the same
+    kind whose value, target and sigma agree to the eight digits of the label."""
+    n = len(rows)
+    if n <= 50 * shown:
+        return _distinct_labels([_row_label(row, ins) for row in rows])[:shown], n
+    import numpy as np
+    kinds = np.array([row.kind for row in rows])
+    numbers = [np.fromiter((getattr(row, name) for row in rows), dtype=float, count=n) for name in ("value", "target", "sigma")]
+    near = np.zeros(n, dtype=bool)
+    for head in rows[:shown]:
+        same = kinds == head.kind
+        for column, name in zip(numbers, ("value", "target", "sigma")):
+            x = getattr(head, name)
+            with np.errstate(invalid="ignore"):
+                same &= ((column == x) | (np.abs(column - x) <= 2e-7 * np.maximum(np.abs(column), abs(x)))
+                         | (np.isnan(column) & bool(np.isnan(x))))
+        near |= same
+    near[:shown] = True
+    labels = {int(i): _row_label(rows[int(i)], ins) for i in np.flatnonzero(near)}
+    from collections import Counter
+    counts = Counter(labels.values())
+    first, occurrences = [], Counter()
+    for i in range(shown):
+        label = labels[i]
+        if counts[label] > 1:
+            occurrences[label] += 1
+            label = '%s [row %d]' % (label, occurrences[label])
+        first.append(label)
+    return first, n
 
 
 def _distinct_labels(labels):

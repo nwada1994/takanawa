@@ -122,9 +122,10 @@ def image_rotation(refs, M):
     atom turned by the rotation R of its operation (the translation does not change a covariance)."""
     n = len(refs)
     T = np.zeros((3 * n, 3 * n))
+    inverse = np.linalg.inv(M)
     for i, ref in enumerate(refs):
         R = np.array(sgtbx.rt_mx(ref.operation).r().as_double()).reshape(3, 3)
-        T[3 * i:3 * i + 3, 3 * i:3 * i + 3] = M @ R @ np.linalg.inv(M)
+        T[3 * i:3 * i + 3, 3 * i:3 * i + 3] = M @ R @ inverse
     return T
 
 
@@ -153,6 +154,7 @@ class Measure:
         self.sites = graph.sites
         self.has_su = has_su
         self.notes = {}
+        self._cell_matrices = {}
         self.source = bond_listing.covariance_source(graph, refinement, has_su)
         self.afix = bond_listing.AfixSu(refinement)
 
@@ -196,7 +198,7 @@ class Measure:
         x0 = np.array([c for ref in refs for c in self.cartesian(ref)])
 
         def torsion(x):
-            return geometry.dihedral([tuple(p) for p in x.reshape(4, 3)]).dihedral_model
+            return geometry.dihedral([tuple(p) for p in x.reshape(4, 3).tolist()]).dihedral_model
         jac = np.zeros(12)
         for k in range(12):
             plus, minus = x0.copy(), x0.copy()
@@ -212,8 +214,13 @@ class Measure:
                          + np.array(op.t().as_double()) for ref, op in zip(refs, ops)]
             cell0 = np.array(self.uc.parameters())
 
-            def by_cell(cell, k):
-                m = np.array(uctbx.unit_cell(tuple(float(c) for c in cell)).orthogonalization_matrix()).reshape(3, 3)
+            def by_cell(cell, k, side):
+                # (the matrix of a changed cell is the same for every torsion angle)
+                key = (k, side)
+                if key not in self._cell_matrices:
+                    self._cell_matrices[key] = np.array(
+                        uctbx.unit_cell(tuple(float(c) for c in cell)).orthogonalization_matrix()).reshape(3, 3)
+                m = self._cell_matrices[key]
                 return torsion(np.array([c for f in fractions for c in m @ f]))
             for k in range(6):
                 if cell_su[k]:
@@ -221,7 +228,7 @@ class Measure:
                     h = 1e-6 * max(1.0, cell0[k])
                     plus[k] += h
                     minus[k] -= h
-                    delta = (by_cell(plus, k) - by_cell(minus, k) + 180) % 360 - 180
+                    delta = (by_cell(plus, k, 1) - by_cell(minus, k, -1) + 180) % 360 - 180
                     variance += (delta / (2 * h) * cell_su[k]) ** 2
         return variance
 

@@ -62,6 +62,7 @@ class FakeDriver:
         self.lock = threading.RLock()
         self.exec_lock = threading.RLock()      # the card runs one thing at a time, in the order of its queues
         self.queues = {}                # stream -> [(the addresses that the work touches, what it does)] (lazy)
+        self.asked = set()              # the streams and events that a query found at work (lazy: the first answer is "not ready")
         self.records = {}               # event -> the number of times that it was recorded
         self.completed = {}             # event -> the number of those records that the card has reached
         self.event_stream = {}
@@ -384,14 +385,26 @@ class FakeDriver:
     def _cuStreamQuery(self, stream):
         if "cuStreamQuery" in self.stuck_names:
             return NOT_READY
+        if self._still_at_work(stream, bool(self.queues.get(stream))):
+            return NOT_READY
         self._run(stream)
         return 0
 
     def _cuEventQuery(self, event):
         if "cuEventQuery" in self.stuck_names:
             return NOT_READY
+        if self._still_at_work(event, self.completed.get(event, 0) < self.records.get(event, 0)):
+            return NOT_READY
         self._reach(event, self.records.get(event, 0))
         return 0
+
+    def _still_at_work(self, key, queued):
+        """The first query of a stream or an event with work in its queue finds it unfinished, as on a real card (lazy)."""
+        if not (self.lazy and queued) or key in self.asked:
+            self.asked.discard(key)
+            return False
+        self.asked.add(key)
+        return True
 
     def _cuEventSynchronize(self, event):
         self._reach(event, self.records.get(event, 0))

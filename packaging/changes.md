@@ -9,8 +9,12 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 - A structure that is too small for the card (roughly below 800 parameters at 10 cycles) is left to the CPU, with one line in name.lst.
 - Where no card can be used (no driver, a driver that is too old, too little free memory on the card, an error in the middle of the run), takanawa goes on with the CPU and says so in one line on the screen and in name.lst. On a Mac it always says so: macOS has no CUDA.
 - With several cards the faster one is used (`CUDA_VISIBLE_DEVICES` chooses among them as for any CUDA program).
-- Without `--gpu` nothing changes: the output is the same byte for byte (but for the times).
+- Without `--gpu` the card is not touched.
 - Not tried yet: cards newer than the GTX 10 generation, a computer with two or more cards, a Windows PC with a card (only a stand-in for the driver was), and Olex2 (write `--gpu` in the Command line field of the settings of the method). Please report how it goes.
+
+**Faster with many restraints.** The restraints are put into the normal matrix without the many zeros of their rows. In a structure of 6611 parameters with many RIGU and SIMU they take 1.3 s instead of 75 s in 10 cycles (the whole run 172 s instead of 244 s, on a Ryzen 5 3500 with 6 threads), and the largest use of memory is 4.0 GB instead of 5.8 GB. The results are the same but for rounding in the last digits.
+
+**Faster outside the normal matrix.** The reading of an HKLF 4 file, the tables of a cycle, the difference map, the .fcf and the statistics of the reflections are faster, with the same output: on an Apple M1 (8 threads) a structure of 515 parameters takes 1.35 s instead of 1.62 s and one of 2442 parameters 24.6 s instead of 27.2 s.
 
 **Corrected**
 

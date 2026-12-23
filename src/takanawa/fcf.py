@@ -34,7 +34,7 @@ import numpy as np
 from cctbx import miller
 
 from . import swat as swat_module
-from .reflections import representative
+from .reflections import representative, representative_rows, representative_tuples
 
 # the centring vectors of LATT |n| in shelxl's order (the first is none)
 CENTRING = {
@@ -315,11 +315,10 @@ def calculated_intensities(refinement, fo, abin=True):
     xs = refinement.model.xray_structure
     cs = xs.crystal_symmetry()
     sg = cs.space_group()
-    classes = [tuple(int(v) for v in h) for h in fo.indices()]
     # the LIST 4 classes are the merged data: Friedel opposites are one class
     # only when they are merged (MERG 3; MERG 2 keeps them apart)
-    reps = [representative(h, sg, friedel=not fo.anomalous_flag()) for h in classes]
-    full, _ = fourier_data.structure_factors(reps, cs, xs, held=refinement._held, parts="F", abin=abin)
+    reps_array, reps = representative_rows(fo.indices(), sg, friedel=not fo.anomalous_flag())
+    full, _ = fourier_data.structure_factors(reps_array, cs, xs, held=refinement._held, parts="F", abin=abin)
     components = getattr(refinement, "twin_components", ())
     mates = []
     if getattr(refinement, "twin_law_rows", None) is not None:
@@ -351,6 +350,16 @@ def calculated_intensities(refinement, fo, abin=True):
         # SWAT multiplies F by A(s) (swat.py): Fc^2 and the maximum Fc are those of A F
         a = swat_module.multipliers(
             swat_module.s_squared(xs.unit_cell(), reps, True), *swat.values)[0]
+    extinction = getattr(refinement, "extinction", None)
+    if swat is None and not components:
+        # |F|^2 of every reflection at once (the hypot of the ufunc is the libm's that abs() of one number takes; the array abs()
+        # of a complex array is not the same to the last bit)
+        intensity = squared_amplitudes(full)
+        if extinction is None:
+            return reps, intensity, np.ones(len(reps)), full, a
+        multiplier = np.asarray([extinction.compute(hkl, value, False)[0] for hkl, value in zip(reps, intensity.tolist())],
+                                dtype=float)
+        return reps, intensity, multiplier, full, a
     intensity = []
     for index in range(len(reps)):
         value = float(abs(full[index]) ** 2)
@@ -361,10 +370,17 @@ def calculated_intensities(refinement, fo, abin=True):
                      + sum(component.value * float(abs(factors[index]) ** 2)
                            for component, factors in zip(components, mates)))
         intensity.append(value)
-    extinction = getattr(refinement, "extinction", None)
     multiplier = [extinction.compute(hkl, value, False)[0] if extinction is not None else 1.0
                   for hkl, value in zip(reps, intensity)]
     return reps, np.asarray(intensity, dtype=float), np.asarray(multiplier, dtype=float), full, a
+
+
+def squared_amplitudes(factors):
+    """|F|^2 of an array of complex structure factors: the bits of abs(F) ** 2 made one by one (hypot(re, im), and
+    the pow of the libm, which differs from the product in the last bit for one number in a thousand)."""
+    factors = np.asarray(factors, dtype=complex)
+    amplitude = np.hypot(factors.real, factors.imag)
+    return np.float_power(amplitude, 2.0)
 
 
 def written_indices(refinement, reps):
@@ -466,38 +482,36 @@ def document(refinement, ins, name, list_code, vector_length=VECTOR_LENGTH):
     header_only = []        # the free reflections that LIST 6 leaves out (the resolution of the header has them)
     if list_code == 6:
         data = refinement.fourier_data()
-        reps = [representative(h, sg, friedel=True) for h in data.indices]
+        reps_array, reps = representative_rows(data.indices, sg, friedel=True)
         if refinement.hklf5 is not None:
             # HKLF 5 data: the header maximum is that of the mixed intensity (below), so that only F0 is calculated; the
             # extinction is in the Fo^2 and sigma of `data` (Refinement.fourier_data), and SWAT is not verified with HKLF 5 data
             assert getattr(refinement, "swat", None) is None, "SWAT with HKLF 5 data"
-            full, zero = None, fourier_data.structure_factors(reps, cs, xs, held=refinement._held, parts="F0")[1]
+            full, zero = None, fourier_data.structure_factors(reps_array, cs, xs, held=refinement._held, parts="F0")[1]
             magnitudes = []
         else:
-            full, zero = fourier_data.structure_factors(reps, cs, xs, held=refinement._held)
+            full, zero = fourier_data.structure_factors(reps_array, cs, xs, held=refinement._held)
             if getattr(refinement, "twin_law_rows", None) is not None:
                 zero = refinement.class_f0(data, reps)
             # the maximum |F| is over both Friedel opposites of each class
-            mates, _ = fourier_data.structure_factors([tuple(-v for v in r) for r in reps], cs, xs, held=refinement._held,
-                                                      parts="F")
-            magnitudes = list(abs(full)) + list(abs(mates))
+            mates, _ = fourier_data.structure_factors(-reps_array, cs, xs, held=refinement._held, parts="F")
+            magnitudes = abs(full).tolist() + abs(mates).tolist()
         a = np.ones(len(reps))
         swat = getattr(refinement, "swat", None)
         if swat is not None:
             # SWAT multiplies F by A(s) (swat.py): the Fc and the maximum Fc are those of A F
             a = swat_module.multipliers(
                 swat_module.s_squared(xs.unit_cell(), reps, True), *swat.values)[0]
-            magnitudes = list(abs(full) * a) + list(abs(mates) * a)
+            magnitudes = (abs(full) * a).tolist() + (abs(mates) * a).tolist()
         # (a class of a general twin has the |F0| and the phase of its last member's line (in the order of this file), where that member's
         # first component is absent and it is written under the index of a component: Refinement.class_f0, fourier_data.build)
-        amplitudes = np.abs(zero)
-        for hkl, fo, sig, z, amplitude, multiplier in zip(reps, data.fo_sq, data.sigma, zero, amplitudes, a):
-            rows.append(Reflection(hkl=hkl, f_sq_meas=float(fo), f_sq_sigma=float(sig),
-                                   f_calc=float(amplitude * multiplier), phase=phase_degrees(z)))
+        calculated = (np.abs(zero) * a).tolist()
+        rows += [Reflection(hkl, 0.0, fo, sig, calc, phase_degrees(z))
+                 for hkl, fo, sig, calc, z in zip(reps, data.fo_sq.tolist(), data.sigma.tolist(), calculated, zero.tolist())]
         free = getattr(refinement, "free", None)
         if free is not None and free.n_free and refinement.hklf5 is None:
             # LIST 6 has none of the free reflections, but the header (the maximum |F| and the resolution) counts them
-            free_reps = [representative(tuple(int(v) for v in h), sg, friedel=True) for h in free.free.indices()]
+            free_reps = representative_tuples(free.free.indices(), sg, friedel=True)
             header_only = list(free_reps)
             f_free, _ = fourier_data.structure_factors(free_reps, cs, xs, held=refinement._held, parts="F", abin=False)
             f_mate, _ = fourier_data.structure_factors([tuple(-v for v in r) for r in free_reps], cs, xs,
@@ -506,7 +520,7 @@ def document(refinement, ins, name, list_code, vector_length=VECTOR_LENGTH):
             if swat is not None:
                 a_free = swat_module.multipliers(
                     swat_module.s_squared(xs.unit_cell(), free_reps, True), *swat.values)[0]
-            magnitudes += list(abs(f_free) * a_free) + list(abs(f_mate) * a_free)
+            magnitudes += (abs(f_free) * a_free).tolist() + (abs(f_mate) * a_free).tolist()
     elif refinement.hklf5 is not None:
         # HKLF 5 (docs/findings/hklf5-abin-twst.md, T-1b): one row for each measurement, in the order of the file,
         # under its label, however many times an index is there; Fc^2 is the mixed intensity of its group.  With EXTI it
@@ -530,12 +544,15 @@ def document(refinement, ins, name, list_code, vector_length=VECTOR_LENGTH):
         magnitudes = []
         for fo, status in _observation_sets(refinement):
             reps, intensity, multiplier, full, a = calculated_intensities(refinement, fo, abin=status == "o")
-            magnitudes += list(abs(full) * a)
+            magnitudes += (abs(full) * a).tolist()
             # (a negative mixed intensity, of a twin with a BASF below 0, is written as 0.00, as for HKLF 5 data: docs/findings/twin.md, 0.4.0)
             written, lines = written_indices(refinement, reps)
-            for hkl, own, count, value, sig, i, m in zip(written, reps, lines, fo.data(), fo.sigmas(), intensity, multiplier):
-                rows.append(Reflection(hkl=hkl, order=own, lines=int(count), f_sq_calc=max(float(i), 0.0), f_sq_meas=float(value) / (k * m),
-                                       f_sq_sigma=float(sig) / (k * m), status=status))
+            scale = k * multiplier
+            calculated = np.maximum(intensity, 0.0).tolist()
+            measured = (fo.data().as_numpy_array() / scale).tolist()
+            sigmas = (fo.sigmas().as_numpy_array() / scale).tolist()
+            for hkl, own, count, calc, meas, sig in zip(written, reps, lines.tolist(), calculated, measured, sigmas):
+                rows.append(Reflection(hkl, calc, meas, sig, 0.0, 0.0, status, own, count))
     components = getattr(refinement, "twin_components", ())
     if refinement.hklf5 is not None:
         # the header maximum of HKLF 5 data is the square root of the largest mixed intensity, LIST 6 as well as LIST 4

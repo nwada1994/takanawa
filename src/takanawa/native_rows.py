@@ -33,7 +33,7 @@ try:
 except ImportError:
     CPU_FEATURES = {}
 
-VERSION = 7                 # of the interface (tk_version): a library of another version is not used
+VERSION = 8                 # of the interface (tk_version): a library of another version is not used
 SUFFIXES = {"darwin": ".dylib", "win32": ".dll"}
 SPARE_BYTES = 2 ** 28       # the parts of the normal matrix that may wait for their turn
 P = ctypes.c_void_p
@@ -78,6 +78,8 @@ def _load():
         function.restype = None
     lib.tk_rows.restype = lib.tk_rows_single.restype = ctypes.c_int
     lib.tk_source.restype = ctypes.c_char_p
+    lib.tk_restraint_pairs.argtypes = [I, I, I, P, P, P, P, P, P]       # restraints.py
+    lib.tk_restraint_pairs.restype = I
     return lib
 
 

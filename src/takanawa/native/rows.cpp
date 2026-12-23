@@ -512,6 +512,172 @@ TK_API void tk_pack(int64_t n, const double *dense, double *packed) {
     }
 }
 
+// The tables of a cycle (cycle_tables.py) read a covariance matrix kept as a packed upper triangle by rows, scaled by `factor`,
+// without a dense copy of it.  The element is (a * factor) as the dense matrix `dense *= factor` has it, and with `scales`
+// (not NULL) (a * factor) * (scales_i * scales_j), as that matrix times np.outer(scales, scales) has it.
+//
+// The pairs i < j whose correlation ((a_ij factor) inverse_i) inverse_j is large: |c| > limit, or |c| >= limit with `inclusive`,
+// in the order of the rows.  Their number is returned; the first `capacity` of them are written.
+TK_API int64_t tk_large_correlations(int64_t n, const double *packed, double factor, const double *scales, const double *inverse,
+                                     double limit, int64_t inclusive, int64_t capacity, int32_t *first, int32_t *second,
+                                     double *value) {
+    int64_t count = 0;
+    for (int64_t i = 0; i < n; i++) {
+        const double *RESTRICT row = packed;
+        const double inverse_i = inverse[i];
+        for (int64_t j = i + 1; j < n; j++) {
+            double a = row[j - i] * factor;
+            if (scales) a *= scales[i] * scales[j];
+            const double c = (a * inverse_i) * inverse[j];
+            const double magnitude = fabs(c);
+            if (inclusive ? magnitude >= limit : magnitude > limit) {
+                if (count < capacity) {
+                    first[count] = static_cast<int32_t>(i);
+                    second[count] = static_cast<int32_t>(j);
+                    value[count] = c;
+                }
+                count++;
+            }
+        }
+        packed += n - i;
+    }
+    return count;
+}
+
+// y = A x for the symmetric matrix A of that packed triangle (the elements as above): y_i is the sum of the products of the
+// columns before i (in the order of the rows that came first) and then of the sum of the rest of its row.  One thread.
+TK_API void tk_symmetric_product(int64_t n, const double *packed, double factor, const double *scales, const double *x,
+                                 double *y) {
+    for (int64_t i = 0; i < n; i++) y[i] = 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        const double *RESTRICT row = packed;
+        const double xi = x[i];
+        double d = row[0] * factor;
+        if (scales) d *= scales[i] * scales[i];
+        double sum = d * xi;
+        for (int64_t j = i + 1; j < n; j++) {
+            double a = row[j - i] * factor;
+            if (scales) a *= scales[i] * scales[j];
+            sum += a * x[j];
+            y[j] += a * xi;
+        }
+        y[i] += sum;
+        packed += n - i;
+    }
+}
+
+// The lines of an HKLF 4 file as iotbx reads them (its Fortran emulation, `(3i4,2f8.0,i4,f8.4)`): `   1   2   3  123.45   12.34` of
+// exactly `width` = 28 characters, or 32 with the number of the batch (an integer or blanks) after them, and a line feed, up to
+// the line of 0 0 0.  A number is not the nearest double to its text: fable's
+// string_to_double adds the digits (the first that is not 0 times 1, each next one times 1e-1, 1e-2, ...) and then multiplies
+// or divides by a power of ten made of 1e1, 1e2, 1e4, ...; with `use_fma` each sum is one fused multiply-add, as the C++ of
+// iotbx is where the compiler fused it (arm64).  Returns the number of lines read, or -1 where a line is not of that form (the
+// caller then asks iotbx), or -2 where `capacity` is too small.
+namespace {
+const double TENTHS[17] = {1e0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12, 1e-13, 1e-14, 1e-15, 1e-16};
+const double TENS[4] = {1e1, 1e2, 1e4, 1e8};
+
+// blanks, a minus, digits (4 characters)
+bool fixed_int(const char *f, int width, int32_t *value) {
+    int i = 0;
+    while (i < width && f[i] == ' ') i++;
+    bool negative = false;
+    if (i < width && f[i] == '-') { negative = true; i++; }
+    if (i >= width) return false;
+    int32_t v = 0;
+    for (; i < width; i++) {
+        if (f[i] < '0' || f[i] > '9') return false;
+        v = v * 10 + (f[i] - '0');
+    }
+    *value = negative ? -v : v;
+    return true;
+}
+
+// blanks, a minus, digits, a point, digits (8 characters)
+bool fixed_double(const char *f, int width, bool use_fma, double *value) {
+    int i = 0;
+    while (i < width && f[i] == ' ') i++;
+    bool negative = false;
+    if (i < width && f[i] == '-') { negative = true; i++; }
+    double result = 0;
+    bool had_dot = false, had_19 = false, had_digit_before_dot = false;
+    int rexp = -1, dexp = 0, points = 0;
+    for (; i < width; i++) {
+        const char c = f[i];
+        if (c == '.') {
+            if (!had_digit_before_dot || ++points > 1) return false;
+            had_dot = true;
+            continue;
+        }
+        if (c < '0' || c > '9') return false;
+        if (!had_dot) had_digit_before_dot = true;
+        const int d = c - '0';
+        if (d != 0) {
+            had_19 = true;
+            if (dexp <= 16) {
+#if defined(__aarch64__) || defined(__FMA__)
+                // one instruction; elsewhere fma() would be a call of the C library, which the Windows library (built without it)
+                // does not have, and a machine without the instruction is not one where iotbx has its sums fused
+                if (use_fma) result = fma(static_cast<double>(d), TENTHS[dexp], result); else
+#else
+                if (use_fma) return false; else
+#endif
+                result = result + d * TENTHS[dexp];
+            }
+        }
+        if (had_19) {
+            if (!had_dot) rexp++;
+            dexp++;
+        } else if (had_dot) {
+            rexp--;
+        }
+    }
+    if (points != 1) return false;
+    if (negative) result *= -1;
+    int exp_int = rexp;
+    const bool shrink = exp_int < 0;
+    if (shrink) exp_int = -exp_int;
+    double scale = 1;
+    for (int bit = 0; exp_int != 0 && bit < 4; bit++) {
+        if (exp_int & 1) scale *= TENS[bit];
+        exp_int >>= 1;
+    }
+    if (exp_int != 0) return false;
+    *value = shrink ? result / scale : result * scale;
+    return true;
+}
+}  // namespace
+
+TK_API int64_t tk_read_hklf(const char *text, int64_t length, int64_t capacity, int32_t *hkl, double *data, double *sigma,
+                            int64_t use_fma, int64_t width) {
+    if (width != 28 && width != 32) return -1;
+    int64_t n = 0;
+    for (int64_t pos = 0; pos < length; pos += width + 1) {
+        if (pos + width > length || (pos + width < length && text[pos + width] != '\n')) return -1;
+        const char *line = text + pos;
+        int32_t h[3];
+        for (int k = 0; k < 3; k++)
+            if (!fixed_int(line + 4 * k, 4, h + k)) return -1;
+        double fo, so;
+        if (!fixed_double(line + 12, 8, use_fma != 0, &fo) || !fixed_double(line + 20, 8, use_fma != 0, &so)) return -1;
+        if (width == 32) {
+            int32_t batch;
+            bool blank = true;
+            for (int k = 28; k < 32; k++) blank = blank && line[k] == ' ';
+            if (!blank && !fixed_int(line + 28, 4, &batch)) return -1;
+        }
+        if (h[0] == 0 && h[1] == 0 && h[2] == 0) return n;
+        if (n >= capacity) return -2;
+        hkl[3 * n] = h[0];
+        hkl[3 * n + 1] = h[1];
+        hkl[3 * n + 2] = h[2];
+        data[n] = fo;
+        sigma[n] = so;
+        n++;
+    }
+    return n;
+}
+
 // sum += part, both row-major n x n, the upper triangle only.
 TK_API void tk_add_upper(int64_t n, const double *part, double *sum) {
     for (int64_t i = 0; i < n; i++) {
@@ -550,10 +716,39 @@ TK_API void tk_add_upper_float(int64_t n, const float *part, double *sum) {
     }
 }
 
-TK_API int64_t tk_version() { return 7; }
+TK_API int64_t tk_version() { return 8; }
 
 // The first 16 digits of the SHA-256 of this file when the library was built (scripts/build_native.sh).
 #ifndef TK_SOURCE
 #define TK_SOURCE ""
 #endif
 TK_API const char *tk_source() { return TK_SOURCE; }
+
+// The products that the rows of a restraint make in the normal matrix (docs/findings/restraint-speed.md).  The rows
+// first..last-1 are sparse (CSR: indptr, cols, vals), and for each of them, each pair of entries p, q with cols[p] <= cols[q]
+// gives one product scale[row] * vals[p] * vals[q] for the place (cols[p], cols[q]) of the packed upper triangle (by rows) of
+// the matrix of order n, in the order of the rows, then p, then q.  A column that a row has twice (the two atoms of a
+// distance to one of its own images) makes the products of its entries one by one, which add up to the square of their sum.
+// The caller adds the products to its matrix in this order, which does not depend on the threads.  `index` and `value` must
+// have room for the sum of the squares of the numbers of entries of the rows; the number of products is returned.
+TK_API int64_t tk_restraint_pairs(int64_t n, int64_t first, int64_t last, const int64_t *indptr, const int32_t *cols,
+                                  const double *vals, const double *scale, int64_t *index, double *value) {
+    int64_t k = 0;
+    for (int64_t r = first; r < last; r++) {
+        const int64_t begin = indptr[r], end = indptr[r + 1];
+        for (int64_t p = begin; p < end; p++) {
+            const int64_t i = cols[p];
+            const double sv = scale[r] * vals[p];
+            const int64_t base = i * n - i * (i + 1) / 2;
+            for (int64_t q = begin; q < end; q++) {
+                const int64_t j = cols[q];
+                if (i <= j) {
+                    index[k] = base + j;
+                    value[k] = sv * vals[q];
+                    k++;
+                }
+            }
+        }
+    }
+    return k;
+}

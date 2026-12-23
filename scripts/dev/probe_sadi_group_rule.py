@@ -79,8 +79,8 @@ HYPOTHESES = ('none', 'pair', 'pair_in', 'group_max', 'group_rms', 'dev')
 def tk_su(directory, hypothesis, dists, sigma):
     original = restraints.evaluate_equivalent_distances
 
-    def patched(groups, xs, rp):
-        rows = original(groups, xs, rp)
+    def patched(groups, xs, rp, *more):
+        rows = original(groups, xs, rp, *more)
         m = len(groups[0].pairs)
         rows.weights = weights(hypothesis, m, groups[0].sigma, rows.delta, dists)
         return rows
