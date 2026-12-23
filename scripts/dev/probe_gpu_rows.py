@@ -219,7 +219,8 @@ def command_memory(args):
     free_before, total = dev.memory()
     product = gpu.product(p, block)
     free_product, _ = dev.memory()
-    rows = gpu_rows.Rows(product, structure, fo, sigma, None, kernel, block)
+    lines = NS(single=True, offsets=np.arange(n + 1), kind=np.zeros(n, dtype=np.int64), label=np.arange(n), absent=None)
+    rows = gpu_rows.Rows(product, structure, fo, sigma, None, kernel, block, lines)
     rows.profile = {}
     correction = NS(extinction=None, swat=None)
     rows.prepare(kernel, 1.0, 0.1, 0.0, correction)
