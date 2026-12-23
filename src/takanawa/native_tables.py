@@ -112,9 +112,12 @@ def _calibrated():
 
             import iotbx.shelx.hklf
 
-            rng = np.random.default_rng(20261224)
-            mantissa = np.concatenate([rng.integers(-99999999, 99999999, 500) // 10 ** rng.integers(0, 7, 500),
-                                       [0, 1, -1, 5, -5, 99999999, -9999999, 10, 100, 1000, 12345, -12345, 7]])
+            # (a congruential generator: numpy.random takes 20 ms to import)
+            state, mantissa = 20261224, []
+            for i in range(500):
+                state = (state * 6364136223846793005 + 1442695040888963407) & 0xFFFFFFFFFFFFFFFF
+                mantissa.append((state >> 33) % 199999999 - 99999999 >> (3 * (i % 7)) if i % 5 else (state >> 40) % 1999 - 999)
+            mantissa += [0, 1, -1, 5, -5, 99999999, -9999999, 10, 100, 1000, 12345, -12345, 7]
             lines = ["%4d%4d%4d%8.2f%8.2f" % (i % 11 - 5, i % 7 - 3, i % 5 + 1, m / 100.0, abs(m) / 300.0) for i, m in enumerate(mantissa)]
             lines = [line for line in lines if len(line) == 28]
             text = "\n".join(lines) + "\n   0   0   0    0.00    0.00\n"
