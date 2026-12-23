@@ -112,6 +112,14 @@ def component_factors(indices, scalar_indices, symmetry, xs, held=None, abin=Tru
         add = None if partial is None else np.asarray(partial.at(indices), dtype=complex)
         full = native_rows.intensities(kernel, len(indices), 1, add)[0]
     else:
+        # (without the kernel, or with atoms held at a floor of the Debye-Waller exponent: the factors of the line's own index, which are
+        # those of the measurement where the matrix keeps the metric of the lattice; for another one the numbers would not be
+        # shelxl's, and they are not given)
+        scalar = np.array([tuple(h) for h in scalar_indices], dtype=np.int64).reshape(-1, 3)
+        unit_cell = xs.unit_cell()
+        if not np.allclose(twin.d_star_sq(unit_cell, indices), twin.d_star_sq(unit_cell, scalar), rtol=1e-9, atol=0.0):
+            raise NotImplementedError("the lines of a twin with a matrix that does not keep the metric of the lattice need takanawa's C++ "
+                                      "kernel, and not an atom whose U is below the floor of the Debye-Waller exponent")
         full = structure_factors(indices, symmetry, xs, held, parts="F0" if zero_fdp else "F", abin=abin)[0 if not zero_fdp else 1]
     return np.where(absent, 0.0, full)
 

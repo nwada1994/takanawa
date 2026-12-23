@@ -227,3 +227,38 @@ def test_a_reflection_that_the_centring_extinguishes_stays_where_another_compone
     first = reflections.twin_statistics_set(merged, ins, 1)
     assert first.size() == 1
     assert reflections.laue_count(first) == 1
+
+
+@pytest.mark.parametrize('symbol, law, keeps', [
+    ('P 21 21 21', (0, 1, 0, 1, 0, 0, 0, 0, -1), True),     # the exchange of a and b normalises the point group 222
+    ('P 21 21 21', (1, 0, 0, 0, 1, 0, 1, 0, 1), False),     # (h, k, h + l) does not
+    ('P 1 21/c 1', (1, 0, 1, 0, -1, 0, 0, 0, -1), True),
+    ('P 1 21/c 1', (1, 0, 0, 0, 1, 0, 1, 0, 1), True),      # a shear in the plane that the 2-fold axis is normal to commutes with it
+    ('P 1 21/c 1', (1, 0, 0, 1, 1, 0, 0, 0, 1), False),     # one along the axis does not
+    ('I 1 2 1', (0, 1, 0, 0, 0, 1, 1, 1, 1), False),
+    ('P -1', (1, 0, 1, 0, -1, 0, 0, 0, -1), True),          # every matrix normalises the point group of P-1
+    ('R -3 :H', (-1, 0, 0, 0, -1, 0, 0, 0, 1), True),
+])
+def test_a_matrix_that_does_not_keep_the_point_group_is_told(symbol, law, keeps):
+    assert twin.keeps_point_group(group(symbol), [np.array(law).reshape(3, 3)]) is keeps
+
+
+def test_the_kernel_is_needed_for_a_matrix_that_does_not_keep_the_point_group():
+    cell = uctbx.unit_cell((7.0, 7.0, 7.0, 90, 90, 90))
+    g = group('P 21 21 21')
+    assert twin.needs_kernel(cell, g, [np.array([[0, 1, 0], [1, 0, 0], [0, 0, -1]])]) is None
+    assert 'metric' in twin.needs_kernel(cell, g, [np.array([[1, 0, 0], [0, 1, 0], [1, 0, 1]])])
+    # (the cyclic permutation of the axes keeps the metric of a cubic cell and takes the 2-fold axis of P2 to another axis)
+    cyclic = np.array([[0, 1, 0], [0, 0, 1], [1, 0, 0]])
+    assert twin.needs_kernel(cell, group('P 1 2 1'), [cyclic, cyclic @ cyclic]) == 'a matrix that does not keep the point group'
+    assert twin.needs_kernel(cell, group('P 2 2 2'), [cyclic, cyclic @ cyclic]) is None
+
+
+def test_the_lines_of_a_matrix_that_changes_the_spacing_are_not_calculated_without_the_kernel():
+    """The fallback of component_factors takes the form factors of the line's own index: it is shelxl's only where d* is the measurement's."""
+    xs = ti.build.build(ti.ins_for((8.0, 9.0, 10.0, 90, 90, 90), group('P 1'), [('C', [0.1, 0.2, 0.3], 1.0)], (1, 0, 0, 0, 1, 0, 0, 0, 1), 2,
+                                    None, 0)).xray_structure
+    fourier_data.component_factors([(1, 0, 0)], [(1, 0, 0)], xs.crystal_symmetry(), xs, absent=np.array([False]))
+    with pytest.raises(NotImplementedError, match='metric of the lattice'):
+        # (the kernel is used where there is one; the fallback is what an atom held at a floor of the exponent takes)
+        fourier_data.component_factors([(1, 0, 0)], [(0, 1, 0)], xs.crystal_symmetry(), xs, held={0: -1.0}, absent=np.array([False]))

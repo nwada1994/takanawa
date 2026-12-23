@@ -44,12 +44,25 @@ def test_refinement_stops_on_a_twin_with_the_linear_transform_path(old, new):
 
 def test_refinement_stops_with_the_atom_when_a_twin_has_a_u_below_the_floor():
     """The BLAS-3 twin rows do not carry the Debye-Waller correction of dwcut: the run stops
-    with the atom and the place, not with a NotImplementedError from inside the rows."""
+    with the atom and the place (at the input, in `_setup`, which every cycle and the final statistics run too), not with a
+    NotImplementedError from inside the rows and not, at L.S. 0, with numbers from smtbx's own route."""
     ins, hkl = case(79, .3)
-    refinement = twin_refinement(ins.replace(S1, 'S1 3 0.02974 0.10990 0.72576 11.00000 -0.2'), hkl)
-    assert refinement._held
     with pytest.raises(ValueError, match=r'TWIN with an atom whose U is below the floor .*S1.*in the input'):
-        refinement.cycle()
+        twin_refinement(ins.replace(S1, 'S1 3 0.02974 0.10990 0.72576 11.00000 -0.2'), hkl)
+
+
+def test_a_general_twin_with_a_u_below_the_floor_stops_at_l_s_0_too(tmp_path):
+    """At L.S. 0 no row is built, and the statistics came from smtbx's route, whose components are not shelxl's for a centred lattice."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'shelxl'))
+    import re
+    import twin_inputs as ti
+    ins, hkl, _ = ti.make('C 1 2/c 1', 305, (1, 0, 1, 0, -1, 0, 0, 0, -1), 2, fractions=[0.6, 0.4], cycles=0, absent=True)
+    name = ti.atom_names(ins)[2]
+    ins = re.sub(r'^(%s \d+ \S+ \S+ \S+ \S+ )\S+' % name, r'\g<1>-0.3', ins, count=1, flags=re.M).replace('FVAR 1.0', 'FVAR 0.97')
+    (tmp_path / 'a.ins').write_text(ins)
+    (tmp_path / 'a.hkl').write_text(hkl)
+    with pytest.raises(ValueError, match=r'TWIN with an atom whose U is below the floor .*in the input'):
+        job.refine_files(tmp_path / 'a.ins', strict=True)
 
 
 def test_a_twin_without_a_low_u_still_runs_a_cycle():

@@ -91,7 +91,35 @@ def needs_kernel(unit_cell, group, law_rows):
         return "a lattice with a centring"
     if not keeps_metric(unit_cell, laws):
         return "a matrix that does not keep the metric of the lattice"
+    if not keeps_point_group(group, laws):
+        return "a matrix that does not keep the point group"
     return None
+
+
+def keeps_point_group(group, laws):
+    """Whether every matrix of `laws` (integers, the components' laws) takes the point group of `group` to itself (L P L^-1 is one of
+    its operations for each of them: the normaliser).  The intensity of the component of a measurement is then the same whichever
+    equivalent index of the measurement the matrix is given, as smtbx's own route has it (it gives the matrix the index it keeps the
+    class by, SHELXL the largest (l, k, h) of the class); otherwise the two differ."""
+    operations = {tuple(np.rint(m).astype(np.int64).flat) for m in point_group(group)}
+    for law in laws:
+        law = np.asarray(law, dtype=float)
+        determinant = round(np.linalg.det(law))
+        if determinant == 0:
+            return False
+        inverse = np.rint(np.linalg.inv(law)).astype(np.int64)
+        law = np.rint(law).astype(np.int64)
+        if any(tuple((law @ np.rint(m).astype(np.int64) @ inverse).flat) not in operations for m in point_group(group)):
+            return False
+    return True
+
+
+def d_star_sq(unit_cell, hkl):
+    """1/d^2 of the integer indices (n x 3), as a numpy array."""
+    m = unit_cell.reciprocal_metrical_matrix()
+    g = np.array([[m[0], m[3], m[4]], [m[3], m[1], m[5]], [m[4], m[5], m[2]]])
+    hkl = np.asarray(hkl, dtype=float).reshape(-1, 3)
+    return np.einsum("ni,ij,nj->n", hkl, g, hkl)
 
 
 def point_group(group):

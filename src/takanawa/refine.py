@@ -833,6 +833,17 @@ class Refinement:
         if self._linear_transform is not None:
             self.ls.linear_covariance = self._linear_covariance
         if self._held:
+            if self.twin_components:
+                # an atom whose U is below the floor (in the input, or after the last cycle) takes the Debye-Waller correction (dwcut),
+                # which the lines of a twin do not carry (the BLAS-3 rows of normal_eqns refuse it, and at L.S. 0 the statistics would
+                # silently come from smtbx's own route, which makes other components than SHELXL does: a general twin with a matrix whose
+                # numbers are not integers, a centred lattice, a matrix that does not keep the point group).  `_setup` runs at the input
+                # and at the start of every cycle and of the final statistics
+                labels = [self.model.xray_structure.scatterers()[i].label for i in sorted(self._held)]
+                raise ValueError("TWIN with an atom whose U is below the floor of the Debye-Waller "
+                                 "exponent (%s%s, %s) is not verified yet"
+                                 % (labels[0], " and %d more" % (len(labels) - 1) if len(labels) > 1 else "",
+                                    "in the input" if not self.cycles else "after cycle %d" % len(self.cycles)))
             if self.twin_fractions:
                 # the correction is made at the index of the measurement; the components of an HKLF 5 group have
                 # their own indices (the rows of step T-1a carry no such correction)
@@ -847,6 +858,17 @@ class Refinement:
                 raise NotImplementedError("ABIN with an atom whose U is below the floor of the Debye-Waller "
                                           "exponent (%s) is not verified yet" % labels[0])
             self.ls.dw_correction = dwcut.Correction(self.model.xray_structure, self._held)
+        if self.twin_law_rows and not native_rows.usable(self.ls):
+            # a general twin that the kernel does not take (a weighting that is not SHELXL's, a mask, extinction of another program) falls to
+            # smtbx's own route, which has the components of the measured index and the number of the centring translations for an index
+            # that the lattice extinguishes: it is SHELXL's only where the matrices are integers that keep the metric and the point group,
+            # in a lattice with no centring
+            from . import twin as twin_module
+            reason = twin_module.needs_kernel(self.model.xray_structure.unit_cell(), self.model.xray_structure.space_group(),
+                                              self.twin_law_rows)
+            if reason:
+                raise NotImplementedError("a general TWIN with %s is calculated on takanawa's C++ kernel only, which this refinement "
+                                          "does not use" % reason)
 
     @property
     def basf_fractions(self):
@@ -1069,16 +1091,7 @@ class Refinement:
         self._setup()
         self.timing["Structure factors and derivatives"] += time.perf_counter() - setup_started
         sites_at_start = tuple(tuple(site) for site, _ in self._atoms())
-        if self._held and self.twin_components:
-            # an atom whose U is below the floor (in the input, or after the last cycle) takes
-            # the Debye-Waller correction (dwcut), which the BLAS-3 twin rows do not carry
-            # (normal_eqns); stop here with the atom instead of in the rows.  (HKLF 5 data stop
-            # in `_setup`, which has run above: `twin_fractions` are never empty then)
-            labels = [self.model.xray_structure.scatterers()[i].label for i in sorted(self._held)]
-            raise ValueError("TWIN with an atom whose U is below the floor of the Debye-Waller "
-                             "exponent (%s%s, %s) is not verified yet"
-                             % (labels[0], " and %d more" % (len(labels) - 1) if len(labels) > 1 else "",
-                                "in the input" if not self.cycles else "after cycle %d" % len(self.cycles)))
+        # (an atom whose U is below the floor stops a TWIN in `_setup`, which has run above)
         self._set_weighting()
         # the solver's shifts and the listing use one covariance matrix
         self._origin_was_applied = True
