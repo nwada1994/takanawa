@@ -208,3 +208,19 @@ def test_read_hklf4_gives_the_same_array_with_and_without_the_kernel(monkeypatch
     assert np.array_equal(with_kernel.sigmas().as_numpy_array(), without.sigmas().as_numpy_array())
     assert with_kernel.anomalous_flag() == without.anomalous_flag() and with_kernel.is_xray_intensity_array()
     assert [str(x) for x in with_kernel.info().labels] == [str(x) for x in without.info().labels]
+
+
+@needs
+def test_the_su_of_the_free_variables_do_not_depend_on_the_route_of_the_covariance_matrix(monkeypatch):
+    """COD 2023249 has a free variable (a PART with FVAR): its su from the packed triangle and from the dense matrix agree to the
+    order of the additions."""
+    r = refinement("2023249")
+    r.run(2)
+    r.evaluate()
+    packed_route = r.free_variable_su()
+    assert packed_route and all(value > 0 for value in packed_route.values())
+    monkeypatch.setattr(native_tables, "available", lambda: False)
+    dense_route = r.free_variable_su()
+    assert packed_route.keys() == dense_route.keys()
+    for number in packed_route:
+        assert packed_route[number] == pytest.approx(dense_route[number], rel=1e-12)
