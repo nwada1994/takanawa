@@ -167,7 +167,8 @@ def test_shared_fvar_is_identified_by_data_even_with_inactive_lower_bound():
     assert r.free_variable_su()[2] > 0
 
 
-def test_covariance_for_reporting_includes_cycle_damping_once():
+def test_covariance_for_reporting_includes_cycle_damping_once(monkeypatch):
+    monkeypatch.setenv('TAKANAWA_DOUBLE', '1')      # the matrix that is there is kept (one made in single precision is not: below)
     r = refinement('DFIX 1.6 .02 C1 C2')
     packed = r.ls.normal_matrix_packed_u()
     before = np.asarray(packed).copy()
@@ -181,6 +182,18 @@ def test_covariance_for_reporting_includes_cycle_damping_once():
     assert r.ls.normal_matrix_packed_u().matrix_packed_u_as_symmetric().as_numpy_array() == pytest.approx(normal)
     assert r.ls.covariance_matrix(normalised_by_goof=False).matrix_packed_u_as_symmetric().as_numpy_array() == pytest.approx(
         np.linalg.inv(normal)/r.ls.sum_w_yo_sq(), rel=1e-9, abs=1e-10)
+
+
+def test_a_matrix_made_in_single_precision_is_made_again_in_double_for_the_covariance_and_damped_once(monkeypatch):
+    monkeypatch.delenv('TAKANAWA_DOUBLE', raising=False)
+    r = refinement('DFIX 1.6 .02 C1 C2')
+    if not r.ls.built_single:
+        pytest.skip('the C++ kernel (or its single-precision product) is not there')
+    r.build_covariance()
+    assert not r.ls.built_single and r.ls.covariance_damped
+    once = np.asarray(r.ls.normal_matrix_packed_u()).copy()
+    r.build_covariance()
+    assert np.array_equal(np.asarray(r.ls.normal_matrix_packed_u()), once)
 
 
 @pytest.mark.parametrize('pair', [('C3','H3A'), ('O1','H3A')])

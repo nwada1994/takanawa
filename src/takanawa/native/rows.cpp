@@ -540,16 +540,17 @@ TK_API void tk_weigh_float(int64_t n, int64_t p, const double *w, const double *
     }
 }
 
-// part (double) = the upper triangle of part32 (float), both row-major n x n.
-TK_API void tk_widen_upper(int64_t n, const float *part32, double *part) {
+// sum += part (the float widened), both row-major n x n, the upper triangle only: tk_add_upper for the product of a block
+// that `ssyrk` made in float (the same bits as widening it first).
+TK_API void tk_add_upper_float(int64_t n, const float *part, double *sum) {
     for (int64_t i = 0; i < n; i++) {
-        const float *RESTRICT a = part32 + i * n;
-        double *RESTRICT b = part + i * n;
-        for (int64_t j = i; j < n; j++) b[j] = static_cast<double>(a[j]);
+        const float *RESTRICT a = part + i * n;
+        double *RESTRICT b = sum + i * n;
+        for (int64_t j = i; j < n; j++) b[j] += static_cast<double>(a[j]);
     }
 }
 
-TK_API int64_t tk_version() { return 6; }
+TK_API int64_t tk_version() { return 7; }
 
 // The first 16 digits of the SHA-256 of this file when the library was built (scripts/build_native.sh).
 #ifndef TK_SOURCE

@@ -15,6 +15,9 @@ The safeguards, which keep the results of shelxl's criteria (§2):
   keeps the condition number of the normal matrix where a float product carries it);
 - a cycle whose normal matrix has no Cholesky factor is made again in double, and so are the cycles after it
   (`Refinement.cycle`); when double fails too, the run stops as it always did;
+- a cycle in which a column of the normal matrix kept less than 1e-4 of its diagonal after the scale factor was taken out
+  (or after the linear constraints were applied) has digits of float noise in it (the floor of D-50 is made for double): it
+  is made again in double too, and so are the cycles after it (`LostColumn`, `require_identified`);
 - a block of rows whose values leave float's range, and sums that are not finite, are made again in double
   (`native_rows.normal_sums`, `native_rows.build`).
 
@@ -27,14 +30,35 @@ from __future__ import annotations
 import logging
 import os
 
+import numpy as np
+
 LOG = logging.getLogger("takanawa.single")
 
 MIN_DAMP = 0.7      # SHELXL's default; below it the matrix is not damped enough for a float product
+MIN_KEPT = 1e-4     # of the diagonal of a column that the elimination of the scale factor (and the linear constraints) leave
 
 
 def disabled():
     """Whether the environment asks for double precision everywhere (TAKANAWA_DOUBLE)."""
     return os.environ.get("TAKANAWA_DOUBLE", "") not in ("", "0")
+
+
+class LostColumn(Exception):
+    """A column of a float matrix is mostly the noise of the float product (`require_identified`): the cycle is made again
+    in double (Refinement.cycle)."""
+
+
+def require_identified(after, before, what):
+    """Raise LostColumn when a column of a matrix made in float lost its digits to a subtraction: `after[j]` is the
+    diagonal element of column j after the scale factor was eliminated (or the constraints applied), `before[j]` the size
+    that the float noise has (the diagonal before it, or the squared sum of the roots of the diagonals of what the column
+    is made of).  The noise of a float product is about 1e-7 of `before`, so a column with `after` below `MIN_KEPT` of
+    it has hardly a digit left, where the floor of D-50 (eps64 n max diag, made for double) calls a column unidentifiable
+    only when `after` is below 1e-13 of `before`.  Columns with nothing before (`before` 0, no derivative) are exact."""
+    lost = after < MIN_KEPT * before
+    if lost.any():
+        j = int(np.argmin(np.where(lost, after / np.where(before > 0, before, 1.0), np.inf)))
+        raise LostColumn("%s: column %d keeps %.1e of its diagonal" % (what, j, after[j] / before[j]))
 
 
 class Single:

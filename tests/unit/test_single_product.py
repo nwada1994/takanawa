@@ -15,6 +15,7 @@ from takanawa import blas, fork_blocks, job, native_rows, reflections, single
 from takanawa.dev import cifref, compare, shelxl
 from takanawa.refine import Refinement
 from takanawa.shelx import build
+from test_fork_blocks import PATHS, refinement_of, _model_of
 
 COD = Path(__file__).parents[1] / "data" / "cod"
 DROP = {"ACTA", "EXTI", "TWIN", "BASF"}
@@ -23,9 +24,11 @@ FLOAT, DOUBLE = np.dtype(np.float32), np.dtype(float)
 BLOCK_PRODUCT = native_rows.block_product
 
 
-def refinement(cod_id, damping=0.7):
+def refinement(cod_id, damping=0.7, edit=None):
     deposit = cifref.read_deposit(COD / ("%s.cif" % cod_id))
     text = shelxl.edited(deposit.res_text, drop=DROP)
+    if edit is not None:
+        text = edit(text)
     model = build.build(text, disp_defaults=deposit.reference.dispersion)
     raw = reflections.read_hklf4(deposit.hkl_text, build.crystal_symmetry(model.ins))
     fo, _ = reflections.prepare(raw, model.wavelength, reflections.options_for(model))
@@ -64,10 +67,11 @@ def products(monkeypatch):
 def break_products(monkeypatch, wanted, bad=None):
     """Leave a matrix that is not positive definite (the negative of the product), or `bad` (nan, inf), from the blocks that
     `wanted(dtype)` says."""
-    def broken(design, w, fo, c, part, scratch):
-        BLOCK_PRODUCT(design, w, fo, c, part, scratch)
+    def broken(design, w, fo, c, part):
+        BLOCK_PRODUCT(design, w, fo, c, part)
         if wanted(design.dtype):
-            part[0][...] = -part[0] if bad is None else bad
+            matrix = part[0] if part[3] is None else part[3]
+            matrix[...] = -matrix if bad is None else bad
     monkeypatch.setattr(native_rows, "block_product", broken)
 
 
@@ -305,8 +309,223 @@ def test_the_first_cycle_has_the_same_sums_with_any_number_of_threads(monkeypatc
 
 
 @needs
-def test_the_float32_rows_and_product_count_in_the_threads_that_fit(monkeypatch):
+def test_the_float32_rows_and_parts_count_in_the_threads_that_fit(monkeypatch):
     monkeypatch.setattr(fork_blocks, "memory_limit", lambda: 2 ** 30)
     assert native_rows.threads_that_fit(8, 500, 1000, True) == 8
-    assert 1 < native_rows.threads_that_fit(8, 4000, 2048, True) <= native_rows.threads_that_fit(8, 4000, 2048) < 8
+    # float32 rows and parts take half of what double ones take: more threads fit than in double
+    assert 1 < native_rows.threads_that_fit(8, 4000, 2048) < native_rows.threads_that_fit(8, 4000, 2048, True) <= 8
     assert native_rows.threads_that_fit(8, 40000, 2048, True) == 1
+
+
+# ---- a column that is the scale factor's again: the floor of D-50 is made for double ---------------------------------
+
+def tie_occupancies(text):
+    """Every occupancy is FVAR 2 times what it was (FVAR 2 = 0.98): the derivatives with FVAR 2 are those of the scale factor,
+    and the column is nothing once the scale factor is taken out."""
+    text = re.sub(r"(?m)^(FVAR\s+\S+)", r"\1 0.98", text)
+    return re.sub(r"(?m)^([A-Za-z]\w*\s+\d+\s+\S+\s+\S+\s+\S+\s+)1([01]\.\d+)", r"\g<1>2\2", text)
+
+
+@needs
+@pytest.mark.parametrize("cod_id", ["2022948", "2244034"])      # 88 parameters (scitbx factorises) and 344 (LAPACK)
+def test_a_column_that_is_the_scale_factors_makes_the_cycle_double_as_the_floor_of_d50_needs(monkeypatch, caplog, cod_id):
+    """In float the elimination of the scale factor leaves noise (about 1e-7 of the diagonal before it) in such a column,
+    which is above the floor of D-50 for n = 88 as for n = 344: FVAR 2 moved off 0.98 and the run did not settle."""
+    monkeypatch.setenv("TAKANAWA_DOUBLE", "1")
+    reference = refinement(cod_id, edit=tie_occupancies)
+    reference.evaluate()
+    reference.run(6)
+    expected, columns = reference.fvar(), reference.ls.regularized_columns
+    assert columns and expected[1] == pytest.approx(0.98, abs=1e-12)        # double: the column is out of the step
+    monkeypatch.delenv("TAKANAWA_DOUBLE")
+    r = refinement(cod_id, edit=tie_occupancies)
+    r.evaluate()
+    with caplog.at_level(logging.DEBUG, logger="takanawa.single"):
+        r.run(6)
+    assert not r.single.on and "scale factor" in r.single.reason and "cycle 1," in r.single.reason
+    assert "double precision from now on" in caplog.text
+    assert r.ls.regularized_columns == columns
+    assert r.fvar() == pytest.approx(expected, abs=1e-9)
+    assert values_and_su(r).keys() == values_and_su(reference).keys()
+
+
+def test_a_column_is_identified_when_it_keeps_a_ten_thousandth_of_its_diagonal():
+    before = np.array([4.0, 2.0, 0.0, 1.0])
+    single.require_identified(np.array([4.0, 1e-4 * 2.0, 0.0, 1.0]), before, "a test")       # a column with no derivative is exact
+    for lost in (np.array([4.0, 0.9999e-4 * 2.0, 0.0, 1.0]), np.array([4.0, 2.0, 0.0, 0.0]), np.array([4.0, 2.0, 0.0, -1.0])):
+        with pytest.raises(single.LostColumn, match="a test: column"):
+            single.require_identified(lost, before, "a test")
+
+
+@needs
+def test_the_cycle_that_lost_a_column_is_made_again_in_double_and_the_rest_follow(monkeypatch, caplog):
+    monkeypatch.setenv("TAKANAWA_DOUBLE", "1")
+    reference = refinement("2243923")
+    reference.evaluate()
+    reference.run(4)
+    expected = values_and_su(reference)
+    monkeypatch.delenv("TAKANAWA_DOUBLE")
+    original = single.require_identified
+    calls = []
+
+    def lose_in_the_second_cycle(after, before, what):
+        calls.append(what)
+        if len(calls) == 2:
+            raise single.LostColumn("a made-up column")
+        original(after, before, what)
+    monkeypatch.setattr(single, "require_identified", lose_in_the_second_cycle)
+    r = refinement("2243923")
+    r.evaluate()
+    with caplog.at_level(logging.DEBUG, logger="takanawa.single"):
+        r.run(4)
+    assert len(r.cycles) == 4 and not r.single.on and r.single.reason == "cycle 2, a made-up column"
+    assert len(calls) == 2          # cycles 2, 3 and 4 were made in double: nothing was asked of them
+    found = values_and_su(r)
+    assert max(abs(found[k][0] - expected[k][0]) / expected[k][1] for k in expected if expected[k][1] > 0) < 0.01
+    # a double refinement that is run from the start is not asked
+    monkeypatch.setenv("TAKANAWA_DOUBLE", "1")
+    del calls[:]
+    r = refinement("2243923")
+    r.evaluate()
+    r.run(2)
+    assert not calls
+
+
+# ---- the su of the last cycle (the matrix of the final structure has no Cholesky factor) are from a double matrix ----------
+
+CHOLESKY = "scitbx Error: normal_equations.h(161): SCITBX_ASSERT(!cholesky.failure) failure in index: 9"
+
+
+class SingularFinalMatrix:
+    """The least-squares object of the final structure, whose normal matrix scitbx cannot factorise."""
+
+    def __init__(self, ls):
+        self._ls = ls
+
+    def covariance_matrix(self, *args, **kwargs):
+        raise RuntimeError(CHOLESKY)
+
+    def __getattr__(self, name):
+        return getattr(self._ls, name)
+
+
+def singular_final_matrix(monkeypatch):
+    original = Refinement.covariance_ls
+    monkeypatch.setattr(Refinement, "covariance_ls", lambda self: SingularFinalMatrix(original(self)))
+
+
+def diagonal(packed):
+    return np.array(packed.matrix_packed_u_diagonal())
+
+
+@needs
+@pytest.mark.parametrize("name", ["exti", "swat", "twin1", "twin2", "exti+twin1", "dw"])
+def test_the_su_of_the_last_cycle_are_made_from_a_double_matrix(monkeypatch, name):
+    """One cycle, so that both routes start from the same structure: the matrix of the last cycle made again in double is the
+    double route's, to the last bit; the matrix of the cycle itself (float) is 1e-7 off.  The path of the rows (EXTI, SWAT,
+    twin components, the Debye-Waller correction) is that of the cycle."""
+    singular_final_matrix(monkeypatch)
+    cod_id, arguments, setup = PATHS[name]
+    found = {}
+    for double in (True, False, "the matrix of the cycle"):
+        monkeypatch.setenv("TAKANAWA_DOUBLE", "1") if double is True else monkeypatch.delenv("TAKANAWA_DOUBLE", raising=False)
+        if double == "the matrix of the cycle":
+            monkeypatch.setattr(Refinement, "_last_cycle_in_double", lambda self: self._last_cycle)
+        r = refinement_of(cod_id, setup, **arguments(_model_of(cod_id)))
+        r.evaluate()
+        r.run(1)
+        r.evaluate()
+        found[double] = diagonal(r.full_covariance())
+        assert r.covariance_of_last_cycle and r.single.on is (double is not True)
+    used = found[True] > 1e-12 * found[True].max()
+    assert used.sum() > 50
+    assert np.abs(found[False][used] / found[True][used] - 1).max() < 1e-12
+    assert np.abs(found["the matrix of the cycle"][used] / found[True][used] - 1).max() > 1e-8
+
+
+@needs
+@pytest.mark.parametrize("name", ["exti", "swat", "twin1", "twin2", "exti+twin1", "dw"])
+def test_the_state_of_the_refinement_is_the_same_after_the_matrix_of_the_last_cycle_was_made_again(monkeypatch, name):
+    monkeypatch.delenv("TAKANAWA_DOUBLE", raising=False)
+    singular_final_matrix(monkeypatch)
+    cod_id, arguments, setup = PATHS[name]
+    r = refinement_of(cod_id, setup, **arguments(_model_of(cod_id)))
+    r.evaluate()
+    r.run(3)
+    r.evaluate()
+    r.build_covariance()
+
+    def state():
+        xs = r.model.xray_structure
+        return {"scatterers": [(tuple(s.site), tuple(s.u_star), s.u_iso, s.occupancy, str(s.flags.use_u_aniso()))
+                               for s in xs.scatterers()],
+                "fvar": r.fvar(), "extinction": None if r.extinction is None else r.extinction.value,
+                "basf": [c.value for c in r.basf_fractions], "swat": None if r.swat is None else r.swat.values,
+                "swat parameters": None if r.swat is None else [id(p) for p in r.swat.parameters],
+                "scale": (r.scale, r.cycle_scale, r.ls.scale_factor()), "held": dict(r._held),
+                "objects": (id(r.ls), id(r.reparametrisation), id(r._covariance_ls)), "clamp": r.swat and r.swat.clamp,
+                "statistics": r._statistics()}
+    before = state()
+    r.full_covariance()
+    r.free_variable_su()
+    assert r.covariance_of_last_cycle and r.single.on
+    assert state() == before
+
+
+@needs
+@pytest.mark.parametrize("stop_after", [False, True])
+def test_the_files_are_the_same_with_the_su_of_the_last_cycle_made_again(tmp_path, monkeypatch, stop_after):
+    """The .res, the .fcf and the statistics of the .lst are those of a run whose final matrix could be factorised, and the
+    .lst has the warning of the last cycle's matrix; so it is where name.fin stops the run after the first cycle."""
+    monkeypatch.delenv("TAKANAWA_DOUBLE", raising=False)
+    deposit = cifref.read_deposit(COD / "2243923.cif")
+    texts = {}
+
+    def run(name, singular):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "x.ins").write_text(shelxl.edited(deposit.res_text, drop=DROP, ls_cycles=4, add=["BOND"]), encoding="latin-1")
+        (folder / "x.hkl").write_text(deposit.hkl_text, encoding="latin-1")
+        with monkeypatch.context() as patched:
+            if singular:
+                singular_final_matrix(patched)
+            if stop_after:      # name.fin appears while the first cycle runs
+                patched.setattr(job, "_name_fin_requests_stop", lambda stop_file: lambda: True)
+            assert job.run(str(folder / "x"), threads=2, stream=io.StringIO()) == 0
+        texts[name] = {suffix: [line for line in (folder / ("x" + suffix)).read_text(encoding="latin-1").splitlines()
+                                if "created by" not in line and "emory" not in line and "x -a" not in line
+                                and not re.search(r"\d\d:\d\d:\d\d|elapsed|^\s+\d+\.\d\d: ", line)]
+                       for suffix in (".res", ".lst", ".fcf")}
+    run("ok", False)
+    run("singular", True)
+    assert texts["ok"][".res"] == texts["singular"][".res"]
+    assert texts["ok"][".fcf"] == texts["singular"][".fcf"]
+    statistics = lambda lines: [line for line in lines if re.match(r"\s*(R1 =|wR2 =|GooF|Goodness|Final R|.*Max\. shift)", line)]
+    assert statistics(texts["ok"][".lst"]) and statistics(texts["ok"][".lst"]) == statistics(texts["singular"][".lst"])
+    assert len([line for line in texts["ok"][".lst"] if "Mean shift" in line]) == (1 if stop_after else 4)
+    assert any(job.LAST_CYCLE_COVARIANCE_WARNING in line for line in texts["singular"][".lst"])
+    assert not any(job.LAST_CYCLE_COVARIANCE_WARNING in line for line in texts["ok"][".lst"])
+
+
+@needs
+def test_a_column_that_overflows_float32_gives_no_warning_and_the_sums_are_made_again_in_double(monkeypatch, caplog):
+    """The columns that the corrections add to the float32 rows in numpy (EXTI, SWAT, BASF) can leave float's range where the
+    kernel's rows do not: numpy then warns of an overflow of a number that the build throws away (its sums are not finite, and
+    are made again in double): no warning of that."""
+    import warnings
+    monkeypatch.delenv("TAKANAWA_DOUBLE", raising=False)
+    original = native_rows.Correction.chain
+
+    def chain_with_a_large_column(self, start, end, i, m, design):
+        original(self, start, end, i, m, design)
+        design[:, 0] += 1e50 * np.ones(len(design))         # beyond float32, a number in double
+    monkeypatch.setattr(native_rows.Correction, "chain", chain_with_a_large_column)
+    cod_id, arguments, setup = PATHS["exti"]
+    r = refinement_of(cod_id, setup, **arguments(_model_of(cod_id)))
+    r._setup()
+    r._set_weighting()
+    with warnings.catch_warnings(), caplog.at_level(logging.DEBUG, logger="takanawa.single"):
+        warnings.simplefilter("error")
+        r.ls.build_up()
+    assert "not finite" in caplog.text and not r.ls.built_single
+    assert np.isfinite(np.asarray(r.ls.normal_matrix_packed_u())).all()
