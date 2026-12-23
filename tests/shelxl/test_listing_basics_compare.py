@@ -278,7 +278,8 @@ def test_large_grid_has_negative_layer_count(tmp_path):
     report = lbc.check(out["shelxl"][0], out["shelxl"][1], out["takanawa"][0], out["takanawa"][1],
                        "2506278_fmap2")
     print(lbc.format_report(report))
-    assert [p.kind for p in report.failures] == ["GRID"], lbc.format_report(report)
+    # (the x86_64 SHELXL writes the layer start as takanawa does: only the arm64 one is a unit of the last digit below it)
+    assert [p.kind for p in report.failures] == ([] if shelxl.x86() else ["GRID"]), lbc.format_report(report)
     assert re.fullmatch(r" FMAP\s+2\s+3\s+-\d+", pair(report, "FMAP").shelxl)
     # the one known difference is the layer start (one unit of its last digit); the rest of the line, its
     # blanks included, is the same (findings section 5)

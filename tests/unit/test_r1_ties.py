@@ -137,3 +137,21 @@ def test_the_same_example_with_the_wrong_scale_fails_rather_than_using_it():
     fo_sq, sig, fc_sq = _arrays((100.0, 10.0, 81.0), (4.0, 2.0, 1.0))
     ok, basis = compare.fo4sig_r1_agrees(0.6667, 2, 1, 0.8, fo_sq, sig, fc_sq, 1.0)
     assert not ok and "does not match" in basis
+
+
+# the line of the listing and its check (listing_check): shelxl's count may be higher by some of the ties, and R1(Fo>4sig) is not read there
+def _final(r1_gt, n_gt, r1_all, n_all):
+    return " R1 = %.4f for %6d Fo > 4sig(Fo) and %.4f for all %6d data\n" % (r1_gt, n_gt, r1_all, n_all)
+
+
+def test_the_final_r1_line_has_r1_of_the_ties_left_to_the_comparison_of_the_statistics():
+    from takanawa.dev import listing_check
+    shelxl_line, takanawa_line = _final(0.0993, 1775, 0.1224, 1909), _final(0.0991, 1774, 0.1224, 1909)
+    assert listing_check._final_r1_values(shelxl_line, takanawa_line, 1) == (True, "")
+    assert listing_check._final_r1_values(shelxl_line, takanawa_line, 0) == (False, "R1 or the count of data differs; "
+                                                                            "Fo > 4 sigma count outside the ties at 2 sigma")
+    assert listing_check._final_r1_values(shelxl_line, takanawa_line, None)[0] is False
+    # the same count: R1 as printed; R1(all) and the data count as printed in every case
+    assert listing_check._final_r1_values(_final(0.0993, 1775, 0.1224, 1909), _final(0.0991, 1775, 0.1224, 1909), 3)[0] is False
+    assert listing_check._final_r1_values(shelxl_line, _final(0.0991, 1774, 0.1225, 1909), 1)[0] is False
+    assert listing_check._final_r1_values(shelxl_line, _final(0.0991, 1774, 0.1224, 1908), 1)[0] is False

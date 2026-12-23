@@ -225,9 +225,10 @@ def with_osf(ins, osf):
 
 # --- running and reading
 
-def run_both(ins, hkl, directory, name="t", old_fcf=None):
+def run_both(ins, hkl, directory, name="t", old_fcf=None, shelxl_may_stop=False):
     """{'shelxl': (stdout, lst, res), 'takanawa': (...)} of one run each, shelxl with -t1.
-    old_fcf: the text of a name.fcf that is there before the run (it is not there otherwise)."""
+    old_fcf: the text of a name.fcf that is there before the run (it is not there otherwise).
+    ShelxlStopped if shelxl does not go through, unless `shelxl_may_stop`."""
     directory = Path(directory)
     result = {}
     for program in ("shelxl", "takanawa"):
@@ -248,6 +249,8 @@ def run_both(ins, hkl, directory, name="t", old_fcf=None):
             stdout = stream.getvalue()
         files = [(d / (name + suffix)) for suffix in (".lst", ".res")]
         lst, res = (f.read_text(encoding="latin-1") if f.exists() else "" for f in files)
+        if program == "shelxl" and not shelxl_may_stop:
+            shelxl.require_finished(lst, "shelxl on %s" % name, process)
         result[program] = (stdout, lst, res)
     return result
 

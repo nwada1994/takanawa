@@ -61,6 +61,10 @@ KNOWN_DEFAULT = {
     ("1570811", "default"): "last grid step of b (12.3453, shelxl 12.3454)",
     ("2023204", "default"): "last grid step of b (3.0505, shelxl 3.0508)",
 }
+if shelxl.x86():
+    # b of the suggestion for 1569783 from the default WGHT: the arm64 SHELXL has 0.2003 as takanawa has; the x86_64 one stops on the grid point
+    # before, 0.1941 (the last step of b is 0.0062)
+    KNOWN_DEFAULT[("1569783", "default")] = "last grid step of b (0.2003, the x86_64 SHELXL 0.1941)"
 # Where even one step of the last grid is not met, and why.
 BEYOND_A_STEP = {
     ("1571068", "previous"): "I-1: Fc^2 differs by 0.4% (a 0.0429, shelxl 0.0427)",

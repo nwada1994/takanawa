@@ -234,10 +234,21 @@ def test_both_values_and_the_remarks_on_made_up_data_are_those_of_shelxl(tmp_pat
     out = listing_check.run_both(probe.ins_text(probe.MIXTURE_FDP), hkl, tmp_path, 'x')
     report = listing_check.check(out['shelxl'][0], out['shelxl'][1], out['takanawa'][0], out['takanawa'][1])
     differing = [p for p in report.pairs if p.kind in listing_check.ABSOLUTE and not (p.layout_ok and p.values_ok)]
+    remark = 'Classical Flack determination preferred because s.u. lower'
     if 'quotients' in name:
         # (data without noise: the su of the classical value is that of the rounding of the file)
         differing = [p for p in differing if p.kind != 'Flack x']
-    assert not differing and not set(report.missing) & set(listing_check.ABSOLUTE), differing
+        if shelxl.x86():
+            # both su are 0 in the printed digits and which of them is the lower is the noise of the arithmetic (0.003 against 0.000 in the
+            # arm64 SHELXL, which so prefers Parsons' value without a remark): the x86_64 one prefers the classical value and says so
+            differing = [p for p in differing if not (p.kind == 'classical preferred' and remark in p.shelxl and not p.takanawa)
+                         and not (p.kind == 'absolute structure block' and p.shelxl.replace(' | ** ' + remark + ' **', '') == p.takanawa)]
+    missing = set(report.missing) & set(listing_check.ABSOLUTE)
+    if 'quotients' in name and shelxl.x86():
+        missing -= {'classical preferred'}
+    assert not differing and not missing, differing
     assert not set(report.extra) & set(listing_check.ABSOLUTE), report.extra
     block = listing_check.absolute_block(out['shelxl'][1])
+    if 'quotients' in name and shelxl.x86():
+        block = [line for line in block if remark not in line]
     assert len(block) >= 2 and (any(expected in line for line in block) if expected else len(block) == 2), block

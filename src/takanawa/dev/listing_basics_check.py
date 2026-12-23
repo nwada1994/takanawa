@@ -257,10 +257,11 @@ def format_report(report):
     return "\n".join(lines) + "\n"
 
 
-def run_both(ins_text, hkl_text, workdir, name, mem="2g"):
+def run_both(ins_text, hkl_text, workdir, name, mem="2g", shelxl_may_stop=False):
     """shelxl and takanawa on the same input, both with one thread: {program: (standard output,
     name.lst)}.  The input is not changed (unlike listing_check.run_both, which adds DISP lines with
-    mu 0 where an element has none: the absorption of the cell summary is then not tested)."""
+    mu 0 where an element has none: the absorption of the cell summary is then not tested).
+    ShelxlStopped if shelxl does not go through, unless `shelxl_may_stop` (a run where it is to stop)."""
     workdir = Path(workdir)
     for program in ("shelxl", "takanawa"):
         d = workdir / program
@@ -272,6 +273,8 @@ def run_both(ins_text, hkl_text, workdir, name, mem="2g"):
     out = {}
     proc = shelxl.run(workdir / "shelxl", name, flags=("-t1",), mem=mem)
     out["shelxl"] = (proc.stdout, (workdir / "shelxl" / (name + ".lst")).read_text(encoding="latin-1"))
+    if not shelxl_may_stop:
+        shelxl.require_finished(out["shelxl"][1], "shelxl on %s" % name, proc)
     buf = io.StringIO()
     job.run(str(workdir / "takanawa" / name), threads=1, stream=buf)
     out["takanawa"] = (buf.getvalue(), (workdir / "takanawa" / (name + ".lst")).read_text(encoding="latin-1"))

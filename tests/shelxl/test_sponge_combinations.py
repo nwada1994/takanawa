@@ -332,7 +332,7 @@ def test_the_stops_of_the_first_calculation_without_a_centre_are_shelxls(tmp_pat
     rows = fab.splitlines()[:-1]
     fabs = {"no file": None, "3 classes": "\n".join(rows[:-3]) + "\n0 0 0 0 0\n",
             "20 percent": "\n".join(rows[: int(len(rows) * 0.8)]) + "\n0 0 0 0 0\n"}
-    out = ta.run_both(tmp_path, ins, lines, fabs[what])
+    out = ta.run_both(tmp_path, ins, lines, fabs[what], shelxl_may_stop=True)
     assert ta.stars_and_lines(out["shelxl"][0]) == ta.stars_and_lines(out["takanawa"][0])
     assert ta.stars_and_lines(out["shelxl"][1]) == ta.stars_and_lines(out["takanawa"][1])
     assert ta.stars_and_lines(out["shelxl"][0])

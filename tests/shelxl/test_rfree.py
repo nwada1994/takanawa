@@ -410,7 +410,7 @@ def test_the_classes_without_a_line_are_asked_for_by_the_reflections_of_the_refi
     assert len(dropped) == 3 * len(wanted), "the data have too few classes of that kind"
     kept = [r for r in fab.splitlines()[:-1] if reflections.representative(tuple(int(v) for v in r.split()[:3]), sg, friedel=True) not in dropped]
     short = "\n".join(kept) + "\n0 0 0 0 0\n"
-    out = ab.run_both(tmp_path / "short", ins, lines, short)
+    out = ab.run_both(tmp_path / "short", ins, lines, short, shelxl_may_stop=which != "free")
     if which == "free":
         # no stop, and what the run gives is what it gave with the complete file (each program's own: R1, wR2, GooF, R1(Free) and Nfree)
         numbers = lambda text: [l for l in text.splitlines() if l.strip().startswith(("R1", "wR2", "GooF", "Nfree"))]

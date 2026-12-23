@@ -161,7 +161,10 @@ def test_an_atom_without_density_sticks_to_the_bounds_as_shelxl_keeps_it(tmp_pat
     line = "XE 1 %s 11.0 0.05 0.05 0.05 0 0 0" % npd.position(site)
     out = npd.run_both(npd.add_atoms(npd.with_cycles(ins, 10), [line]), hkl, tmp_path)
     flagged = check_run_through(out, 10)
-    assert flagged == npd.npd_atoms(out["shelxl"][1]) == ["XE"]
+    assert flagged == ["XE"]
+    # (every U of XE is at the bound, 2: a matrix of rank 1 whose two zero principal values have the sign of the noise of the eigenvalue
+    # routine; the arm64 SHELXL has -0.0000 and marks the atom NPD as takanawa does, the x86_64 one has +0.0000 and says "may be split")
+    assert npd.npd_atoms(out["shelxl"][1]) == ([] if shelxl.x86() else ["XE"])
     s_values = npd.principal_table(out["shelxl"][1])["XE"][0]
     t_values = npd.principal_table(out["takanawa"][1])["XE"][0]
     assert t_values == pytest.approx(s_values, abs=5e-4)
@@ -229,7 +232,7 @@ def with_u(ins, label, u):
 ])
 def test_a_negative_ueq_under_a_riding_u_stops_the_run_at_the_input_as_in_shelxl(u, stops, tmp_path):
     ins, hkl = npd.base("2023085")                  # C12 carries AFIX 23 hydrogens, U = -1.2 Ueq
-    out = npd.run_both(npd.with_cycles(with_u(ins, "C12", u), 2), hkl, tmp_path, old_fcf="old\n")
+    out = npd.run_both(npd.with_cycles(with_u(ins, "C12", u), 2), hkl, tmp_path, old_fcf="old\n", shelxl_may_stop=stops)
     for program in ("shelxl", "takanawa"):
         stdout, lst, res = out[program]
         if stops:

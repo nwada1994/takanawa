@@ -335,9 +335,11 @@ def stars_and_lines(output):
                                                        and "MERG" not in r) or "No partial structure factors" in r]
 
 
-def run_both(tmp_path, ins, lines, fab, name="cmp", fcf_before=None):
+def run_both(tmp_path, ins, lines, fab, name="cmp", fcf_before=None, shelxl_may_stop=False):
+    """shelxl and takanawa on the input (listing_format_check.run_both).  The tests of the stops of the first calculation say so with
+    `shelxl_may_stop`: a run of shelxl that stops where it should not is an error of the test (listing_format_check.run_both)."""
     directory = {who: tmp_path / who for who in ("shelxl", "takanawa")}
-    return lfc.run_both(ins, "\n".join(lines) + "\n", tmp_path, name, mem="2g", fab_text=fab)
+    return lfc.run_both(ins, "\n".join(lines) + "\n", tmp_path, name, mem="2g", fab_text=fab, shelxl_may_stop=shelxl_may_stop)
 
 
 @pytest.mark.parametrize("ls", [0, 3])
@@ -348,7 +350,7 @@ def test_the_stops_of_the_first_calculation_are_shelxls(tmp_path, ls, what):
     rows = fab.splitlines()[:-1]
     fabs = {"no file": None, "empty file": "", "20 percent": "\n".join(rows[: int(len(rows) * 0.8)]) + "\n0 0 0 0 0\n",
             "3 classes": "\n".join(rows[:-3]) + "\n0 0 0 0 0\n", "only the terminator": "0 0 0 0 0\n"}
-    out = run_both(tmp_path, ins, lines, fabs[what])
+    out = run_both(tmp_path, ins, lines, fabs[what], shelxl_may_stop=True)
     assert stars_and_lines(out["shelxl"][0]) == stars_and_lines(out["takanawa"][0])
     assert stars_and_lines(out["shelxl"][1]) == stars_and_lines(out["takanawa"][1])
     assert stars_and_lines(out["shelxl"][0])
@@ -385,7 +387,7 @@ def test_the_classes_without_a_line_of_an_inversion_twin_are_named_as_shelxl_doe
     pair = next(m for m in ordered if len(m) == 2)
     dropped = {"a reflection (both of its indices)": pair, "a reflection of a zone": zone, "one index of a Friedel pair": pair[:1],
                "30 reflections": [h for m in ordered[10:40] for h in m]}[what]
-    out = run_both(tmp_path, ins, lines, "\n".join(r for r, h in zip(rows, indices) if h not in dropped) + "\n0 0 0 0 0\n")
+    out = run_both(tmp_path, ins, lines, "\n".join(r for r, h in zip(rows, indices) if h not in dropped) + "\n0 0 0 0 0\n", shelxl_may_stop=True)
     assert stars_and_lines(out["shelxl"][0]) == stars_and_lines(out["takanawa"][0])
     assert stars_and_lines(out["shelxl"][1]) == stars_and_lines(out["takanawa"][1])
     assert (what == "one index of a Friedel pair") == (not stars_and_lines(out["shelxl"][0])), what
@@ -409,7 +411,7 @@ def test_the_res_of_a_stop_has_exti_and_basf_where_shelxl_puts_them(tmp_path, wh
         s = synth(d_min=1.1)
         ins, lines, fab = case(s, ls=3 if "ls 3" in what else 0, extra=["ABIN", "EXTI 0.03"], lists=("LIST 4",), noise=0.0)
     rows = fab.splitlines()[:-1]
-    out = run_both(tmp_path, ins, lines, "\n".join(rows[:-3]) + "\n0 0 0 0 0\n")
+    out = run_both(tmp_path, ins, lines, "\n".join(rows[:-3]) + "\n0 0 0 0 0\n", shelxl_may_stop=True)
     for who in ("shelxl", "takanawa"):
         assert any("TERMINATED BECAUSE" in l for l in stars_and_lines(out[who][0])), who
     assert stars_and_lines(out["shelxl"][0]) == stars_and_lines(out["takanawa"][0])
@@ -434,12 +436,12 @@ def test_the_classes_of_the_data_need_a_line_and_the_others_do_not(tmp_path):
         used = [r for r, h in zip(rows, indices) if keep_when(h)]
         # the lines of the classes the data use only: no stop
         short = "\n".join(used) + "\n0 0 0 0 0\n"
-        out = run_both(tmp_path / name, ins, lines, short)
+        out = run_both(tmp_path / name, ins, lines, short, shelxl_may_stop=True)
         assert "TERMINATED" not in out["shelxl"][0] and "TERMINATED" not in out["takanawa"][0], name
         assert stars_and_lines(out["shelxl"][0]) == stars_and_lines(out["takanawa"][0])
         # ten of the classes the data use left out as well: both stop with 10 classes missing
         shorter = "\n".join(used[10:]) + "\n0 0 0 0 0\n"
-        out = run_both(tmp_path / (name + "_short"), ins, lines, shorter)
+        out = run_both(tmp_path / (name + "_short"), ins, lines, shorter, shelxl_may_stop=True)
         assert any("TERMINATED BECAUSE 10 PARTIAL" in l for l in stars_and_lines(out["shelxl"][0])), name
         assert stars_and_lines(out["shelxl"][0]) == stars_and_lines(out["takanawa"][0])
 
@@ -489,13 +491,15 @@ B_GROUPS = [("P 1 21/c 1", t.CELL), ("C 1 2/c 1", None), ("R -3 :H", None), ("P 
 def known_for_group(symbol):
     """The options of `agree` for the differences that are not ABIN's, in the groups of B_GROUPS: the header of the .fcf of the I- and F-centred
     groups lists the operators in another form; the Fo'^2 of one weak reflection of P2(1) (|F0| 2.96) in LIST 6 divides by a printed |F0|
-    (0.3 sigma).  The lines of the absolute structure of a group with no centre are not among them: the classical Flack x and Parsons x of
+    (0.3 sigma; 0.7 sigma against the x86_64 SHELXL).  The lines of the absolute structure of a group with no centre are not among them: the classical Flack x and Parsons x of
     both programs are the same, with f'' in the part that name.fab has too (the structure factor at -h is F(-h) + the conjugate of A + iB at
     h, and Parsons' fit takes 10 steps from the slope 0: docs/findings/absolute-structure.md, 0.4.0)."""
     from cctbx import sgtbx
     if sgtbx.space_group_info(symbol).group().is_centric():
         return dict(known_fcf={"header": {"symmetry": None}} if symbol.startswith(("I", "F")) else None)
-    return dict(known_fcf={"fo2": 0.35} if symbol == "P 1 21 1" else None)
+    # (the Fo'^2 of three reflections of P2(1) differ from takanawa's by 0.3 sigma at most from the arm64 SHELXL's, and by 0.7 sigma at most
+    # from the x86_64 one's, which has them 0.4 sigma above the arm64 one's)
+    return dict(known_fcf={"fo2": 0.7 if shelxl.x86() else 0.35} if symbol == "P 1 21 1" else None)
 
 
 @pytest.mark.slow

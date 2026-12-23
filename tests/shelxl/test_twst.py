@@ -92,7 +92,7 @@ def instructions_of(res):
 def agrees(tmp_path, ins, hkl_text, name="cmp", su=True, stops=None, su_relative=0.01):
     """shelxl and takanawa on the input: the reflection sections, the su, the stop and the TWST of the .res.  Returns
     the outputs.  `stops`: whether SHELXL stops for the component (None: either, as the input of the case says)."""
-    out = lfc.run_both(ins, hkl_text, tmp_path, name, mem="2g")
+    out = lfc.run_both(ins, hkl_text, tmp_path, name, mem="2g", shelxl_may_stop=stops is not False)
     (sh_out, sh_lst), (tk_out, tk_lst) = out["shelxl"], out["takanawa"]
     stopped = STOP in sh_lst
     assert stops is None or stopped is stops
@@ -170,14 +170,14 @@ def test_the_number_of_twst_is_rounded_and_without_its_sign_as_shelxl_does(tmp_p
                                         ("TWST 2(1)", "WRONG NUMBER OF NUMERICAL PARAMETERS"), ("TWST abc", "ATOM NAMES NOT ALLOWED")])
 def test_a_twst_that_is_not_one_number_is_an_error_of_the_reading(tmp_path, line, error):
     ins, hkl = probe.inversion(True, None, cycles=1)
-    out = lfc.run_both(probe.with_twst_line(ins, line), hkl, tmp_path, "cmp", mem="2g")
+    out = lfc.run_both(probe.with_twst_line(ins, line), hkl, tmp_path, "cmp", mem="2g", shelxl_may_stop=True)
     assert stars(out["shelxl"][0]) == stars(out["takanawa"][0]) == ["** %s **" % error]
     assert stars(out["shelxl"][1]) == stars(out["takanawa"][1]) == ["** %s **" % error]
 
 
 def test_twst_needs_the_unit_before_it_as_shelxl_has_it(tmp_path):
     ins, hkl = probe.inversion(True, None, cycles=1)
-    out = lfc.run_both(ins.replace("UNIT", "TWST 0\nUNIT", 1), hkl, tmp_path, "cmp", mem="2g")
+    out = lfc.run_both(ins.replace("UNIT", "TWST 0\nUNIT", 1), hkl, tmp_path, "cmp", mem="2g", shelxl_may_stop=True)
     assert stars(out["shelxl"][0]) == stars(out["takanawa"][0]) == ["** UNIT MISSING **"]
 
 
@@ -213,7 +213,7 @@ def test_a_stop_leaves_an_old_fcf_as_it_was_and_empties_the_res(tmp_path):
         (tmp_path / program).mkdir()
         (tmp_path / program / "cmp.fcf").write_text("OLD FCF\n")
         (tmp_path / program / "cmp.res").write_text("OLD RES\n")
-    lfc.run_both(ins, hkl, tmp_path, "cmp", mem="2g")        # (it removes the old files: put them back and run again)
+    lfc.run_both(ins, hkl, tmp_path, "cmp", mem="2g", shelxl_may_stop=True)        # (it removes the old files: put them back and run again)
     for program in ("shelxl", "takanawa"):
         (tmp_path / program / "cmp.fcf").write_text("OLD FCF\n")
         (tmp_path / program / "cmp.res").write_text("OLD RES\n")

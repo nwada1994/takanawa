@@ -13,6 +13,7 @@ Nothing here analyses the shelxl binary: only its output files are read.
 from __future__ import annotations
 
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -78,6 +79,56 @@ def run(directory, name, flags=(), mem=None, timeout=None):
         return subprocess.run([exe, name, *flags], cwd=directory, env=env,
                               stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, timeout=timeout)
+
+
+def x86():
+    """Is the shelxl of this machine the x86_64 SHELXL 2025/1 of a Linux machine (platform.machine())?  On the Mac it is the arm64 one, in
+    a virtual machine.  On the same input the two give the same .res to the last digit or nearly (1e-5; a CH3 that turns on a flat
+    minimum 1e-4), but the last digit of a statistic, the count of a tie at 2 sigma, the sign of a zero eigenvalue, a grid point of the
+    search of a weight and the exit code of a crash are now and then another (docs/findings/shelxl-x86.md); a test that must allow for
+    the one only asks this."""
+    return platform.machine().lower() in ("x86_64", "amd64")
+
+
+# exit codes of a shelxl that crashed: 139 is 128 + SIGSEGV, what the launcher on the Mac gives; the x86_64 SHELXL 2025/1 of a Linux machine
+# ends with 174, the code of the Fortran runtime's `forrtl: severe (174): SIGSEGV, segmentation fault occurred`; a run killed by the signal
+# itself has a negative code in Python
+SEGV_EXIT_CODES = (139, 174)
+
+
+def crashed(process):
+    """Did shelxl end with a segmentation fault (a CompletedProcess of `run`)?  The code is not the same on the two kinds of SHELXL
+    (SEGV_EXIT_CODES), so a test that expects a crash looks at this, not at one code."""
+    return process.returncode < 0 or process.returncode in SEGV_EXIT_CODES
+
+
+class ShelxlStopped(RuntimeError):
+    """shelxl stopped (a ' ** ... **' error, a crash) before it wrote the statistics of a run that went through: what it left is not what a
+    comparison with takanawa is about, and a test that looked at some of it only would pass on nothing."""
+
+
+def finished(lst_text):
+    """Did the run go through?  name.lst has the final structure factor calculation (its statistics, `wR2 = ... for all data`; a number too
+    large for its field prints as stars and has no value for read_listing, but the heading is there).  A stop leaves the listing before it."""
+    return "Final Structure Factor Calculation" in lst_text or read_listing(lst_text).wr2 is not None
+
+
+def require_finished(lst_text, what="shelxl", process=None):
+    """Raise ShelxlStopped unless `finished(lst_text)`; the message has the ' ** ... **' lines of the listing and the exit code."""
+    if finished(lst_text):
+        return
+    listing = read_listing(lst_text)
+    detail = "; ".join(listing.errors) or "no ' ** ' line in the listing"
+    code = "" if process is None else " (exit code %s)" % process.returncode
+    raise ShelxlStopped("%s stopped before the final statistics%s: %s" % (what, code, detail))
+
+
+def run_finished(directory, name, flags=(), mem=None, timeout=None):
+    """`run`, then ShelxlStopped unless the run went through (for a run whose output is taken as it is, to start another from)."""
+    process = run(directory, name, flags=flags, mem=mem, timeout=timeout)
+    lst = Path(directory) / (name + ".lst")
+    require_finished(lst.read_text(encoding="latin-1") if lst.exists() else "", "shelxl on %s" % name, process)
+    return process
 
 
 # ---------------------------------------------------------------- .lst

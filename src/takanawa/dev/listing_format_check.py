@@ -323,9 +323,10 @@ def _chdir(path):
         os.chdir(old)
 
 
-def run_both(ins_text, hkl_text, workdir, name, mem="2g", flags=("-t1",), fab_text=None):
+def run_both(ins_text, hkl_text, workdir, name, mem="2g", flags=("-t1",), fab_text=None, shelxl_may_stop=False):
     """shelxl and takanawa on the same input, both started in the directory of the input with the
-    name alone as `shelxl name -t1` is: {program: (standard output, name.lst)}."""
+    name alone as `shelxl name -t1` is: {program: (standard output, name.lst)}.
+    ShelxlStopped if shelxl does not go through, unless `shelxl_may_stop` (a run where it is to stop)."""
     workdir = Path(workdir)
     for program in ("shelxl", "takanawa"):
         d = workdir / program
@@ -339,6 +340,8 @@ def run_both(ins_text, hkl_text, workdir, name, mem="2g", flags=("-t1",), fab_te
     out = {}
     proc = shelxl.run(workdir / "shelxl", name, flags=flags, mem=mem)
     out["shelxl"] = (proc.stdout, (workdir / "shelxl" / (name + ".lst")).read_text(encoding="latin-1"))
+    if not shelxl_may_stop:
+        shelxl.require_finished(out["shelxl"][1], "shelxl on %s" % name, proc)
     buf = io.StringIO()
     letters = {flag[1]: int(flag[2:]) for flag in flags}
     with _chdir(workdir / "takanawa"):
