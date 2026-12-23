@@ -250,8 +250,10 @@ def check(shelxl_out, shelxl_lst, takanawa_out, takanawa_lst, name, later=()):
                              and "Copyright" not in text))
     s = [x for x in sl + so if "started at" in x or "finished at" in x]
     t = [x for x in tl + to if "started at" in x or "finished at" in x]
+    # (the seconds are as wide as they need: 10.19 in one program and 0.69 in the other is no difference of the format)
+    seconds = lambda x: re.sub(r"(time:)([ \d.]+)(secs)", lambda m: m[1] + "#" * len(m[2]) + m[3], x)
     report.pairs.append(Pair("frame time lines (layout)", "\n".join(s), "\n".join(t),
-                             [layout(x) for x in s] == [layout(x) for x in t]))
+                             [layout(seconds(x)) for x in s] == [layout(seconds(x)) for x in t]))
 
     # the lines compared exactly, the terminal's command line too
     for kind in EXACT:
