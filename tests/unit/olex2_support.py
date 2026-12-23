@@ -40,7 +40,8 @@ def exe_of(addon_source):
 
 
 def environment_of(tmp_path, exe=None, **more):
-    environment = {"HOME": str(tmp_path / "home"), "LOCALAPPDATA": str(tmp_path / "local"), "PATH": ""}
+    environment = {"HOME": str(tmp_path / "home"), "LOCALAPPDATA": str(tmp_path / "local"), "APPDATA": str(tmp_path / "roaming"),
+                   "PATH": ""}
     if exe is not None:
         environment["TAKANAWA_LAUNCHER"] = str(exe)
     environment.update(more)
@@ -65,7 +66,8 @@ def nothing_of_the_computer(tmp_path, monkeypatch):
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(home))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
-    for name in ("XDG_DATA_HOME", "SUDO_USER", "TAKANAWA_LAUNCHER"):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))                # (the data folders of Olex2: user.phil)
+    for name in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "OLEX2_DATADIR", "OLEX2_DATADIR_STATIC", "SUDO_USER", "TAKANAWA_LAUNCHER"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
     monkeypatch.setattr(olex2, "MAC_FOLDERS", ())
