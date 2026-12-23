@@ -13,7 +13,7 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 | Windows | 254 MB (743 MB) | 177 MB (546 MB) |
 | Linux x86_64 | 121 MB (343 MB) | 105 MB (300 MB) |
 | Linux arm64 | 112 MB (328 MB) | 95 MB (283 MB) |
-| macOS | 75 MB (213 MB) | 59 MB (172 MB) |
+| macOS | 75 MB (213 MB) | 60 MB (178 MB) |
 
 **New**
 

@@ -50,16 +50,19 @@ same DISP values:
 The standard uncertainties agree within 1% or the printed digits, except those of one to three atoms along a polar axis in
 each of 4 polar structures (up to about 0.0002 Å). `env/bin/python -m pytest -m slow tests/shelxl/test_cod.py` repeats the comparison where shelxl is installed.
 
-Wall time in seconds on the author's Mac (Apple M1, 8 threads). SHELXL 2025/1 runs there in a virtual machine, whose
-start (about 1 s) is included:
+Wall time in seconds of the released program and of SHELXL 2025/1 on the same Linux PC (AMD Ryzen 5 3500, 6 cores,
+Ubuntu 26.04, both with `-t6`), median of 5 runs:
 
-| Structure | Parameters | Reflections | L.S. | takanawa 0.2.0 | SHELXL |
+| Structure | Parameters | Reflections | L.S. | takanawa 0.4.0 | SHELXL |
 |---|---:|---:|---:|---:|---:|
-| COD 2243923 | 67 | 1051 | 10 | 0.5 | 1.1 |
-| COD 2244034 | 344 | 4420 | 20 | 1.1 | 1.5 |
-| COD 2023249 | 515 | 7726 | 20 | 1.8 | 2.0 |
-| CCDC 2333601 (crystalline sponge) | 1529 | 30485 | 10 | 8.6 | 11 |
-| CCDC 2506278 | 2442 | 89240 | 10 | 39 | 64 |
+| COD 2243923 | 67 | 1051 | 10 | 0.6 | 0.2 |
+| COD 2244034 | 344 | 4420 | 20 | 1.4 | 0.4 |
+| COD 2023249 | 515 | 7726 | 20 | 2.1 | 0.9 |
+| CCDC 2333601 (crystalline sponge) | 1529 | 30485 | 10 | 8.8 | 14 |
+| CCDC 2506278 | 2442 | 89240 | 10 | 29 | 103 |
+
+SHELXL is faster on small structures, takanawa on large ones. How much depends on the processor: on an Apple M1
+(8 threads) the last structure takes 27 s, and SHELXL 64 s. `scripts/dev/time_readme.py` measures the table.
 
 ## Download
 
