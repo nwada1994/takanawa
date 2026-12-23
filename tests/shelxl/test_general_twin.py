@@ -484,6 +484,28 @@ def test_cod_2108645_fcf_agrees_with_shelxl(tmp_path, code):
     assert report.ok, fcf_check.format_report(report)
 
 
+@pytest.mark.slow
+def test_cod_2108645_difference_map_agrees_with_shelxl(tmp_path):
+    """COD 2108645 at L.S. 0 with FMAP 2 and PLAN 10 (the deposit's): the highest peak and the deepest hole are within 0.01 e/A^3, and the Q peaks that
+    the two lists pair (most of them: the weak peaks of a noise map swap places) have the heights within 0.02."""
+    import os
+    from takanawa.dev import cifref, fourier_check
+    from takanawa.shelx import build
+    path = Path(os.environ.get('TAKANAWA_COD_DIR', '/nonexistent')) / '2108645.cif'
+    if not path.exists():
+        pytest.skip('2108645 is not in $TAKANAWA_COD_DIR')
+    deposit = cifref.read_deposit(path)
+    ins = shelxl.edited(deposit.res_text, drop={'ACTA'}, ls_cycles=0)
+    result = compare.compare(ins, deposit.hkl_text, tmp_path, name='cmp', mem='2g')
+    shelxl_res = (tmp_path / 'shelxl' / 'cmp.res').read_text(encoding='latin-1')
+    takanawa_res = (tmp_path / 'takanawa' / 'cmp.res').read_text(encoding='latin-1')
+    xs = build.build((tmp_path / 'takanawa' / 'cmp.ins').read_text()).xray_structure
+    peaks = fourier_check.compare_peak_lists(fourier_check.q_lines(shelxl_res), fourier_check.q_lines(takanawa_res), xs, count=10)
+    assert len(peaks.pairs) >= 6 and not peaks.misordered and peaks.max_d_height <= 0.02, fourier_check.format_list('2108645', peaks)
+    a, b = fourier_check.rem_peak(shelxl_res), fourier_check.rem_peak(takanawa_res)
+    assert abs(a[0] - b[0]) <= 0.01 and abs(a[1] - b[1]) <= 0.01, (a, b)
+
+
 # ---- the data: MERG 3, SHEL, OMIT --------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize('name, extra', [pytest.param(n, e, id='%s-%s' % (k, n), marks=() if (k, n) == ('merg3', 'c2c_two') else pytest.mark.slow)

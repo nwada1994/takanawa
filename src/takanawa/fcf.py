@@ -13,6 +13,10 @@ cell), and the reflections:
 The representative of a class is the index with the largest (l, k, h) among
 the members of the class, and the lines are in ascending (l, k, h) order.
 
+General twins (docs/findings/twin.md, 0.4.0): a measurement whose own index is a systematic absence and another component is present
+is written under the index that the first component that is present makes of it (`written_indices`), and the rows of LIST 4 are in
+blocks of 623 lines (`listed_order`).
+
 HKLF 5 data (docs/findings/hklf5-abin-twst.md, T-1b): LIST 4 has one row for each measurement, in the order of the file,
 under the index of the measurement as written (hklf5.Hklf5Set.labels), with the mixed intensity of its group as Fc^2 (0.00
 where it is negative); LIST 6 has the classes of the measurements, with Fo'^2 = Fo^2/K |F0|^2/I of each line averaged with the
