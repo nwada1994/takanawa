@@ -61,7 +61,7 @@ def twin_of(model):
 
 # a general twin in a group with no centre takes the search of the torsion angle as SHELXL's only where no atom has an anomalous
 # dispersion f'' above this (e/atom): with Cl (0.70, Cu radiation), F and O the angle is SHELXL's to 0.015 A, and without any f'' to 0.001 A
-# at Cu (1.27, Mo radiation) it is 0.1 to 0.45 A off (eight ways of dividing the observation with f'' were tried: docs/findings/twin.md, 0.4.0).
+# at Cu (1.27, Mo radiation) it is 0.1 to 0.45 A off (nine other ways of dividing the observation with f'' were tried: docs/findings/twin.md, 0.4.0).
 # The limit lies between the two and is a choice
 MAX_FDP_OF_A_TWIN = 1.0
 

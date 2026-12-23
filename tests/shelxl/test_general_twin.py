@@ -782,7 +782,7 @@ def test_the_torsion_angle_in_a_polar_twin_without_anomalous_dispersion_is_shelx
 
 
 def test_a_general_twin_with_cu_dispersion_in_a_group_with_no_centre_is_not_searched_for_the_torsion(tmp_path):
-    """shelxl's angle was 0.1 to 0.45 A from takanawa's here (eight ways to divide the observation were tried), so the input is named."""
+    """shelxl's angle was 0.1 to 0.45 A from takanawa's here (nine other ways to divide the observation were tried), so the input is named."""
     ins, hkl = ti.hfix_twin(HFIX_DATA, '2243994.cif', HFIX_LAW, 2, [0.55, 0.45])
     from takanawa.dev import cifref
     ins = shelxl.with_disp(ins, {'Cu': (0.2636, 1.2651), 'C': (0.0033, 0.0016), 'N': (0.0061, 0.0033), 'O': (0.0106, 0.0060), 'H': (0, 0)})
