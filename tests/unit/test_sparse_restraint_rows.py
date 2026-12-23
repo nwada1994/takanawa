@@ -139,9 +139,12 @@ def test_atoms_on_a_special_position(route):
 
 def test_free_variables_as_targets(route):
     text = micro(fvar='.8 .7')
-    r = refinement('DFIX 21.5 .02 C1 C2\nDANG -21.5 .03 C1 C3\nCHIV 21.5 .02 C3\nDFIX 1.5 .02 C2 C3', text)
+    r = refinement('DFIX 21.5 .02 C1 C2\nDANG -21.5 .03 C1 C3\nCHIV 21.5 .02 C3\nDFIX 1.5 .02 C2 C3\nSIMU .01 .02 4 C1 > C4', text)
     assert r.target_scalars
-    assert compare_all(r) == 4
+    assert compare_all(r) == 4 + 6 * 6
+    # the check of the FVARs that the rows determine looks at their derivatives, also in a build that makes no normal equations
+    r.ls.build_up(objective_only=True)
+    assert r.ls.native_rows.indptr is not None and r.ls.chiv_rows.indptr is not None and r.ls.similar_adp_rows.indptr is None
 
 
 def test_sump_rows(route):
@@ -189,8 +192,12 @@ def test_sparse_rows_do_not_make_a_dense_array(monkeypatch):
     monkeypatch.setattr(sparse_rows.Rows, 'design', property(refuse))
     r = refinement('\n'.join(ALL_KINDS), micro('83 97 106'))
     r.ls.build_up()
+    assert r.ls.rigu_rows.indptr is not None
     r.ls.build_up(objective_only=True)
     assert r.n_restraints > 40
+    # a build that is not made into the normal equations makes the values only (the FVARs that rows determine would need the
+    # derivatives of the distance, CHIV and SUMP rows, `target_scalars`)
+    assert r.ls.rigu_rows.indptr is None and r.ls.native_rows.indptr is None and not r.ls.target_scalars
 
 
 def test_a_row_that_names_a_column_twice_adds_its_entries_before_squaring_them(route):
