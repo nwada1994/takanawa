@@ -26,6 +26,7 @@ from cctbx import miller
 from cctbx.array_family import flex
 
 from . import dwcut
+from .reflections import index_array, miller_indices
 
 
 # shelxl leaves a Friedel class out of the Fourier data (and of LIST 6) when its
@@ -59,7 +60,7 @@ def structure_factors(indices, symmetry, xs, held=None, parts="both", abin=True)
     calculates only that one (the direct sum is the cost) and gives None for the other.  `abin` False leaves out the
     A + iB of ABIN (the free reflections of R_free have none in SHELXL: docs/findings/rfree.md)."""
     if not isinstance(indices, flex.miller_index):
-        indices = flex.miller_index([tuple(h) for h in indices])
+        indices = miller_indices(indices)
     if held is None:
         held = getattr(xs, "_takanawa_dw_held", None)
     ms = miller.set(symmetry, indices, anomalous_flag=True)
@@ -69,7 +70,7 @@ def structure_factors(indices, symmetry, xs, held=None, parts="both", abin=True)
     # degrees whatever the B of the .fab; docs/findings/hklf5-abin-twst.md, T-3) and F0 + A + iB for one without.  The structure
     # carries the A + iB (Refinement)
     partial = getattr(xs, "_takanawa_abin", None) if abin else None
-    added = partial.at(np.array([tuple(h) for h in indices], dtype=np.int64)) if partial is not None else None
+    added = partial.at(index_array(indices)) if partial is not None else None
     if parts in ("both", "F"):
         full = np.array(dwcut.structure_factors(ms, xs, held).data(), dtype=complex)
         if added is not None:
@@ -158,7 +159,7 @@ class KeptFactors:
         """A copy of F (part "F") or F0 (part "F0") at the miller indices, calculated if the structure
         or the indices are not those of the last call."""
         if not isinstance(indices, flex.miller_index):
-            indices = flex.miller_index([tuple(h) for h in indices])
+            indices = miller_indices(indices)
         state = self._state_of(indices, symmetry, xs, held)
         if state != self._state:
             self._state, self._parts = state, {}
@@ -193,10 +194,17 @@ def classes(indices, symmetry):
     """(asymmetric-unit index of each class, class of each reflection), with
     Friedel opposites in one class."""
     if not isinstance(indices, flex.miller_index):
-        indices = flex.miller_index([tuple(h) for h in indices])
-    asu = miller.set(symmetry, indices, anomalous_flag=False).map_to_asu().indices()
-    keys = np.array([tuple(h) for h in asu], dtype=np.int64).reshape(-1, 3)
-    unique, inverse = np.unique(keys, axis=0, return_inverse=True)
+        indices = miller_indices(indices)
+    keys = index_array(miller.set(symmetry, indices, anomalous_flag=False).map_to_asu().indices())
+    if not len(keys):
+        return keys, np.zeros(0, dtype=np.int64)
+    # the rows are sorted by (h, k, l) as np.unique(axis=0) does, on one integer made of the three
+    low = keys.min(axis=0)
+    span = keys.max(axis=0) - low + 1
+    key = (keys[:, 0] - low[0]) * (span[1] * span[2]) + (keys[:, 1] - low[1]) * span[2] + (keys[:, 2] - low[2])
+    unique_key, inverse = np.unique(key, return_inverse=True)
+    unique = np.stack([unique_key // (span[1] * span[2]) + low[0], unique_key // span[2] % span[1] + low[1],
+                       unique_key % span[2] + low[2]], axis=1)
     return unique, np.asarray(inverse).reshape(-1)
 
 

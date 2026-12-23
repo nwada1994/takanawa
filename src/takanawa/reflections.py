@@ -162,6 +162,12 @@ def index_array(indices):
     return np.asarray(indices, dtype=np.int64).reshape(-1, 3)
 
 
+def miller_indices(indices):
+    """A flex.miller_index of the rows of `indices` (an integer array n x 3, or a list of triples), made in one call."""
+    array = np.asarray(indices, dtype=np.int64).reshape(-1, 3)
+    return flex.miller_index(*(flex.int(np.ascontiguousarray(array[:, k], dtype=np.int32)) for k in range(3)))
+
+
 def representative_tuples(indices, space_group, friedel):
     """`representative` of every index of `indices` (see `index_array`), as a list of tuples of ints: the same as a loop of
     `representative`, made at once (`representatives`)."""
@@ -225,7 +231,7 @@ def shelx_merge(array, inconsistent=None):
     """
     perm = array.sort_permutation(by_value="packed_indices")
     array = array.select(perm)
-    hkl = np.array(list(array.indices()), dtype=np.int64).reshape(-1, 3)
+    hkl = index_array(array.indices())
     i_obs = np.array(array.data())
     s_obs = np.array(array.sigmas())
     starts = np.flatnonzero(np.r_[True, np.any(hkl[1:] != hkl[:-1], axis=1)])
@@ -380,7 +386,7 @@ def prepare(raw, wavelength, options=None):
     keep = flex.bool(kept.tolist())
     array = array.select(keep)
     if array.size():
-        indices = np.array(list(array.indices()), dtype=np.int64).reshape(-1, 3)
+        indices = index_array(array.indices())
         report.index_range = tuple(int(v) for pair in zip(indices.min(axis=0), indices.max(axis=0))
                                    for v in pair)
         d_smallest = flex.min(array.d_spacings().data())
@@ -552,9 +558,8 @@ def reflection_statistics(fo, noncentrosymmetric_lattice, full_d=None):
     found_point = _counts(d, d_min, limit)
     if anomalous:
         unique = miller.set(cs, fo.indices(), anomalous_flag=False).map_to_asu()
-        laue_indices = np.unique(np.array(list(unique.indices()), dtype=np.int64).reshape(-1, 3), axis=0)
-        laue_set = miller.set(cs, flex.miller_index([tuple(int(v) for v in h) for h in laue_indices]),
-                              anomalous_flag=False)
+        laue_indices = np.unique(index_array(unique.indices()), axis=0)
+        laue_set = miller.set(cs, miller_indices(laue_indices), anomalous_flag=False)
         laue_d = np.asarray(laue_set.d_spacings().data().as_numpy_array())
         found_laue = _counts(laue_d, d_min, limit)
     else:

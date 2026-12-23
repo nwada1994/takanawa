@@ -102,3 +102,18 @@ def test_extinction_weighs_the_merge_of_a_class_with_the_multipliers(centric):
     weak = fourier_data.build([(1, 2, 3), (-1, -2, -3)], centric, fo_sq=[1.0, 9.0], sigmas=[1.0, 1.0],
                               fc_sq=[1.0, 9.0], f0=[1.0, 3.0], k=1.0, extinction_multipliers=[0.5, 1.0])
     assert weak.fo_sq[0] == pytest.approx((3 * 0.5 * 2.0 + 9 * 9.0) / (3 * 0.5 + 9))
+
+
+@pytest.mark.parametrize("symbol", ["P 1", "P 1 21/c 1", "P 63/m m c"])
+def test_the_classes_are_those_of_np_unique_on_the_rows(symbol):
+    from cctbx import miller
+    from takanawa import reflections
+    cs = crystal.symmetry(unit_cell=(10, 12, 14, 90, 90, 90) if symbol != "P 63/m m c" else (10, 10, 14, 90, 90, 120),
+                          space_group_symbol=symbol)
+    h = np.random.default_rng(2).integers(-15, 16, size=(4000, 3))
+    unique, inverse = fourier_data.classes(h, cs)
+    asu = reflections.index_array(miller.set(cs, reflections.miller_indices(h), anomalous_flag=False).map_to_asu().indices())
+    expected, expected_inverse = np.unique(asu, axis=0, return_inverse=True)
+    assert (unique == expected).all() and (inverse == np.asarray(expected_inverse).reshape(-1)).all()
+    empty, none = fourier_data.classes(np.zeros((0, 3), dtype=int), cs)
+    assert empty.shape == (0, 3) and none.shape == (0,)
