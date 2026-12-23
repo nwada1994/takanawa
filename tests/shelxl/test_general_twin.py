@@ -459,6 +459,31 @@ def test_cod_twins_agree_with_shelxl(tmp_path, cod, cycles):
     assert not failures, compare.format_comparison(result)
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize('code', [4, 6])
+def test_cod_2108645_fcf_agrees_with_shelxl(tmp_path, code):
+    """COD 2108645, whose first component is absent for half of its measurements: the .fcf of LIST 4 (the rows of one index in a block in any
+    order) and of LIST 6 (every row), the header included."""
+    import os
+    from takanawa.dev import cifref
+    path = Path(os.environ.get('TAKANAWA_COD_DIR', '/nonexistent')) / '2108645.cif'
+    if not path.exists():
+        pytest.skip('2108645 is not in $TAKANAWA_COD_DIR')
+    deposit = cifref.read_deposit(path)
+    ins = shelxl.edited(deposit.res_text, drop={'ACTA', 'LIST'}, ls_cycles=0, add=['LIST %d' % code])
+    # (the f' and f'' that shelxl takes: compare.compare learns them from a CIF of its own in the same way)
+    ins = shelxl.with_disp(ins, compare.learn_disp(ins, deposit.hkl_text, tmp_path / 'disp', 'a', mem='2g'))
+    for program in ('shelxl', 'takanawa'):
+        (tmp_path / program).mkdir()
+        (tmp_path / program / 'a.ins').write_text(ins)
+        (tmp_path / program / 'a.hkl').write_text(deposit.hkl_text)
+    assert shelxl.run(tmp_path / 'shelxl', 'a', flags=('-t1',), mem='2g').returncode == 0
+    refined = job.refine_files(tmp_path / 'takanawa' / 'a.ins', strict=True)
+    written = fcf.write(fcf.document(refined.refinement, insfile.read(ins), 'a', code))
+    report = fcf_check.compare((tmp_path / 'shelxl' / 'a.fcf').read_text(), written, '2108645', ties=True)
+    assert report.ok, fcf_check.format_report(report)
+
+
 # ---- the data: MERG 3, SHEL, OMIT --------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize('name, extra', [pytest.param(n, e, id='%s-%s' % (k, n), marks=() if (k, n) == ('merg3', 'c2c_two') else pytest.mark.slow)
