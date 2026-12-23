@@ -1,6 +1,6 @@
 # 正規方程式の積を GPU（CUDA）で作る試作（issue #10 の 1 歩目、spec D-156）
 
-1 塊の行の単精度の積 Σ w g gᵀ（CPU では `ssyrk`）と、塊どうしの倍精度の和を、GTX 1080 Ti で作る自作のカーネルで作り、速さと精度を cuBLAS と CPU の両方と比べた。**この前半（「製品に入れた形」より前）は試作の記録**で、そのときは `--gpu` をコマンドラインに入れていなかった（切り替えは環境変数 `TAKANAWA_GPU_TRIAL=1` だけ。試験は `test_gpu_trial.py`、PTX は git の外の `_product.ptx`）。製品の `--gpu`（`TAKANAWA_GPU=always`、`tests/unit/test_gpu.py`、git の中の `product.ptx`）は後半の「製品に入れた形」に書いた。ブランチは `feat/gpu-product`。CCDC の値は書かない（構造の番号で指す）。入力と結果は Linux の `~/tmp/tk/gpu/`（試作）と `~/tmp/tk/gpu2/`（製品。git の外）。
+1 塊の行の単精度の積 Σ w g gᵀ（CPU では `ssyrk`）と、塊どうしの倍精度の和を、GTX 1080 Ti で作る自作のカーネルで作り、速さと精度を cuBLAS と CPU の両方と比べた。**この前半（「製品に入れた形」より前）は試作の記録**で、そのときは `--gpu` をコマンドラインに入れていなかった（切り替えは環境変数 `TAKANAWA_GPU_TRIAL=1` だけ。試験は `test_gpu_trial.py`、PTX は git の外の `_product.ptx`）。製品の `--gpu`（`TAKANAWA_GPU=always`、`tests/unit/test_gpu.py`、git の中の `product.ptx`）は後半の「製品に入れた形」に書いた。ブランチは `feat/gpu-product`。**行の生成もカードに載せた作業（D-158、`feat/gpu-rows`）は、末尾の「行をカードで作る」の節**（試作・製品の節の「行は CPU」は、その前の版の話）。CCDC の値は書かない（構造の番号で指す）。入力と結果は Linux の `~/tmp/tk/gpu/`（試作）、`~/tmp/tk/gpu2/`（製品）、`~/tmp/tk/gpurows/`（行。git の外）。
 
 ## 要約
 
