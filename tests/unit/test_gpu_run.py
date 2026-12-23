@@ -111,10 +111,11 @@ def test_a_small_structure_is_left_to_the_cpu_with_one_line_in_the_lst_only(tmp_
     assert "GPU" not in screen.replace("--gpu", "")
     assert fake.count("cuLaunchKernel") == 0 and fake.bytes_held() == 0
     assert lst.index(" GPU: not used") < lst.index(" Least-squares cycle   1")
-    # two blank lines on each side, like the headings around it
+    # right under the line before it, with the two blank lines of the heading after it (as the warnings of takanawa stand: the
+    # blank lines between the two lines that shelxl writes next to each other are as many as shelxl's, which the format check counts)
     lines = lst.splitlines()
     i = next(n for n, line in enumerate(lines) if line.startswith(" GPU: not used"))
-    assert lines[i - 1] == lines[i - 2] == "" and lines[i + 1] == lines[i + 2] == ""
+    assert lines[i - 1].strip() != "" and lines[i + 1] == lines[i + 2] == "" and lines[i + 3].startswith(" Least-squares cycle   1")
     gpu_fake.close(fake)
 
 

@@ -1,6 +1,6 @@
 # 正規方程式の積を GPU（CUDA）で作る試作（issue #10 の 1 歩目、spec D-156）
 
-1 塊の行の単精度の積 Σ w g gᵀ（CPU では `ssyrk`）と、塊どうしの倍精度の和を、GTX 1080 Ti で作る自作のカーネルで作り、速さと精度を cuBLAS と CPU の両方と比べた。**この作業では `--gpu` をコマンドラインに入れていない**。試作の切り替えは環境変数 `TAKANAWA_GPU_TRIAL=1` だけで、無ければ今とビット単位で同じ（`tests/unit/test_gpu_trial.py`）。ブランチは `feat/gpu-product`。CCDC の値は書かない（構造の番号で指す）。入力と結果は Linux の `~/tmp/tk/gpu/`（git の外）。
+1 塊の行の単精度の積 Σ w g gᵀ（CPU では `ssyrk`）と、塊どうしの倍精度の和を、GTX 1080 Ti で作る自作のカーネルで作り、速さと精度を cuBLAS と CPU の両方と比べた。**この前半（「製品に入れた形」より前）は試作の記録**で、そのときは `--gpu` をコマンドラインに入れていなかった（切り替えは環境変数 `TAKANAWA_GPU_TRIAL=1` だけ。試験は `test_gpu_trial.py`、PTX は git の外の `_product.ptx`）。製品の `--gpu`（`TAKANAWA_GPU=always`、`tests/unit/test_gpu.py`、git の中の `product.ptx`）は後半の「製品に入れた形」に書いた。ブランチは `feat/gpu-product`。CCDC の値は書かない（構造の番号で指す）。入力と結果は Linux の `~/tmp/tk/gpu/`（試作）と `~/tmp/tk/gpu2/`（製品。git の外）。
 
 ## 要約
 
@@ -233,6 +233,8 @@ CUDA 12.9.1 の文書（`docs.nvidia.com/cuda/archive/12.9.1/`）と、インス
 テスト: 1 枚の機械では `best_device()` が 1080 Ti を返すことだけ確かめた（`tests/unit/test_gpu_trial.py`）。2 枚以上の機械で順位づけは試していない。
 
 ## 次の作業への注意
+
+（試作の終わりに書いた。1〜3、6、10、12 は製品で済んだ: 下の「製品に入れた形」。4、5、7〜9、11 は変えていない。）
 
 1. **PTX の渡し方**: 製品は `src/takanawa/_product.ptx`（`scripts/build_ptx.sh`。git の外）を読む。実行ファイルに PTX を入れるには、(a) 生成した PTX（約 54 KB の文字）を git に入れる（CI に nvcc が要らない。源との一致は、nvcc のある機械で作り直して比べる）、(b) CI で conda-forge の `cuda-nvcc=12.9` と `gxx_linux-64=14` を入れて作る、の 2 つ。持ち主の決め。
 2. **最低のドライバ**: PTX の先頭は `.version 8.8`（CUDA 12.9 の版）で、これを読めるドライバは **r575 以上**（PTX ISA の Release History）。古いドライバは `CUDA_ERROR_UNSUPPORTED_PTX_VERSION` を返す（それも「使えない理由」にして CPU に戻る）。`.version` の行を `5.0`（sm_61 が入った版）に書き換えた PTX も、ptxas が通り、ドライバ 580 で同じビットの結果を返した（`.version 7.0`、`6.0`、`5.0`）。ただし古いドライバ（r450 など）と新しいカードでは確かめていない。書き換えるかは、古いドライバの機械で確かめてから。

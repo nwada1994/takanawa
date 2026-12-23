@@ -24,6 +24,14 @@ FLOAT, DOUBLE = np.dtype(np.float32), np.dtype(float)
 BLOCK_PRODUCT = native_rows.block_product
 
 
+@pytest.fixture(autouse=True)
+def the_cpu_route(monkeypatch):
+    """These tests look into the CPU's single-precision route (the calls of `block_product`): TAKANAWA_GPU=always in the
+    environment (the whole suite on the card, docs/development.md) must not take the product away from it; the card's route has
+    its own tests (test_gpu.py, test_gpu_run.py)."""
+    monkeypatch.delenv("TAKANAWA_GPU", raising=False)
+
+
 def refinement(cod_id, damping=0.7, edit=None):
     deposit = cifref.read_deposit(COD / ("%s.cif" % cod_id))
     text = shelxl.edited(deposit.res_text, drop=DROP)

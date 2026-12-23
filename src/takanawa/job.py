@@ -152,13 +152,6 @@ class Listing:
             self.stdout_only(text)
         self._early.clear()
 
-    def lst_note(self, text):
-        """A line of takanawa's own in name.lst only, apart from the lines around it: at least two blank lines before it and
-        two after (the `GPU:` line, which stands above the first cycle)."""
-        self._blank = max(self._blank, 2)
-        self.lst_only(text)
-        self._blank = 2
-
     def lst_stars(self, message):
         """A ' ** ... ** ' line in name.lst only (shelxl writes some warnings there alone)."""
         self.lst_warning(listing.stars(message))
@@ -675,8 +668,9 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
         if entries:
             _stop_for_missing_factors(refinement, entries, n_cycles, res_path)
     # for `--gpu`: the structure is known, so the card is wanted or not before the first evaluation (gpu.plan)
-    gpu.plan(n_cycles, refinement.single.reason, native_rows.LIB is not None and blas.ssyrk() is not None,
-             refinement.n_parameters, refinement.ls.observations.fo_sq.size(), fork_blocks.SETTINGS.workers)
+    if gpu.wanted():
+        gpu.plan(n_cycles, refinement.single.reason, native_rows.LIB is not None and blas.ssyrk() is not None,
+                 refinement.n_parameters, refinement.ls.observations.fo_sq.size(), fork_blocks.SETTINGS.workers)
     initial = refinement.evaluate()
     cycles = refinement.run(n_cycles, callback=log,
                             should_stop=_name_fin_requests_stop(stop_file))
@@ -2314,14 +2308,15 @@ def run(name, threads=None, stream=None, flags=None):
     out = Listing(lst_path, stream)
     # the workers of the normal equations (fork_blocks): -t of them, one for each core without -t
     fork_blocks.configure(threads or os.cpu_count() or 1, flush=(out.flush,))
-    # `--gpu` (or TAKANAWA_GPU=always, for the tests): the card is opened in a thread of its own while the input is read; what
-    # the run says of it is one line of name.lst (the GPU's name, or that a small structure is left to the CPU) or one warning
-    # on the screen and in name.lst (a card that cannot be used, or that failed): above the first cycle, where it is decided
+    # `--gpu` (or TAKANAWA_GPU=always, for the tests): once the structure is known (`gpu.plan` in refine_files) the card is left alone
+    # (a small structure) or opened in a thread of its own; what the run says of it is one line of name.lst (the GPU's name, or that a
+    # small structure is left to the CPU) or one warning on the screen and in name.lst (a card that cannot be used, or that failed):
+    # above the first cycle, where it is decided
     wanted = bool((flags or {}).get("gpu")) or gpu.environment_always()
-    def gpu_warns(text):
-        out.apart_from_lines_above()
-        out.stars("Warning: " + text)
-    gpu.configure(wanted, gpu.environment_always(), inform=lambda text: out.lst_note(" " + text), warn=gpu_warns)
+    # (the line of the .lst stands right under the line before it, with the blank lines of the next heading after it, as takanawa's
+    # warnings do: the blank lines between the two lines that shelxl writes next to each other stay as many as shelxl's)
+    gpu.configure(wanted, gpu.environment_always(), inform=lambda text: out.lst_warning(" " + text),
+                  warn=lambda text: out.stars("Warning: " + text))
     if wanted:
         gpu.begin(gpu.EARLY_STAGE)
     # shelxl closes the run with its 'finished' box, except when it cannot open

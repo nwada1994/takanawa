@@ -10,11 +10,12 @@ triangle of A^T A added, as double, to the p x p double sum D that stays on the 
 card, in the order in which the blocks are submitted (`Product.add`).  A block that the host made in double (a block of rows
 beyond float's range) is added with `Product.add_double`.  `Product.finish` brings D back.
 
-What `takanawa --gpu` asks for is kept in `PLAN` (`configure`, `begin`, `choose`, `finish`): the card is opened in a thread of
-its own at the start of the run, while the input is read; the first sum of the normal equations decides, from the size of the
-structure, whether the card is faster than the CPU, and writes one line of the .lst (`GPU: ...`) or, when no card can be used,
-one line on the screen and in the .lst; a failure in the middle of the run gives the card back, says so in one line and leaves
-the rest of the work to the CPU.  Without `--gpu` nothing of this runs.
+What `takanawa --gpu` asks for is kept in `PLAN` (`configure`, `begin`, `plan`, `choose`, `end_cycles`, `finish`): `plan` is
+called once the structure is known (job.refine_files, before the first evaluation) and decides from its size whether the card is
+faster than the CPU: a small structure never touches the card, and the card of a big one is opened in a thread of its own while the
+run goes on to its first sum.  The first sum (`choose`) takes the card, and writes one line of the .lst (`GPU: ...`) or, when no
+card can be used, one line on the screen and in the .lst; a failure in the middle of the run gives the card back, says so in one
+line and leaves the rest of the work to the CPU.  Without `--gpu` nothing of this runs.
 
 Threads: a CUDA context is current for one thread at a time, so every thread that calls into the driver binds the context first
 (`Device.bind`; the primary context of the device is shared by all the threads).  Streams may be given commands by several

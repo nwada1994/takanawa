@@ -155,6 +155,7 @@ def test_without_the_gpu_nothing_of_it_is_looked_at(monkeypatch):
 def test_a_failure_in_the_middle_is_not_tried_again(monkeypatch):
     """After a failure of the driver the card is not used again in the process (`disable`), and the reason is what
     `unavailable()` says; `enable` takes it back."""
+    gpu.release()               # (a card that an earlier test opened would be returned as it is)
     monkeypatch.setattr(gpu, "_disabled", None)
     gpu.disable("the card went away")
     assert gpu.unavailable() == "the card went away"
