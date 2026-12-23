@@ -99,6 +99,7 @@ def test_lock_lets_two_runs_through(tmp_path, monkeypatch):
     import pytest
     fcntl = pytest.importorskip("fcntl")
     monkeypatch.setattr(shelxl, "LOCK_DIR", tmp_path)
+    monkeypatch.setattr(shelxl, "LOCK_SLOTS", 2)        # (TAKANAWA_SHELXL_SLOTS may give another number)
 
     def taken(path):
         with open(path, "w") as f:
