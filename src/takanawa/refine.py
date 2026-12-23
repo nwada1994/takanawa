@@ -730,6 +730,7 @@ class Refinement:
         # an isotropic one), where that is not the one calculated with (see _raise_input)
         self._held = {}
         self._kept_factors = fourier.KeptFactors()    # F0 at the observed indices of one structure (fourier_data.py)
+        self._fourier_kept = None       # (key, FourierData) of the last _fourier_data_at_scale of a plain refinement
         self._u_floor = adp.U_FLOOR
         if model.ins is not None:
             from .shelx import restraints as shelx_restraints
@@ -2071,11 +2072,33 @@ class Refinement:
             zero[pick] = self.line_f0(indices[pick], own[data.last[pick]])
         return zero
 
+    def _fourier_key(self, scale, fo, indices):
+        """What the Fourier data of a plain refinement (no twin, no HKLF 5, no EXTI, no SWAT, no ABIN) are made of: the scale, the
+        calculated intensities, the structure (what KeptFactors tells the structure by) and the observations; None for the others,
+        whose data are made again each time."""
+        xs = self.model.xray_structure
+        if (self.twin_law_rows is not None or self.hklf5 is not None or self.extinction is not None or self.swat is not None
+                or self.twin_fractions or getattr(xs, "_takanawa_abin", None) is not None):
+            return None
+        import hashlib
+        arrays = (self.ls.fc_sq.data(), fo.data(), fo.sigmas())
+        digest = hashlib.blake2b(b"".join(a.as_numpy_array().tobytes() for a in arrays), digest_size=16).digest()
+        return (scale, digest, self._kept_factors._state_of(indices, fo.crystal_symmetry(), xs, self._held))
+
     def _fourier_data_at_scale(self, scale):
         ls = self.ls
         fo = self.fourier_observations()
         xs = self.model.xray_structure
         indices = self.fourier_indices()
+        key = self._fourier_key(scale, fo, indices)
+        if key is not None and self._fourier_kept is not None and self._fourier_kept[0] == key:
+            # (the difference map, the .fcf and the R1 after merging take the same data of the final structure)
+            return self._fourier_kept[1]
+        data = self._fourier_data_made_at_scale(scale, ls, fo, xs, indices)
+        self._fourier_kept = None if key is None else (key, data)
+        return data
+
+    def _fourier_data_made_at_scale(self, scale, ls, fo, xs, indices):
         f0 = self.fourier_f0(fo, indices)
         if self.extinction is None:
             return fourier.build(indices, fo.crystal_symmetry(), fo.data(), fo.sigmas(),
