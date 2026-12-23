@@ -538,9 +538,6 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     if not twst_stop:
         _empty(fcf_file)
     if model.torsion_groups and hklf5_set is None:
-        reason = torsion.twin_refusal(model) if strict else None
-        if reason is not None:
-            raise policy.Refused([reason])
         torsion.place(model, fo_sq)         # the torsion angle of the HFIX 137, 147 groups
     for h in report.omit_hkl_not_found:
         # shelxl matches only the representative (spec §7, D-24); of HKLF 5 data only the index of a line as written

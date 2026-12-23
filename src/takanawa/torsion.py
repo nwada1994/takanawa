@@ -59,40 +59,11 @@ def twin_of(model):
     return matrices, [1.0 - sum(basf)] + basf
 
 
-# a general twin in a group with no centre takes the search of the torsion angle as SHELXL's only where no atom has an anomalous
-# dispersion f'' above this (e/atom).  The largest f'' of the forms compared that agree is 0.70 (Cl at Cu radiation, P1, COD 2244034: the
-# hydrogen atoms are SHELXL's to 0.007 A, and also with f'' of 0, 1.27 and 3 for it); above that nothing was compared.  f'' does not tell
-# the forms that disagree: COD 2243994 (Pna2(1), law `1 0 1 0 -1 0 0 0 -1`, BASF 0.45) is 0.4 A (CH3) and 0.13 A (OH) from SHELXL's with
-# the f'' of Cu (1.27) and with every f'' from 0 to 1.27 as well, and 0.4 A with the f'' of Fe (0.85), so the limit is that of the forms
-# compared, not a measured boundary (docs/findings/twin.md, 0.4.0)
-MAX_FDP_OF_A_TWIN = 0.71
-
-
 def is_general_twin(model):
     """Whether the TWIN of the model's instructions is a general twin (policy.is_general_twin) and not the inversion twin."""
     from .shelx import policy
     ins = getattr(model, "ins", None)
     return ins is not None and policy.is_general_twin(ins)
-
-
-def twin_refusal(model):
-    """Why the torsion angles of CH3 and OH groups without coordinates cannot be searched in a general twin as SHELXL searches them (the
-    sentence of the refusal), or None: a TWIN other than the inversion twin, a group with no centre and an atom with f'' above
-    MAX_FDP_OF_A_TWIN."""
-    if twin_of(model) is None or not is_general_twin(model):
-        return None
-    xs = model.xray_structure
-    if xs.space_group().is_centric():
-        return None
-    scatterers = xs.scatterers()
-    worst = max(range(scatterers.size()), key=lambda i: scatterers[i].fdp)
-    if scatterers[worst].fdp <= MAX_FDP_OF_A_TWIN:
-        return None
-    return ("takanawa does not place the hydrogen atoms of CH3 and OH groups without coordinates (HFIX 137, 147, ...) with a difference "
-            "map in a TWIN other than the inversion twin when the group has no centre of symmetry and an atom has an anomalous "
-            "dispersion f'' above %g (%s, %g): the forms compared that agree with SHELXL have f'' of 0.70 or less, and one with "
-            "f'' of Cu (1.27) was 0.1 to 0.45 A from SHELXL's (docs/findings/twin.md)" % (MAX_FDP_OF_A_TWIN, scatterers[worst].label,
-                                                                                        scatterers[worst].fdp))
 
 
 def first_component_share(model, fo_sq, xs, f1, twin):

@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts/dev'))
 import probe_twin_negative
 import probe_twin_three
 import probe_twin_general_refine
-from takanawa import fcf, fourier_data, job
+from takanawa import fcf, fourier_data, job, twin as twin_module
 from takanawa.dev import compare, fcf_check, shelxl
 from takanawa.shelx import insfile, policy
 
@@ -868,45 +868,57 @@ def test_the_torsion_angle_of_the_ch3_groups_of_a_deposited_twin_is_shelxls(tmp_
     assert len(distances) > 5 and max(distances.values()) < 0.03, distances
 
 
+def _keeps_point_group(tmp_path, law):
+    """Whether the matrix takes the point group of the structure (shelxl's .res of the comparison) to itself."""
+    from takanawa.shelx import build
+    group = build.build((tmp_path / 'shelxl' / 'x.res').read_text(encoding='latin-1')).xray_structure.space_group()
+    return twin_module.keeps_point_group(group, [np.array(law, dtype=float).reshape(3, 3)])
+
+
 POLAR_LAW = (0, 0, 1, 0, 1, 0, 1, 0, 0)         # (l, k, h): the exchange of a and c of Pna2(1), which does not keep the metric of the cell
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize('basf', [0.3, 0.45])
-@pytest.mark.parametrize('disp', [{'all': (0.0, 0.0)}, {'Cu': (0.2636, 0.5)}], ids=['no_dispersion', 'cu_0.5'])
-def test_the_torsion_angle_in_a_polar_group_is_shelxls(tmp_path, basf, disp):
-    """COD 2243994 (Pna2(1), two CH3 and one OH) in a twin with the exchange of a and c: the hydrogen atoms are shelxl's to 0.03 A (0.002 A
-    at most with these laws in the experiments), without f' and f'' and with f'' of 0.5 for Cu.  (The test of this name before
-    put its DISP lines after TWIN, where shelxl stops with `DISP MUST COME BETWEEN SFAC AND UNIT`: it compared nothing.)"""
+@pytest.mark.parametrize('law, disp', [(POLAR_LAW, {'all': (0.0, 0.0)}), (POLAR_LAW, {'Cu': (0.2636, 0.5)}), (HFIX_LAW, {'all': (0.0, 0.0)}),
+                                       (HFIX_LAW, {'Cu': (0.2636, 1.27)}), (HFIX_LAW, {'Cu': (0.2636, 3.0)})],
+                         ids=['a_c_no_dispersion', 'a_c_cu_0.5', 'monoclinic_no_dispersion', 'monoclinic_cu_1.27', 'monoclinic_cu_3'])
+def test_the_torsion_angle_in_a_polar_group_is_shelxls(tmp_path, basf, law, disp):
+    """COD 2243994 (Pna2(1), two CH3 and one OH) in a twin with the exchange of a and c (which does not keep the metric of the cell either)
+    or with the law `1 0 1 0 -1 0 0 0 -1` (a twofold axis of a monoclinic cell): neither takes the point group mm2 to itself.  The
+    hydrogen atoms are shelxl's to 0.01 A, without f' and f'' and with f'' of Cu from 0.5 to 3 (the criterion is 0.03 A).  The data are
+    those that the programs take them for (`twin_inputs.hkl_for(consistent=True)`: every class under its representative, the lines with
+    the form factors of the least squares).  Written under the indices of cctbx's asymmetric unit with the form factors of the lines' own
+    indices, as they were, the CH3 was 0.4 A from shelxl's with the second law and BASF 0.45, with any f'': shelxl does not take the first
+    FVAR for the search of the angle (it gives the same angles at 0.95 and 1.05 times it), it estimates the scale from the data (0.87 times
+    the FVAR that these data were made at), and takanawa takes the FVAR (docs/findings/twin.md, 0.4.0).  (The test of this name before put
+    its DISP lines after TWIN, where shelxl stops with `DISP MUST COME BETWEEN SFAC AND UNIT`: it compared nothing.)"""
     kwargs = {'no_dispersion': True} if 'all' in disp else {'disp': disp}
-    ins, hkl = ti.hfix_twin(HFIX_DATA, '2243994.cif', POLAR_LAW, 2, [1 - basf, basf], **kwargs)
+    ins, hkl = ti.hfix_twin(HFIX_DATA, '2243994.cif', law, 2, [1 - basf, basf], **kwargs)
     result = compare.compare(ins, hkl, tmp_path, name='x', mem='2g')
     assert 'shelxl finished' not in {row.item for row in result.failures}, compare.format_comparison(result)
     cell = insfile.read((tmp_path / 'shelxl' / 'x.res').read_text(encoding='latin-1')).cell
     distances = _hydrogen_distances(result, cell)
     assert len(distances) > 20 and max(distances.values()) < 0.03, distances
+    assert not _keeps_point_group(tmp_path, law)
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(strict=True, reason='COD 2243994 with the law `1 0 1 0 -1 0 0 0 -1` and BASF 0.45: the CH3 of the hydrogen atoms is 0.4 A and the OH '
-                   '0.13 A from shelxl\'s, with or without f\'\' (cause not found: docs/findings/twin.md, 0.4.0); where this passes, the refusal on f\'\' '
-                   'is to be reconsidered')
-def test_the_torsion_angle_in_a_polar_group_with_the_law_of_a_monoclinic_twin_is_shelxls(tmp_path):
-    ins, hkl = ti.hfix_twin(HFIX_DATA, '2243994.cif', HFIX_LAW, 2, [0.55, 0.45], no_dispersion=True)
+@pytest.mark.parametrize('basf', [0.3, 0.45])
+@pytest.mark.parametrize('cod, directory, law', [
+    ('2244206.cif', '', (1, 1, 0, 0, -1, 0, 0, 0, -1)),
+    ('2244206.cif', '', HFIX_LAW),
+    ('1569406.cif', 'extra', (1, 1, 0, 0, -1, 0, 0, 0, -1)),
+    ('2022851.cif', 'extra', HFIX_LAW),
+    ('1570100.cif', 'extra', HFIX_LAW)])
+def test_the_torsion_angle_with_a_law_that_does_not_keep_the_point_group_is_shelxls(tmp_path, cod, directory, law, basf):
+    """The CH3 groups of COD 2244206, 1569406, 2022851 (P2(1)2(1)2(1)) and 1570100 (Pbca) in a twin whose matrix does not take the point group
+    to itself (the class of a measurement has members whose second component differs: the index that the matrix makes of the representative
+    of the class is the line): the hydrogen atoms are shelxl's to 0.02 A (0.014 A at most in the experiments)."""
+    ins, hkl = ti.hfix_twin(HFIX_DATA / directory, cod, law, 2, [1 - basf, basf], no_dispersion=True)
     result = compare.compare(ins, hkl, tmp_path, name='x', mem='2g')
+    assert 'shelxl finished' not in {row.item for row in result.failures}, compare.format_comparison(result)
     cell = insfile.read((tmp_path / 'shelxl' / 'x.res').read_text(encoding='latin-1')).cell
     distances = _hydrogen_distances(result, cell)
-    assert len(distances) > 20 and max(distances.values()) < 0.03, distances
-
-
-@pytest.mark.parametrize('fdp, refused', [(0.70, False), (0.72, True)])
-def test_a_general_twin_with_a_dispersion_above_the_forms_compared_in_a_group_with_no_centre_is_not_searched_for_the_torsion(tmp_path, fdp, refused):
-    """The limit is the largest f'' of the forms compared that agree (0.70); the refusal names the atom and its f''."""
-    ins, hkl = ti.hfix_twin(HFIX_DATA, '2243994.cif', HFIX_LAW, 2, [0.55, 0.45], disp={'Cu': (0.2636, fdp)})
-    (tmp_path / 'a.ins').write_text(ins)
-    (tmp_path / 'a.hkl').write_text(hkl)
-    if refused:
-        with pytest.raises(policy.Refused, match=r"f'' above 0.71 \(CU1, %g\)" % fdp):
-            job.refine_files(tmp_path / 'a.ins', strict=True)
-    else:
-        assert job.refine_files(tmp_path / 'a.ins', strict=True).refinement is not None
+    assert len(distances) > 10 and max(distances.values()) < 0.02, distances
+    assert not _keeps_point_group(tmp_path, law)

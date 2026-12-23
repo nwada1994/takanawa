@@ -123,10 +123,17 @@ def classes_with_absent(xs, d_min, anomalous=True):
     return sorted({tuple(int(v) for v in row) for row in classes.indices()}, key=lambda row: (row[2], row[1], row[0]))
 
 
-def hkl_for(ins, matrix, n, fractions, seed, d_min=1.0, scale=3000.0, noise=True, anomalous=True, absent=False, absolute=None):
+def hkl_for(ins, matrix, n, fractions, seed, d_min=1.0, scale=3000.0, noise=True, anomalous=True, absent=False, absolute=None, consistent=False):
     """The HKLF 4 text: `fractions` are the fractions of all the components (the first included; they sum to 1).  `absent`: the indices that
     the space group extinguishes are in the data too, where some component is present (a measurement of a twin whose first component
-    is absent: the data of a real twin in a centred lattice have them; the others are left out, as a data reduction does)."""
+    is absent: the data of a real twin in a centred lattice have them; the others are left out, as a data reduction does).
+    `consistent`: the data are what the programs take them for: every class is written under its representative (the largest (l, k, h):
+    the index that shelxl and takanawa make the matrices' indices of) and the lines of the components have the form factors of that
+    measurement (`fourier_data.component_factors`, the least squares' rule).  Otherwise the class is written under the index of cctbx's
+    asymmetric unit and the lines have the form factors of their own indices; with a matrix that does not keep the point group (or the
+    metric of the lattice) these data are not the intensities that the model gives at the programs' lines, and shelxl's own estimate of
+    the scale (it does not take the first FVAR for the search of the torsion angle of a group with no coordinates) is then not the FVAR
+    that the data were made at (0.87 times it for COD 2243994 with the law `1 0 1 0 -1 0 0 0 -1` and BASF 0.45)."""
     laws = component_laws(matrix, n)
     assert len(laws) == len(fractions)
     xs = build.build(ins).xray_structure
@@ -138,14 +145,22 @@ def hkl_for(ins, matrix, n, fractions, seed, d_min=1.0, scale=3000.0, noise=True
     mixed = np.zeros(len(h))
     some_present = np.zeros(len(h), dtype=bool)
     group = xs.space_group()
+    if consistent:
+        assert not absent
+        from takanawa.reflections import representatives
+        h = representatives(h, group, not (anomalous and not group.is_centric()))
     for fraction, law in zip(fractions, laws):
         # (the index of a component is the nearest integer to the product, and an index that the symmetry extinguishes, tested
         # before it is rounded, has F = 0: shelxl's rules for a matrix with numbers that are not integers; the direct sum
         # has the centring factor of an index that the lattice extinguishes, not 0)
         rounded, exact = twin_module.component_indices(h, law)
         indices = [tuple(int(v) for v in row) for row in rounded]
-        factors, _ = fourier_data.structure_factors(indices, xs.crystal_symmetry(), xs)
         present = ~twin_module.absent_real(group, exact)
+        if consistent:
+            factors = fourier_data.component_factors(indices, [tuple(int(v) for v in row) for row in h], xs.crystal_symmetry(), xs, abin=False,
+                                                     absent=~present)
+        else:
+            factors, _ = fourier_data.structure_factors(indices, xs.crystal_symmetry(), xs)
         some_present |= present
         mixed += fraction * np.abs(np.asarray(factors)) ** 2 * present
     mixed *= scale / mixed.max() if absolute is None else absolute
@@ -446,7 +461,7 @@ def hfix_twin(directory, cif, matrix, n, fractions, seed=5, d_min=0.9, cycles=0,
     twin = "TWIN " + " ".join("%g" % v for v in matrix) + (" %d" % n if n != 2 else "")
     basf = "BASF " + " ".join("%.4f" % f for f in fractions[1:])
     complete = complete.replace("FVAR", twin + "\n" + basf + "\nFVAR", 1)
-    hkl = hkl_for(complete, matrix, n, fractions, seed, d_min=d_min, noise=True, anomalous=True, absolute=osf ** 2)
+    hkl = hkl_for(complete, matrix, n, fractions, seed, d_min=d_min, noise=True, anomalous=True, absolute=osf ** 2, consistent=True)
     stripped, _, _ = hinputs.stripped(cif[:-4], ls_cycles=cycles, directory=directory)
     stripped = re.sub(r"(?m)^(TWIN|BASF).*\n", "", stripped).replace("FVAR", twin + "\n" + basf + "\nFVAR", 1)
     if disp:
