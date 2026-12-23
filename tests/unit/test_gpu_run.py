@@ -133,8 +133,16 @@ def test_a_structure_that_is_big_enough_is_on_the_card_and_the_lst_says_which(tm
     assert "NVIDIA GeForce Fake 9" not in screen
     assert fake.launched >= 10 and gpu.USED["sums"] >= 10
     assert "** Warning: --gpu" not in lst and "** Warning: --gpu" not in screen
-    # the same refinement: the .res is that of the CPU's (the fake card makes the product in float too), to the last digit
+    # the same refinement: the fake card makes the product in float, as the CPU does, but not with the same additions, so the
+    # numbers of the .res are those of the CPU's to a small difference (a few units of the last digit that is printed)
     assert len(res.splitlines()) == len(base[3].splitlines())
+    clock = re.compile(r" at \d\d:\d\d:\d\d on \d\d-\w\w\w-\d{4}")
+    number = re.compile(r"-?\d+\.\d+")
+    for mine, theirs in zip(res.splitlines(), base[3].splitlines()):
+        mine, theirs = clock.sub("", mine), clock.sub("", theirs)
+        assert number.sub("#", mine) == number.sub("#", theirs)
+        np.testing.assert_allclose([float(x) for x in number.findall(mine)], [float(x) for x in number.findall(theirs)],
+                                   rtol=0, atol=2e-4)
     gpu_fake.close(fake)
 
 
@@ -221,29 +229,56 @@ def test_a_failure_in_a_later_cycle_leaves_the_rest_to_the_cpu(tmp_path, monkeyp
 
 
 @needs_cpu_kernel
-def test_a_card_that_gives_nan_is_the_double_route_and_the_same_refinement(tmp_path, monkeypatch):
-    """The sums that are not finite are made again in double (D-154) whoever made them: a card that answers NaN gives the same
-    structure as the CPU, to the print of the .res."""
+def test_a_card_that_gives_nan_is_given_up_with_one_line_and_the_cpu_makes_the_cycle(tmp_path, monkeypatch):
+    """The sums of the card are not finite where the CPU's sums of the same rows are: that is the card's doing (D-154: whoever made
+    them, they are not used).  The CPU's sums are the cycle's, the card is given back, one line says so, and the refinement is the
+    CPU's, to the last digit."""
     base = run(tmp_path / "plain")
     fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver())
     monkeypatch.setattr(gpu, "SMALL", 1.0)
-    real = type(fake)._cuLaunchKernel
-
-    def nan(self, *args):
-        code = real(self, *args)
-        a, d = args[8], None
-        params = args[9]
-        import ctypes
-        sums = ctypes.c_uint64.from_address(params[1]).value
-        p = ctypes.c_int.from_address(params[3]).value
-        np.ctypeslib.as_array((ctypes.c_double * (p * p)).from_address(sums)).reshape(p, p)[0, 0] = float("nan")
-        return code
-    monkeypatch.setattr(type(fake), "_cuLaunchKernel", nan)
+    fake.poison = lambda sums: sums.__setitem__((0, 0), float("nan"))
     code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2})
-    assert code == 0 and "nan" not in res.lower()
-    r_gpu = re.search(r"R1 = +([0-9.]+) for", lst).group(1)
-    r_cpu = re.search(r"R1 = +([0-9.]+) for", base[2]).group(1)
-    assert r_gpu == r_cpu
+    assert code == 0 and same_res(res, base[3])
+    text = ("** Warning: --gpu: the GPU failed in the product of cycle 1 (the sums of the GPU were not finite, those of the CPU "
+            "are); the CPU does the rest of the work **")
+    assert screen.count(text) == 1 and lst.count(text) == 1
+    assert fake.retained.get(0, 0) == 0 and fake.launched >= 1
+    assert re.search(r"R1 = +([0-9.]+) for", lst).group(1) == re.search(r"R1 = +([0-9.]+) for", base[2]).group(1)
+    gpu_fake.close(fake)
+
+
+@needs_cpu_kernel
+def test_sums_that_are_not_finite_whoever_makes_them_do_not_put_the_blame_on_the_card(tmp_path, monkeypatch):
+    """An input whose float sums are not finite on the CPU either (a column of EXTI beyond float's range): the cycle is made in
+    double as it is without `--gpu`, the card is not blamed (no warning), and the rest of the run is the CPU's, so that its sums
+    are not thrown away in every cycle."""
+    real = native_rows.normal_sums
+
+    def not_finite(p, fo, make_rows, workers, block, float32=False, card=True):
+        sums = real(p, fo, make_rows, workers, block, float32, card)
+        if float32:
+            sums[0][0, 0] = float("inf")
+        return sums
+    monkeypatch.setattr(native_rows, "normal_sums", not_finite)
+    base = run(tmp_path / "plain")
+    fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver())
+    monkeypatch.setattr(gpu, "SMALL", 1.0)
+    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2})
+    assert code == 0 and same_res(res, base[3])
+    assert "Warning: --gpu" not in lst and "Warning: --gpu" not in screen
+    assert lst.count(" GPU: NVIDIA Fake 1 (product of the normal equations)") == 1
+    assert fake.launched >= 1 and fake.launched < 10 * 2 and fake.retained.get(0, 0) == 0     # (the card made the first cycle only)
+    gpu_fake.close(fake)
+
+
+@needs_cpu_kernel
+def test_an_input_that_the_cpp_kernel_does_not_take_is_left_to_the_cpu_and_the_lst_says_so(tmp_path, monkeypatch):
+    """`gpu.plan` is given what `native_rows.usable` says of the least-squares object, as well as whether the kernel is there."""
+    fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver())
+    monkeypatch.setattr(native_rows, "usable", lambda ls: False)
+    code, screen, lst, res = run(tmp_path, flags={"gpu": True})
+    assert code == 0 and " GPU: not used, the product is made in double precision (no C++ kernel for this input)" in lst
+    assert fake.launched == 0 and fake.count("cuModuleLoadDataEx") == 0
     gpu_fake.close(fake)
 
 
@@ -255,4 +290,76 @@ def test_two_runs_in_one_process_and_gpu_given_twice(tmp_path, monkeypatch):
     run(tmp_path / "a", flags={"gpu": True})
     run(tmp_path / "b", flags={"gpu": True})
     assert fake.retained[0] == 1
+    gpu_fake.close(fake)
+
+
+# ---- the blank lines of the .lst round a note (`Listing.lst_note`)
+
+def the_lst(out, tmp_path):
+    out.close()
+    return (tmp_path / "x.lst").read_text(encoding="latin-1").split("\n")
+
+
+def blanks_between(lines, first, second):
+    """The blank lines between the lines that start with `first` and `second`, not counting a GPU line."""
+    i = next(n for n, line in enumerate(lines) if line.lstrip().startswith(first))
+    j = next(n for n, line in enumerate(lines) if n > i and line.lstrip().startswith(second))
+    return sum(1 for line in lines[i + 1:j] if not line.strip())
+
+
+def test_a_note_takes_one_of_the_blank_lines_of_the_next_heading_when_it_wrote_a_blank_line_before_it(tmp_path):
+    out = job.Listing(tmp_path / "x.lst", io.StringIO())
+    out.line("Table of the atoms")
+    out.lst_note(" GPU: NVIDIA Fake (product of the normal equations)")
+    out.gap(2)
+    out.line("Least-squares cycle 1")
+    lines = the_lst(out, tmp_path)
+    assert blanks_between(lines, "Table", "Least") == 2             # as many as shelxl's, with the note between them
+    assert lines.index(" GPU: NVIDIA Fake (product of the normal equations)") == 2 and lines[1] == "" and lines[3] == ""
+
+
+def test_after_a_warning_the_note_has_no_blank_line_before_it_and_the_heading_keeps_all_of_its_own(tmp_path):
+    out = job.Listing(tmp_path / "x.lst", io.StringIO())
+    out.line("Table of the atoms")
+    out.lst_stars("Some warning")
+    out.lst_note(" GPU: NVIDIA Fake (product of the normal equations)")
+    out.gap(2)
+    out.line("Least-squares cycle 1")
+    lines = the_lst(out, tmp_path)
+    assert blanks_between(lines, "** Some", "Least") == 2
+    assert lines[lines.index(" GPU: NVIDIA Fake (product of the normal equations)") - 1].strip().startswith("**")
+
+
+def test_a_run_that_stops_after_the_note_gives_the_borrowed_blank_line_back_to_the_closing_frame(tmp_path):
+    out = job.Listing(tmp_path / "x.lst", io.StringIO())
+    out.line("Table of the atoms")
+    out.lst_note(" GPU: NVIDIA Fake (product of the normal equations)")
+    out.stars("RuntimeError: the first cycle stops")      # (no heading came: nothing took the blank line)
+    out.end_borrowing()
+    out.gap(1)
+    out.line("Closing frame")
+    lines = the_lst(out, tmp_path)
+    assert blanks_between(lines, "** RuntimeError", "Closing") == 1
+
+
+@needs_cpu_kernel
+def test_a_run_that_stops_in_its_first_cycle_after_the_gpu_line_ends_as_it_does_without_it(tmp_path, monkeypatch):
+    """The error of the first cycle is written, and the closing frame has the one blank line before it that it has without `--gpu`."""
+    real = native_rows.build
+
+    def stops(ls, objective_only):
+        result = real(ls, objective_only)
+        if not objective_only:
+            raise RuntimeError("the first cycle stops")
+        return result
+    monkeypatch.setattr(native_rows, "build", stops)
+    base = run(tmp_path / "plain")
+    fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver())
+    monkeypatch.setattr(gpu, "SMALL", 1.0)
+    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True})
+    assert code == 0 and GPU_LINE.search(lst) and "RuntimeError: the first cycle stops" in lst
+    tail = lambda text: text[text.index("RuntimeError: the first cycle stops"):].splitlines()[:6]       # noqa: E731
+    assert [line for line in tail(lst) if "elapsed" not in line and "at " not in line][:3] == [
+        line for line in tail(base[2]) if "elapsed" not in line and "at " not in line][:3]
+    assert tail(lst)[1] == "" == tail(base[2])[1] and tail(lst)[2] != "" and tail(base[2])[2] != ""
     gpu_fake.close(fake)
