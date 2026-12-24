@@ -331,7 +331,7 @@ def test_a_value_beyond_floats_range_in_the_rows_makes_the_cycle_the_way_it_was_
     got = state(r, True)
     after = fresh_counts()
     assert count and after["rows sums"] == before["rows sums"]          # (no sum of the rows was made)
-    assert after["sums"] - before["sums"] == 1              # (the sum that was thrown away is not copied back: only the product of the CPU's rows)
+    assert after["sums"] - before["sums"] == 1      # (the sum that was thrown away is not copied back: only the product of the CPU's rows)
     assert warned == []
     close_to(got, expected, 1e-5)
 
@@ -639,7 +639,8 @@ def test_no_memory_for_a_buffer_of_the_cycle_is_the_product_alone_and_the_rows_a
     informed, warned = [], []
     gpu.configure(True, True, inform=informed.append, warn=warned.append)
     gpu.device()
-    fake.fail("cuMemAlloc_v2", after=1 + 7, code=2, once=True)    # (D of the product, the rows' own buffers and the fixed arrays: the next one fails)
+    # (D of the product, the rows' own buffers and the fixed arrays are 8 allocations: the 9th, the arrays of the cycle, fails)
+    fake.fail("cuMemAlloc_v2", after=1 + 7, code=2, once=True)
     before = fresh_counts()
     got = state(r, True)
     after = fresh_counts()

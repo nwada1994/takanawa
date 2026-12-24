@@ -62,8 +62,17 @@ several cards, a card without memory, a driver that is too old, errors in the mi
 call fails, and exceptions that ctypes raises), a card that does not answer, the thread that opens the card.  The fake can be a
 card that is slow to start (`FakeDriver(lazy=True)`: the copies and the kernels wait in the queue of their stream and run only
 when a query, a synchronisation or `cuStreamWaitEvent` asks for them, reading the host memory then, so that a wait that is
-missing in `gpu.py` gives wrong sums; most of the tests of `test_gpu.py` run with both fakes).  The tests marked `needs_gpu` (`tests/unit/test_gpu.py`) run the real kernel and are skipped where
-there is no card.  `scripts/dev/probe_gpu_product.py` measures the kernel, the start and the parts of a run.
+missing in `gpu.py` gives wrong sums; most of the tests of `test_gpu.py` run with both fakes).  Three more options show what a
+test of the real card cannot: `delay_pageable=True` (a copy out of memory that is not page-locked returns before it has landed, and
+lands when the legacy stream or the whole context is waited for, as the Driver API says; a copy that is not in the stream of its
+kernel gives wrong sums), `run_first` (the stream that the card runs first when the host waits for another one) and
+`ignore_waits` (events whose `cuStreamWaitEvent` does nothing: a wait between the rows and the product that is missing shows).
+`FakeDriver(rows=True)` has the kernels of the rows too, made on the CPU by `gpu_rows_fake.py` from the C++ kernel in double
+(`tests/unit/test_gpu_rows.py`: the arrangement, the numbers of the least squares, the failures, the order of the streams).  The
+tests marked `needs_gpu` (`tests/unit/test_gpu.py`, the `real` card of `test_gpu_rows.py`) run the real kernel and are skipped where
+there is no card.  `scripts/dev/probe_gpu_product.py` measures the kernel, the start and the parts of a run;
+`scripts/dev/probe_gpu_rows.py` the rows (accuracy against the CPU's, the time of each kernel, the memory of the card; `--log FILE`
+keeps the DEBUG log of `takanawa.gpu` and `takanawa.single`, which is where a run that went to the CPU says why).
 
 ## Building the executable
 
