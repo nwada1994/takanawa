@@ -1,6 +1,7 @@
 """Where the resident memory of a takanawa run goes (issue #10, D-159, docs/findings/memory-use.md).
 
-    PYTHONPATH=src python scripts/dev/probe_memory.py OUT.json [--trace] [--interval SECONDS] -- <takanawa arguments>
+    PYTHONPATH=src python scripts/dev/probe_memory.py OUT.json [--trace] [--interval SECONDS] [--inventory STAGE:CALL[:leave]] ...
+                                                       -- <takanawa arguments>
 
 runs `takanawa <arguments>` (for example `-t6 name`, in the folder of name.ins) in this process, with the functions of the stages
 below wrapped, and writes OUT.json and a table (OUT.txt, and the standard error):
@@ -11,10 +12,15 @@ below wrapped, and writes OUT.json and a table (OUT.txt, and the standard error)
   mark of the process (VmHWM) is read and reset (/proc/self/clear_refs) at every boundary of a stage; elsewhere it is the
   highest sample;
 * with --trace, tracemalloc (numpy's arrays, 4 MB and larger; not the flex arrays of cctbx nor what C++ allocates itself) is read
-  at each new height of the traced memory and the arrays that make it up are kept with the line that made them: `big arrays`.
+  at each new height of the traced memory and the arrays that make it up are kept with the line that made them: `big arrays`;
+* with --inventory STAGE:CALL (or STAGE:CALL:leave), at the entry (or the end) of the CALLth call of the stage (the label in the
+  table, `normal_sums:3`) the numpy and flex arrays of 8 MB and more that are alive, with what holds each, and the memory that
+  `malloc_trim(0)` gives back (Linux); the arrays that C++ holds itself (the two triangles that smtbx's least-squares object makes
+  when it is made) are not seen by it;
+* the rises of the resident memory by 16 MB or more between two samples, and where the main thread was.
 
-The run goes on as it would without this (the wrapped functions only note the memory before and after), except that --trace makes
-it slower.
+Neither the numbers of the run nor its output change (the wrapped functions only note the memory before and after), but --trace
+makes it slower, and the `/usr/bin/time` maximum of a run is lower than its true one (the high-water mark is reset at each stage).
 """
 from __future__ import annotations
 
