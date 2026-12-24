@@ -512,6 +512,65 @@ TK_API void tk_pack_rows(int64_t n, int64_t first, int64_t end, const double *de
     }
 }
 
+// The matrix of the cycle's solution on the card (gpu_solve.py): the rows first..first+rows-1 of the packed upper triangle (`piece`) as the
+// float rows of the band of the card's matrix (each row from the column `first` to the end of the row, n rounded up to a multiple of 4,
+// the columns left of the diagonal and after the last one 0), scaled to a unit diagonal: the element is (a scale_i) scale_j, rounded to
+// float.
+TK_API void tk_band_to_float(int64_t n, int64_t first, int64_t rows, const double *piece, const double *scale, float *out) {
+    const int64_t ld = (n + 3) & ~(int64_t)3, width = ld - first;
+    for (int64_t r = 0; r < rows; r++) {
+        const int64_t i = first + r;
+        float *RESTRICT row = out + r * width;
+        for (int64_t c = 0; c < r; c++) row[c] = 0.0f;
+        const double si = scale[i];
+        for (int64_t j = i; j < n; j++) row[j - first] = (float)((piece[j - i] * si) * scale[j]);
+        for (int64_t j = n; j < ld; j++) row[j - first] = 0.0f;
+        piece += n - i;
+    }
+}
+
+// The reverse: the float rows of a band of the card's matrix (minus the inverse of the scaled matrix) to the packed rows of the inverse of
+// the matrix itself: the element is -((v scale_i) scale_j) in double.
+TK_API void tk_band_from_float(int64_t n, int64_t first, int64_t rows, const float *in, const double *scale, double *piece) {
+    const int64_t width = ((n + 3) & ~(int64_t)3) - first;
+    for (int64_t r = 0; r < rows; r++) {
+        const int64_t i = first + r;
+        const float *RESTRICT row = in + r * width;
+        const double si = scale[i];
+        for (int64_t j = i; j < n; j++) piece[j - i] = -(((double)row[j - first] * si) * scale[j]);
+        piece += n - i;
+    }
+}
+
+// y += (the rows first..end-1 of the symmetric matrix, given by its packed upper triangle `piece`) times x, in double, in an order that does
+// not depend on anything: the product of the matrix with the shift of the cycle, for its residual (gpu_solve.py).  The sums of a row are
+// in four chains.
+TK_API void tk_symv_rows(int64_t n, int64_t first, int64_t end, const double *piece, const double *RESTRICT x, double *RESTRICT y) {
+    for (int64_t i = first; i < end; i++) {
+        const double *RESTRICT a = piece;
+        const double xi = x[i];
+        double s0 = a[0] * xi, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+        const int64_t m = n - i;
+        int64_t k = 1;
+        for (; k + 3 < m; k += 4) {
+            y[i + k] += a[k] * xi;
+            y[i + k + 1] += a[k + 1] * xi;
+            y[i + k + 2] += a[k + 2] * xi;
+            y[i + k + 3] += a[k + 3] * xi;
+            s0 += a[k] * x[i + k];
+            s1 += a[k + 1] * x[i + k + 1];
+            s2 += a[k + 2] * x[i + k + 2];
+            s3 += a[k + 3] * x[i + k + 3];
+        }
+        for (; k < m; k++) {
+            y[i + k] += a[k] * xi;
+            s0 += a[k] * x[i + k];
+        }
+        y[i] += (s0 + s1) + (s2 + s3);
+        piece += m;
+    }
+}
+
 // The tables of a cycle (cycle_tables.py) read a covariance matrix kept as a packed upper triangle by rows, scaled by `factor`,
 // without a dense copy of it.  The element is (a * factor) as the dense matrix `dense *= factor` has it, and with `scales`
 // (not NULL) (a * factor) * (scales_i * scales_j), as that matrix times np.outer(scales, scales) has it.
@@ -718,7 +777,7 @@ TK_API void tk_add_tile_float(int64_t p, int64_t i0, int64_t i1, int64_t j0, int
     }
 }
 
-TK_API int64_t tk_version() { return 10; }
+TK_API int64_t tk_version() { return 11; }
 
 // The first 16 digits of the SHA-256 of this file when the library was built (scripts/build_native.sh).
 #ifndef TK_SOURCE

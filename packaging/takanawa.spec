@@ -61,11 +61,11 @@ kernel = sorted(f for suffix in ("dylib", "so", "dll")
                 for f in glob.glob(os.path.join(root, "src", "takanawa", "_rows*." + suffix)))
 assert kernel, "the C++ kernel is not built (scripts/build_native.sh)"
 
-# takanawa's CUDA kernels as PTX (src/takanawa/product.ptx and rows.ptx, in git, made by scripts/build_ptx.sh): text that the NVIDIA
+# takanawa's CUDA kernels as PTX (src/takanawa/product.ptx, rows.ptx and solve.ptx, in git, made by scripts/build_ptx.sh): text that the NVIDIA
 # driver compiles for the card, which `takanawa --gpu` loads (gpu.py and gpu_rows.py look for them beside themselves).  Nothing of NVIDIA's goes into the
 # folder: no CUDA runtime, no cuBLAS, and not the driver (libcuda.so.1, nvcuda.dll), which is the user's own
 # (packaging/left_out.py leaves such names out whatever brings them, scripts/dev/check_left_out.py checks the folder).
-ptx = [os.path.join(root, "src", "takanawa", name) for name in ("product.ptx", "rows.ptx")]
+ptx = [os.path.join(root, "src", "takanawa", name) for name in ("product.ptx", "rows.ptx", "solve.ptx")]
 for f in ptx:
     assert os.path.isfile(f), "the PTX of a CUDA kernel is missing (git has it; scripts/build_ptx.sh makes it): " + f
 

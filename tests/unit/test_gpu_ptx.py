@@ -1,4 +1,4 @@
-"""The PTX of the CUDA kernels (src/takanawa/product.ptx and rows.ptx, made from native/product.cu and rows.cu by
+"""The PTX of the CUDA kernels (src/takanawa/product.ptx, rows.ptx and solve.ptx, made from native/product.cu, rows.cu and solve.cu by
 scripts/build_ptx.sh) is in git, so that nobody needs an NVIDIA tool to run takanawa, build the executable or run the tests.
 What these tests keep: the PTX is that of the source (a change of a .cu without `scripts/build_ptx.sh` fails here), it is the
 `.version` that the driver table says and the instructions that fix the order of the additions, and nothing of NVIDIA's
@@ -10,12 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from takanawa import gpu, gpu_rows
+from takanawa import gpu, gpu_rows, gpu_solve
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "src/takanawa/native/product.cu"
 PTX = ROOT / "src/takanawa/product.ptx"
-KERNELS = ["product", "rows"]
+KERNELS = ["product", "rows", "solve"]
 
 
 def paths(name):
@@ -104,6 +104,23 @@ def test_the_ptx_of_the_rows_fixes_the_rounding_of_every_operation():
         assert re.search(r"\b%s\b" % name, text), name
 
 
+def test_the_ptx_of_the_solution_fixes_the_rounding_of_every_operation():
+    """The sweep of the card's matrix is the same bits on every card: every addition, subtraction, multiplication, division and fused
+    multiply-add has its rounding written, there is no approximate function, and the only atomic is the OR of a flag (whose result does
+    not depend on the order)."""
+    text = paths("solve")[1].read_text(encoding="latin-1")
+    instructions = re.findall(r"^\s+((?:add|sub|mul|fma|div|mad|sqrt|rcp)[.\w]*(?:f32|f64))\b", text, re.M)
+    assert instructions
+    assert all(".rn." in name for name in instructions), sorted(set(instructions))
+    assert not re.search(r"\.approx|\bsin\.|\bcos\.|\bex2\.|\blg2\.|\brsqrt\.|\.func\b|\.ftz|\bred\.", text)
+    assert set(re.findall(r"\batom\.[\w.]+", text)) == {"atom.global.or.b32"}
+    assert len(re.findall(r"^\.visible \.entry ", text, re.M)) == len(gpu_solve.FUNCTIONS) == 7
+    assert not re.search(r"\bfma\.rn\.f64", text)       # (F in double has no fused multiply-add: the CPU's has none)
+    for name in gpu_solve.FUNCTIONS:
+        assert re.search(r"\b%s\b" % name.decode(), text), name
+    assert re.search(r"\btk_solve_config\b", text)
+
+
 def test_the_kernels_and_the_configuration_are_there():
     text = PTX.read_text(encoding="latin-1")
     for name in ("tk_product_upper", "tk_product_exact", "tk_add_band_double", "tk_config"):
@@ -121,7 +138,7 @@ def test_the_ptx_is_in_git_and_taken_into_the_executable():
         assert "src/takanawa/%s.ptx text eol=lf" % kernel in attributes
         assert "%s.ptx" % kernel in spec and "%s.ptx" % kernel in (ROOT / "pyproject.toml").read_text()
     assert '"takanawa"' in spec
-    assert gpu.PTX == PTX and gpu_rows.PTX == paths("rows")[1]
+    assert gpu.PTX == PTX and gpu_rows.PTX == paths("rows")[1] and gpu_solve.PTX == paths("solve")[1]
 
 
 def test_no_nvidia_package_or_library_is_imported_or_named_by_takanawa():

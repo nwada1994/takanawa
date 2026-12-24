@@ -730,7 +730,7 @@ def test_the_queue_is_not_waited_for_after_an_error_and_everything_of_the_rows_i
     fake.queues.clear()
     fake.violations.clear()
     assert fake.bytes_held() == 0 and fake.retained[0] == 0 and gpu._device is None
-    assert fake.count("cuStreamDestroy_v2") == 3 and fake.count("cuModuleUnload") == 2          # (copy, kernel, rows; product, rows)
+    assert fake.count("cuStreamDestroy_v2") == 3 and fake.count("cuModuleUnload") == 3          # (copy, kernel, rows; product, rows, solve)
     assert fake.count("cuMemFreeHost") == fake.count("cuMemHostAlloc") and fake.count("cuEventDestroy_v2") == fake.count("cuEventCreate")
 
 
@@ -746,7 +746,7 @@ def test_after_an_error_that_fails_every_call_each_buffer_of_the_rows_is_still_g
         assert got[key].tobytes() == value.tobytes(), key
     assert fake.count("cuMemFree_v2") == fake.count("cuMemAlloc_v2") and fake.count("cuMemFreeHost") == fake.count("cuMemHostAlloc")
     assert fake.count("cuEventDestroy_v2") == fake.count("cuEventCreate") and fake.count("cuStreamDestroy_v2") == 3
-    assert fake.count("cuModuleUnload") == 2 and fake.count("cuDevicePrimaryCtxRelease_v2") == 1
+    assert fake.count("cuModuleUnload") == 3 and fake.count("cuDevicePrimaryCtxRelease_v2") == 1
     fake.leaks = True                       # (nothing is freed under a broken context: that is the card's)
     fake.violations.clear()
 

@@ -153,6 +153,7 @@ CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES = 4
 CU_JIT_ERROR_LOG_BUFFER = 5
 CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES = 6
 CUDA_ERROR_NOT_READY = 600
+CUDA_ERROR_OUT_OF_MEMORY = 2
 CUDA_ERROR_UNSUPPORTED_PTX_VERSION = 222
 CUDA_ERROR_NO_BINARY_FOR_GPU = 209
 CUDA_ERROR_INVALID_PTX = 218
@@ -431,6 +432,7 @@ class Device:
         self.compute_stream = _c_void()
         self.closed = False
         self.hung = False               # the card did not answer in time (`poll`): nothing more is asked of it
+        self.solve_lines = {}           # threads of the CPU -> the order from which the card solves the cycles (gpu_solve.wanted_for)
         self.pid = os.getpid()          # a forked child must not touch the card of its parent
         self.jit_seconds = self.start_seconds = None
         started = time.perf_counter()
@@ -448,6 +450,9 @@ class Device:
             _stop_if_cancelled()
             from . import gpu_rows
             gpu_rows.attach(self)           # the kernels of the rows (a card that does not take them does the product only)
+            _stop_if_cancelled()
+            from . import gpu_solve
+            gpu_solve.attach(self)          # the kernels of the solution (a card that does not take them leaves it to the CPU)
             _stop_if_cancelled()
             self.copy_stream, self.compute_stream = _c_void(), _c_void()
             for stream in (self.copy_stream, self.compute_stream):
@@ -635,8 +640,9 @@ class Device:
                 for stream in (self.copy_stream, self.compute_stream):
                     if stream:
                         self.give_back(drv.cuStreamDestroy_v2, stream)
-                from . import gpu_rows
+                from . import gpu_rows, gpu_solve
                 gpu_rows.detach(self)
+                gpu_solve.detach(self)
                 if self.module:
                     self.give_back(drv.cuModuleUnload, self.module)
                 if getattr(self, "_retained", False):
@@ -831,8 +837,10 @@ def memory_needed(p, rows, workers, blocks=None):
     but for no more than there are blocks (`blocks`, when known).  The CPU's rows (what the card does not make: the Debye-Waller
     correction, ...) take a slot for each thread and two more, made when they are asked for and not counted here (a card that has not
     the memory for them fails in the run: `failed`).  docs/findings/gpu.md, "Memory"."""
+    from . import gpu_solve
     slots = 2 if blocks is None else min(2, max(blocks, 1))
-    return 8 * band_elements(p) + 8 * TILE_ROWS * p + slots * 4 * rows * p + HEADROOM
+    # (the solution of the cycles (gpu_solve.py) uses the memory of D for its matrix and takes only its blocks of the sweep besides)
+    return 8 * band_elements(p) + 8 * TILE_ROWS * p + slots * 4 * rows * p + gpu_solve.scratch_needed(p) + HEADROOM
 
 
 def _pack_piece(out, piece, band, first, count, p):
@@ -883,6 +891,8 @@ class Product:
         self.elements = band_elements(p)
         self.d_pointer = self.scratch = 0
         self.slots, self.idle = [], []
+        self.solver = None              # gpu_solve.Solver: the solution of the cycles, which uses the memory of D
+        self.no_solver = False          # the card has no memory for it: the CPU solves the cycles
         self.lock = threading.Lock()
         self.grid = ((p + device.tile_columns - 1) // device.tile_columns, (p + device.tile_rows - 1) // device.tile_rows, 1)
         self.closed = False
@@ -1128,6 +1138,8 @@ def product(p, rows, workers=6, blocks=None):
 NOT_FOUND = "--gpu: no GPU used (%s); the CPU does the work"
 FAILED = "--gpu: the GPU failed in the product of cycle %d (%s); the CPU does the rest of the work"
 FAILED_FINAL = "--gpu: the GPU failed in the product of the final su (%s); the CPU does the rest of the work"
+FAILED_SOLVE = "--gpu: the GPU failed in the solution of cycle %d (%s); the CPU does the rest of the work"
+FAILED_IN = "--gpu: the GPU failed in %s (%s); the CPU does the rest of the work"
 USED_LINE = "GPU: %s (product of the normal equations)"
 SMALL_LINE = "GPU: not used, the CPU is faster for a structure of this size"
 NOT_USED_LINE = "GPU: not used, %s"
@@ -1430,13 +1442,16 @@ def cycle_made(single):
         _say(PLAN.inform, USED_LINE % PLAN.name)
 
 
-def failed(error, final=False):
+def failed(error, final=False, solving=False, what=None):
     """The card failed in the middle of the run: it is given back, not asked again in this process, the .lst and the screen say
-    so in one line, and the sum (and the sums that follow) is made by the CPU.  `final`: in the matrix of the final su."""
+    so in one line, and the sum (and the sums that follow) is made by the CPU.  `final`: in the matrix of the final su; `solving`: in
+    the solution of the normal equations of the cycle (gpu_solve.py), whose matrix the host has; `what` (a phrase): in something else (the
+    structure factors of gpu_fc.py)."""
     release()
     disable(str(error))
     PLAN.state = "cpu"
-    _say(PLAN.warn, FAILED_FINAL % error if final else FAILED % (PLAN.sums, error))
+    _say(PLAN.warn, FAILED_IN % (what, error) if what else FAILED_FINAL % error if final else FAILED_SOLVE % (PLAN.sums, error)
+         if solving else FAILED % (PLAN.sums, error))
 
 
 def not_finite(cpu_is_finite):

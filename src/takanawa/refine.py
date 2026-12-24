@@ -31,7 +31,7 @@ from scitbx.lstbx import normal_eqns_solving
 from smtbx.refinement import constraints, least_squares
 from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
 
-from . import adp, blas, cycle_tables, dwcut, extinction, gpu, inverse, lapack, listing, native_rows, native_tables, origin, reflections
+from . import adp, blas, cycle_tables, dwcut, extinction, gpu, gpu_solve, inverse, lapack, listing, native_rows, native_tables, origin, reflections
 from . import restraints, single
 from . import hklf5 as hklf5_module
 from . import swat as swat_module
@@ -267,12 +267,14 @@ def _stable_least_squares(*args, **kwargs):
         final_scale = None                  # the scale factor of the weights of the matrix of the final su, kept for a second build of it
         final_inflation = None              # the largest D_i (A^-1)_ii of that matrix (`Refinement._final_matrix_is_reliable`)
         final_noise = None                  # the diagonal of that matrix before the scale factor was taken out (native_rows.reduced_equations)
+        card_product = None                 # the gpu.Product that made the sum of this matrix on the card (`--gpu`), which may solve it
 
         def build_up(self, objective_only=False):
             self._factor = self._lapack_step = None
             if not objective_only:
                 self.built_single = False
                 self.final_card = False
+                self.card_product = None
                 self.final_noise = None
             correction = self.dw_correction
             if correction is not None:
@@ -470,7 +472,16 @@ def _stable_least_squares(*args, **kwargs):
             """The step, from LAPACK's Cholesky factor; scitbx's where LAPACK is not used or the matrix is not
             positive definite (it raises the failure)."""
             self._lapack_step = None            # (scitbx's step, if LAPACK's factor is not made: not an earlier one of LAPACK's)
-            self._factor = lapack.factorise(self.normal_matrix_packed_u(), self.reparametrisation.n_independents)
+            n = self.reparametrisation.n_independents
+            solved = None
+            if self.card_product is not None and self.built_single and not self.for_final_su and \
+                    getattr(self, 'linear_transform', None) is None:
+                # `--gpu`: the card, which made the sum of the matrix, makes its inverse (and the host corrects the shift in double)
+                solved = gpu_solve.on_card(self, self.card_product, n)
+            if solved is not None:
+                self._factor, self._lapack_step = solved
+                return
+            self._factor = lapack.factorise(self.normal_matrix_packed_u(), n)
             if self._factor is None:
                 return super().solve()
             self._lapack_step = self._factor.solve(self.opposite_of_gradient())

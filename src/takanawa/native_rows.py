@@ -23,7 +23,7 @@ from cctbx import xray
 from cctbx.array_family import flex
 from smtbx.refinement import least_squares
 
-from . import blas, fork_blocks, gpu, gpu_rows, product_tiles, single
+from . import blas, fork_blocks, gpu, gpu_fc, gpu_rows, product_tiles, single
 from . import twin as twin_module
 from . import swat as swat_module
 
@@ -32,7 +32,7 @@ try:
 except ImportError:
     CPU_FEATURES = {}
 
-VERSION = 10                # of the interface (tk_version): a library of another version is not used
+VERSION = 11                # of the interface (tk_version): a library of another version is not used
 SUFFIXES = {"darwin": ".dylib", "win32": ".dll"}
 P = ctypes.c_void_p
 I = ctypes.c_int64
@@ -72,8 +72,9 @@ def _load():
     lib.tk_reduce_packed.argtypes = [I, P, P, P, ctypes.c_double, ctypes.c_double, ctypes.c_double]
     lib.tk_add_tile.argtypes = lib.tk_add_tile_float.argtypes = [I, I, I, I, I, I, P, P]
     lib.tk_pack_rows.argtypes = lib.tk_unpack_rows.argtypes = [I, I, I, P, P]
+    lib.tk_band_to_float.argtypes = lib.tk_band_from_float.argtypes = lib.tk_symv_rows.argtypes = [I, I, I, P, P, P]
     for function in (lib.tk_weigh, lib.tk_weigh_float, lib.tk_reduce_packed, lib.tk_add_tile, lib.tk_add_tile_float,
-                     lib.tk_pack_rows, lib.tk_unpack_rows):
+                     lib.tk_pack_rows, lib.tk_unpack_rows, lib.tk_band_to_float, lib.tk_band_from_float, lib.tk_symv_rows):
         function.restype = None
     lib.tk_rows.restype = lib.tk_rows_single.restype = ctypes.c_int
     lib.tk_source.restype = ctypes.c_char_p
@@ -302,16 +303,122 @@ class InOrder:
                 self._condition.notify_all()
 
 
+def structure_state(xs):
+    """What the direct sum of F reads of the structure `xs` besides the indices, as a hashable value: the cell and the space group, the
+    scatterers (type, site, U, occupancy, the weight of the site (`Structure` hands the kernel `weight_without_occupancy`: the same site
+    taken as special or not has another one), f', f'' and the flags that say which of them are used), and the form factors of the scattering
+    types.  The same state gives the same F at an index, bit for bit (the kernel's sum for a reflection reads nothing else)."""
+    registry = xs.scattering_type_registry()
+    form_factors = tuple(None if g is None else tuple(g.array_of_a()) + tuple(g.array_of_b()) + (g.c(), g.use_c())
+                         for g in registry.unique_gaussians_as_list())
+    scatterers = tuple((s.scattering_type, s.site, s.u_iso, s.u_star, s.occupancy, s.weight_without_occupancy(), s.fp, s.fdp,
+                        s.flags.use_u_iso(), s.flags.use_u_aniso(), s.flags.use_fp_fdp()) for s in xs.scatterers())
+    return (tuple(xs.unit_cell().parameters()), xs.space_group().type().hall_symbol(), form_factors, scatterers)
+
+
+def index_keys(hkl):
+    """One integer for each row of the integer array `hkl` (n x 3), the same for the same index."""
+    h = np.asarray(hkl, dtype=np.int64)
+    return ((h[:, 0] + (1 << 20)) << 42) | ((h[:, 1] + (1 << 20)) << 21) | (h[:, 2] + (1 << 20))
+
+
+class FactorStore:
+    """F at miller indices of the last few states of the structure (`structure_state`), so that an index that is asked for again, by the
+    Fourier map, the .fcf, the absolute structure or the last R, is calculated once (docs/findings/gpu.md, "The structure factors of the
+    final structure"): the map, the .fcf and the Friedel opposites are made from the same structure, with the same indices or those of
+    their opposites.  What is kept is the complex F of the indices that were asked for, 16 bytes each, for three states at most; a state
+    that is not one of those kept replaces the oldest."""
+
+    STATES = 3
+
+    def __init__(self):
+        self.states = {}                # state -> [keys (sorted), F at those keys]
+        self.order = []                 # the states, the oldest first
+        self.lock = threading.Lock()
+
+    def find(self, state, keys):
+        """(F for the `keys` that are kept, a boolean array of the keys that are)."""
+        with self.lock:
+            kept = self.states.get(state)
+            if kept is None or not len(keys):
+                return np.zeros(len(keys), dtype=complex), np.zeros(len(keys), dtype=bool)
+            known, values = kept
+            position = np.minimum(np.searchsorted(known, keys), len(known) - 1)
+            found = known[position] == keys
+            return np.where(found, values[position], 0.0), found
+
+    def add(self, state, keys, values):
+        """Keep F (`values`) at the `keys` (distinct) of the state."""
+        if not len(keys):
+            return
+        with self.lock:
+            kept = self.states.get(state)
+            if kept is None:
+                if len(self.order) >= self.STATES:
+                    del self.states[self.order.pop(0)]
+                self.order.append(state)
+                known, held = np.zeros(0, dtype=np.int64), np.zeros(0, dtype=complex)
+            else:
+                known, held = kept
+            keys, values = np.concatenate([known, keys]), np.concatenate([held, values])
+            order = np.argsort(keys, kind="stable")
+            keys, values = keys[order], values[order]
+            first = np.concatenate([[True], keys[1:] != keys[:-1]]) if len(keys) else np.zeros(0, dtype=bool)
+            self.states[state] = [keys[first], values[first]]
+
+    def clear(self):
+        with self.lock:
+            self.states, self.order = {}, []
+
+
+FACTORS = FactorStore()
+
+
 def structure_factors(xs, indices, workers=None):
-    """F at the miller indices for the structure, or None without the library."""
+    """F at the miller indices for the structure, or None without the library.  What was calculated for the state of the structure before
+    (by this function, or by the least squares for the indices of its measurements: `remember_factors`) is not calculated again."""
     if LIB is None:
         return None
-    kernel = Kernel(Structure(xs, indices), xs, None)
-    return intensities(kernel, len(indices), fork_blocks.SETTINGS.workers if workers is None else workers)[0]
+    workers = fork_blocks.SETTINGS.workers if workers is None else workers
+    hkl = np.rint(indices.as_vec3_double().as_double().as_numpy_array()).astype(np.int64).reshape(-1, 3)
+    state = structure_state(xs)
+    keys = index_keys(hkl)
+    values, found = FACTORS.find(state, keys)
+    if not found.all():
+        missing, first = np.unique(keys[~found], return_index=True)
+        wanted = hkl[~found][first]
+        kernel = Kernel(Structure(xs, flex.miller_index(*(flex.int(np.ascontiguousarray(wanted[:, k], dtype=np.int32)) for k in range(3)))),
+                        xs, None)
+        calculated = intensities(kernel, len(wanted), workers)[0]
+        FACTORS.add(state, missing, calculated)
+        values, found = FACTORS.find(state, keys)
+        assert found.all()
+    return values
+
+
+def stored_intensities(xs, indices):
+    """I = |F|^2 at the indices (an integer array n x 3) for the structure `xs`, where F was calculated for all of them before (the kernel makes
+    I as fr * fr + fi * fi, which is what is done here to the same F: the same bits), else None."""
+    values, found = FACTORS.find(structure_state(xs), index_keys(indices))
+    if not len(found) or not found.all():
+        return None
+    return np.add(np.multiply(values.real, values.real), np.multiply(values.imag, values.imag))
+
+
+def remember_factors(xs, indices, factors):
+    """The least squares has calculated F (`factors`, the complex numbers) at the miller indices `indices` (an integer array n x 3) for the
+    structure `xs`, as `structure_factors` would have: the next call for the same indices, or some of them, takes them."""
+    keys = index_keys(indices)
+    keys, first = np.unique(keys, return_index=True)
+    FACTORS.add(structure_state(xs), keys, np.asarray(factors, dtype=complex)[first])
 
 
 def intensities(kernel, n_reflections, workers, add=None, block=1024):
-    """(F, I) of all the reflections."""
+    """(F, I) of all the reflections.  With `--gpu`, after the cycles of the card, a big enough list of them is the card's (gpu_fc.py: the
+    same bits)."""
+    made = gpu_fc.factors(kernel, n_reflections, add)
+    if made is not None:
+        return made
     f, i = np.empty(n_reflections, dtype=complex), np.empty(n_reflections)
 
     def work(b, state):
@@ -684,9 +791,19 @@ def _line_intensities(ls, kernel, add, workers):
     state = [np.array(kernel.keep[name]) for name in ("x", "y", "z", "u", "u_iso", "occ")] + [add]
     kept = getattr(ls, "_native_intensities", None)
     if kept is None or not all(np.array_equal(a, b) for a, b in zip(kept[0], state)):
-        values = intensities(kernel, len(ls.native["lines"].hkl), workers, add)[1]
-        if ls.native["lines"].absent is not None:
-            values[ls.native["lines"].absent] = 0.0
+        lines = ls.native["lines"]
+        single = add is None and lines.single and lines.absent is None
+        # F of the measurements of this structure may be known already (another object of the least squares for the same structure: the
+        # matrix of the final su made on the card takes the intensities in double again): its I is what the kernel gives, bit for bit
+        values = stored_intensities(ls.xray_structure, ls.native["structure"].hkl) if single else None
+        if values is None:
+            factors, values = intensities(kernel, len(lines.hkl), workers, add)
+            if lines.absent is not None:
+                values[lines.absent] = 0.0
+            elif single:
+                # F of the measurements is what `structure_factors` makes for their indices (the map, the .fcf and the Friedel opposites
+                # that are made from the last structure ask for the same ones)
+                remember_factors(ls.xray_structure, ls.native["structure"].hkl, factors)
         kept = state, values
         ls._native_intensities = kept
     return kept[1]
@@ -856,6 +973,7 @@ def build(ls, objective_only):
                 calculated[:], mixed[:], m[:], weights[:] = made[3:]
                 made = None
                 gpu.made_on_card(product)
+                ls.card_product = product       # (the card that made the sum may solve the matrix: refine.py, `solve`)
             else:
                 ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), float32, product=product)
             if float32 and gpu.PLAN.on_card and not _finite(ls.native_sums):
@@ -863,12 +981,14 @@ def build(ls, objective_only):
                 # (the CPU makes every row, and the numbers of every reflection, again)
                 single.LOG.debug("the sums of the GPU are not finite: made again on the CPU in single precision")
                 ls.native_sums = None       # (the card's sums go before the CPU's are made: a triangle less held)
+                ls.card_product = None
                 cpu_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), True, card=False)
                 gpu.not_finite(_finite(cpu_sums))
                 ls.native_sums = cpu_sums
             if float32 and not _finite(ls.native_sums):
                 single.LOG.debug("the sums are not finite in single precision: made again in double")
                 float32 = False
+                ls.card_product = None
                 ls.native_sums = None       # (the sums that are not finite go before the new ones are made: a triangle less held)
                 ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n))
             if ls.for_final_su:

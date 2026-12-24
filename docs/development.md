@@ -24,19 +24,20 @@ TAKANAWA_PYTHON=3.12 scripts/bootstrap.sh     # another Python for the env
 
 ## The GPU (`takanawa --gpu`)
 
-`--gpu` makes the rows of the normal equations, their product and the sum over the blocks of reflections on an NVIDIA card (spec
-D-156, D-158, `docs/findings/gpu.md`). The kernels are `src/takanawa/native/product.cu` (the product) and `rows.cu` (the rows); what
-runs is their PTX, `src/takanawa/product.ptx` and `rows.ptx`, which **are in git**: the NVIDIA driver compiles that text for the card when `--gpu` starts, so nothing of NVIDIA (no CUDA toolkit,
+`--gpu` makes the rows of the normal equations, their product and the sum over the blocks of reflections, and the inverse of the matrix of
+a cycle, on an NVIDIA card (spec D-156, D-158, `docs/findings/gpu.md`). The kernels are `src/takanawa/native/product.cu` (the product), `rows.cu` (the rows)
+and `solve.cu` (the inverse); what runs is their PTX, `src/takanawa/product.ptx`, `rows.ptx` and `solve.ptx`, which **are in git**: the NVIDIA driver compiles that text for the card when `--gpu` starts, so nothing of NVIDIA (no CUDA toolkit,
 no cuBLAS) is needed to run takanawa, build the executable or run the tests, and the executable has none. `gpu.py` reaches the
 driver by `ctypes` (`libcuda.so.1`, `nvcuda.dll` of System32) and uses nothing else.
 
-Making the PTX is needed only when `product.cu` or `rows.cu` changes, on a Linux x86_64 machine, with the conda-forge packages of CUDA 12.0
+Making the PTX is needed only when `product.cu`, `rows.cu` or `solve.cu` changes, on a Linux x86_64 machine, with the conda-forge packages of CUDA 12.0
 in a folder of their own (not in `env/`, and not in git):
 
 ```sh
 .tools/bin/micromamba create -p .tools/cuda120 -c conda-forge --override-channels cuda-nvcc=12.0 gxx_linux-64=12 cuda-cudart-dev=12.0
 scripts/build_ptx.sh          # writes src/takanawa/product.ptx; CUDA_TOOLS=<folder> if it is elsewhere than .tools/cuda120
 scripts/build_ptx.sh rows     # writes src/takanawa/rows.ptx
+scripts/build_ptx.sh solve    # writes src/takanawa/solve.ptx
 ```
 
 CUDA 12.0's nvcc is the one that is used because its PTX has `.version 8.0`, which the drivers of r525 (CUDA 12.0, 2022) and

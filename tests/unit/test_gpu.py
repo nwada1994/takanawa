@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 
 import gpu_fake
-from takanawa import blas, gpu, native_rows
+from takanawa import blas, gpu, gpu_solve, native_rows
 
 needs_cpu_kernel = pytest.mark.skipif(native_rows.LIB is None or blas.ssyrk() is None,
                                       reason="the C++ kernel or the BLAS's ssyrk is missing")
@@ -258,7 +258,7 @@ def test_the_memory_that_a_product_asks_for():
     float32 rows, and the headroom: about 180 MiB without it at p = 4884 (docs/findings/gpu.md)."""
     p, rows, workers = 4884, 2048, 6
     without = gpu.memory_needed(p, rows, workers) - gpu.HEADROOM
-    assert without == 8 * gpu.band_elements(p) + 8 * 128 * p + 2 * 4 * 2048 * p
+    assert without == 8 * gpu.band_elements(p) + 8 * 128 * p + 2 * 4 * 2048 * p + gpu_solve.scratch_needed(p)
     assert 4 * p * p < 8 * gpu.band_elements(p) < 4 * p * p + 600 * p
     assert 170 < without / 2 ** 20 < 200
     assert gpu.memory_needed(p, rows, workers) - without == 256 * 2 ** 20
@@ -894,7 +894,7 @@ def test_a_card_that_stops_to_answer_while_it_is_given_back_is_asked_nothing_mor
 def test_the_slots_that_are_counted_are_no_more_than_the_blocks(fake):
     """A block takes one slot at most: a structure of one block asks for one slot, not for two."""
     p, rows = 500, 256
-    sum_and_scratch = 8 * gpu.band_elements(p) + 8 * 128 * p
+    sum_and_scratch = 8 * gpu.band_elements(p) + 8 * 128 * p + gpu_solve.scratch_needed(p)
     assert gpu.memory_needed(p, rows, 6, 3) == gpu.memory_needed(p, rows, 6, 2) == sum_and_scratch + 2 * 4 * rows * p + gpu.HEADROOM
     assert gpu.memory_needed(p, rows, 6, 100) == gpu.memory_needed(p, rows, 6) == sum_and_scratch + 2 * 4 * rows * p + gpu.HEADROOM
     assert gpu.memory_needed(p, rows, 6, 1) == sum_and_scratch + 4 * rows * p + gpu.HEADROOM

@@ -5,3 +5,4 @@ packaging/licenses/** text eol=lf
 *.cu text eol=lf
 src/takanawa/product.ptx text eol=lf
 src/takanawa/rows.ptx text eol=lf
+src/takanawa/solve.ptx text eol=lf
