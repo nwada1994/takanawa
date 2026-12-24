@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from cctbx import adptbx
 
-from takanawa import blas, fork_blocks, job, native_rows, reflections, single
+from takanawa import blas, fork_blocks, job, native_rows, product_tiles, reflections, single
 from takanawa.dev import cifref, compare, shelxl
 from takanawa.refine import Refinement
 from takanawa.shelx import build
@@ -21,14 +21,14 @@ COD = Path(__file__).parents[1] / "data" / "cod"
 DROP = {"ACTA", "EXTI", "TWIN", "BASF"}
 needs = pytest.mark.skipif(native_rows.LIB is None or blas.ssyrk() is None, reason="the C++ kernel is not built")
 FLOAT, DOUBLE = np.dtype(np.float32), np.dtype(float)
-BLOCK_PRODUCT = native_rows.block_product
+PRODUCT = product_tiles.product
 
 
 @pytest.fixture(autouse=True)
 def the_cpu_route(monkeypatch):
-    """These tests look into the CPU's single-precision route (the calls of `block_product`): TAKANAWA_GPU=always in the
-    environment (the whole suite on the card, docs/development.md) must not take the product away from it; the card's route has
-    its own tests (test_gpu.py, test_gpu_run.py)."""
+    """These tests look into the CPU's single-precision route (the products of the tiles, product_tiles.product): TAKANAWA_GPU=always
+    in the environment (the whole suite on the card, docs/development.md) must not take the product away from it; the card's route
+    has its own tests (test_gpu.py, test_gpu_run.py)."""
     monkeypatch.delenv("TAKANAWA_GPU", raising=False)
 
 
@@ -62,25 +62,24 @@ def values_and_su(r):
 
 @pytest.fixture
 def products(monkeypatch):
-    """The dtype of the rows of every block product that is made, in order (float32: single precision)."""
+    """The dtype of the rows of every product of a block (or of a tile of it) that is made, in order (float32: single precision)."""
     seen = []
 
     def spy(design, *args):
         seen.append(design.dtype)
-        return BLOCK_PRODUCT(design, *args)
-    monkeypatch.setattr(native_rows, "block_product", spy)
+        return PRODUCT(design, *args)
+    monkeypatch.setattr(product_tiles, "product", spy)
     return seen
 
 
 def break_products(monkeypatch, wanted, bad=None):
     """Leave a matrix that is not positive definite (the negative of the product), or `bad` (nan, inf), from the blocks that
     `wanted(dtype)` says."""
-    def broken(design, w, fo, c, part):
-        BLOCK_PRODUCT(design, w, fo, c, part)
+    def broken(design, i0, i1, j0, j1, out):
+        PRODUCT(design, i0, i1, j0, j1, out)
         if wanted(design.dtype):
-            matrix = part[0] if part[3] is None else part[3]
-            matrix[...] = -matrix if bad is None else bad
-    monkeypatch.setattr(native_rows, "block_product", broken)
+            out[...] = -out if bad is None else bad
+    monkeypatch.setattr(product_tiles, "product", broken)
 
 
 def test_what_makes_a_refinement_single(monkeypatch):
@@ -296,9 +295,9 @@ def test_a_block_beyond_floats_range_is_made_again_in_double(caplog):
         matrix, yo, yc = native_rows.normal_sums(kernel.n_rows, fo, make_rows, 1, 100, True)
         in_double = native_rows.normal_sums(kernel.n_rows, fo, make_rows, 1, 100, False)
     assert "left float's range" in caplog.text
-    assert np.isfinite(matrix[np.triu_indices(kernel.n_rows)]).all()
-    assert all(np.array_equal(a, b) for a, b in zip((np.triu(matrix), yo, yc), (np.triu(in_double[0]), *in_double[1:]))
-               ) or np.abs(np.triu(matrix - in_double[0])).max() < 1e-5 * np.abs(in_double[0]).max()
+    assert np.isfinite(matrix).all()
+    assert all(np.array_equal(a, b) for a, b in zip((matrix, yo, yc), in_double)
+               ) or np.abs(matrix - in_double[0]).max() < 1e-5 * np.abs(in_double[0]).max()
 
 
 @needs
@@ -323,6 +322,36 @@ def test_the_float32_rows_and_parts_count_in_the_threads_that_fit(monkeypatch):
     # float32 rows and parts take half of what double ones take: more threads fit than in double
     assert 1 < native_rows.threads_that_fit(8, 4000, 2048) < native_rows.threads_that_fit(8, 4000, 2048, True) <= 8
     assert native_rows.threads_that_fit(8, 40000, 2048, True) == 1
+
+
+@needs
+def test_the_factor_of_a_cycle_is_given_back_and_made_again_when_a_covariance_matrix_is_asked_for(monkeypatch):
+    """The LAPACK factor and the inverse of a cycle are 1 to 2 triangles of the matrix: they go with the cycle, and the matrix of the
+    last cycle (the one the su come from where the final structure has no factor) makes them again, the same."""
+    from takanawa import refine
+    seen = {}
+    original = refine._stable_least_squares
+
+    def watching(*args, **kwargs):
+        ls = original(*args, **kwargs)
+        release = ls.release_factor
+
+        def release_and_note():
+            seen["before"] = np.array(ls.covariance_matrix())
+            assert ls._factor is not None
+            release()
+            seen["step"] = np.array(ls.step())
+        ls.release_factor = release_and_note
+        return ls
+    monkeypatch.setattr(refine, "_stable_least_squares", watching)
+    r = refinement("2244034")
+    r.evaluate()
+    r.run(2)
+    ls = r._last_cycle[0]
+    assert ls._factor is None and ls._lapack_step is not None
+    assert np.array_equal(np.array(ls.step()), seen["step"])
+    assert np.array_equal(np.array(ls.covariance_matrix()), seen["before"])
+    assert ls._factor is not None
 
 
 # ---- a column that is the scale factor's again: the floor of D-50 is made for double ---------------------------------

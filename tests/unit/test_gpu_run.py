@@ -257,7 +257,7 @@ def test_sums_that_are_not_finite_whoever_makes_them_do_not_put_the_blame_on_the
     def not_finite(p, fo, make_rows, workers, block, float32=False, card=True):
         sums = real(p, fo, make_rows, workers, block, float32, card)
         if float32:
-            sums[0][0, 0] = float("inf")
+            sums[0][0] = float("inf")
         return sums
     monkeypatch.setattr(native_rows, "normal_sums", not_finite)
     base = run(tmp_path / "plain")

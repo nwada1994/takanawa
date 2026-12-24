@@ -32,6 +32,42 @@ def _pointer(array):
     return ctypes.c_void_p(array.ctypes.data)
 
 
+CHUNK = 1 << 20     # the elements of a packed triangle that are copied at a time (8 MB)
+
+
+def _row_chunks(n):
+    """(first row, end row, elements) of pieces of the packed upper triangle by rows, CHUNK elements or one row."""
+    row = 0
+    while row < n:
+        end, count = row, 0
+        while end < n and (not count or count + n - end <= CHUNK):
+            count += n - end
+            end += 1
+        yield row, end, count
+        row = end
+
+
+def unpack_upper(packed, n, dense):
+    """The upper triangle of the row-major n x n array `dense` from the packed triangle (a flex.double), a piece at a time: no
+    numpy copy of all of it is held besides `dense` (the whole at once needs one)."""
+    start = 0
+    for first, end, count in _row_chunks(n):
+        piece = np.frombuffer(packed.slice_to_byte_str(start, start + count), dtype=float)     # (one copy of the piece)
+        native_rows.LIB.tk_unpack_rows(n, first, end, piece.ctypes.data, dense.ctypes.data)
+        start += count
+
+
+def pack_upper(dense, n):
+    """The upper triangle of the row-major n x n array `dense` as a packed flex.double by rows, a piece at a time."""
+    packed = flex.double()
+    packed.reserve(n * (n + 1) // 2)
+    for first, end, count in _row_chunks(n):
+        piece = np.empty(count)
+        native_rows.LIB.tk_pack_rows(n, first, end, dense.ctypes.data, piece.ctypes.data)
+        packed.extend(flex.double(piece))
+    return packed
+
+
 class Factor:
     """The factor of A = U^T U (A a packed upper triangle by rows, a flex.double).  The row-major upper triangle is
     LAPACK's column-major lower one."""
@@ -48,15 +84,15 @@ class Factor:
         return flex.double(x)
 
     def inverse(self):
-        """A new flex.double: the packed upper triangle of A^-1 (made once; the factor is overwritten by it)."""
+        """A new flex.double: the packed upper triangle of A^-1 (made once; the factor is overwritten by it, and given back to
+        the system when the inverse is packed)."""
         if self._inverse is None:
             n, info = ctypes.c_int(self.n), ctypes.c_int(0)
             with _threads(self.n):
                 functions()[2](b"L", ctypes.byref(n), _pointer(self.dense), ctypes.byref(n), ctypes.byref(info))
-            self._inverse = np.empty(self.n * (self.n + 1) // 2)
-            native_rows.LIB.tk_pack(self.n, self.dense.ctypes.data, self._inverse.ctypes.data)
+            self._inverse = pack_upper(self.dense, self.n)
             self.dense = None
-        return flex.double(self._inverse)
+        return self._inverse.deep_copy()
 
 
 def factorise(packed, n):
@@ -64,9 +100,8 @@ def factorise(packed, n):
     definite: scitbx then says so itself)."""
     if n < MIN_ORDER or native_rows.LIB is None or functions() is None:
         return None
-    source = packed.as_numpy_array()
     dense = np.empty((n, n))
-    native_rows.LIB.tk_unpack(n, source.ctypes.data, dense.ctypes.data)
+    unpack_upper(packed, n, dense)
     order, info = ctypes.c_int(n), ctypes.c_int(0)
     with _threads(n):
         functions()[0](b"L", ctypes.byref(order), _pointer(dense), ctypes.byref(order), ctypes.byref(info))

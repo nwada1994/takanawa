@@ -248,7 +248,7 @@ def command_split(args):
     """Run takanawa (cli.main) in WORKDIR on the input NAME.ins/.hkl there, in this process, with walls of the parts of the cycles
     (normal_sums, build, the GPU's copy and kernel submissions and waits, the CPU's product).  Set TAKANAWA_GPU=always for the GPU (as `takanawa --gpu`, and a small structure too)."""
     from collections import defaultdict
-    from takanawa import cli, native_rows as nr
+    from takanawa import cli, native_rows as nr, product_tiles
     totals, counts, lock, begin = defaultdict(float), defaultdict(int), threading.Lock(), time.perf_counter()
 
     def wrap(obj, name, key):
@@ -263,7 +263,7 @@ def command_split(args):
                     totals[key] += time.perf_counter() - t
                     counts[key] += 1
         setattr(obj, name, timed)
-    wrap(nr, "block_product", "thread: block_product (CPU)")
+    wrap(product_tiles, "product", "thread: product of a tile (CPU)")
     wrap(nr, "check_rows", "wall: check_rows")
     wrap(nr, "reduced_equations", "wall: reduced_equations")
     wrap(nr, "normal_sums", "wall: normal_sums")
@@ -296,13 +296,13 @@ def command_capture(args):
     first cycle (the rows as they go into `ssyrk`: float32, multiplied by sqrt(w)), and make their product four ways: the double
     product of the same float32 rows (the reference), the CPU's `ssyrk`, cuBLAS's `ssyrk`, and takanawa's kernel.  The rows stay in
     memory and are not written out."""
-    from takanawa import cli, native_rows as nr
+    from takanawa import cli, native_rows as nr, product_tiles
     wanted, kept, state = set(args.blocks), {}, {"calls": 0, "done": False, "last": None}
-    original, original_sums = nr.block_product, nr.normal_sums
+    original, original_sums = product_tiles.product, nr.normal_sums
 
-    def block_product(design, w, fo, c, part):
-        original(design, w, fo, c, part)
-        if design.dtype == np.float32 and not state["done"]:
+    def tile_product(design, i0, i1, j0, j1, out):
+        original(design, i0, i1, j0, j1, out)
+        if design.dtype == np.float32 and not state["done"] and i0 == j0 == 0:          # (the first tile of a block: one thread)
             if state["calls"] in wanted:
                 kept[state["calls"]] = design.copy()
             state["last"] = design.copy()
@@ -313,7 +313,7 @@ def command_capture(args):
             return original_sums(*a, **k)
         finally:
             state["done"] = True
-    nr.block_product, nr.normal_sums = block_product, normal_sums
+    product_tiles.product, nr.normal_sums = tile_product, normal_sums
     os.chdir(args.workdir)
     text = Path(args.name + ".ins").read_text(encoding="latin-1")
     import re
