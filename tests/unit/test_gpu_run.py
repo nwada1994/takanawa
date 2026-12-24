@@ -147,6 +147,40 @@ def test_a_structure_that_is_big_enough_is_on_the_card_and_the_lst_says_which(tm
 
 
 @needs_cpu_kernel
+def test_the_rows_on_the_card_are_the_same_refinement_and_the_lst_says_the_card_was_used(tmp_path, monkeypatch):
+    base = run(tmp_path / "plain")
+    fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
+    monkeypatch.setattr(gpu, "SMALL", 1.0)
+    before = gpu.USED["rows sums"]
+    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2})
+    assert code == 0 and gpu.USED["rows sums"] - before >= 10
+    assert lst.count(" GPU: NVIDIA Fake 1 (product of the normal equations)") == 1 and "GPU: not used" not in lst
+    assert "** Warning: --gpu" not in lst and "** Warning: --gpu" not in screen
+    assert len(res.splitlines()) == len(base[3].splitlines())
+    gpu_fake.close(fake)
+
+
+@needs_cpu_kernel
+def test_a_first_cycle_that_goes_on_in_double_precision_is_not_said_to_have_used_the_card(tmp_path, monkeypatch):
+    """The rows of the first cycle are found to have lost a column (single.LostColumn): the run goes on in double precision, the card
+    made no sum, and the .lst says that it was not used (it did not say that it was before the first sum was made)."""
+    from takanawa import single
+    fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
+    monkeypatch.setattr(gpu, "SMALL", 1.0)
+
+    def lost(make_rows, n, p, float_rows=None):
+        raise single.LostColumn("a column of the float rows is lost (the test)")
+    monkeypatch.setattr(native_rows, "check_rows", lost)
+    before = {key: gpu.USED[key] for key in ("sums", "rows sums")}
+    code, screen, lst, res = run(tmp_path, flags={"gpu": True, "t": 2})
+    assert code == 0 and {key: gpu.USED[key] for key in before} == before          # (the card made no sum)
+    assert "(product of the normal equations)" not in lst
+    assert lst.count(" GPU: not used, the product was made in double precision") == 1
+    assert "** Warning: --gpu" not in lst
+    gpu_fake.close(fake)
+
+
+@needs_cpu_kernel
 def test_the_environment_asks_for_the_card_as_gpu_does_and_a_small_structure_goes_to_it(tmp_path, monkeypatch):
     fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver())
     monkeypatch.setenv("TAKANAWA_GPU", "always")

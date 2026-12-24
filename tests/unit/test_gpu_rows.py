@@ -7,6 +7,8 @@ float's range.  Those marked `needs_gpu` run the real kernels where the driver a
 single precision (each part to 1e-5 of the largest, as the tests of test_native_paths.py)."""
 
 import ctypes
+import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -530,3 +532,329 @@ def test_the_rows_and_the_product_wait_for_each_other(monkeypatch, missing, firs
         same = False
     assert same == (missing is None)
     gpu_fake.close(driver)
+
+
+# ---- the sum comes back as the packed triangle through a little page-locked memory, and is given back at the end of the cycles
+
+def the_rows_of(r):
+    return r.ls.native["gpu_rows"]
+
+
+def test_the_sum_of_the_rows_is_the_packed_triangle_and_the_host_holds_no_p_by_p_matrix(fake, monkeypatch):
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    seen, original = [], gpu_rows.Rows.sums
+
+    def sums(self):
+        made = original(self)
+        seen.append((self.p, made[0].shape, made[0].dtype))
+        return made
+    monkeypatch.setattr(gpu_rows.Rows, "sums", sums)
+    r = refinement("plain")
+    state(r, True)
+    p = the_rows_of(r).p
+    assert seen and all(entry == (p, (p * (p + 1) // 2,), np.dtype(float)) for entry in seen)
+    pinned = [array.size for array, device in fake.memory.values() if device is None]
+    assert pinned and max(pinned) == 2 * gpu_rows.STAGE         # (the page-locked memory is the two halves of the stage, whatever p is)
+
+
+def test_the_bands_of_the_sum_are_the_same_whatever_their_size(fake, monkeypatch):
+    """D comes back in bands of rows (two halves of the stage, one copied while the other is packed): any size of a band, down to a
+    single row, makes the same triangle."""
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    wholes = []
+    for stage in (gpu_rows.STAGE, 8 * 70 * 4, 8 * 70 * 3 + 5, 1):       # (rows of 8 p bytes: 4 of them, 3 and a bit, none that fits)
+        monkeypatch.setattr(gpu_rows, "STAGE", stage)
+        wholes.append(state(refinement("plain"), True))
+        gpu.release()
+    for other in wholes[1:]:
+        for name, value in wholes[0].items():
+            assert value.tobytes() == other[name].tobytes(), name
+
+
+def test_the_rows_are_given_back_at_the_end_of_the_cycles_and_a_later_run_makes_them_again(fake, monkeypatch):
+    """`end_cycles`: the final su is made in double on the CPU, and what the rows hold on the card (and the page-locked memory) is
+    not needed while it is made."""
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    r = refinement("plain")
+    state(r, True)
+    rows = the_rows_of(r)
+    held = fake.bytes_held()
+    assert not rows.closed and fake.memory and any(device is None for _, device in fake.memory.values())
+    gpu.end_cycles(None)
+    assert rows.closed
+    assert fake.bytes_held() < held and not any(device is None for _, device in fake.memory.values())
+    gpu.end_cycles(None)            # (again: nothing to do)
+    r2 = refinement("plain")
+    before = fresh_counts()
+    state(r2, True)
+    assert fresh_counts()["rows sums"] - before["rows sums"] >= 1
+
+
+def test_a_product_for_another_p_does_not_leave_the_rows_of_the_old_one_on_the_card(fake, monkeypatch):
+    """`gpu.product` gives the card's memory of the old product back before it measures what is free: the rows of the old p go first."""
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    r = refinement("plain")
+    state(r, True)
+    rows = the_rows_of(r)
+    d = gpu.device()
+    again = gpu.product(rows.p, rows.block, 6, 1)
+    assert again is rows.product and not rows.closed         # (the same p and rows: the same product, and the rows stay)
+    bigger = gpu.product(rows.p + 10, rows.block, 6, 1)
+    assert rows.closed and bigger.p == rows.p + 10 and d.products == [bigger]
+    assert fake.bytes_held() == 8 * bigger.p * bigger.p
+
+
+def test_the_memory_that_is_asked_for_is_what_the_rows_take_and_a_bit_more(fake, monkeypatch):
+    """`memory_needed`: two sets of the rows, the derivatives, the numbers of each reflection, what is copied once and in each cycle:
+    never less than what `Rows` holds, and not much more (the card is refused the rows on its free memory)."""
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    asked = []
+    original = gpu_rows.memory_needed
+
+    def memory_needed(*args):
+        asked.append((args, original(*args)))
+        return asked[-1][1]
+    monkeypatch.setattr(gpu_rows, "memory_needed", memory_needed)
+    for kind in ("plain", "exti", "twin1"):
+        asked.clear()
+        r = refinement(kind)
+        state(r, True)
+        rows = the_rows_of(r)
+        held = fake.bytes_held() - 8 * rows.p * rows.p              # (what the rows hold: not D of the product)
+        need = asked[0][1] - gpu_rows.HEADROOM
+        assert held <= need <= 1.3 * held + 2 ** 16, (kind, held, need)
+        gpu.release()
+    args = asked[0][0]
+    p, n, block = args[0], args[1], args[2]
+    assert gpu_rows.memory_needed(2 * p, n, block, *args[3:]) - gpu_rows.memory_needed(p, n, block, *args[3:]) \
+        >= 2 * 4 * min(block, n) * p                    # (two sets of the rows of a block grow with p)
+
+
+def test_no_memory_for_a_buffer_of_the_cycle_is_the_product_alone_and_the_rows_are_given_back(fake, monkeypatch):
+    """The buffer that is made in the first `prepare` (the packed arrays of the cycle) cannot be made: the rows that were made are
+    given back, the card does the product of the CPU's rows, nothing is said, and the rows are not asked for again in the run."""
+    expected = state(refinement("plain"), True)
+    r = refinement("plain")
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    informed, warned = [], []
+    gpu.configure(True, True, inform=informed.append, warn=warned.append)
+    gpu.device()
+    fake.fail("cuMemAlloc_v2", after=1 + 7, code=2, once=True)    # (D of the product, the rows' own buffers and the fixed arrays: the next one fails)
+    before = fresh_counts()
+    got = state(r, True)
+    after = fresh_counts()
+    assert after["rows sums"] == before["rows sums"] and after["sums"] > before["sums"]
+    assert warned == [] and gpu.unavailable() is None and r.ls.native["gpu_rows"] is None and "gpu_rows_refused" in r.ls.native
+    close_to(got, expected)
+    assert not any(isinstance(x, gpu_rows.Rows) and not x.closed for x in gpu.device().extras)
+
+
+def test_what_fails_in_the_rows_that_is_not_the_drivers_answer_is_the_cpu_result_and_one_line(fake, monkeypatch):
+    """An OSError (a bad address in ctypes), as the product's calls give: one failure for the callers of the card."""
+    expected = state(refinement("plain"), True)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    informed, warned = [], []
+    gpu.configure(True, True, inform=informed.append, warn=warned.append)
+    fake.raises("cuMemcpyHtoDAsync_v2", OSError("bad address"), after=0)
+    got = state(refinement("plain"), True)
+    assert len(warned) == 1 and warned[0].startswith("--gpu: ") and "OSError" in warned[0]
+    for key, value in expected.items():
+        assert got[key].tobytes() == value.tobytes(), key
+    assert fake.bytes_held() == 0 and gpu._device is None
+
+
+def test_a_card_whose_sums_are_not_finite_is_given_up_and_the_cpu_makes_the_cycle(fake, monkeypatch):
+    """The rows of the card make sums that are not finite: the CPU makes them again from its own rows, and since those are finite the
+    card is blamed (one line), as for the product alone."""
+    expected = state(refinement("plain"), True)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    informed, warned = [], []
+    gpu.configure(True, True, inform=informed.append, warn=warned.append)
+    original = gpu_rows.Rows.sums
+
+    def sums(self):
+        made = original(self)
+        made[0][0] = np.inf
+        return made
+    monkeypatch.setattr(gpu_rows.Rows, "sums", sums)
+    got = state(refinement("plain"), True)
+    assert len(warned) == 1 and "not finite" in warned[0]
+    for key, value in expected.items():
+        assert got[key].tobytes() == value.tobytes(), key
+    assert fake.bytes_held() == 0 and gpu._device is None
+
+
+# ---- giving back: every buffer by a call of its own, a card that does not answer is not asked, a child of a fork does nothing
+
+COUNTED = ("cuMemFree_v2", "cuMemFreeHost", "cuEventDestroy_v2", "cuStreamDestroy_v2", "cuModuleUnload", "cuDevicePrimaryCtxRelease_v2")
+
+
+def given_back(fake, run):
+    before = {name: fake.count(name) for name in COUNTED}
+    run()
+    return {name: fake.count(name) - before[name] for name in COUNTED}
+
+
+def test_the_queue_is_not_waited_for_after_an_error_and_everything_of_the_rows_is_given_back(fake, monkeypatch):
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    state(refinement("plain"), True)
+    fake.fail("cuStreamQuery", after=0, code=719)
+    gpu.release()
+    fake.queues.clear()
+    fake.violations.clear()
+    assert fake.bytes_held() == 0 and fake.retained[0] == 0 and gpu._device is None
+    assert fake.count("cuStreamDestroy_v2") == 3 and fake.count("cuModuleUnload") == 2          # (copy, kernel, rows; product, rows)
+    assert fake.count("cuMemFreeHost") == fake.count("cuMemHostAlloc") and fake.count("cuEventDestroy_v2") == fake.count("cuEventCreate")
+
+
+def test_after_an_error_that_fails_every_call_each_buffer_of_the_rows_is_still_given_back_one_call_at_a_time(fake, monkeypatch):
+    expected = state(refinement("plain"), True)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    informed, warned = [], []
+    gpu.configure(True, True, inform=informed.append, warn=warned.append)
+    fake.fail("cuLaunchKernel", after=3, code=719, sticky=True)
+    got = state(refinement("plain"), True)         # (the card fails in the middle: `failed` gives everything back)
+    assert len(warned) == 1 and gpu._device is None
+    for key, value in expected.items():
+        assert got[key].tobytes() == value.tobytes(), key
+    assert fake.count("cuMemFree_v2") == fake.count("cuMemAlloc_v2") and fake.count("cuMemFreeHost") == fake.count("cuMemHostAlloc")
+    assert fake.count("cuEventDestroy_v2") == fake.count("cuEventCreate") and fake.count("cuStreamDestroy_v2") == 3
+    assert fake.count("cuModuleUnload") == 2 and fake.count("cuDevicePrimaryCtxRelease_v2") == 1
+    fake.leaks = True                       # (nothing is freed under a broken context: that is the card's)
+    fake.violations.clear()
+
+
+def test_a_call_that_raises_while_the_rows_are_given_back_does_not_stop_the_rest(fake, monkeypatch):
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    state(refinement("plain"), True)
+    allocated = fake.count("cuMemAlloc_v2")
+    fake.raises("cuMemFree_v2", OSError("bad address"), after=0)
+    fake.raises("cuStreamDestroy_v2", OSError("bad address"), after=0)
+    gpu.release()
+    assert fake.count("cuMemFree_v2") == allocated and fake.count("cuStreamDestroy_v2") == 3 and fake.retained[0] == 0
+    assert fake.count("cuMemFreeHost") == fake.count("cuMemHostAlloc")
+    fake.leaks = True
+
+
+def test_a_card_that_stops_answering_in_the_rows_is_given_up_in_a_moment_and_asked_for_nothing_more(fake, monkeypatch):
+    expected = state(refinement("plain"), True)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    monkeypatch.setattr(gpu, "WAIT_LIMIT", 0.3)
+    informed, warned = [], []
+    gpu.configure(True, True, inform=informed.append, warn=warned.append)
+    fake.stuck("cuStreamQuery")
+    fake.leaks = True
+    started = time.perf_counter()
+    got = state(refinement("plain"), True)
+    assert time.perf_counter() - started < 5
+    assert len(warned) == 1 and "did not finish" in warned[0] and gpu._device is None
+    for key, value in expected.items():
+        assert got[key].tobytes() == value.tobytes(), key
+    for name in ("cuStreamDestroy_v2", "cuModuleUnload", "cuDevicePrimaryCtxRelease_v2", "cuMemFree_v2", "cuMemFreeHost"):
+        assert fake.count(name) == 0, name
+
+
+def test_what_is_abandoned_on_a_card_that_did_not_answer_is_not_waited_for_again(fake, monkeypatch):
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    r = refinement("plain")
+    state(r, True)
+    rows = the_rows_of(r)
+    monkeypatch.setattr(gpu, "WAIT_LIMIT", 0.2)
+    rows.device.hung = True
+    queries = fake.count("cuStreamQuery")
+    rows.abandon()
+    assert fake.count("cuStreamQuery") == queries
+    rows.device.hung = False
+    rows.abandon()
+    assert fake.count("cuStreamQuery") > queries
+
+
+def test_the_wait_for_the_bands_of_the_sum_is_not_repeated_on_a_card_that_did_not_answer(fake, monkeypatch):
+    """`Product._packed`: when the wait for a band ends in `hung`, what the `finally` does is not another wait of WAIT_LIMIT."""
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    r = refinement("plain")
+    state(r, True)
+    rows = the_rows_of(r)
+    d = rows.device
+    monkeypatch.setattr(gpu, "WAIT_LIMIT", 0.2)
+    monkeypatch.setattr(gpu_rows, "STAGE", 8 * rows.p * 2)       # (bands of two rows: several)
+    original = gpu.Device.wait_event
+
+    def hang(self, event):
+        self.hung = True
+        raise gpu.GpuError("the GPU did not finish the work of a block in 0 seconds")
+    monkeypatch.setattr(gpu.Device, "wait_event", hang)
+    queries = fake.count("cuStreamQuery")
+    out = np.empty(rows.p * (rows.p + 1) // 2)
+    with pytest.raises(gpu.GpuError):
+        rows.product.finish(out, (rows.stage_pointer, 2 * 8 * rows.p * 2))
+    assert d.hung and fake.count("cuStreamQuery") - queries <= 2          # (the one wait of `finish` before the bands)
+    monkeypatch.setattr(gpu.Device, "wait_event", original)
+    d.hung = False
+
+
+def test_a_child_that_was_forked_does_not_call_the_driver_for_the_rows(fake, monkeypatch):
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    r = refinement("plain")
+    state(r, True)
+    rows = the_rows_of(r)
+    d = rows.device
+    calls = len(fake.log)
+    monkeypatch.setattr(d, "pid", d.pid + 1)                # (this process is a child of the one that opened the card)
+    rows.__del__()
+    assert rows.closed and len(fake.log) == calls
+    r2 = refinement("plain")
+    state(r2, True)                                         # (the child's own refinement: made on the same card object, nothing asked)
+    monkeypatch.undo()
+    fake.leaks = True
+    gpu.release()
+
+
+def test_the_rows_that_are_queued_are_waited_for_before_the_memory_is_freed(fake, monkeypatch):
+    """`Device.close` waits for the stream of the rows too: a lazy card has queued kernels that read the memory that is given back."""
+    if not fake.lazy:
+        pytest.skip("work is done when it is queued on the eager fake")
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    r = refinement("plain")
+    state(r, True)
+    rows = the_rows_of(r)
+    rows._launch_block(0, min(rows.block, rows.n), True)         # (queued in the stream of the rows and not waited for)
+    assert fake.queues.get(rows.stream.value)
+    gpu.release()
+    assert not fake.violations and fake.bytes_held() == 0
+
+
+def test_a_card_that_cannot_load_the_kernels_of_the_rows_in_any_way_does_the_product_only(monkeypatch):
+    """The module of the rows does not load (the driver's answer), the file cannot be read, or its log is not text: the rows are not
+    made on the card, and the card is still the card of the product."""
+    for kind in ("driver", "unreadable", "log"):
+        driver = gpu_fake.FakeDriver(rows=True)
+        gpu_fake.install(monkeypatch, driver)
+        monkeypatch.setenv("TAKANAWA_GPU", "always")
+        if kind == "driver":
+            driver.fail("cuModuleLoadDataEx", after=1, code=218)       # (the second module: the rows')
+        elif kind == "unreadable":
+            original = type(gpu_rows.PTX).read_bytes
+
+            def read_bytes(path):
+                if path == gpu_rows.PTX:
+                    raise OSError(5, "input/output error")
+                return original(path)
+            monkeypatch.setattr(type(gpu_rows.PTX), "read_bytes", read_bytes)
+        else:
+            real = type(driver)._cuModuleLoadDataEx
+
+            def refuses(self, out, image, count, options, values):
+                if b"tk_rows_f" not in image:
+                    return real(self, out, image, count, options, values)
+                log = b"ptxas fatal   : aborted \xff\n" + b" x" * 400
+                ctypes.memmove(values[2], log, len(log))
+                return gpu.CUDA_ERROR_INVALID_PTX
+            monkeypatch.setattr(type(driver), "_cuModuleLoadDataEx", refuses)
+        before = fresh_counts()
+        r = refinement("plain")
+        got = state(r, True)
+        assert gpu._device.rows_kernels is None and fresh_counts()["rows sums"] == before["rows sums"], kind
+        assert fresh_counts()["sums"] > before["sums"] and np.all(np.isfinite(got["matrix"])), kind
+        gpu_fake.close(driver)
+        monkeypatch.undo()

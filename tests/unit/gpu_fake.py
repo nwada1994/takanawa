@@ -100,12 +100,13 @@ class FakeDriver:
 
     # -- what the tests control
 
-    def fail(self, name, after=0, code=719, sticky=False):
-        """The calls of `name` after the first `after` of them (counted from now) answer `code`; with `sticky` the first of them
-        breaks the context: every call of the driver that follows (but the questions about the errors) answers `code` too, as
-        the driver does after an error that it cannot recover from (the launch failure, an illegal address)."""
+    def fail(self, name, after=0, code=719, sticky=False, once=False):
+        """The calls of `name` after the first `after` of them (counted from now) answer `code` (with `once` the first of them
+        only); with `sticky` the first of them breaks the context: every call of the driver that follows (but the questions about
+        the errors) answers `code` too, as the driver does after an error that it cannot recover from (the launch failure, an
+        illegal address)."""
         with self.lock:
-            self.failures[name] = (self.calls.get(name, 0) + after, code, sticky)
+            self.failures[name] = (self.calls.get(name, 0) + after, code, sticky, once)
 
     def raises(self, name, exception, after=0):
         """The calls of `name` after the first `after` of them raise `exception` (ctypes: an ArgumentError, an OSError)."""
@@ -138,7 +139,7 @@ class FakeDriver:
                 if self.broken and name not in ("cuGetErrorName", "cuGetErrorString"):
                     return self.broken
                 limit = self.failures.get(name)
-                if limit is not None and count > limit[0]:
+                if limit is not None and count > limit[0] and (not limit[3] or count == limit[0] + 1):
                     if limit[2]:
                         self.broken = limit[1]
                         self.queues.clear()         # the card runs nothing any more
