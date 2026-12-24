@@ -102,6 +102,28 @@ def test_the_matrix_of_the_final_su_is_made_on_the_card_and_is_that_of_the_cpu(f
     assert np.all(ls.final_noise > 0)
 
 
+def test_what_the_build_of_the_matrix_leaves_on_the_least_squares_object_is_double_s_not_the_card_s(fake):
+    """The rows of the card are float, and so are the numbers of the reflections that it makes with them (Fc^2, the weights): the .lst goes
+    on after the su with the reflections that disagree, the analysis of variance and the absolute structure, which take them from
+    `ls.fc_sq` and `ls.weights`.  They are those of the CPU's matrix (the same model, the same scale) to the rounding of the intensities, and
+    so are the sums of the residuals that follow from them."""
+    r = after_a_cycle_on_the_card()
+    matrix, ls = the_final_matrix(r)
+    assert ls.final_card
+    other = refinement_of("2243923")
+    in_double(other)
+    expected = other.ls
+    for name in ("fc_sq", "weights"):
+        card, cpu = (np.array(getattr(o, name).data() if name == "fc_sq" else getattr(o, name)) for o in (ls, expected))
+        assert np.max(np.abs(card - cpu)) <= 1e-12 * np.max(np.abs(cpu)), name
+    for name in ("scale_factor", "sum_w_yo_sq", "objective", "chi_sq", "goof"):
+        assert getattr(ls, name)() == pytest.approx(getattr(expected, name)(), rel=1e-12), name
+    assert ls.objective_data_only == pytest.approx(expected.objective_data_only, rel=1e-12)
+    # and they are not the float numbers that the card made (those differ in the 7th digit)
+    float_fc = np.float32(np.array(expected.fc_sq.data())).astype(float)
+    assert np.max(np.abs(np.array(ls.fc_sq.data()) - float_fc)) > 1e-9 * np.max(float_fc)
+
+
 def test_the_rows_stay_on_the_card_after_the_cycles_for_the_final_su_and_are_given_back_after_it(fake):
     r = after_a_cycle_on_the_card()
     rows = r.ls.native["gpu_rows"]

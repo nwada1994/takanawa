@@ -736,6 +736,12 @@ def build(ls, objective_only):
         p = (np.maximum(fo[start:end], 0.0) + 2.0 * scale * c) / 3.0
         ap = a * p
         return 1.0 / (sigma[start:end] * sigma[start:end] + ap * ap + b * scale * m * p)
+    def numbers_in_double():
+        """(the mixed intensity, the calculated one, m, the weights) of every reflection from the intensities of the lines in double
+        (the objective's formulas, the scale of this build)."""
+        i = mix(0, n, _line_intensities(ls, kernel, add, workers))[0]
+        c, multiplier = correction.apply(0, n, i)
+        return i, c, multiplier, weigh(0, n, c, multiplier)
     if scale is None or objective_only:
         mixed = mix(0, n, _line_intensities(ls, kernel, add, workers))[0]
         calculated, m = correction.apply(0, n, mixed)
@@ -815,11 +821,14 @@ def build(ls, objective_only):
                                   make_rows, n, workers)
             if made is not None and final:
                 ls.native_sums = made[:3]
-                calculated[:], mixed[:], m[:], weights[:] = made[3:]
                 made = None
                 if _finite(ls.native_sums):
                     ls.final_card = True
                     gpu.release_rows()          # (the matrix of the final su was the last use of the card's rows)
+                    # the numbers of the reflections are double's, not the card's (float): after the su the .lst goes on with the table of
+                    # the reflections that disagree, the analysis of variance and the absolute structure, which take them from here, and
+                    # they are those that the CPU's matrix leaves (the same model, the same scale)
+                    mixed[:], calculated[:], m[:], weights[:] = numbers_in_double()
                 else:
                     single.LOG.debug("the sums of the GPU for the final su are not finite: made again in double on the CPU")
                     ls.native_sums = None
