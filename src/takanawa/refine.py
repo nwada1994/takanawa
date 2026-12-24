@@ -2349,15 +2349,30 @@ class Refinement:
         (R_i the multiple correlation of the parameter i with the others) is below `single.MAX_VIF`.  The error that the rows and the
         product put into the matrix is multiplied by that number in the su (docs/findings/gpu.md).  The inverse that this makes is the
         one that the su are made from (kept by the factor).  Where it is not reliable the matrix is made again in double."""
-        direct = ls.normal_matrix_packed_u().matrix_packed_u_diagonal().as_numpy_array().copy()     # (scitbx's solve overwrites it)
-        try:
-            covariance = ls.covariance_matrix(normalised_by_goof=False)
-        except RuntimeError as error:
-            if not _cholesky_failure(error):
-                raise
-            single.LOG.debug("the matrix of the final su made on the card has no Cholesky factor: made again in double")
-            return False
-        worst = _inflation(direct, covariance.matrix_packed_u_diagonal().as_numpy_array() * ls.sum_w_yo_sq())
+        packed = ls.normal_matrix_packed_u()
+        order = inverse.packed_size_to_n(packed.size())
+        if order < lapack.MIN_ORDER or native_rows.LIB is None or lapack.functions() is None:
+            # scitbx's factorisation overwrites the matrix (the su are made from that factor later), so the guard has its own of a copy
+            dense = inverse.unpack_upper(packed, order)
+            dense = np.triu(dense) + np.triu(dense, 1).T
+            try:
+                np.linalg.cholesky(dense)
+                worst = _inflation(np.diag(dense).copy(), np.diag(np.linalg.inv(dense)))
+            except np.linalg.LinAlgError:
+                worst = float("inf")
+            if not np.isfinite(worst):
+                single.LOG.debug("the matrix of the final su made on the card has no Cholesky factor: made again in double")
+                return False
+        else:
+            direct = packed.matrix_packed_u_diagonal().as_numpy_array().copy()
+            try:
+                covariance = ls.covariance_matrix(normalised_by_goof=False)      # (the factor and the inverse that the su are made from)
+            except RuntimeError as error:
+                if not _cholesky_failure(error):
+                    raise
+                single.LOG.debug("the matrix of the final su made on the card has no Cholesky factor: made again in double")
+                return False
+            worst = _inflation(direct, covariance.matrix_packed_u_diagonal().as_numpy_array() * ls.sum_w_yo_sq())
         ls.final_inflation = worst
         if not worst <= single.MAX_FINAL_VIF:
             single.LOG.debug("the matrix of the final su made on the card has A_ii (A^-1)_ii up to %.3g (the line is %g): made again "
