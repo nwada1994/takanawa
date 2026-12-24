@@ -10,7 +10,10 @@ data with the Debye-Waller correction), the route is the double one.
 The safeguards, which keep the results of shelxl's criteria (§2):
 
 - the matrix of the final su (one build, after the last cycle) is made in double, rows and product (`for_final_su` of the
-  least-squares object, native_rows.build): L.S. 0 is double throughout.  Where the matrix of the final structure has no factor
+  least-squares object, native_rows.build): L.S. 0 is double throughout.  With `--gpu` (D-158) the card makes it instead: its float
+  rows and a product with short chains of float additions whose sums are added by TwoSum (`native_rows.final_sums`); it is kept only
+  where it has a factor, finite sums and no lost column, and the largest A_ii (A^-1)_ii is at most `MAX_FINAL_VIF`
+  (`Refinement._final_matrix_is_reliable`), else the CPU makes it in double as above.  Where the matrix of the final structure has no factor
   and the su are those of the last cycle's matrix, that matrix is made again in double from the parameters at the start of the
   cycle (`Refinement._last_cycle_in_double`);
 - a refinement whose DAMP (the first number) is below 0.7 is double from the start (the damping of the diagonal is what

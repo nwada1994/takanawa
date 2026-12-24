@@ -6,9 +6,11 @@ used.  No CUDA runtime library and no NVIDIA package of Python is needed.  The k
 compiled to PTX (scripts/build_ptx.sh, product.ptx in git), which the driver compiles for the card when the module is loaded.
 
 What the kernel makes: for a block of rows A (n x p float32, row-major, the rows already multiplied by sqrt(w)), the upper
-triangle of A^T A added, as double, to the p x p double sum D that stays on the card; so the sum over the blocks is made on the
-card, in the order in which the blocks are submitted (`Product.add`).  A block that the host made in double (a block of rows
-beyond float's range) is added with `Product.add_double`.  `Product.finish` brings D back.
+triangle of A^T A added, as double, to the sum D that stays on the card (the upper triangle of the p x p matrix, in bands of 128
+rows: about 4 p^2 bytes); so the sum over the blocks is made on the card, in the order in which the blocks are submitted
+(`Product.add`).  A second kernel (`exact`) makes the product of the matrix of the final su, with short chains of float additions
+whose sums are added by TwoSum (docs/findings/gpu.md).  A block that the host made in double (a block of rows beyond float's
+range) is added with `Product.add_double`, a band at a time.  `Product.finish` brings D back, packed.
 
 What `takanawa --gpu` asks for is kept in `PLAN` (`configure`, `begin`, `plan`, `choose`, `end_cycles`, `finish`): `plan` is
 called once the structure is known (job.refine_files, before the first evaluation) and decides from its size whether the card is
