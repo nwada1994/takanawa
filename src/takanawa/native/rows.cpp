@@ -497,11 +497,39 @@ TK_API void tk_reduce(int64_t p, const double *normal, const double *yc, const d
     }
 }
 
+// tk_reduce for a normal matrix kept as a packed upper triangle by rows (D-159): the reduced matrix replaces it where it is, element
+// by element as tk_reduce makes it, so that no second triangle is held.
+TK_API void tk_reduce_packed(int64_t p, double *packed, const double *yc, const double *gk, double k, double yc2, double norm) {
+    const double kk = k * k;
+    for (int64_t i = 0; i < p; i++) {
+        const double yi = yc[i], gi = gk[i];
+        for (int64_t j = i; j < p; j++)
+            packed[j - i] = ((packed[j - i] * kk + k * (yi * gk[j] + gi * yc[j])) + yc2 * (gi * gk[j])) / norm;
+        packed += p - i;
+    }
+}
+
 // A packed upper triangle by rows to and from the upper triangle of a row-major n x n matrix.
 TK_API void tk_unpack(int64_t n, const double *packed, double *dense) {
     for (int64_t i = 0; i < n; i++) {
         memcpy(dense + i * n + i, packed, (n - i) * sizeof(double));
         packed += n - i;
+    }
+}
+
+// The same for the rows first..end-1 only: `piece` holds just their elements of the packed triangle (lapack.py copies a piece at
+// a time, so that no second copy of the whole triangle is held).
+TK_API void tk_unpack_rows(int64_t n, int64_t first, int64_t end, const double *piece, double *dense) {
+    for (int64_t i = first; i < end; i++) {
+        memcpy(dense + i * n + i, piece, (n - i) * sizeof(double));
+        piece += n - i;
+    }
+}
+
+TK_API void tk_pack_rows(int64_t n, int64_t first, int64_t end, const double *dense, double *piece) {
+    for (int64_t i = first; i < end; i++) {
+        memcpy(piece, dense + i * n + i, (n - i) * sizeof(double));
+        piece += n - i;
     }
 }
 
@@ -716,7 +744,28 @@ TK_API void tk_add_upper_float(int64_t n, const float *part, double *sum) {
     }
 }
 
-TK_API int64_t tk_version() { return 8; }
+// sum += tile: the part of a product of a block that lies in the rows i0..i1-1 and the columns j0..j1-1 of the matrix of order p
+// (row-major, `ld` the distance of its rows), added to the packed upper triangle by rows `sum` (D-159: the product in tiles).  Where
+// the tile is on the diagonal (i0 == j0, i1 == j1) only its upper triangle is added, as tk_add_upper does; any other tile lies
+// above the diagonal (i1 <= j0) and is added as it is.  The float form widens the part first, as tk_add_upper_float does.
+TK_API void tk_add_tile(int64_t p, int64_t i0, int64_t i1, int64_t j0, int64_t j1, int64_t ld, const double *tile, double *sum) {
+    for (int64_t i = i0; i < i1; i++) {
+        const double *RESTRICT a = tile + (i - i0) * ld;
+        double *RESTRICT b = sum + (i * p - i * (i - 1) / 2);
+        for (int64_t j = (j0 > i ? j0 : i); j < j1; j++) b[j - i] += a[j - j0];
+    }
+}
+
+TK_API void tk_add_tile_float(int64_t p, int64_t i0, int64_t i1, int64_t j0, int64_t j1, int64_t ld, const float *tile,
+                              double *sum) {
+    for (int64_t i = i0; i < i1; i++) {
+        const float *RESTRICT a = tile + (i - i0) * ld;
+        double *RESTRICT b = sum + (i * p - i * (i - 1) / 2);
+        for (int64_t j = (j0 > i ? j0 : i); j < j1; j++) b[j - i] += static_cast<double>(a[j - j0]);
+    }
+}
+
+TK_API int64_t tk_version() { return 9; }
 
 // The first 16 digits of the SHA-256 of this file when the library was built (scripts/build_native.sh).
 #ifndef TK_SOURCE

@@ -108,7 +108,7 @@ def test_the_sums_have_the_same_bits_with_any_number_of_threads(float32):
                 i = kernel.rows(start, end, design)[1]
                 return 1 / (1 + i), i
             normal, yo, yc = native_rows.normal_sums(kernel.n_rows, fo, make_rows, workers, 300, float32)
-        results.append((np.triu(normal), yo, yc))
+        results.append((normal, yo, yc))
     for result in results[1:]:
         assert all(np.array_equal(a, b) for a, b in zip(result, results[0]))
 
@@ -152,6 +152,23 @@ def test_lapack_solves_as_scitbx_does(n):
     assert np.allclose(inverse @ a, np.eye(n), atol=1e-8)
     a[n // 2] = a[:, n // 2] = 0.0
     assert lapack.factorise(flex.double(a[np.triu_indices(n)]), n) is None
+
+
+@needs
+@pytest.mark.parametrize("chunk", [1, 700, 5000, 10 ** 9])
+def test_the_packed_triangle_is_copied_a_piece_at_a_time(monkeypatch, chunk):
+    """lapack.unpack_upper and pack_upper copy the triangle in pieces of CHUNK elements (a row at least): whatever the size of the
+    piece, the numbers are those of the whole."""
+    monkeypatch.setattr(lapack, "CHUNK", chunk)
+    n = 150
+    a = np.random.default_rng(chunk).normal(size=(n, n))
+    pieces = list(lapack._row_chunks(n))
+    assert sum(count for _, _, count in pieces) == n * (n + 1) // 2 and pieces[0][0] == 0 and pieces[-1][1] == n
+    assert all(end > first for first, end, _ in pieces) and (len(pieces) > 1 or chunk > 10 ** 6)
+    dense = np.zeros((n, n))
+    lapack.unpack_upper(flex.double(a[np.triu_indices(n)]), n, dense)
+    assert np.array_equal(np.triu(dense), np.triu(a))
+    assert np.array_equal(np.array(lapack.pack_upper(dense, n)), a[np.triu_indices(n)])
 
 
 def test_the_threads_are_fewer_where_the_memory_is_small(monkeypatch):

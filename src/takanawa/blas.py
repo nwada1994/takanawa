@@ -90,6 +90,24 @@ def ssyrk():
     return found
 
 
+def _gemm(name, real):
+    found = function(name)
+    if found is not None:
+        number, pointer = ctypes.c_int, ctypes.c_void_p
+        found.argtypes = [number] * 6 + [real, pointer, number, pointer, number, real, pointer, number]
+    return found
+
+
+def dgemm():
+    """cblas_dgemm with its argument types, or None."""
+    return _gemm("cblas_dgemm", ctypes.c_double)
+
+
+def sgemm():
+    """cblas_sgemm with its argument types, or None."""
+    return _gemm("cblas_sgemm", ctypes.c_float)
+
+
 @contextlib.contextmanager
 def threads(count):
     """The BLAS with `count` threads inside the block."""
