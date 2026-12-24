@@ -165,3 +165,74 @@ def test_a_run_whose_cycles_did_not_use_the_card_makes_its_final_su_in_double(fa
     gpu.end_cycles("the rows had to be made again in double")
     matrix, ls = the_final_matrix(r)
     assert not ls.final_card
+
+
+# ---- the kernels on a real card (skipped where there is none)
+
+needs_gpu = pytest.mark.skipif(gpu.unavailable() is not None, reason="no usable NVIDIA GPU: %s" % gpu.unavailable())
+
+
+def correlated(n, p, noise=1e-3, seed=3):
+    """n x p float32 rows with a pair of columns that differ by `noise` and a column that is the sum of two others plus noise."""
+    rng = np.random.default_rng(seed)
+    rows = rng.standard_normal((n, p))
+    rows[:, 1] = rows[:, 0] + noise * rng.standard_normal(n)
+    rows[:, -1] = rows[:, 2] + rows[:, 3] + noise * rng.standard_normal(n)
+    return rows.astype(np.float32)
+
+
+def product_on_the_card(rows, exact):
+    """The packed upper triangle of the product of `rows` and the product made in double on the CPU, in the same packed form."""
+    n, p = rows.shape
+    made = gpu.product(p, n)
+    slot = made.take()
+    slot.host[:n] = rows
+    made.start()
+    made.add(slot, n, exact=exact)
+    packed = np.empty(p * (p + 1) // 2)
+    made.finish(packed)
+    reference = rows.astype(float).T @ rows.astype(float)
+    return packed, np.concatenate([reference[i, i:] for i in range(p)])
+
+
+@needs_gpu
+@pytest.mark.parametrize("p", [64, 300, 515])
+def test_the_exact_product_is_the_cycles_product_with_a_much_smaller_error_in_bands_of_d(p):
+    """D is the upper triangle in bands of 128 rows (a p that is not a multiple of 128 has a last band that is short); the packed sum
+    is the product of the rows (the elements that matter: every i <= j), and the kernel of the final su has a rounding error 10 times
+    smaller than the cycles' (chains of 4 rows whose sums are added by TwoSum, against chains of 256 rows in a float total)."""
+    rows = correlated(2048, p)
+    cycle, reference = product_on_the_card(rows, False)
+    exact, _ = product_on_the_card(rows, True)
+    rows_of = np.concatenate([np.full(p - i, i) for i in range(p)])
+    cols_of = np.concatenate([np.arange(i, p) for i in range(p)])
+    scale = np.sqrt(np.abs(reference[np.concatenate([[0], np.cumsum(np.arange(p, 1, -1))])]))      # the diagonal
+    norm = scale[rows_of] * scale[cols_of]
+    error_cycle = np.max(np.abs(cycle - reference) / norm)
+    error_exact = np.max(np.abs(exact - reference) / norm)
+    assert error_cycle < 1e-6 and error_exact < 3e-8 and error_exact < error_cycle / 5
+    again, _ = product_on_the_card(rows, True)
+    assert again.tobytes() == exact.tobytes()               # (the same bits from run to run)
+    gpu.release()
+
+
+@needs_gpu
+def test_a_block_made_in_double_is_added_to_the_bands_a_band_at_a_time():
+    p = 300
+    rows = correlated(256, p)
+    made = gpu.product(p, 256)
+    slot = made.take()
+    double = np.random.default_rng(5).standard_normal((p, p))
+    upper = np.concatenate([double[i, i:] for i in range(p)])
+    results = []
+    for add in (False, True):
+        slot.host[:256] = rows
+        made.start()
+        made.add(slot, 256, exact=True)
+        if add:
+            made.add_double(double)
+        packed = np.empty(p * (p + 1) // 2)
+        made.finish(packed)
+        results.append(packed)
+    assert np.max(np.abs(results[1] - results[0] - upper)) < 1e-12 * np.max(np.abs(results[1]))
+    gpu.release()
