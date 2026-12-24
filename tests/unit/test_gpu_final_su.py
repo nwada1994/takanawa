@@ -102,14 +102,25 @@ def test_the_matrix_of_the_final_su_is_made_on_the_card_and_is_that_of_the_cpu(f
     assert np.all(ls.final_noise > 0)
 
 
-def test_what_the_build_of_the_matrix_leaves_on_the_least_squares_object_is_double_s_not_the_card_s(fake):
-    """The rows of the card are float, and so are the numbers of the reflections that it makes with them (Fc^2, the weights): the .lst goes
-    on after the su with the reflections that disagree, the analysis of variance and the absolute structure, which take them from
-    `ls.fc_sq` and `ls.weights`.  They are those of the CPU's matrix (the same model, the same scale) to the rounding of the intensities, and
-    so are the sums of the residuals that follow from them."""
+def test_what_the_build_of_the_matrix_leaves_on_the_least_squares_object_is_double_s_not_the_card_s(fake, monkeypatch):
+    """The rows of the card are float, and so are the numbers of the reflections that it makes with them (Fc^2, the weights).  The
+    elimination of the scale factor takes them (it subtracts sums of the same numbers that the matrix is made of: a column that is nearly
+    parallel to the scale factor's keeps 1e-4 of itself, and numbers that are not those of the sums turn a relative difference of 1e-9
+    into one of 1e-5 in what is left), and the .lst goes on after the su with the reflections that disagree, the analysis of variance and
+    the absolute structure, which take them from `ls.fc_sq` and `ls.weights`: these are those of the CPU's matrix (the same model, the
+    same scale) to the rounding of the intensities, and so are the sums of the residuals that follow from them."""
+    from takanawa import native_rows as rows
+    seen = []
+    real = rows.reduced_equations
+
+    def look(ls):
+        if ls.final_card:
+            seen.append((np.array(ls.fc_sq.data()), np.array(ls.weights)))
+        return real(ls)
+    monkeypatch.setattr(rows, "reduced_equations", look)
     r = after_a_cycle_on_the_card()
     matrix, ls = the_final_matrix(r)
-    assert ls.final_card
+    assert ls.final_card and len(seen) == 1
     other = refinement_of("2243923")
     in_double(other)
     expected = other.ls
@@ -119,9 +130,11 @@ def test_what_the_build_of_the_matrix_leaves_on_the_least_squares_object_is_doub
     for name in ("scale_factor", "sum_w_yo_sq", "objective", "chi_sq", "goof"):
         assert getattr(ls, name)() == pytest.approx(getattr(expected, name)(), rel=1e-12), name
     assert ls.objective_data_only == pytest.approx(expected.objective_data_only, rel=1e-12)
-    # and they are not the float numbers that the card made (those differ in the 7th digit)
-    float_fc = np.float32(np.array(expected.fc_sq.data())).astype(float)
-    assert np.max(np.abs(np.array(ls.fc_sq.data()) - float_fc)) > 1e-9 * np.max(float_fc)
+    # what the elimination took are the card's numbers (float, as the sums were made of), not those of the object after it
+    float_fc, float_weights = seen[0]
+    assert np.max(np.abs(float_fc - np.array(expected.fc_sq.data()))) > 1e-9 * np.max(float_fc)
+    assert np.max(np.abs(float_weights - np.array(expected.weights))) > 1e-9 * np.max(float_weights)
+    assert "double_numbers" not in ls.native
 
 
 def test_the_rows_stay_on_the_card_after_the_cycles_for_the_final_su_and_are_given_back_after_it(fake):

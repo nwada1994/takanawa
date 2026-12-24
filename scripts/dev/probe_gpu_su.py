@@ -162,7 +162,10 @@ def command_worker(args):
         single.MIN_DAMP = 0.0           # (the matrix of an L.S. 0 with DAMP 0 on the card, to see the error where the condition number is large)
     if os.environ.get("TK_PROBE_NO_GUARD"):
         single.MAX_FINAL_VIF = float("inf")
-    from takanawa import refine
+    from takanawa import job, refine
+    # (the card makes the matrix of an L.S. 0 only where the run asks for an su that it gives, a free variable's: the probe looks at the
+    # card's matrix of every case, so it asks for it)
+    job._final_su_is_asked = lambda refinement: True
     holder = {}
     original = refine.Refinement.build_covariance
     diagonal = refine.Refinement.final_diagonal

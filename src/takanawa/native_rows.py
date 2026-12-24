@@ -742,6 +742,26 @@ def build(ls, objective_only):
         i = mix(0, n, _line_intensities(ls, kernel, add, workers))[0]
         c, multiplier = correction.apply(0, n, i)
         return i, c, multiplier, weigh(0, n, c, multiplier)
+
+    def leave(mixed, calculated, m, weights):
+        """What the build leaves on `ls`: the sums of the residuals, the objective, Fc^2 and the weights, the state of the extinction and
+        of SWAT, from the numbers of the reflections."""
+        ls.reset()
+        residual = ls.add_residual
+        for c, o, v in zip(calculated.tolist(), fo.tolist(), weights.tolist()):
+            residual(c, o, v)
+        ls.finalise(True)
+        ls.fc_sq = ls.observations.fo_sq.array(data=flex.double(calculated), sigmas=None) \
+            .set_observation_type_xray_intensity()
+        ls.weights = flex.double(weights)
+        ls.objective_data_only = ls.objective()
+        ls.chi_sq_data_only = ls.chi_sq()
+        if correction.extinction is not None:
+            ls.extinction_multipliers = np.array(m)
+        if correction.swat is not None:
+            ls.swat_state = (correction.a, correction.d_g, correction.d_u, np.array(mixed))
+    ls.native.pop("double_numbers", None)       # (those of a build that the elimination did not come to: `LostColumn`)
+    card_numbers = False
     if scale is None or objective_only:
         mixed = mix(0, n, _line_intensities(ls, kernel, add, workers))[0]
         calculated, m = correction.apply(0, n, mixed)
@@ -820,14 +840,12 @@ def build(ls, objective_only):
                 made = final_sums(ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block_size(n), scales, refined,
                                   make_rows, n, workers)
             if made is not None and final:
-                ls.native_sums = made[:3]
+                ls.native_sums, made_numbers = made[:3], made[3:]
                 made = None
                 if _finite(ls.native_sums):
                     ls.final_card = True
-                    # the numbers of the reflections are double's, not the card's (float): after the su the .lst goes on with the table of
-                    # the reflections that disagree, the analysis of variance and the absolute structure, which take them from here, and
-                    # they are those that the CPU's matrix leaves (the same model, the same scale)
-                    mixed[:], calculated[:], m[:], weights[:] = numbers_in_double()
+                    calculated[:], mixed[:], m[:], weights[:] = made_numbers
+                    card_numbers = True
                 else:
                     single.LOG.debug("the sums of the GPU for the final su are not finite: made again in double on the CPU")
                     ls.native_sums = None
@@ -860,20 +878,14 @@ def build(ls, objective_only):
         ls.built_single = float32
     if lines.hklf5 is not None and not np.all(np.isfinite(calculated)):
         ls.refuse_not_finite(calculated)
-    ls.reset()
-    residual = ls.add_residual
-    for c, o, v in zip(calculated.tolist(), fo.tolist(), weights.tolist()):
-        residual(c, o, v)
-    ls.finalise(True)
-    ls.fc_sq = ls.observations.fo_sq.array(data=flex.double(calculated), sigmas=None) \
-        .set_observation_type_xray_intensity()
-    ls.weights = flex.double(weights)
-    ls.objective_data_only = ls.objective()
-    ls.chi_sq_data_only = ls.chi_sq()
-    if correction.extinction is not None:
-        ls.extinction_multipliers = np.array(m)
-    if correction.swat is not None:
-        ls.swat_state = (correction.a, correction.d_g, correction.d_u, np.array(mixed))
+    leave(mixed, calculated, m, weights)
+    if card_numbers:
+        # the card's (float) numbers are what the sums of the matrix are made of, and what the elimination of the scale factor
+        # (`reduced_equations`) has to take: it subtracts what is nearly all of a column that is nearly parallel to the scale factor's,
+        # where a relative difference of 1e-9 in the sums that it subtracts is a difference of 1e-9 / (what is left) in the result.  The
+        # numbers that the .lst goes on with after the su (the reflections that disagree, the analysis of variance, the absolute
+        # structure) are those that the CPU's matrix leaves (the same model, the same scale), put on the object when it is done
+        ls.native["double_numbers"] = lambda: leave(*numbers_in_double())
 
 
 def final_sums(ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block, scales, refined, make_rows, n, workers):
@@ -941,4 +953,7 @@ def reduced_equations(ls):
             # a column that is (nearly) parallel to the scale factor's (all the occupancies tied to a free variable, ...) is
             # left with the noise of the float product after the elimination, which D-50's floor takes for a value
             single.require_identified(normal[diagonal], noise, "after the scale factor was taken out")
+    double_numbers = ls.native.pop("double_numbers", None)
+    if double_numbers is not None:
+        double_numbers()        # (the matrix of the final su made on the card: see `build`)
     return flex.double(normal), flex.double(rhs / norm)
