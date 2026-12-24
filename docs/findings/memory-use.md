@@ -190,7 +190,7 @@ Opus 5.6 のレビューの指摘（番号は指摘の番号）を直し、ロ�
 ### 確かめ（Linux、GTX 1080 Ti、`-t6`、merge のあとの版）
 
 - **出力**: COD の 10 件（双晶 2020921・2023184・2312546、HKLF 5 2022754・2023092・2022623・2023478、EXTI 2022623・2023478・2312546・2237875・2023023、どれも無い 2243923）と CCDC の 2333601、2506278（p ≤ 3072）を、merge の前の main（df737ec）と新しい版で、`--gpu` 無しと `TAKANAWA_GPU=always`（カードの道）の 2 通りに回し、`.res`、`.lst`、`.fcf`（時間・メモリ・Time profile の行を除く。`~/tmp/tk/ram2/cmp.py`）を比べた: **2 通りとも、12 件全部、3 つのファイルで 0 行の違い**（2022623 は main も新しい版も `.fcf` を作らない）。p ≤ 3072 は積が 1 つのタイルなので、前と同じ作りのはずの所の確かめ。2530724（p = 6611、タイル 7 × 7）の `--gpu` も、main と `.res`、`.lst`、`.fcf` が 0 行の違い（上、「GPU の道」）。
-- **試験**: Mac `tests/unit` 5739 通過、21 skip（カードの無い機械で飛ぶ 13 件を含む）、失敗 0。Linux: TLINUX
+- **試験**: Mac `tests/unit` 5739 通過、21 skip（カードの無い機械で飛ぶ 13 件を含む）、失敗 0。Linux（linux-server、5 プロセス、`TAKANAWA_COD_DIR=~/tmp/tk/cod`）: `TAKANAWA_GPU=always` の既定の一式 8426 通過・42 skip・2 xfail・**失敗 0**（657 秒）、`--gpu` 無しの既定の一式 8426 通過・42 skip・2 xfail・**失敗 0**（629 秒）。slow の一式は回していない。足した試験: `test_tiles_in_a_refinement.py` 22 件、`test_product_tiles.py` に `plan` の 4 つの例を含む 8 件、`test_gpu.py` に `finish` の帯 9 件（× 2 のカード）。
 
 ## GPU の道
 
