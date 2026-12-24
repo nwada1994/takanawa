@@ -11,6 +11,9 @@ the .ins is changed to `L.S. 1`):
     probe_gpu_rows.py bench WORKDIR NAME       # the first cycle on the card again and again: the time of each kernel
     probe_gpu_rows.py memory --p 4884          # a random structure of that size: the memory that the card holds, the time of a cycle
 
+The option `--log FILE` (before the command) keeps what takanawa.gpu and takanawa.single say at DEBUG: why the rows went to the CPU
+(an input that the card does not take, no memory for the rows) or a cycle went on in double precision (a column lost in float).
+
 The data of CCDC are used in memory only: nothing that is made of them is written out.
 """
 
@@ -289,8 +292,21 @@ def command_split(args):
     print("gpu.USED %s" % dict(gpu.USED), file=sys.stderr)
 
 
+def keep_logs(path):
+    """The DEBUG logs of takanawa.gpu and takanawa.single go to `path` (they are the only place that says why the card was not used for
+    the rows, or a cycle went on in double precision)."""
+    import logging
+    handler = logging.FileHandler(path, mode="w", encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(name)s %(message)s"))
+    for name in ("takanawa.gpu", "takanawa.single"):
+        logger = logging.getLogger(name)
+        logger.setLevel(logging.DEBUG)
+        logger.addHandler(handler)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--log", help="keep the DEBUG logs of takanawa.gpu and takanawa.single in this file")
     sub = parser.add_subparsers(dest="command", required=True)
     c = sub.add_parser("compare")
     c.add_argument("workdir")
@@ -316,6 +332,8 @@ def main():
     s.add_argument("--always", action="store_true")
     s.set_defaults(function=command_split)
     args = parser.parse_args()
+    if args.log:
+        keep_logs(args.log)
     args.function(args)
 
 
