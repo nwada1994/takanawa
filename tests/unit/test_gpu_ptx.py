@@ -52,7 +52,7 @@ def test_the_ptx_is_text_with_a_header_that_says_how_it_was_made(kernel):
     data = paths(kernel)[1].read_bytes()
     assert b"\r" not in data and b"\0" not in data
     data.decode("ascii")
-    assert len(data) < 120_000
+    assert len(data) < 200_000
     text = paths(kernel)[1].read_text(encoding="latin-1")
     assert re.search(r"^// nvcc -ptx -arch=compute_61 -fmad=false -O3 ", text, re.M)
     assert re.search(r"^// Cuda compilation tools, release 12\.0, V12\.0\.\d+; host compiler gcc 12\.", text, re.M)   # the older nvcc: PTX that r525 reads
@@ -78,8 +78,15 @@ def test_the_ptx_fixes_the_order_of_the_additions():
     instructions = re.findall(r"^\s+((?:add|sub|mul|fma|div|mad)[.\w]*(?:f32|f64))\b", text, re.M)
     assert instructions
     assert all(".rn." in name for name in instructions), sorted(set(instructions))
-    assert set(instructions) == {"fma.rn.f32", "add.rn.f32", "add.rn.f64"}
+    assert set(instructions) == {"fma.rn.f32", "add.rn.f32", "sub.rn.f32", "add.rn.f64"}
     assert not re.search(r"\b(?:atom|red)\.", text)                   # no atomic: one thread block writes an element of D
+    # the TwoSum of the kernel of the final su is all there (four subtractions and two additions for each of the 32 elements of a
+    # thread, where a chain ends: 4 times in a step of 16 rows, and after the last row): a compiler that took it for an identity of
+    # real numbers would leave none of them
+    exact = text[text.index(".entry tk_product_exact"):text.index(".entry tk_add_band_double")]
+    assert len(re.findall(r"^\s+sub\.rn\.f32", exact, re.M)) == 4 * 32 * 5
+    assert len(re.findall(r"^\s+fma\.rn\.f32", exact, re.M)) == 32 * 16
+    assert not re.search(r"\b(?:mul|mad)[.\w]*f(?:32|64)\b|\bfma\.(?!rn)", exact)       # (no multiplication of floats but the fmaf)
 
 
 def test_the_ptx_of_the_rows_fixes_the_rounding_of_every_operation():
@@ -99,9 +106,9 @@ def test_the_ptx_of_the_rows_fixes_the_rounding_of_every_operation():
 
 def test_the_kernels_and_the_configuration_are_there():
     text = PTX.read_text(encoding="latin-1")
-    for name in ("tk_product_upper", "tk_add_upper_double", "tk_config"):
+    for name in ("tk_product_upper", "tk_product_exact", "tk_add_band_double", "tk_config"):
         assert re.search(r"\b%s\b" % name, text), name
-    assert len(re.findall(r"^\.visible \.entry ", text, re.M)) == 2
+    assert len(re.findall(r"^\.visible \.entry ", text, re.M)) == 3
 
 
 def test_the_ptx_is_in_git_and_taken_into_the_executable():

@@ -33,6 +33,28 @@ import numpy as np
 
 from takanawa import gpu
 
+def read_bands(address, p):
+    """The sum D of the card, which is the upper triangle in bands of gpu.TILE_ROWS rows (product.cu `d_index`), as (the doubles that it
+    is made of, the p x p matrix of its upper triangle)."""
+    flat = np.ctypeslib.as_array((ctypes.c_double * gpu.band_elements(p)).from_address(address))
+    square = np.zeros((p, p))
+    for band in range(-(-p // gpu.TILE_ROWS)):
+        top = band * gpu.TILE_ROWS
+        rows = min(gpu.TILE_ROWS, p - top)
+        start = gpu.TILE_ROWS * band * p - (gpu.TILE_ROWS * gpu.TILE_ROWS // 2) * band * (band - 1)
+        square[top:top + rows, top:] = flat[start:start + gpu.TILE_ROWS * (p - top)].reshape(gpu.TILE_ROWS, p - top)[:rows]
+    return flat, square
+
+
+def write_bands(flat, square, p):
+    """The upper triangle of `square` into the doubles of D (`read_bands` reversed)."""
+    for band in range(-(-p // gpu.TILE_ROWS)):
+        top = band * gpu.TILE_ROWS
+        rows = min(gpu.TILE_ROWS, p - top)
+        start = gpu.TILE_ROWS * band * p - (gpu.TILE_ROWS * gpu.TILE_ROWS // 2) * band * (band - 1)
+        flat[start:start + gpu.TILE_ROWS * (p - top)].reshape(gpu.TILE_ROWS, p - top)[:rows] = square[top:top + rows, top:]
+
+
 ERRORS = {
     2: ("CUDA_ERROR_OUT_OF_MEMORY", "out of memory"),
     100: ("CUDA_ERROR_NO_DEVICE", "no CUDA-capable device is detected"),
@@ -357,7 +379,7 @@ class FakeDriver:
         self._out(out).value = 0x5000
         return 0
 
-    FUNCTIONS = {b"tk_product_upper": 0x5001, b"tk_add_upper_double": 0x5002}
+    FUNCTIONS = {b"tk_product_upper": 0x5001, b"tk_add_band_double": 0x5002, b"tk_product_exact": 0x5007}
     ROWS_FUNCTIONS = {b"tk_rows_f": 0x5003, b"tk_rows_heavy": 0x5004, b"tk_rows_gather": 0x5005, b"tk_rows_sums": 0x5006}
 
     def _cuModuleGetFunction(self, out, module, name):
@@ -387,23 +409,31 @@ class FakeDriver:
             def work():
                 gpu_rows_fake.launch(name, arguments)
             touches = gpu_rows_fake.touches(arguments)
-        elif function == 0x5001:
+        elif function in (0x5001, 0x5007):
             a, d, n, p = (argument(0, ctypes.c_uint64), argument(1, ctypes.c_uint64), argument(2, ctypes.c_int),
                           argument(3, ctypes.c_int))
 
             def work():
                 rows = np.ctypeslib.as_array((ctypes.c_float * (n * p)).from_address(a)).reshape(n, p)
-                sums = np.ctypeslib.as_array((ctypes.c_double * (p * p)).from_address(d)).reshape(p, p)
-                sums += np.triu((rows.T @ rows).astype(np.float64))
+                flat, sums = read_bands(d, p)
+                if function == 0x5007:      # (the product of the final su: float rows, sums that keep their rounding errors)
+                    sums += np.triu(rows.astype(np.float64).T @ rows.astype(np.float64))
+                else:
+                    sums += np.triu((rows.T @ rows).astype(np.float64))
                 if self.poison is not None:
                     self.poison(sums)
+                write_bands(flat, sums, p)
             touches = (a, d)
         else:
-            d, s, p = argument(0, ctypes.c_uint64), argument(1, ctypes.c_uint64), argument(2, ctypes.c_int)
+            d, s, first, rows, p = (argument(0, ctypes.c_uint64), argument(1, ctypes.c_uint64), argument(2, ctypes.c_int),
+                                    argument(3, ctypes.c_int), argument(4, ctypes.c_int))
 
             def work():
-                sums = np.ctypeslib.as_array((ctypes.c_double * (p * p)).from_address(d)).reshape(p, p)
-                sums += np.triu(np.ctypeslib.as_array((ctypes.c_double * (p * p)).from_address(s)).reshape(p, p))
+                flat, sums = read_bands(d, p)
+                band = np.ctypeslib.as_array((ctypes.c_double * (rows * p)).from_address(s)).reshape(rows, p)
+                for r in range(rows):
+                    sums[first + r, first + r:] += band[r, first + r:]
+                write_bands(flat, sums, p)
             touches = (d, s)
 
         def launched():

@@ -571,23 +571,49 @@ def test_the_bands_of_the_sum_are_the_same_whatever_their_size(fake, monkeypatch
             assert value.tobytes() == other[name].tobytes(), name
 
 
-def test_the_rows_are_given_back_at_the_end_of_the_cycles_and_a_later_run_makes_them_again(fake, monkeypatch):
-    """`end_cycles`: the final su is made in double on the CPU, and what the rows hold on the card (and the page-locked memory) is
-    not needed while it is made."""
+def test_the_rows_stay_for_the_final_su_and_are_given_back_after_it_and_a_later_run_makes_them_again(fake, monkeypatch):
+    """`end_cycles` keeps what the rows hold on the card (the matrix of the final su is made from them: `native_rows.final_sums`),
+    and `release_rows` (called after that matrix is made, and by `gpu.finish`) gives it back, with the page-locked memory."""
     monkeypatch.setenv("TAKANAWA_GPU", "always")
     r = refinement("plain")
     state(r, True)
+    gpu.cycle_made(True)            # (what `Refinement.run` does after the first cycle: the card was used)
     rows = the_rows_of(r)
     held = fake.bytes_held()
     assert not rows.closed and fake.memory and any(device is None for _, device in fake.memory.values())
     gpu.end_cycles(None)
+    assert not rows.closed and fake.bytes_held() == held
+    gpu.release_rows()
     assert rows.closed
     assert fake.bytes_held() < held and not any(device is None for _, device in fake.memory.values())
-    gpu.end_cycles(None)            # (again: nothing to do)
+    gpu.release_rows()              # (again: nothing to do)
     r2 = refinement("plain")
     before = fresh_counts()
     state(r2, True)
     assert fresh_counts()["rows sums"] - before["rows sums"] >= 1
+
+
+def test_rows_that_the_collector_closes_wait_for_their_own_stream(fake, monkeypatch):
+    """`Device.extras` is a weak set: the rows that the garbage collector is closing (a cycle of references, `__del__`) may be gone
+    from it, and `close` must wait for the work in the rows' own stream all the same, before it gives the buffers back."""
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    r = refinement("plain")
+    state(r, True)
+    rows = the_rows_of(r)
+    d = gpu.device()
+    stream = rows.stream.value
+    assert stream
+    d.extras.discard(rows)
+    queried, original = [], d.drv.cuStreamQuery
+
+    def query(handle):
+        queried.append(getattr(handle, "value", handle))
+        return original(handle)
+    monkeypatch.setattr(d.drv, "cuStreamQuery", query)
+    d.wait_for_the_queues()
+    assert stream not in queried                    # (not in the set: not waited for without being named)
+    rows.close()
+    assert stream in queried and rows.closed
 
 
 def test_a_product_for_another_p_does_not_leave_the_rows_of_the_old_one_on_the_card(fake, monkeypatch):
@@ -601,7 +627,7 @@ def test_a_product_for_another_p_does_not_leave_the_rows_of_the_old_one_on_the_c
     assert again is rows.product and not rows.closed         # (the same p and rows: the same product, and the rows stay)
     bigger = gpu.product(rows.p + 10, rows.block, 6, 1)
     assert rows.closed and bigger.p == rows.p + 10 and d.products == [bigger]
-    assert fake.bytes_held() == 8 * bigger.p * bigger.p
+    assert fake.bytes_held() == 8 * gpu.band_elements(bigger.p)
 
 
 def test_the_memory_that_is_asked_for_is_what_the_rows_take_and_a_bit_more(fake, monkeypatch):

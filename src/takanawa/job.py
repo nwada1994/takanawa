@@ -51,6 +51,7 @@ class JobResult:
     wght_limited: bool = False
     wght: tuple | None = None       # the WGHT suggested for the next run (a, b), as the .res has it
     timing: dict | None = None      # seconds of the rows of the time profile that takanawa measures
+    free_variable_su: dict | None = None    # the su of the free variables, where they were made before the final calculation (an L.S. 0 of `--gpu`)
 
 
 class Stop(Exception):
@@ -691,11 +692,24 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     if gpu.wanted():
         gpu.plan(n_cycles, refinement.single.reason,
                  native_rows.LIB is not None and blas.ssyrk() is not None and native_rows.usable(refinement.ls),
-                 refinement.n_parameters, refinement.ls.observations.fo_sq.size(), fork_blocks.SETTINGS.workers)
+                 refinement.n_parameters, refinement.ls.observations.fo_sq.size(), fork_blocks.SETTINGS.workers,
+                 final_su=_final_su_is_asked(refinement))
     initial = refinement.evaluate()
     cycles = refinement.run(n_cycles, callback=log,
                             should_stop=_name_fin_requests_stop(stop_file))
     final = refinement.evaluate()
+    free_su = None
+    if n_cycles == 0 and gpu.wanted() and gpu.PLAN.state is None:
+        # an L.S. 0 that asks for the su of the free variables is the matrix of the final su alone, which `--gpu` makes on the card where
+        # the structure is big enough for it (`gpu.plan` has not said otherwise): made here, where nothing else is written, so that the
+        # .lst says that the card was used (or not) above the final calculation and not where the listing first asks for the su.  The
+        # su are kept for the listing (the matrix is not made twice), and the state of the final structure is made again, as the matrix
+        # changes what the .res and the .fcf are made from (Fc^2 and the weights with the scale of its own build).
+        try:
+            free_su = refinement.free_variable_su()
+        except Exception:       # noqa: BLE001 - the listing asks again and says what is the matter, as it does without `--gpu`
+            pass
+        final = refinement.evaluate()
     fvar = refinement.fvar()
     osf_input = model.free_variables[0] if model.free_variables else 1.0
     if n_cycles == 0 and osf_input > 0 and not policy.is_osf_one(osf_input):
@@ -741,7 +755,14 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                      initial=initial, cycles=cycles, final=final, fvar=fvar,
                      notes=model.notes, warnings=warnings, refinement=refinement,
                      difference=difference, difference_error=difference_error,
-                     wght_limited=wght_limited, wght=tuple(suggested_wght), timing=timing)
+                     wght_limited=wght_limited, wght=tuple(suggested_wght), timing=timing, free_variable_su=free_su)
+
+
+def _final_su_is_asked(refinement):
+    """Whether the .lst of a run without a cycle (L.S. 0) writes an su that only the matrix of the final structure gives: that of the free
+    variables, which the listing writes when the run solves the full matrix (`_final`; not with CGLS).  The su of the atoms and of the
+    geometry are not written without a cycle (`listing_values.su_written`).  The card makes that matrix only for such a run (`gpu.plan`)."""
+    return bool(refinement.free_variables()) and listing_values.esds_solved(refinement.model.ins)
 
 
 def _partial_factors(fab_path, model):
@@ -1789,7 +1810,8 @@ def _final(out, result, tables=None):
         # the su of the free variables follow the solver (not CGLS), as the su of the tables of the atoms and of the
         # geometry do (listing_values.su_written)
         with_su = listing_values.esds_solved(ins)
-        uncertainties = refinement.free_variable_su() if with_su else {}
+        kept = getattr(result, "free_variable_su", None)        # (made before the final calculation: an L.S. 0 of `--gpu`)
+        uncertainties = (kept if kept is not None else refinement.free_variable_su()) if with_su else {}
         _name_last_cycle_covariance(out, refinement)
         # SHELXL has no such line: takanawa's own, so a warning (D-89, D119); the su follow the solver as above
         out.stars(listing.free_variables_warning(sorted(variables.items()),

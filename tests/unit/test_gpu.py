@@ -235,7 +235,7 @@ def test_the_next_card_is_taken_when_the_first_has_not_the_memory(fake):
     fake.devices[:] = [gpu_fake.card("Best", sms=40, free=100 * 2 ** 20), gpu_fake.card("Second", sms=20)]
     made = gpu.product(500, 256, 4)
     assert names(made.device) == "Second"
-    assert fake.bytes_held(0) == 0 and fake.bytes_held(1) >= 8 * 500 * 500
+    assert fake.bytes_held(0) == 0 and fake.bytes_held(1) >= 8 * gpu.band_elements(500)
 
 
 def test_the_first_card_is_given_back_when_the_second_is_taken(fake):
@@ -254,12 +254,13 @@ def test_no_card_has_the_memory_and_the_reason_is_in_mib(fake):
 
 
 def test_the_memory_that_a_product_asks_for():
-    """D and the scratch of a block made again in double (8 p^2 each), a slot of float32 rows for each thread and two more,
-    and the headroom: 650 MiB without it at p = 4884 for 6 threads (docs/findings/gpu.md)."""
+    """D (the upper triangle in bands: 4 p^2 bytes and a little more), the scratch of a band for a block made again in double, two slots of
+    float32 rows, and the headroom: about 180 MiB without it at p = 4884 (docs/findings/gpu.md)."""
     p, rows, workers = 4884, 2048, 6
     without = gpu.memory_needed(p, rows, workers) - gpu.HEADROOM
-    assert without == 16 * p * p + 8 * 4 * 2048 * p
-    assert 600 < without / 2 ** 20 < 700
+    assert without == 8 * gpu.band_elements(p) + 8 * 128 * p + 2 * 4 * 2048 * p
+    assert 4 * p * p < 8 * gpu.band_elements(p) < 4 * p * p + 600 * p
+    assert 170 < without / 2 ** 20 < 200
     assert gpu.memory_needed(p, rows, workers) - without == 256 * 2 ** 20
 
 
@@ -371,8 +372,10 @@ def test_by_default_nothing_of_the_card_is_started_before_the_structure_is_known
     assert gpu._thread is not None
     made = gpu.choose(2442, 90000, 2048, 6)
     assert made is not None and fake.count("cuInit") == 1 and fake.retained[0] == 1
-    assert say.informed == []                       # (the line that says that the card was used waits for its first sum)
+    assert say.informed == []                       # (the line that says that the card was used waits for its first cycle)
     gpu.made_on_card(made)
+    assert say.informed == []
+    gpu.cycle_made(True)
     assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"]
 
 
@@ -414,7 +417,8 @@ def test_the_small_structure_line_and_its_threshold(fake):
     assert gpu.is_small(10, 4420, 344, 6) and gpu.is_small(10, 4420, 344, 1)               # 3.1e10 (a loss of 0.11 s and 0.00 s)
     assert not gpu.is_small(10, 30000, 1529, 6) and not gpu.is_small(10, 100000, 1529, 6)  # 1.5e12 and more: the card gains seconds
     assert gpu.is_small(10, 4000, 1000, 6) and not gpu.is_small(10, 5000, 1000, 6)          # 1.2e11 at 6 threads (p + 1700 = 2700)
-    line = gpu.SMALL * (1 / 6) ** gpu.THREADS_EXPONENT / (10 * 1000 * 2700)               # the number of measurements at one thread
+    gain = 6 ** gpu.THREADS_EXPONENT - gpu.CARD_FRACTION            # what the card gains per unit of W at one thread (the card's part costs)
+    line = gpu.SMALL * (1 - gpu.CARD_FRACTION) / gain / (10 * 1000 * 2700)                 # the number of measurements at one thread
     assert gpu.is_small(10, int(line) - 5, 1000, 1) and not gpu.is_small(10, int(line) + 5, 1000, 1)
     say = Say().configure()
     gpu.PLAN.cycles = 10
@@ -424,15 +428,138 @@ def test_the_small_structure_line_and_its_threshold(fake):
     assert say.informed == [gpu.SMALL_LINE]
 
 
+def test_a_slow_card_and_a_fast_cpu_are_not_a_pair_for_any_structure(fake, monkeypatch):
+    """The card is chosen only where it is the faster (D-158: not slower than the CPU alone): the same structure that the machine of
+    the measurements gives to the card stays with the CPU when the card is of 2 TFLOPS and the CPU 2.5 times faster, and a slow
+    card with the CPU of the measurements gets the big ones only."""
+    assert not gpu.is_small(10, 30000, 1529, 6)                                        # (the machine of the measurements)
+    assert gpu.is_small(10, 10 ** 9, 1529, 6, 2000.0, 2.5 * gpu.REF_RATE)             # (slower than the CPU: nothing is big enough)
+    assert not gpu.is_small(10, 30000, 1529, 6, 2000.0, gpu.REF_RATE)                  # (a slow card does gain on a big structure)
+    assert not gpu.is_small(10, 12000, 515, 6) and gpu.is_small(10, 12000, 515, 6, 2000.0, gpu.REF_RATE)       # (on a smaller one it does not)
+    assert gpu.is_small(10, 30000, 1529, 6, 11340.0, 8 * gpu.REF_RATE)                 # (a CPU 8 times faster takes this one, too)
+    # `plan` asks the card for its speed and the CPU for its rate, and says that the structure is small for this machine
+    fake.devices[:] = [gpu_fake.card("Slow", sms=4, cores_clock_khz=1_000_000)]       # (4 x 128 x 2 x 1.0 GHz: about 1 TFLOPS)
+    monkeypatch.setattr(gpu, "cpu_rate", lambda workers: 2.5 * gpu.REF_RATE)
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(10, None, True, 1529, 30000, 6)
+    assert say.informed == [gpu.SMALL_LINE] and gpu._thread is None and gpu.PLAN.state == "cpu"
+    # the same structure, the card of the measurements, the CPU of the measurements: the card
+    fake.devices[:] = [gpu_fake.card()]
+    monkeypatch.setattr(gpu, "cpu_rate", lambda workers: gpu.REF_RATE)
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(10, None, True, 1529, 30000, 6)
+    assert say.informed == [] and gpu._thread is not None and gpu.PLAN.sized
+
+
+def test_the_cpu_is_timed_only_where_the_choice_depends_on_it(fake, monkeypatch):
+    """A structure that is big for the card of the measurements even if the CPU were 8 times faster, or small even if it were 8 times
+    slower, does not ask for the rate of the CPU (10 ms); the rate that is asked for is rounded to a power of the square root of 2, so
+    that the noise of the timing does not change what is chosen."""
+    asked = []
+    monkeypatch.setattr(gpu, "cpu_rate", lambda workers: asked.append(workers) or gpu.REF_RATE)
+    assert gpu.too_small_for_this_machine(10, 90000, 2442, 6, 11340.0) is False and asked == []        # (9e12: big)
+    assert gpu.too_small_for_this_machine(10, 1000, 100, 6, 11340.0) is True and asked == []           # (tiny)
+    assert gpu.too_small_for_this_machine(10, 5000, 1000, 6, 11340.0) is False and asked == [6]        # (1.35e11: near the line)
+    assert gpu.too_small_for_this_machine(10, 4000, 1000, 6, 11340.0) is True and asked == [6, 6]      # (1.08e11)
+
+
+@pytest.mark.parametrize("gflops", [0.0, -1.0, float("nan")])
+def test_a_card_that_says_nothing_of_its_speed_is_taken_for_the_card_of_the_measurements(fake, monkeypatch, gflops):
+    """A driver that answers 0 for the clock of a card (a virtual one: not seen, guessed from the code) is no reason for a division by
+    zero in the choice (`is_small`), and the card is the one of the measurements for it, in `plan` too."""
+    for cycles, n, p in ((10, 30000, 1529), (10, 1000, 100), (10, 12000, 515)):
+        assert gpu.is_small(cycles, n, p, 6, gflops) == gpu.is_small(cycles, n, p, 6)
+        assert gpu.too_small_for_this_machine(cycles, n, p, 6, gflops) == gpu.too_small_for_this_machine(cycles, n, p, 6, gpu.REF_GFLOPS)
+    monkeypatch.setattr(gpu, "cpu_rate", lambda workers: gpu.REF_RATE)
+    fake.devices[:] = [gpu_fake.card("Virtual", cores_clock_khz=0)]
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(10, None, True, 1529, 30000, 6)
+    assert say.informed == [] and say.warned == [] and gpu._thread is not None and gpu.PLAN.sized
+    gpu.finish()
+    say = Say().configure()
+    gpu.plan(10, None, True, 67, 1051, 6)
+    assert say.informed == [gpu.SMALL_LINE]
+
+
+def test_a_rate_of_the_cpu_that_cannot_be_timed_is_none_and_the_run_goes_on(monkeypatch):
+    """The timing of `ssyrk` (the threads, the clock) failing does not stop the run: the rate is None, which `too_small_for_this_machine`
+    reads as that of the measurements, and it is not tried again."""
+    import threading
+    from takanawa import blas
+    if blas.ssyrk() is None:
+        pytest.skip("no ssyrk")
+    gpu._rates.clear()
+    try:
+        with monkeypatch.context() as patch:        # (a time of 0: a clock that does not tick)
+            patch.setattr(gpu.time, "perf_counter", lambda: 1.0)
+            assert gpu.cpu_rate(2) is None and gpu._rates[2] is None
+        started = []
+
+        def refuse(self):
+            started.append(self)
+            raise RuntimeError("can't start new thread")
+        with monkeypatch.context() as patch:        # (threads that cannot be started)
+            patch.setattr(threading.Thread, "start", refuse)
+            assert gpu.cpu_rate(3) is None and len(started) == 1
+            assert gpu.cpu_rate(3) is None and len(started) == 1            # (once)
+        with monkeypatch.context() as patch:        # (a call of ssyrk that raises in a thread)
+            patch.setattr(blas, "ssyrk", lambda: (lambda *args: (_ for _ in ()).throw(OSError("the library is gone"))))
+            assert gpu.cpu_rate(4) is None
+        with monkeypatch.context() as patch:
+            patch.setattr(gpu, "cpu_rate", lambda workers: None)
+            assert gpu.too_small_for_this_machine(10, 5000, 1000, 6, 11340.0) is False          # (the rate of the measurements)
+        assert gpu.is_small(10, 5000, 1000, 6, 11340.0, 0.0) == gpu.is_small(10, 5000, 1000, 6, 11340.0)
+    finally:
+        gpu._rates.clear()
+
+
+def test_a_structure_that_even_an_infinitely_fast_card_would_not_pay_for_does_not_start_the_driver(fake, monkeypatch):
+    """The driver is started (cuInit) only for a structure that the card might serve: a tiny one asks for nothing (no timing of the CPU
+    either), one near the line has the CPU timed (5 to 15 ms) and, small for it, is left to the CPU with the driver unopened; a big one
+    asks the card for its speed."""
+    asked = []
+    monkeypatch.setattr(gpu, "cpu_rate", lambda workers: asked.append(workers) or gpu.REF_RATE)
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(10, None, True, 67, 1051, 6)                                  # (tiny)
+    assert say.informed == [gpu.SMALL_LINE] and asked == [] and fake.count("cuInit") == 0
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(10, None, True, 400, 8000, 6)                                 # (1.1e11 / 11.3 cycles: small, but not tiny)
+    assert say.informed == [gpu.SMALL_LINE] and asked == [6] and fake.count("cuInit") == 0
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(10, None, True, 2442, 90000, 6)                               # (big: the card is asked)
+    assert say.informed == [] and fake.count("cuInit") == 1 and gpu._thread is not None
+
+
+def test_the_measured_rate_of_the_cpu_is_on_a_grid(monkeypatch):
+    import math
+    from takanawa import blas
+    if blas.ssyrk() is None:
+        pytest.skip("no ssyrk")
+    gpu._rates.clear()
+    rate = gpu.cpu_rate(2)
+    assert rate is not None and abs(math.log(rate / gpu.REF_RATE, gpu.RATE_STEP) - round(math.log(rate / gpu.REF_RATE, gpu.RATE_STEP))) < 1e-9
+    assert gpu.cpu_rate(2) == rate                  # (once for each number of threads)
+    gpu._rates.clear()
+
+
 def test_a_big_structure_gets_the_card_and_one_line(fake):
     say = Say().configure()
     gpu.PLAN.cycles = 10
     made = gpu.choose(2442, 200000, 2048, 6)
-    assert made is not None and say.informed == [] and say.warned == []        # (the line waits for the first sum that the card made)
+    assert made is not None and say.informed == [] and say.warned == []        # (the line waits for the first cycle that the card made)
     gpu.made_on_card(made)
+    assert say.informed == []
+    gpu.cycle_made(True)
     assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"] and say.warned == []
     assert gpu.choose(2442, 200000, 2048, 6) is made        # the later sums: the same, and nothing more is said
     gpu.made_on_card(made)
+    gpu.cycle_made(True)
     assert len(say.informed) == 1
 
 
@@ -447,6 +574,26 @@ def test_the_line_is_not_written_for_a_first_sum_that_the_card_did_not_make(fake
     assert gpu.PLAN.state == "cpu" and not any("(product of the normal equations)" in line for line in say.informed)
 
 
+def test_the_line_is_not_written_for_a_sum_of_the_first_cycle_that_was_thrown_away(fake):
+    """The card made the sum of the first cycle, and the cycle went on in double precision all the same (`LostColumn` of
+    `reduced_equations`, no Cholesky factor of the matrix): `cycle_made` is told that the matrix was not kept in single precision, and
+    the .lst never says that the card was used; `end_cycles` says that it was not."""
+    say = Say().configure()
+    gpu.PLAN.cycles = 10
+    made = gpu.choose(2442, 200000, 2048, 6)
+    assert made is not None
+    gpu.made_on_card(made)
+    gpu.cycle_made(False)                           # (the cycle was made again in double precision: `ls.built_single` is False)
+    assert say.informed == [] and gpu.PLAN.state is None
+    gpu.cycle_made(False)                           # (and a stale `on_card` of the thrown-away sum does not count in the cycles after it)
+    assert say.informed == []
+    gpu.end_cycles("cycle 1, column 3 of the float rows has a relative error of 1e-2")
+    assert say.informed == ["GPU: not used, the product was made in double precision (cycle 1, column 3 of the float rows has "
+                            "a relative error of 1e-2)"] and gpu.PLAN.state == "cpu"
+    gpu.cycle_made(True)                            # (nothing is said later)
+    assert len(say.informed) == 1
+
+
 def test_always_is_a_small_structure_on_the_card_too(fake, monkeypatch):
     say = Say().configure(wanted=True)
     monkeypatch.setenv("TAKANAWA_GPU", "always")
@@ -454,14 +601,15 @@ def test_always_is_a_small_structure_on_the_card_too(fake, monkeypatch):
     made = gpu.choose(67, 1051, 256, 6)
     assert made is not None
     gpu.made_on_card(made)
+    gpu.cycle_made(True)
     assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"]
 
 
 def test_the_cycles_say_when_the_card_has_nothing_to_do(fake):
-    """L.S. 0, DAMP below 0.7, TAKANAWA_DOUBLE, a missing C++ kernel: no sum is made in single precision, the card is not
+    """DAMP below 0.7, TAKANAWA_DOUBLE, a missing C++ kernel (also in an L.S. 0): no sum is made in single precision, the card is not
     touched, and the .lst says so (and why)."""
     for cycles, reason, native, text in (
-            (0, None, True, "GPU: not used, there is no least-squares cycle (L.S. 0)"),
+            (0, "TAKANAWA_DOUBLE is set", True, "GPU: not used, the product is made in double precision (TAKANAWA_DOUBLE is set)"),
             (10, "DAMP 0.5 is below 0.7", True, "GPU: not used, the product is made in double precision (DAMP 0.5 is below 0.7)"),
             (10, "TAKANAWA_DOUBLE is set", True, "GPU: not used, the product is made in double precision (TAKANAWA_DOUBLE is set)"),
             (10, None, False, "GPU: not used, the product is made in double precision (no C++ kernel for this input)")):
@@ -472,6 +620,57 @@ def test_the_cycles_say_when_the_card_has_nothing_to_do(fake):
         assert gpu.choose(5000, 10 ** 6, 2048, 6) is None
         gpu.finish()
     assert fake.count("cuInit") == 0 and fake.count("cuModuleLoadDataEx") == 0
+
+
+def test_an_l_s_0_is_the_matrix_of_the_final_su_alone_and_the_line_waits_for_it(fake):
+    """No cycle: the card is for the matrix of the final su (`choose_final`), and is opened for a structure that is big enough
+    for that; the .lst says that it was used when the matrix is made (`final_done`), not when the run ends."""
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(0, None, True, 5000, 10 ** 6, 6)
+    assert gpu._thread is not None and say.informed == [] and gpu.PLAN.state is None
+    made = gpu.choose_final(5000, 10 ** 6, 2048, 6)
+    assert made is not None and gpu.PLAN.name == "NVIDIA Fake 1"
+    gpu.end_cycles(None)
+    assert say.informed == [] and gpu.PLAN.state is None            # (not "not used": the matrix is yet to come)
+    gpu.final_done(True)
+    assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"] and gpu.PLAN.state == "gpu"
+    gpu.final_done(False)
+    assert len(say.informed) == 1
+    say = Say().configure()
+    gpu.plan(0, None, True, 67, 1051, 6)                            # (small: the final su is made by the CPU)
+    assert say.informed == [gpu.SMALL_LINE] and gpu.choose_final(67, 1051, 256, 6) is None
+    say = Say().configure()
+    gpu.plan(0, None, True, 5000, 10 ** 6, 6)
+    gpu.final_done(False)                                           # (the matrix was made in double precision: said so)
+    assert say.informed == ["GPU: not used, the matrix of the final su was made in double precision"]
+
+
+def test_an_l_s_0_that_asks_for_no_su_of_the_final_matrix_has_nothing_for_the_card(fake):
+    """No cycle and no su that only the matrix of the final structure gives (job._final_su_is_asked): the matrix is not made at all, the
+    card is not asked and the .lst says what it said before the card could make that matrix; with cycles the argument is not looked at."""
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(0, None, True, 5000, 10 ** 6, 6, final_su=False)
+    assert say.informed == ["GPU: not used, there is no least-squares cycle (L.S. 0)"] and gpu.PLAN.state == "cpu" and say.warned == []
+    assert gpu._thread is None and gpu.choose_final(5000, 10 ** 6, 2048, 6) is None
+    assert fake.count("cuInit") == 0 and fake.count("cuModuleLoadDataEx") == 0
+    gpu.finish()
+    say = Say().configure()
+    gpu.plan(10, None, True, 5000, 10 ** 6, 6, final_su=False)
+    assert say.informed == [] and gpu.PLAN.state is None and gpu._thread is not None
+    gpu.finish()
+
+
+def test_the_final_su_of_a_run_with_cycles_uses_the_card_of_the_cycles_only(fake):
+    say = Say().configure()
+    gpu.plan(10, None, True, 5000, 10 ** 6, 6)
+    assert gpu.choose_final(5000, 10 ** 6, 2048, 6) is None        # (the cycles have not used the card: the final su is double)
+    gpu.PLAN.state = "gpu"
+    made = gpu.choose_final(5000, 10 ** 6, 2048, 6)
+    assert made is not None and gpu.choose_final(5000, 10 ** 6, 2048, 6) is made
+    gpu.final_done(True)
+    assert say.informed == [] and say.warned == []
 
 
 def test_every_cycle_made_again_in_double_is_said_at_the_end(fake):
@@ -666,7 +865,7 @@ def test_a_product_that_cannot_be_used_again_is_closed_before_the_free_memory_is
     assert fake.devices[0]["free"] - fake.bytes_held() < gpu.memory_needed(p2, rows, workers)       # (with the old one kept: not enough)
     second = gpu.product(p2, rows, workers)
     assert second.p == p2 and first.closed and gpu.device().products == [second]
-    assert fake.bytes_held() == 8 * p2 * p2
+    assert fake.bytes_held() == 8 * gpu.band_elements(p2)
 
 
 def test_a_card_that_does_not_answer_when_an_old_product_is_given_back_gets_no_new_one(monkeypatch, fake):
@@ -693,15 +892,18 @@ def test_a_card_that_stops_to_answer_while_it_is_given_back_is_asked_nothing_mor
 
 
 def test_the_slots_that_are_counted_are_no_more_than_the_blocks(fake):
-    """A block takes one slot at most: a structure of 3 blocks asks for 3 slots, not for the threads and two more."""
+    """A block takes one slot at most: a structure of one block asks for one slot, not for two."""
     p, rows = 500, 256
-    assert gpu.memory_needed(p, rows, 6, 3) == 16 * p * p + 3 * 4 * rows * p + gpu.HEADROOM
-    assert gpu.memory_needed(p, rows, 6, 100) == gpu.memory_needed(p, rows, 6) == 16 * p * p + 8 * 4 * rows * p + gpu.HEADROOM
+    sum_and_scratch = 8 * gpu.band_elements(p) + 8 * 128 * p
+    assert gpu.memory_needed(p, rows, 6, 3) == gpu.memory_needed(p, rows, 6, 2) == sum_and_scratch + 2 * 4 * rows * p + gpu.HEADROOM
+    assert gpu.memory_needed(p, rows, 6, 100) == gpu.memory_needed(p, rows, 6) == sum_and_scratch + 2 * 4 * rows * p + gpu.HEADROOM
+    assert gpu.memory_needed(p, rows, 6, 1) == sum_and_scratch + 4 * rows * p + gpu.HEADROOM
     assert gpu.memory_needed(p, rows, 6, 0) == gpu.memory_needed(p, rows, 6, 1)
-    # `choose` gives the number of blocks of the structure: 300 measurements in blocks of 256 are 2
-    fake.devices[:] = [gpu_fake.card("Tight", free=gpu.memory_needed(p, rows, 6, 2) + 2 ** 20)]
+    # `choose` gives the number of blocks of the structure: 200 measurements are one block of 2048 rows, 3000 are two
+    rows = 2048
+    fake.devices[:] = [gpu_fake.card("Tight", free=gpu.memory_needed(p, rows, 6, 1) + 2 ** 20)]
     say = Say().configure(always=True)
-    assert gpu.choose(p, 300, rows, 6) is not None and say.warned == []
+    assert gpu.choose(p, 200, rows, 6) is not None and say.warned == []
     gpu.release()
     assert gpu.choose(p, 3000, rows, 6) is None and "MiB are needed" in say.warned[0]
 
@@ -815,6 +1017,7 @@ def test_a_name_that_is_not_utf8_is_shown_with_a_replacement(fake):
     made = gpu.choose(2442, 200000, 2048, 6)
     assert made is not None
     gpu.made_on_card(made)
+    gpu.cycle_made(True)
     assert say.informed == ["GPU: NVIDIA \ufffd\ufffd Card (product of the normal equations)"] and say.warned == []
 
 
@@ -922,11 +1125,24 @@ def test_sums_of_the_card_that_are_not_finite_where_those_of_the_cpu_are_finite_
 
 
 def test_sums_that_are_not_finite_on_the_cpu_either_are_the_inputs_and_the_card_is_not_blamed(fake):
+    """In the first cycle the .lst says that the card was not used (it was not said to have been); in a later one, where it was said,
+    nothing more is said."""
     say = Say().configure(always=True)
-    assert gpu.choose(60, 3000, 64, 2) is not None
+    made = gpu.choose(60, 3000, 64, 2)
+    assert made is not None
+    gpu.made_on_card(made)
     gpu.not_finite(False)
     assert say.warned == [] and gpu._device is None and gpu.PLAN.state == "cpu"
-    assert gpu.choose(60, 3000, 64, 2) is None and say.warned == []
+    assert say.informed == ["GPU: not used, the product was made in double precision (the sums in single precision are not finite)"]
+    gpu.cycle_made(False)
+    assert gpu.choose(60, 3000, 64, 2) is None and say.warned == [] and len(say.informed) == 1
+    say = Say().configure(always=True)
+    made = gpu.choose(60, 3000, 64, 2)
+    gpu.made_on_card(made)
+    gpu.cycle_made(True)
+    assert gpu.PLAN.state == "gpu"
+    gpu.not_finite(False)                           # (a later cycle: the line that says that the card was used stays)
+    assert say.warned == [] and say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"] and gpu.PLAN.state == "cpu"
 
 
 @needs_cpu_kernel
@@ -1043,16 +1259,18 @@ def test_a_block_beyond_floats_range_is_added_in_double_in_its_place(monkeypatch
 
 
 def add_double_before(self, matrix):
-    """`Product.add_double` as it was: the matrix is copied by `cuMemcpyHtoD`, in the legacy stream."""
-    d, drv = self.device, self.device.drv
+    """`Product.add_double` as it was: each band of the matrix is copied by `cuMemcpyHtoD`, in the legacy stream."""
+    d, drv, p = self.device, self.device.drv, self.p
     d.bind()
     if not self.scratch:
-        self.scratch = d.alloc(8 * self.p * self.p)
-    drv.check(drv.cuMemcpyHtoD_v2(self.scratch, gpu._address(matrix), 8 * self.p * self.p), "cuMemcpyHtoD")
-    count = self.p * self.p
-    d.launch(d.add_double, ((count + 255) // 256, 1, 1), (256, 1, 1),
-             [gpu._dev_ptr(self.d_pointer), gpu._dev_ptr(self.scratch), gpu._c_int(self.p)], d.compute_stream)
-    d.synchronize(d.compute_stream)
+        self.scratch = d.alloc(8 * gpu.TILE_ROWS * p)
+    for first in range(0, p, gpu.TILE_ROWS):
+        count = min(gpu.TILE_ROWS, p - first)
+        drv.check(drv.cuMemcpyHtoD_v2(self.scratch, gpu._address(matrix[first:first + count]), 8 * count * p), "cuMemcpyHtoD")
+        d.launch(d.add_band_double, ((count * p + 255) // 256, 1, 1), (256, 1, 1),
+                 [gpu._dev_ptr(self.d_pointer), gpu._dev_ptr(self.scratch), gpu._c_int(first), gpu._c_int(count), gpu._c_int(p)],
+                 d.compute_stream)
+        d.synchronize(d.compute_stream)
 
 
 def sum_of_a_double_block(monkeypatch, method=None):

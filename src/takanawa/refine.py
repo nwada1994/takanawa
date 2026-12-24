@@ -145,6 +145,13 @@ class Cycle:
     sites_at_start: tuple = ()      # the position of every atom the cycle starts from (the riding atoms placed)
 
 
+def _inflation(direct, inverse):
+    """The largest A_ii (A^-1)_ii = 1 / (1 - R_i^2), from the diagonals of A and of its inverse (R_i: the multiple correlation of the
+    parameter i with the others); inf where one is not finite."""
+    product = direct * inverse
+    return float(np.max(product)) if product.size and np.all(np.isfinite(product)) else float("inf")
+
+
 def _cholesky_failure(error):
     """Whether a RuntimeError is scitbx's failure to factorise a singular normal matrix."""
     return "cholesky.failure" in str(error)
@@ -254,12 +261,19 @@ def _stable_least_squares(*args, **kwargs):
         _factor = _lapack_step = None       # LAPACK's, of the last `solve`
         single = None                       # single.Single of the refinement (Refinement._setup)
         built_single = False                # the last normal matrix was made in single precision
-        for_final_su = False                # the matrix of the final su: double (single.py)
+        for_final_su = False                # the matrix of the final su (single.py)
+        final_double = False                # ... made in double on the CPU even where the card could make it
+        final_card = False                  # the last matrix of the final su was made on the card (native_rows.final_sums)
+        final_scale = None                  # the scale factor of the weights of the matrix of the final su, kept for a second build of it
+        final_inflation = None              # the largest D_i (A^-1)_ii of that matrix (`Refinement._final_matrix_is_reliable`)
+        final_noise = None                  # the diagonal of that matrix before the scale factor was taken out (native_rows.reduced_equations)
 
         def build_up(self, objective_only=False):
             self._factor = self._lapack_step = None
             if not objective_only:
                 self.built_single = False
+                self.final_card = False
+                self.final_noise = None
             correction = self.dw_correction
             if correction is not None:
                 if (self.f_mask is not None
@@ -2184,6 +2198,7 @@ class Refinement:
             if self._anis_due(len(self.cycles)):
                 self.apply_delayed_anis()
             c = self.cycle()
+            gpu.cycle_made(getattr(self.ls, "built_single", False))     # (`--gpu`: the .lst says it before the cycle's own lines)
             # the last cycle of the plan (a name.fin that stops the run earlier is not known yet)
             c.is_last = number == n_cycles
             if callback is not None:
@@ -2301,14 +2316,90 @@ class Refinement:
 
     def _build_covariance_of(self, ls):
         if not getattr(ls, "matrix_built", False) or getattr(ls, "built_single", False):
-            ls.for_final_su = True      # its rows and product are double (single.py)
-            ls.build_up()
+            ls.for_final_su = True      # its rows and product: the card's where the cycles were (`--gpu`), else double (single.py)
+            ls.final_double = self._linear_transform is not None        # (the matrix after linear constraints is made in double)
+            # the weights of the matrix are made with the scale factor of the last build; a second build of it (in double, where the
+            # card's was not good enough) is made with the same one, not with that of the first
+            ls.final_scale = None
+            try:
+                try:
+                    ls.build_up()
+                    self._damp_covariance(ls)
+                    on_card = getattr(ls, "final_card", False)
+                    if on_card and not self._final_matrix_is_reliable(ls):
+                        on_card = False
+                except single.LostColumn as error:        # (a column of the matrix made on the card is float noise after the scale factor)
+                    single.LOG.debug("the matrix of the final su made on the card is made again in double: %s", error)
+                    on_card = False
+                if getattr(ls, "final_card", False) and not on_card:
+                    ls.final_double = True
+                    ls.build_up()
+            finally:
+                ls.final_scale = None       # (an error in a build must not leave it: the next build of this object takes the scale of its own)
+            gpu.final_done(on_card)
+        self._damp_covariance(ls)
+
+    def _damp_covariance(self, ls):
         if not getattr(ls, "covariance_damped", False):
             if self._linear_transform is None:
                 packed = ls.normal_matrix_packed_u()
                 packed.matrix_packed_u_diagonal_add_in_place(
                     self.damping / 1000 * packed.matrix_packed_u_diagonal())
             ls.covariance_damped = True
+
+    def final_diagonal(self, ls, direct):
+        """The diagonal that the error of the card's matrix of the final su is proportional to, in the units of `direct` (the diagonal
+        A_ii of the matrix as it is, after the scale factor was taken out, the restraints and DAMP were added): the card's product
+        is wrong by about 8e-9 sqrt(d_i d_j) (docs/findings/gpu.md), d_i the diagonal of the sums *before* the scale factor was
+        taken out, which `native_rows.reduced_equations` keeps as k^2 d_i / norm (the units of the reduced matrix) in `ls.final_noise`
+        and which DAMP makes (1 + DAMP/1000) times larger as it does the diagonal.  The elimination makes a column that is nearly
+        parallel to the scale factor's, or to a few columns that are parallel to it, much smaller than d_i (`single.MIN_KEPT` is
+        the line of a column that is lost), where the error is not: it is a larger part of what is left.  The restraints and DAMP
+        make a column larger, where `direct` is the larger of the two."""
+        noise = ls.final_noise
+        if noise is None or noise.size != direct.size:
+            return direct
+        return np.maximum(direct, noise * (1 + self.damping / 1000))
+
+    def _final_matrix_is_reliable(self, ls):
+        """Whether the matrix of the final su that the card made (float rows, a product with short float chains: D-158, single.py) is
+        good enough for its su: it has a Cholesky factor and its inverse is finite, and the largest of D_i (A^-1)_ii is at most
+        `single.MAX_FINAL_VIF`, D_i = the larger of A_ii and the diagonal before the scale factor was taken out (`final_diagonal`;
+        D_i (A^-1)_ii = A_ii (A^-1)_ii = 1 / (1 - R_i^2), R_i the multiple correlation of the parameter i with the others, where nothing
+        was taken out of the column).  The error that the rows and the product put into the matrix is multiplied by that number in the
+        su (docs/findings/gpu.md).  The inverse that this makes is the one that the su are made from (kept by the factor).  Where it is
+        not reliable the matrix is made again in double."""
+        packed = ls.normal_matrix_packed_u()
+        order = inverse.packed_size_to_n(packed.size())
+        if order < lapack.MIN_ORDER or native_rows.LIB is None or lapack.functions() is None:
+            # scitbx's factorisation overwrites the matrix (the su are made from that factor later), so the guard has its own of a copy
+            dense = inverse.unpack_upper(packed, order)
+            dense = np.triu(dense) + np.triu(dense, 1).T
+            try:
+                np.linalg.cholesky(dense)
+                worst = _inflation(self.final_diagonal(ls, np.diag(dense).copy()), np.diag(np.linalg.inv(dense)))
+            except np.linalg.LinAlgError:
+                worst = float("inf")
+            if not np.isfinite(worst):
+                single.LOG.debug("the matrix of the final su made on the card has no Cholesky factor: made again in double")
+                return False
+        else:
+            direct = packed.matrix_packed_u_diagonal().as_numpy_array().copy()
+            try:
+                covariance = ls.covariance_matrix(normalised_by_goof=False)      # (the factor and the inverse that the su are made from)
+            except RuntimeError as error:
+                if not _cholesky_failure(error):
+                    raise
+                single.LOG.debug("the matrix of the final su made on the card has no Cholesky factor: made again in double")
+                return False
+            worst = _inflation(self.final_diagonal(ls, direct), covariance.matrix_packed_u_diagonal().as_numpy_array() * ls.sum_w_yo_sq())
+        ls.final_inflation = worst
+        if not worst <= single.MAX_FINAL_VIF:
+            single.LOG.debug("the matrix of the final su made on the card has D_i (A^-1)_ii up to %.3g (the line is %g): made again "
+                             "in double", worst, single.MAX_FINAL_VIF)
+            return False
+        single.LOG.debug("the matrix of the final su made on the card: D_i (A^-1)_ii up to %.3g", worst)
+        return True
 
     def free_variable_su(self):
         """Current FVAR su, including scalars with no scattering contribution.  When the normal matrix of the

@@ -181,6 +181,145 @@ def test_a_first_cycle_that_goes_on_in_double_precision_is_not_said_to_have_used
 
 
 @needs_cpu_kernel
+def test_a_first_sum_of_the_card_that_is_thrown_away_leaves_no_line_that_says_the_card_was_used(tmp_path, monkeypatch):
+    """The card made the sum of the first cycle, and `reduced_equations` found a column of it lost (`require_identified`:
+    `LostColumn`, which also the linear constraints can raise): the cycle is made again in double precision and the run goes on in
+    it.  The values are the CPU's, and the .lst says that the card was not used, once, above the first cycle's heading."""
+    from takanawa import single
+    base = run(tmp_path / "plain")
+    fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
+    monkeypatch.setattr(gpu, "SMALL", 1.0)
+    real = native_rows.reduced_equations
+    calls = []
+
+    def lost(ls):
+        calls.append(ls.built_single)
+        if ls.built_single:
+            raise single.LostColumn("after the scale factor was taken out: column 3 keeps 1e-5 of its diagonal (the test)")
+        return real(ls)
+    monkeypatch.setattr(native_rows, "reduced_equations", lost)
+    before = {key: gpu.USED[key] for key in ("rows sums",)}
+    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2})
+    assert code == 0 and calls[0] is True and not any(calls[1:]) and gpu.USED["rows sums"] - before["rows sums"] == 1  # (the card made one sum)
+    assert same_res(res, base[3])
+    assert "(product of the normal equations)" not in lst
+    assert lst.count(" GPU: not used, the product was made in double precision (cycle 1, ") == 1
+    assert "** Warning: --gpu" not in lst and "** Warning: --gpu" not in screen
+    gpu_fake.close(fake)
+
+
+@needs_cpu_kernel
+def test_no_cholesky_factor_in_the_first_cycle_leaves_no_line_that_says_the_card_was_used(tmp_path, monkeypatch):
+    """The same for a normal matrix of the first cycle that has no Cholesky factor (`cycle` makes the cycle again in double)."""
+    base = run(tmp_path / "plain")
+    fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
+    monkeypatch.setattr(gpu, "SMALL", 1.0)
+    real = native_rows.reduced_equations
+
+    def no_factor(ls):
+        if ls.built_single:
+            raise RuntimeError("cholesky.failure: the matrix is not positive definite (the test)")
+        return real(ls)
+    monkeypatch.setattr(native_rows, "reduced_equations", no_factor)
+    from takanawa import refine
+    monkeypatch.setattr(refine, "_cholesky_failure", lambda error: "cholesky.failure" in str(error))
+    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2})
+    assert code == 0 and same_res(res, base[3])
+    assert "(product of the normal equations)" not in lst
+    assert lst.count(" GPU: not used, the product was made in double precision (no Cholesky factor of the normal matrix of cycle 1)") == 1
+    gpu_fake.close(fake)
+
+
+def l_s_0(text):
+    """The input with no cycle (and no ACTA, which takanawa does not write)."""
+    return re.sub(r"(?m)^L\.S\. +\d+.*$", "L.S. 0", text.replace("ACTA\n", ""))
+
+
+def l_s_0_with_a_free_variable(text):
+    """An L.S. 0 whose .lst has an su that only the matrix of the final structure gives: the occupancy of O1 is the second free variable."""
+    text = re.sub(r"(?m)^FVAR +(\S+)", r"FVAR \1 0.9", l_s_0(text))
+    return re.sub(r"(?m)^(O1 +4 +\S+ +\S+ +\S+ +)11\.00000", r"\g<1>21.00000", text)
+
+
+def counting_the_matrices(monkeypatch):
+    """The list of the least-squares objects whose matrix of the final su is built (`Refinement._build_covariance_of`)."""
+    from takanawa import refine
+    built = []
+    original = refine.Refinement._build_covariance_of
+
+    def count(self, ls):
+        built.append(ls)
+        return original(self, ls)
+    monkeypatch.setattr(refine.Refinement, "_build_covariance_of", count)
+    return built
+
+
+@needs_cpu_kernel
+def test_an_l_s_0_with_a_free_variable_makes_the_matrix_of_the_final_su_once_on_the_card_and_the_lst_says_so_above_the_final_calculation(
+        tmp_path, monkeypatch):
+    """No cycle, and an su that only the matrix of the final su gives (that of a free variable): the matrix is all that the card has to
+    do (`gpu.choose_final`), and it is asked for right after the (empty) cycles, so that the paragraph of the .lst stands where it stands
+    in a run with cycles, above the final calculation; it is made once, and the listing takes its su from that."""
+    base = run(tmp_path / "plain", edit=l_s_0_with_a_free_variable)
+    fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
+    monkeypatch.setattr(gpu, "SMALL", 1.0)
+    before = gpu.USED["rows sums"]
+    built = counting_the_matrices(monkeypatch)
+    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2}, edit=l_s_0_with_a_free_variable)
+    assert code == 0 and gpu.USED["rows sums"] - before == 1            # (one matrix, on the card)
+    assert len(built) == 1 and built[0].final_card
+    assert lst.count(" GPU: NVIDIA Fake 1 (product of the normal equations)") == 1 and "GPU: not used" not in lst
+    assert lst.index(" GPU: ") < lst.index(" Final Structure Factor Calculation")
+    assert "** Warning: --gpu" not in lst and same_res(res, base[3])
+    assert [l for l in steady(lst) if "--gpu" not in l and " GPU: " not in l] == steady(base[2])
+    assert " FVAR 2 0.90000 0.00856" in lst            # (the su of the free variable, as the CPU's matrix gives it)
+    gpu_fake.close(fake)
+
+
+@needs_cpu_kernel
+@pytest.mark.parametrize("edit", [l_s_0, lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "CGLS 0", l_s_0_with_a_free_variable(text))],
+                         ids=["no free variable", "CGLS 0"])
+def test_an_l_s_0_that_asks_for_no_su_of_the_final_matrix_makes_none_and_the_card_is_not_touched(tmp_path, monkeypatch, edit):
+    """No free variable (the atoms and the geometry have no su without a cycle), or CGLS (no su of the free variables either): the matrix
+    is not made, as it is not without `--gpu`, and the .lst says what it said before the matrix could be made on the card."""
+    base = run(tmp_path / "plain", edit=edit)
+    fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
+    monkeypatch.setattr(gpu, "SMALL", 1.0)
+    built = counting_the_matrices(monkeypatch)
+    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2}, edit=edit)
+    assert code == 0 and not built and same_res(res, base[3])
+    assert lst.count(" GPU: not used, there is no least-squares cycle (L.S. 0)") == 1 and lst.count(" GPU: ") == 1
+    assert fake.launched == 0 and fake.count("cuMemAlloc_v2") == 0 and "GPU" not in screen.replace("--gpu", "")
+    assert lst.index(" GPU: ") < lst.index(" Final Structure Factor Calculation")
+    assert [l for l in steady(lst) if "--gpu" not in l and " GPU: " not in l] == steady(base[2])
+    gpu_fake.close(fake)
+
+
+@needs_cpu_kernel
+def test_an_l_s_0_without_gpu_makes_the_matrix_of_the_final_su_once_for_a_free_variable_and_never_without(tmp_path, monkeypatch):
+    built = counting_the_matrices(monkeypatch)
+    run(tmp_path / "without", edit=l_s_0)
+    assert not built
+    run(tmp_path / "with", edit=l_s_0_with_a_free_variable)
+    assert len(built) == 1
+
+
+@needs_cpu_kernel
+def test_an_l_s_0_whose_matrix_the_guard_sends_back_to_the_cpu_says_that_the_card_was_not_used(tmp_path, monkeypatch):
+    from takanawa import single
+    base = run(tmp_path / "plain", edit=l_s_0_with_a_free_variable)
+    fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
+    monkeypatch.setattr(gpu, "SMALL", 1.0)
+    monkeypatch.setattr(single, "MAX_FINAL_VIF", 1.0001)
+    built = counting_the_matrices(monkeypatch)
+    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2}, edit=l_s_0_with_a_free_variable)
+    assert code == 0 and "(product of the normal equations)" not in lst and len(built) == 1
+    assert lst.count(" GPU: not used, the matrix of the final su was made in double precision") == 1
+    assert [l for l in steady(lst) if "--gpu" not in l and " GPU: " not in l] == steady(base[2])
+    gpu_fake.close(fake)
+
+
+@needs_cpu_kernel
 def test_the_environment_asks_for_the_card_as_gpu_does_and_a_small_structure_goes_to_it(tmp_path, monkeypatch):
     fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver())
     monkeypatch.setenv("TAKANAWA_GPU", "always")
@@ -194,8 +333,8 @@ def test_the_environment_asks_for_the_card_as_gpu_does_and_a_small_structure_goe
 
 @needs_cpu_kernel
 @pytest.mark.parametrize("edit, reason", [
-    (lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "L.S. 0", text.replace("ACTA\n", "")),
-     "GPU: not used, there is no least-squares cycle (L.S. 0)"),
+    (lambda text: l_s_0_with_a_free_variable(text).replace("L.S. 0", "L.S. 0\nDAMP 0.5 15"),
+     "GPU: not used, the product is made in double precision (DAMP 0.5 is below 0.7)"),
     (lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "L.S. 3\nDAMP 0.5 15", text),
      "GPU: not used, the product is made in double precision (DAMP 0.5 is below 0.7)"),
 ])
@@ -300,7 +439,10 @@ def test_sums_that_are_not_finite_whoever_makes_them_do_not_put_the_blame_on_the
     code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2})
     assert code == 0 and same_res(res, base[3])
     assert "Warning: --gpu" not in lst and "Warning: --gpu" not in screen
-    assert lst.count(" GPU: NVIDIA Fake 1 (product of the normal equations)") == 1
+    # the card made the sum of the first cycle, and it was thrown away: the .lst does not say that the card was used
+    assert "(product of the normal equations)" not in lst
+    assert lst.count(" GPU: not used, the product was made in double precision (the sums in single precision are not finite)") == 1
+    assert lst.index(" GPU: not used") < lst.index(" Least-squares cycle   1")
     assert fake.launched >= 1 and fake.launched < 10 * 2 and fake.retained.get(0, 0) == 0     # (the card made the first cycle only)
     gpu_fake.close(fake)
 
@@ -377,17 +519,21 @@ def test_a_run_that_stops_after_the_note_gives_the_borrowed_blank_line_back_to_t
 
 
 @needs_cpu_kernel
-def test_a_run_that_stops_in_its_first_cycle_after_the_gpu_line_ends_as_it_does_without_it(tmp_path, monkeypatch):
-    """The error of the first cycle is written, and the closing frame has the one blank line before it that it has without `--gpu`."""
+def test_a_run_that_stops_after_the_gpu_line_ends_as_it_does_without_it(tmp_path, monkeypatch):
+    """The error of the second cycle (the line is written after the first cycle has been made) is written, and the closing frame has the one blank line before it that it has without `--gpu`."""
     real = native_rows.build
+    builds = []
 
     def stops(ls, objective_only):
         result = real(ls, objective_only)
         if not objective_only:
-            raise RuntimeError("the first cycle stops")
+            builds.append(1)
+            if len(builds) == 2:
+                raise RuntimeError("the first cycle stops")
         return result
     monkeypatch.setattr(native_rows, "build", stops)
     base = run(tmp_path / "plain")
+    builds.clear()
     fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver())
     monkeypatch.setattr(gpu, "SMALL", 1.0)
     code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True})
