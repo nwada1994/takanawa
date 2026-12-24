@@ -230,34 +230,90 @@ def test_no_cholesky_factor_in_the_first_cycle_leaves_no_line_that_says_the_card
     gpu_fake.close(fake)
 
 
+def l_s_0(text):
+    """The input with no cycle (and no ACTA, which takanawa does not write)."""
+    return re.sub(r"(?m)^L\.S\. +\d+.*$", "L.S. 0", text.replace("ACTA\n", ""))
+
+
+def l_s_0_with_a_free_variable(text):
+    """An L.S. 0 whose .lst has an su that only the matrix of the final structure gives: the occupancy of O1 is the second free variable."""
+    text = re.sub(r"(?m)^FVAR +(\S+)", r"FVAR \1 0.9", l_s_0(text))
+    return re.sub(r"(?m)^(O1 +4 +\S+ +\S+ +\S+ +)11\.00000", r"\g<1>21.00000", text)
+
+
+def counting_the_matrices(monkeypatch):
+    """The list of the least-squares objects whose matrix of the final su is built (`Refinement._build_covariance_of`)."""
+    from takanawa import refine
+    built = []
+    original = refine.Refinement._build_covariance_of
+
+    def count(self, ls):
+        built.append(ls)
+        return original(self, ls)
+    monkeypatch.setattr(refine.Refinement, "_build_covariance_of", count)
+    return built
+
+
 @needs_cpu_kernel
-def test_an_l_s_0_makes_the_matrix_of_the_final_su_on_the_card_and_the_lst_says_so_above_the_final_calculation(tmp_path, monkeypatch):
-    """No cycle: the matrix of the final su is all that the card has to do (`gpu.choose_final`), and it is asked for right after the
-    (empty) cycles, so that the paragraph of the .lst stands where it stands in a run with cycles, above the final calculation."""
-    edit = lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "L.S. 0", text.replace("ACTA\n", ""))       # noqa: E731
-    base = run(tmp_path / "plain", edit=edit)
+def test_an_l_s_0_with_a_free_variable_makes_the_matrix_of_the_final_su_once_on_the_card_and_the_lst_says_so_above_the_final_calculation(
+        tmp_path, monkeypatch):
+    """No cycle, and an su that only the matrix of the final su gives (that of a free variable): the matrix is all that the card has to
+    do (`gpu.choose_final`), and it is asked for right after the (empty) cycles, so that the paragraph of the .lst stands where it stands
+    in a run with cycles, above the final calculation; it is made once, and the listing takes its su from that."""
+    base = run(tmp_path / "plain", edit=l_s_0_with_a_free_variable)
     fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
     monkeypatch.setattr(gpu, "SMALL", 1.0)
     before = gpu.USED["rows sums"]
-    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2}, edit=edit)
+    built = counting_the_matrices(monkeypatch)
+    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2}, edit=l_s_0_with_a_free_variable)
     assert code == 0 and gpu.USED["rows sums"] - before == 1            # (one matrix, on the card)
+    assert len(built) == 1 and built[0].final_card
     assert lst.count(" GPU: NVIDIA Fake 1 (product of the normal equations)") == 1 and "GPU: not used" not in lst
     assert lst.index(" GPU: ") < lst.index(" Final Structure Factor Calculation")
     assert "** Warning: --gpu" not in lst and same_res(res, base[3])
+    assert [l for l in steady(lst) if "--gpu" not in l and " GPU: " not in l] == steady(base[2])
+    assert " FVAR 2 0.90000 0.00856" in lst            # (the su of the free variable, as the CPU's matrix gives it)
+    gpu_fake.close(fake)
+
+
+@needs_cpu_kernel
+@pytest.mark.parametrize("edit", [l_s_0, lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "CGLS 0", l_s_0_with_a_free_variable(text))],
+                         ids=["no free variable", "CGLS 0"])
+def test_an_l_s_0_that_asks_for_no_su_of_the_final_matrix_makes_none_and_the_card_is_not_touched(tmp_path, monkeypatch, edit):
+    """No free variable (the atoms and the geometry have no su without a cycle), or CGLS (no su of the free variables either): the matrix
+    is not made, as it is not without `--gpu`, and the .lst says what it said before the matrix could be made on the card."""
+    base = run(tmp_path / "plain", edit=edit)
+    fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
+    monkeypatch.setattr(gpu, "SMALL", 1.0)
+    built = counting_the_matrices(monkeypatch)
+    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2}, edit=edit)
+    assert code == 0 and not built and same_res(res, base[3])
+    assert lst.count(" GPU: not used, there is no least-squares cycle (L.S. 0)") == 1 and lst.count(" GPU: ") == 1
+    assert fake.launched == 0 and fake.count("cuMemAlloc_v2") == 0 and "GPU" not in screen.replace("--gpu", "")
+    assert lst.index(" GPU: ") < lst.index(" Final Structure Factor Calculation")
     assert [l for l in steady(lst) if "--gpu" not in l and " GPU: " not in l] == steady(base[2])
     gpu_fake.close(fake)
 
 
 @needs_cpu_kernel
+def test_an_l_s_0_without_gpu_makes_the_matrix_of_the_final_su_once_for_a_free_variable_and_never_without(tmp_path, monkeypatch):
+    built = counting_the_matrices(monkeypatch)
+    run(tmp_path / "without", edit=l_s_0)
+    assert not built
+    run(tmp_path / "with", edit=l_s_0_with_a_free_variable)
+    assert len(built) == 1
+
+
+@needs_cpu_kernel
 def test_an_l_s_0_whose_matrix_the_guard_sends_back_to_the_cpu_says_that_the_card_was_not_used(tmp_path, monkeypatch):
     from takanawa import single
-    edit = lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "L.S. 0", text.replace("ACTA\n", ""))       # noqa: E731
-    base = run(tmp_path / "plain", edit=edit)
+    base = run(tmp_path / "plain", edit=l_s_0_with_a_free_variable)
     fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
     monkeypatch.setattr(gpu, "SMALL", 1.0)
     monkeypatch.setattr(single, "MAX_FINAL_VIF", 1.0001)
-    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2}, edit=edit)
-    assert code == 0 and "(product of the normal equations)" not in lst
+    built = counting_the_matrices(monkeypatch)
+    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2}, edit=l_s_0_with_a_free_variable)
+    assert code == 0 and "(product of the normal equations)" not in lst and len(built) == 1
     assert lst.count(" GPU: not used, the matrix of the final su was made in double precision") == 1
     assert [l for l in steady(lst) if "--gpu" not in l and " GPU: " not in l] == steady(base[2])
     gpu_fake.close(fake)
@@ -277,7 +333,7 @@ def test_the_environment_asks_for_the_card_as_gpu_does_and_a_small_structure_goe
 
 @needs_cpu_kernel
 @pytest.mark.parametrize("edit, reason", [
-    (lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "L.S. 0\nDAMP 0.5 15", text.replace("ACTA\n", "")),
+    (lambda text: l_s_0_with_a_free_variable(text).replace("L.S. 0", "L.S. 0\nDAMP 0.5 15"),
      "GPU: not used, the product is made in double precision (DAMP 0.5 is below 0.7)"),
     (lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "L.S. 3\nDAMP 0.5 15", text),
      "GPU: not used, the product is made in double precision (DAMP 0.5 is below 0.7)"),

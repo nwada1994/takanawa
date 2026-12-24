@@ -1260,19 +1260,23 @@ def _too_small(cycles, n, p, workers):
     return info is not None and too_small_for_this_machine(cycles, n, p, workers, info.gflops)
 
 
-def plan(n_cycles, double_reason, native, p, n, workers):
+def plan(n_cycles, double_reason, native, p, n, workers, final_su=True):
     """The structure is known (job.refine_files, before the first evaluation, 0.4 s ahead of the first sum for the largest
     structures): n_cycles, the number p of parameters, the number n of measurements and the threads of the CPU.  Decides at once
     what can be decided: no card (the reason is said), no sum in single precision at all (DAMP below 0.7, TAKANAWA_DOUBLE, no C++
-    kernel: the card is left alone and the .lst says why), a structure too small (one line), or the card is wanted and its context and
-    kernel are made now, in the background.  The matrix of the final su is made on the card too (`choose_final`), which counts as
-    FINAL cycles of the CPU (FINAL_ALONE for an `L.S. 0`, which is a run of that matrix alone).  `double_reason` is why the run is double or None, `native`
-    that the C++ kernel and the BLAS's ssyrk are there and the kernel takes the input (native_rows.usable)."""
+    kernel: the card is left alone and the .lst says why), a run with no cycle that asks for no su (`final_su`: below), a structure
+    too small (one line), or the card is wanted and its context and kernel are made now, in the background.  The matrix of the final
+    su is made on the card too (`choose_final`), which counts as FINAL cycles of the CPU (FINAL_ALONE for an `L.S. 0`, which is a run
+    of that matrix alone).  `double_reason` is why the run is double or None, `native` that the C++ kernel and the BLAS's ssyrk are
+    there and the kernel takes the input (native_rows.usable).  `final_su`: the run asks for an su that only the matrix of the final
+    structure gives (job._final_su_is_asked); only an `L.S. 0` that does not, has no matrix to make, and the card has nothing to do."""
     if not wanted() or PLAN.state is not None:
         return
     PLAN.cycles = n_cycles
     if PLAN.early:
         _give_up(NOT_FOUND % PLAN.early)
+    elif n_cycles == 0 and not final_su:
+        not_used("there is no least-squares cycle (L.S. 0)")
     elif double_reason:
         not_used("the product is made in double precision (%s)" % double_reason)
     elif not native:

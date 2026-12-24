@@ -595,6 +595,22 @@ def test_an_l_s_0_is_the_matrix_of_the_final_su_alone_and_the_line_waits_for_it(
     assert say.informed == ["GPU: not used, the matrix of the final su was made in double precision"]
 
 
+def test_an_l_s_0_that_asks_for_no_su_of_the_final_matrix_has_nothing_for_the_card(fake):
+    """No cycle and no su that only the matrix of the final structure gives (job._final_su_is_asked): the matrix is not made at all, the
+    card is not asked and the .lst says what it said before the card could make that matrix; with cycles the argument is not looked at."""
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(0, None, True, 5000, 10 ** 6, 6, final_su=False)
+    assert say.informed == ["GPU: not used, there is no least-squares cycle (L.S. 0)"] and gpu.PLAN.state == "cpu" and say.warned == []
+    assert gpu._thread is None and gpu.choose_final(5000, 10 ** 6, 2048, 6) is None
+    assert fake.count("cuInit") == 0 and fake.count("cuModuleLoadDataEx") == 0
+    gpu.finish()
+    say = Say().configure()
+    gpu.plan(10, None, True, 5000, 10 ** 6, 6, final_su=False)
+    assert say.informed == [] and gpu.PLAN.state is None and gpu._thread is not None
+    gpu.finish()
+
+
 def test_the_final_su_of_a_run_with_cycles_uses_the_card_of_the_cycles_only(fake):
     say = Say().configure()
     gpu.plan(10, None, True, 5000, 10 ** 6, 6)
