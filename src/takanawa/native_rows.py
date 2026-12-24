@@ -344,11 +344,11 @@ def normal_sums(p, fo, make_rows, workers, block, float32=False):
     (product_tiles.py)."""
     blocks = (len(fo) + block - 1) // block
     threads, designs = product_tiles.plan(p, blocks, workers, block, float32, fork_blocks.memory_limit())
-    try:
-        return product_tiles.Sums(LIB, p, fo, make_rows, block, float32, threads, designs, FloatRange, single.LOG.debug,
-                                  run_blocks).run()
-    finally:
-        give_back_memory()
+    sums = product_tiles.Sums(LIB, p, fo, make_rows, block, float32, threads, designs, FloatRange, single.LOG.debug, run_blocks)
+    result = sums.run()
+    del sums                    # (its designs and tiles go back to the system first)
+    give_back_memory()
+    return result
 
 
 def give_back_memory():
