@@ -254,14 +254,13 @@ def test_no_card_has_the_memory_and_the_reason_is_in_mib(fake):
 
 
 def test_the_memory_that_a_product_asks_for():
-    """D (the upper triangle in bands: 4 p^2 bytes and a little more), the scratch of a band for a block made again in double, a slot of
-    float32 rows for each thread and two more, and the headroom: about 400 MiB without it at p = 4884 for 6 threads
-    (docs/findings/gpu.md)."""
+    """D (the upper triangle in bands: 4 p^2 bytes and a little more), the scratch of a band for a block made again in double, two slots of
+    float32 rows, and the headroom: about 180 MiB without it at p = 4884 (docs/findings/gpu.md)."""
     p, rows, workers = 4884, 2048, 6
     without = gpu.memory_needed(p, rows, workers) - gpu.HEADROOM
-    assert without == 8 * gpu.band_elements(p) + 8 * 128 * p + 8 * 4 * 2048 * p
+    assert without == 8 * gpu.band_elements(p) + 8 * 128 * p + 2 * 4 * 2048 * p
     assert 4 * p * p < 8 * gpu.band_elements(p) < 4 * p * p + 600 * p
-    assert 380 < without / 2 ** 20 < 430
+    assert 170 < without / 2 ** 20 < 200
     assert gpu.memory_needed(p, rows, workers) - without == 256 * 2 ** 20
 
 
@@ -806,16 +805,18 @@ def test_a_card_that_stops_to_answer_while_it_is_given_back_is_asked_nothing_mor
 
 
 def test_the_slots_that_are_counted_are_no_more_than_the_blocks(fake):
-    """A block takes one slot at most: a structure of 3 blocks asks for 3 slots, not for the threads and two more."""
+    """A block takes one slot at most: a structure of one block asks for one slot, not for two."""
     p, rows = 500, 256
     sum_and_scratch = 8 * gpu.band_elements(p) + 8 * 128 * p
-    assert gpu.memory_needed(p, rows, 6, 3) == sum_and_scratch + 3 * 4 * rows * p + gpu.HEADROOM
-    assert gpu.memory_needed(p, rows, 6, 100) == gpu.memory_needed(p, rows, 6) == sum_and_scratch + 8 * 4 * rows * p + gpu.HEADROOM
+    assert gpu.memory_needed(p, rows, 6, 3) == gpu.memory_needed(p, rows, 6, 2) == sum_and_scratch + 2 * 4 * rows * p + gpu.HEADROOM
+    assert gpu.memory_needed(p, rows, 6, 100) == gpu.memory_needed(p, rows, 6) == sum_and_scratch + 2 * 4 * rows * p + gpu.HEADROOM
+    assert gpu.memory_needed(p, rows, 6, 1) == sum_and_scratch + 4 * rows * p + gpu.HEADROOM
     assert gpu.memory_needed(p, rows, 6, 0) == gpu.memory_needed(p, rows, 6, 1)
-    # `choose` gives the number of blocks of the structure: 300 measurements in blocks of 256 are 2
-    fake.devices[:] = [gpu_fake.card("Tight", free=gpu.memory_needed(p, rows, 6, 2) + 2 ** 20)]
+    # `choose` gives the number of blocks of the structure: 200 measurements are one block of 2048 rows, 3000 are two
+    rows = 2048
+    fake.devices[:] = [gpu_fake.card("Tight", free=gpu.memory_needed(p, rows, 6, 1) + 2 ** 20)]
     say = Say().configure(always=True)
-    assert gpu.choose(p, 300, rows, 6) is not None and say.warned == []
+    assert gpu.choose(p, 200, rows, 6) is not None and say.warned == []
     gpu.release()
     assert gpu.choose(p, 3000, rows, 6) is None and "MiB are needed" in say.warned[0]
 

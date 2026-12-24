@@ -820,10 +820,12 @@ def band_elements(p):
 
 def memory_needed(p, rows, workers, blocks=None):
     """The bytes that a Product of p parameters takes on the card, and that must be free besides the headroom: the sum D (the upper
-    triangle in bands, about 4 p^2), the band of the scratch for a block made again in double (TILE_ROWS rows of p doubles) and a
-    slot of `rows` rows of float32 for each of the threads and two more, but for no more than there are blocks (`blocks`, when
-    known: a block takes one slot at most; docs/findings/gpu.md, "Memory")."""
-    slots = workers + 2 if blocks is None else min(workers + 2, max(blocks, 1))
+    triangle in bands, about 4 p^2), the band of the scratch for a block made again in double (TILE_ROWS rows of p doubles) and two
+    slots of `rows` rows of float32 (the two sets of rows that the card makes in turn: `gpu_rows.Rows`, which does not use the slots),
+    but for no more than there are blocks (`blocks`, when known).  The CPU's rows (what the card does not make: the Debye-Waller
+    correction, ...) take a slot for each thread and two more, made when they are asked for and not counted here (a card that has not
+    the memory for them fails in the run: `failed`).  docs/findings/gpu.md, "Memory"."""
+    slots = 2 if blocks is None else min(2, max(blocks, 1))
     return 8 * band_elements(p) + 8 * TILE_ROWS * p + slots * 4 * rows * p + HEADROOM
 
 
