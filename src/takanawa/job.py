@@ -695,6 +695,13 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     initial = refinement.evaluate()
     cycles = refinement.run(n_cycles, callback=log,
                             should_stop=_name_fin_requests_stop(stop_file))
+    if n_cycles == 0 and gpu.wanted():
+        # an L.S. 0 is the matrix of the final su alone, which `--gpu` makes on the card: made here, where nothing else is written, so
+        # that the .lst says that the card was used (or not) above the final calculation and not where the listing first asks for the su
+        try:
+            refinement.full_covariance()
+        except Exception:       # noqa: BLE001 - the listing asks again and says what is the matter, as it does without `--gpu`
+            pass
     final = refinement.evaluate()
     fvar = refinement.fvar()
     osf_input = model.free_variables[0] if model.free_variables else 1.0

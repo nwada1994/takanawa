@@ -231,6 +231,39 @@ def test_no_cholesky_factor_in_the_first_cycle_leaves_no_line_that_says_the_card
 
 
 @needs_cpu_kernel
+def test_an_l_s_0_makes_the_matrix_of_the_final_su_on_the_card_and_the_lst_says_so_above_the_final_calculation(tmp_path, monkeypatch):
+    """No cycle: the matrix of the final su is all that the card has to do (`gpu.choose_final`), and it is asked for right after the
+    (empty) cycles, so that the paragraph of the .lst stands where it stands in a run with cycles, above the final calculation."""
+    edit = lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "L.S. 0", text.replace("ACTA\n", ""))       # noqa: E731
+    base = run(tmp_path / "plain", edit=edit)
+    fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
+    monkeypatch.setattr(gpu, "SMALL", 1.0)
+    before = gpu.USED["rows sums"]
+    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2}, edit=edit)
+    assert code == 0 and gpu.USED["rows sums"] - before == 1            # (one matrix, on the card)
+    assert lst.count(" GPU: NVIDIA Fake 1 (product of the normal equations)") == 1 and "GPU: not used" not in lst
+    assert lst.index(" GPU: ") < lst.index(" Final Structure Factor Calculation")
+    assert "** Warning: --gpu" not in lst and same_res(res, base[3])
+    assert [l for l in steady(lst) if "--gpu" not in l and " GPU: " not in l] == steady(base[2])
+    gpu_fake.close(fake)
+
+
+@needs_cpu_kernel
+def test_an_l_s_0_whose_matrix_the_guard_sends_back_to_the_cpu_says_that_the_card_was_not_used(tmp_path, monkeypatch):
+    from takanawa import single
+    edit = lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "L.S. 0", text.replace("ACTA\n", ""))       # noqa: E731
+    base = run(tmp_path / "plain", edit=edit)
+    fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
+    monkeypatch.setattr(gpu, "SMALL", 1.0)
+    monkeypatch.setattr(single, "MAX_FINAL_VIF", 1.0001)
+    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True, "t": 2}, edit=edit)
+    assert code == 0 and "(product of the normal equations)" not in lst
+    assert lst.count(" GPU: not used, the matrix of the final su was made in double precision") == 1
+    assert [l for l in steady(lst) if "--gpu" not in l and " GPU: " not in l] == steady(base[2])
+    gpu_fake.close(fake)
+
+
+@needs_cpu_kernel
 def test_the_environment_asks_for_the_card_as_gpu_does_and_a_small_structure_goes_to_it(tmp_path, monkeypatch):
     fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver())
     monkeypatch.setenv("TAKANAWA_GPU", "always")
