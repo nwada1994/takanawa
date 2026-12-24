@@ -1187,6 +1187,10 @@ def is_small(cycles, n, p, workers, gflops=REF_GFLOPS, rate=REF_RATE):
     docs/findings/gpu.md).  The card of `gflops` (nominal FP32) does its part in CARD_FRACTION x REF_GFLOPS / gflops of what the CPU
     needs on the machine of the measurements, and the CPU in REF_RATE / `rate` times that (`rate`: GFLOPS of one of its threads, see
     `cpu_rate`); where the card is not the faster, nothing is big enough."""
+    if not gflops > 0:
+        gflops = REF_GFLOPS     # (a driver that says 0 for the clock of a card, a virtual one, say: the card of the measurements)
+    if not rate > 0:
+        rate = REF_RATE
     gain = (max(workers, 1) / 6) ** -THREADS_EXPONENT * REF_RATE / rate - CARD_FRACTION * REF_GFLOPS / gflops
     return gain <= 0 or cycles * n * p * (p + ROWS) < SMALL * (1 - CARD_FRACTION) / gain
 
@@ -1196,35 +1200,57 @@ _rates = {}
 
 def cpu_rate(workers):
     """The GFLOPS of one thread of the CPU's `ssyrk` while `workers` threads make one each (a block of 128 rows of 512 columns, the
-    best of three, about 5 ms in all: measured once for each number of threads in the process), or None where there is no `ssyrk`.
+    best of three, about 5 ms in all: measured once for each number of threads in the process), or None where there is no `ssyrk` or
+    where it cannot be timed (a thread that cannot be started, a time of 0): the choice then takes the rate of the measurements.
     The rate is that of the code that the card saves the CPU (the product of float32 rows), under the load of all the threads."""
     if workers not in _rates:
-        from . import blas
-        syrk = blas.ssyrk()
-        if syrk is None:
+        try:
+            _rates[workers] = _measured_rate(workers)
+        except Exception as e:      # noqa: BLE001 - what the threads and the clock may raise: not a reason to stop the run
+            LOG.debug("the speed of the CPU is not known: %s: %s", type(e).__name__, e)
             _rates[workers] = None
-            return None
-        n, p = 128, 512
-        rows = np.random.default_rng(1).standard_normal((n, p)).astype(np.float32)
-        outs = [np.empty((p, p), dtype=np.float32) for _ in range(workers)]
-        best = [float("inf")] * workers
+    return _rates[workers]
 
-        def work(k):
+
+def _measured_rate(workers):
+    """`cpu_rate`, measured: the rate on the grid of RATE_STEP, or None where there is no `ssyrk`; raises where it cannot be timed."""
+    from . import blas
+    syrk = blas.ssyrk()
+    if syrk is None:
+        return None
+    n, p = 128, 512
+    rows = np.random.default_rng(1).standard_normal((n, p)).astype(np.float32)
+    outs = [np.empty((p, p), dtype=np.float32) for _ in range(workers)]
+    best = [float("inf")] * workers
+    errors = []
+
+    def work(k):
+        try:
             syrk(101, 121, 112, p, n, 1.0, rows.ctypes.data, p, 0.0, outs[k].ctypes.data, p)       # (once to warm up)
             for _ in range(3):
                 started = time.perf_counter()
                 syrk(101, 121, 112, p, n, 1.0, rows.ctypes.data, p, 0.0, outs[k].ctypes.data, p)
                 best[k] = min(best[k], time.perf_counter() - started)
-        with blas.threads(1):
-            pool = [threading.Thread(target=work, args=(k,)) for k in range(workers)]
+        except Exception as e:      # noqa: BLE001 - said by the thread that started this one
+            errors.append(e)
+    with blas.threads(1):
+        pool = [threading.Thread(target=work, args=(k,)) for k in range(workers)]
+        try:
             for thread in pool:
                 thread.start()
+        finally:
             for thread in pool:
-                thread.join()
-        rate = n * p * p / (sum(best) / workers) / 1e9
-        _rates[workers] = REF_RATE * RATE_STEP ** round(math.log(rate / REF_RATE, RATE_STEP))
-        LOG.debug("the CPU makes %.1f GFLOPS in one thread of %d (taken as %.1f)", rate, workers, _rates[workers])
-    return _rates[workers]
+                if thread.ident is not None:
+                    thread.join()
+    if errors:
+        raise errors[0]
+    seconds = sum(best) / workers
+    if not 0 < seconds < float("inf"):
+        raise ValueError("a time of %g s for the product of the test" % seconds)
+    rate = n * p * p / seconds / 1e9
+    result = REF_RATE * RATE_STEP ** round(math.log(rate / REF_RATE, RATE_STEP))
+    LOG.debug("the CPU makes %.1f GFLOPS in one thread of %d (taken as %.1f)", rate, workers, result)
+    return result
 
 
 def too_small_for_this_machine(cycles, n, p, workers, gflops):

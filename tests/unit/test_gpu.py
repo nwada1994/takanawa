@@ -465,6 +465,57 @@ def test_the_cpu_is_timed_only_where_the_choice_depends_on_it(fake, monkeypatch)
     assert gpu.too_small_for_this_machine(10, 4000, 1000, 6, 11340.0) is True and asked == [6, 6]      # (1.08e11)
 
 
+@pytest.mark.parametrize("gflops", [0.0, -1.0, float("nan")])
+def test_a_card_that_says_nothing_of_its_speed_is_taken_for_the_card_of_the_measurements(fake, monkeypatch, gflops):
+    """A driver that answers 0 for the clock of a card (a virtual one: not seen, guessed from the code) is no reason for a division by
+    zero in the choice (`is_small`), and the card is the one of the measurements for it, in `plan` too."""
+    for cycles, n, p in ((10, 30000, 1529), (10, 1000, 100), (10, 12000, 515)):
+        assert gpu.is_small(cycles, n, p, 6, gflops) == gpu.is_small(cycles, n, p, 6)
+        assert gpu.too_small_for_this_machine(cycles, n, p, 6, gflops) == gpu.too_small_for_this_machine(cycles, n, p, 6, gpu.REF_GFLOPS)
+    monkeypatch.setattr(gpu, "cpu_rate", lambda workers: gpu.REF_RATE)
+    fake.devices[:] = [gpu_fake.card("Virtual", cores_clock_khz=0)]
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(10, None, True, 1529, 30000, 6)
+    assert say.informed == [] and say.warned == [] and gpu._thread is not None and gpu.PLAN.sized
+    gpu.finish()
+    say = Say().configure()
+    gpu.plan(10, None, True, 67, 1051, 6)
+    assert say.informed == [gpu.SMALL_LINE]
+
+
+def test_a_rate_of_the_cpu_that_cannot_be_timed_is_none_and_the_run_goes_on(monkeypatch):
+    """The timing of `ssyrk` (the threads, the clock) failing does not stop the run: the rate is None, which `too_small_for_this_machine`
+    reads as that of the measurements, and it is not tried again."""
+    import threading
+    from takanawa import blas
+    if blas.ssyrk() is None:
+        pytest.skip("no ssyrk")
+    gpu._rates.clear()
+    try:
+        with monkeypatch.context() as patch:        # (a time of 0: a clock that does not tick)
+            patch.setattr(gpu.time, "perf_counter", lambda: 1.0)
+            assert gpu.cpu_rate(2) is None and gpu._rates[2] is None
+        started = []
+
+        def refuse(self):
+            started.append(self)
+            raise RuntimeError("can't start new thread")
+        with monkeypatch.context() as patch:        # (threads that cannot be started)
+            patch.setattr(threading.Thread, "start", refuse)
+            assert gpu.cpu_rate(3) is None and len(started) == 1
+            assert gpu.cpu_rate(3) is None and len(started) == 1            # (once)
+        with monkeypatch.context() as patch:        # (a call of ssyrk that raises in a thread)
+            patch.setattr(blas, "ssyrk", lambda: (lambda *args: (_ for _ in ()).throw(OSError("the library is gone"))))
+            assert gpu.cpu_rate(4) is None
+        with monkeypatch.context() as patch:
+            patch.setattr(gpu, "cpu_rate", lambda workers: None)
+            assert gpu.too_small_for_this_machine(10, 5000, 1000, 6, 11340.0) is False          # (the rate of the measurements)
+        assert gpu.is_small(10, 5000, 1000, 6, 11340.0, 0.0) == gpu.is_small(10, 5000, 1000, 6, 11340.0)
+    finally:
+        gpu._rates.clear()
+
+
 def test_a_structure_that_even_an_infinitely_fast_card_would_not_pay_for_does_not_start_the_driver(fake, monkeypatch):
     """The driver is started (cuInit) only for a structure that the card might serve: a tiny one asks for nothing (no timing of the CPU
     either), one near the line has the CPU timed (5 to 15 ms) and, small for it, is left to the CPU with the driver unopened; a big one
