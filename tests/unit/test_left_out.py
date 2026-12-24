@@ -43,6 +43,31 @@ def test_sqlite_and_icu_are_left_out_everywhere(system):
         assert left_out.is_left_out("_internal\\bin\\" + name, system), name
 
 
+NVIDIA = ("libcuda.so.1", "libcuda.so", "libcuda.1.dylib", "libcudart.so.12", "libcublas.so.12", "libcublasLt.so.12", "libnvrtc.so.12",
+          "libnvJitLink.so.12", "libnvidia-ptxjitcompiler.so.1", "libnvvm.so.4", "libcudnn.so.9", "libnccl.so.2", "nvcuda.dll",
+          "cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll", "nvrtc64_120_0.dll", "nvrtc-builtins64_129.dll",
+          "nvJitLink_120_0.dll", "nvml.dll", "cudnn64_9.dll", "NVCUDA.DLL")
+
+
+@pytest.mark.parametrize("system", ["win32", "linux", "darwin"])
+def test_nvidias_libraries_never_go_into_the_folder(system):
+    """`takanawa --gpu` opens the driver that the user has and loads PTX: no CUDA library comes with takanawa, and a libcuda
+    that did come would be opened in place of the driver."""
+    for name in NVIDIA:
+        assert left_out.is_left_out(name, system), name
+        assert left_out.is_left_out("_internal/" + name, system), name
+        assert left_out.is_left_out("_internal\\bin\\" + name, system), name
+
+
+def test_what_takanawa_needs_is_not_taken_for_an_nvidia_library():
+    """Names that look near but are not NVIDIA's CUDA (and the parts that takanawa keeps) stay."""
+    for name in ("product.ptx", "_rows.so", "_rows.dylib", "_rows.dll", "libopenblas.0.dylib", "libgfortran.so.5", "python314.dll",
+                 "numpy_cuda_notes.txt", "scudda.so", "libcurl.so.4", "libnvme.so"):
+        for system in ("win32", "linux", "darwin"):
+            assert not left_out.is_left_out(name, system), (name, system)
+    assert not left_out.is_left_out("takanawa/product.ptx", "linux")
+
+
 def test_the_unused_parts_of_mkl_are_left_out_on_windows_only():
     for name in MKL:
         assert left_out.is_left_out(name, "win32"), name

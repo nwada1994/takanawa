@@ -39,7 +39,7 @@ NUMBER = re.compile(r"-?\d+\.\d+")
 def _cut(lines, k, end):
     body = []
     for line in lines[k:end]:
-        if line.startswith(" ** Warning") or line.startswith(" ** "):
+        if line.startswith(" ** Warning") or line.startswith(" ** ") or line.startswith(" GPU: "):
             continue
         body.append(line)
     while body and not body[-1].strip():
@@ -98,14 +98,14 @@ def sections(text):
 
 
 def blanks_before(text):
-    """{kind: [blank lines in front of the heading of each block]}, a ' ** ' line not counted."""
+    """{kind: [blank lines in front of the heading of each block]}, a ' ** ' line (or the ' GPU: ' line of `--gpu`) not counted."""
     lines = text.split("\n")
     out = {}
     for k, line in enumerate(lines):
         for kind, rx in HEADINGS:
             if re.match(rx, line):
                 count, j = 0, k - 1
-                while j >= 0 and (not lines[j].strip() or lines[j].startswith(" ** ")):
+                while j >= 0 and (not lines[j].strip() or lines[j].startswith((" ** ", " GPU: "))):
                     count += not lines[j].strip()
                     j -= 1
                 out.setdefault(kind, []).append(count)

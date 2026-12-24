@@ -24,7 +24,7 @@ from cctbx import xray
 from cctbx.array_family import flex
 from smtbx.refinement import least_squares
 
-from . import blas, fork_blocks, single
+from . import blas, fork_blocks, gpu, single
 from . import twin as twin_module
 from . import swat as swat_module
 
@@ -334,10 +334,19 @@ def threads_that_fit(threads, p, block, float32=False):
     return threads
 
 
-def normal_sums(p, fo, make_rows, workers, block, float32=False):
+def normal_sums(p, fo, make_rows, workers, block, float32=False, card=True):
     """(normal, yo_grad, yc_grad): sum w g g^T, sum w fo g and sum w c g over the measurements, where
     `make_rows(start, end, design)` writes the rows g of start:end into `design` and returns (w, c).  `float32`: the rows
-    and the product of each block are float32 (single.py); the sums over the blocks are double either way."""
+    and the product of each block are float32 (single.py); the sums over the blocks are double either way.  With `--gpu` (gpu.py)
+    the product of the float32 blocks and the sum over the blocks are made on the GPU (`normal_sums_gpu`) when the card can be
+    used and the structure is not too small for it (`gpu.choose`); without it nothing of the GPU is looked at (`card` False: not
+    even then)."""
+    if float32 and card:
+        made = gpu.choose(p, len(fo), block, workers)
+        if made is not None:
+            sums = normal_sums_gpu(made, p, fo, make_rows, workers, block)
+            if sums is not None:
+                return sums
     n = len(fo)
     normal, yo, yc = np.zeros((p, p)), np.zeros(p), np.zeros(p)
     blocks = (n + block - 1) // block
@@ -375,6 +384,81 @@ def normal_sums(p, fo, make_rows, workers, block, float32=False):
         block_product(design, w, fo[start:end], c, part)
         order.put(b, part)
     run_blocks(work, blocks, threads, order.stop)
+    return normal, yo, yc
+
+
+class GpuPart:
+    """What a block of rows leaves for the sum, on the GPU's way: its slot (the rows in page-locked memory), the sums yo and
+    yc of the block, and the product made in double by the host when the block's rows left float's range."""
+
+    def __init__(self, slot, p):
+        self.slot = slot
+        self.n = 0
+        self.yo, self.yc = np.empty(p), np.empty(p)
+        self.double = None
+
+
+def normal_sums_gpu(product, p, fo, make_rows, workers, block):
+    """`normal_sums` for float32 rows with the product of each block, and the sum over the blocks, made by the GPU (`product`:
+    gpu.py, native/product.cu), or None when the card fails (the caller goes on with the CPU).  The threads write the rows of
+    their block into page-locked memory (the slots of `gpu.Product`); the blocks are submitted to the card in the order of the
+    blocks (`InOrder`): the copy, then the kernel that adds the block's product to the sum D, in double, in that order.  A block
+    that was made again in double is added to D as it is.  yo and yc are summed here in double, in the order of the blocks, as
+    on the CPU.  A failure of the driver gives everything back, is told to the user once (`gpu.failed`) and ends in None."""
+    n = len(fo)
+    blocks = (n + block - 1) // block
+    threads = threads_that_fit(max(1, min(workers, blocks)), p, block, True)
+    try:
+        product.start()
+    except gpu.GpuError as e:
+        gpu.failed(e)
+        return None
+    yo, yc = np.zeros(p), np.zeros(p)
+
+    def add_part(part):
+        if part.double is None:
+            product.add(part.slot, part.n)
+        else:
+            product.add_double(part.double)
+            part.double = None
+        np.add(yo, part.yo, out=yo)
+        np.add(yc, part.yc, out=yc)
+    order = InOrder(add_part, lambda: GpuPart(product.take(), p), threads + 2)
+
+    def work(b, state):
+        start, end = b * block, min((b + 1) * block, n)
+        product.device.bind()
+        part = order.buffer(b)
+        product.reuse(part.slot)
+        part.n = end - start
+        design = part.slot.host[:end - start]
+        part.yo.fill(0.0)
+        part.yc.fill(0.0)
+        try:
+            with np.errstate(over="ignore", invalid="ignore"):
+                w, c = make_rows(start, end, design)
+            LIB.tk_weigh_float(end - start, p, _address(w), _address(fo[start:end]), _address(c), design.ctypes.data,
+                               part.yo.ctypes.data, part.yc.ctypes.data)
+        except FloatRange:
+            single.LOG.debug("the rows of %d reflections left float's range: this block again in double", end - start)
+            rows = np.zeros((end - start, p))
+            w, c = make_rows(start, end, rows)
+            LIB.tk_weigh(end - start, p, _address(w), _address(fo[start:end]), _address(c), rows.ctypes.data,
+                         part.yo.ctypes.data, part.yc.ctypes.data)
+            part.double = np.empty((p, p))
+            syrk(rows, part.double)
+        order.put(b, part)
+    try:
+        run_blocks(work, blocks, threads, order.stop)
+        normal = np.empty((p, p))
+        product.finish(normal)
+    except gpu.GpuError as e:
+        gpu.failed(e)
+        return None
+    except BaseException:
+        product.abandon()
+        raise
+    gpu.PLAN.on_card = True
     return normal, yo, yc
 
 
@@ -737,7 +821,13 @@ def build(ls, objective_only):
             if float32:
                 check_rows(make_rows, n, kernel.n_rows)
             ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), float32)
-            if float32 and not all(np.isfinite(part).all() for part in ls.native_sums):
+            if float32 and gpu.PLAN.on_card and not _finite(ls.native_sums):
+                # sums of the card that are not finite: the CPU's of the same rows say whether the card or the rows are the cause
+                single.LOG.debug("the sums of the GPU are not finite: made again on the CPU in single precision")
+                cpu_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), True, card=False)
+                gpu.not_finite(_finite(cpu_sums))
+                ls.native_sums = cpu_sums
+            if float32 and not _finite(ls.native_sums):
                 single.LOG.debug("the sums are not finite in single precision: made again in double")
                 float32 = False
                 ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n))
@@ -759,6 +849,10 @@ def build(ls, objective_only):
         ls.extinction_multipliers = np.array(m)
     if correction.swat is not None:
         ls.swat_state = (correction.a, correction.d_g, correction.d_u, np.array(mixed))
+
+
+def _finite(sums):
+    return all(np.isfinite(part).all() for part in sums)
 
 
 def block_size(reflections):

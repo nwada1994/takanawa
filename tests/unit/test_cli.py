@@ -23,6 +23,30 @@ def test_parse():
             cli.parse(bad)
 
 
+def test_gpu_is_takanawas_own_and_spelled_one_way_only(capsys):
+    """`--gpu` (spec D-156) comes before or after the name and with the other flags, and twice is once; `--GPU`, `--gpu=1`, `-gpu`
+    and `--gpu2` are a bad command line, as every other unknown flag."""
+    assert cli.parse(["x", "--gpu"]) == ("x", {"gpu": True})
+    assert cli.parse(["--gpu", "x", "-t4"]) == ("x", {"gpu": True, "t": 4})
+    assert cli.parse(["-t4", "x", "--gpu", "--gpu"]) == ("x", {"gpu": True, "t": 4})
+    assert cli.parse(["--gpu"]) == (None, {"gpu": True})
+    for bad in (["x", "--GPU"], ["x", "--gpu=1"], ["x", "-gpu"], ["x", "--gpu2"], ["x", "--Gpu"], ["x", "--gpu="]):
+        with pytest.raises(cli.BadCommandLine):
+            cli.parse(bad)
+        assert cli.main(bad) == 1
+        assert "** Bad command line **" in capsys.readouterr().out
+
+
+def test_gpu_without_a_name_is_the_usage(capsys):
+    assert cli.main(["--gpu"]) == 0
+    assert "[--gpu]" in capsys.readouterr().out
+
+
+def test_command_line_parameters_end_with_gpu_only_when_it_was_given():
+    assert listing.command_line("x", {"t": 4}, 4) == " Command line parameters: x -a50000 -b3000 -c624 -g0 -m0 -t4"
+    assert listing.command_line("x", {"t": 4, "gpu": True}, 4) == " Command line parameters: x -a50000 -b3000 -c624 -g0 -m0 -t4 --gpu"
+
+
 def test_bad_command_line_exits_1(capsys):
     assert cli.main(["x", "-z5"]) == 1
     assert "** Bad command line **" in capsys.readouterr().out

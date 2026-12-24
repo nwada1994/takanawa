@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import __version__, abin, adp, atom_listing, cellsummary, cycle_tables, fcf, fork_blocks, fourier, geometry_listing, grids, hklf5, hydrogen_listing, listing, listing_values, peaks_listing, reflections, restraint_summary, rfree, rms, torsion, variance, weighting
+from . import __version__, abin, adp, atom_listing, blas, cellsummary, cycle_tables, fcf, fork_blocks, fourier, geometry_listing, gpu, grids, hklf5, hydrogen_listing, listing, listing_values, native_rows, peaks_listing, reflections, restraint_summary, rfree, rms, torsion, variance, weighting
 from . import swat as swat_module
 
 gl = geometry_listing       # the tables of the geometry (CONF, RTAB, MPLA, HTAB)
@@ -106,6 +106,7 @@ class Listing:
         self._blank = 0
         self._extra = 0             # one blank line more than the gap of the next line (extra_blank)
         self._last = ""             # the last line written to name.lst
+        self._borrowed = 0          # blank lines that a note (`lst_note`) took from the gap of the next heading
         self._early = []            # the warnings of the reading that the terminal has after `Read instructions and data`
 
     def line(self, text=""):
@@ -126,8 +127,10 @@ class Listing:
         self._last = text
 
     def gap(self, n):
-        """n blank lines before the next line of name.lst (whatever blank lines waited, `extra_blank` stays)."""
-        self._blank = n
+        """n blank lines before the next line of name.lst (whatever blank lines waited, `extra_blank` stays), less the one that a
+        note (`lst_note`) took."""
+        self._blank = max(n - self._borrowed, 0)
+        self._borrowed = 0
 
     def extra_blank(self):
         """One blank line more before the next line of name.lst, whatever `gap` asks for: SHELXL's tables of
@@ -152,6 +155,21 @@ class Listing:
             self.stdout_only(text)
         self._early.clear()
 
+    def lst_note(self, text):
+        """A line of takanawa's own in name.lst only that is no warning (the `GPU:` line): a paragraph of its own, with a blank line
+        before it (written now, ahead of the waiting blank lines) and a blank line after it, which is one of the blank lines of the
+        heading that comes next (`gap`): the blank lines between the two lines that shelxl writes next to each other stay as many as
+        shelxl's, which the format checks count (listing_format_check).  The blank line is borrowed only when a blank line was
+        written before the note (after a warning there is none, and the heading keeps all of its own); a borrowing that no
+        heading took (the run stops before it) is given back by `end_borrowing`."""
+        wrote = self.apart_from_lines_above()
+        self.lst_warning(text)
+        self._borrowed = 1 if wrote else 0
+
+    def end_borrowing(self):
+        """No heading comes that would take the blank line of a note (the run stopped): the next `gap` is what it asks for."""
+        self._borrowed = 0
+
     def lst_stars(self, message):
         """A ' ** ... ** ' line in name.lst only (shelxl writes some warnings there alone)."""
         self.lst_warning(listing.stars(message))
@@ -163,9 +181,11 @@ class Listing:
     def apart_from_lines_above(self):
         """A blank line in name.lst before the warnings that follow, unless the last line is blank or a warning
         already (a warning is written ahead of the waiting blank lines, so under a table's last row it would
-        otherwise stand with no blank line between)."""
+        otherwise stand with no blank line between).  Whether a blank line was written."""
         if self._last.strip() and not self._last.lstrip().startswith("**"):
             self.lst_warning("")
+            return True
+        return False
 
     def flush(self):
         """What is still in the buffers of name.lst and of the terminal, written out (before a fork)."""
@@ -667,6 +687,11 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                                                    law_rows=twin_law_rows)
         if entries:
             _stop_for_missing_factors(refinement, entries, n_cycles, res_path)
+    # for `--gpu`: the structure is known, so the card is wanted or not before the first evaluation (gpu.plan)
+    if gpu.wanted():
+        gpu.plan(n_cycles, refinement.single.reason,
+                 native_rows.LIB is not None and blas.ssyrk() is not None and native_rows.usable(refinement.ls),
+                 refinement.n_parameters, refinement.ls.observations.fo_sq.size(), fork_blocks.SETTINGS.workers)
     initial = refinement.evaluate()
     cycles = refinement.run(n_cycles, callback=log,
                             should_stop=_name_fin_requests_stop(stop_file))
@@ -2337,6 +2362,15 @@ def run(name, threads=None, stream=None, flags=None):
     out = Listing(lst_path, stream)
     # the workers of the normal equations (fork_blocks): -t of them, one for each core without -t
     fork_blocks.configure(threads or os.cpu_count() or 1, flush=(out.flush,))
+    # `--gpu` (or TAKANAWA_GPU=always, for the tests): once the structure is known (`gpu.plan` in refine_files) the card is left alone
+    # (a small structure) or opened in a thread of its own; what the run says of it is one line of name.lst (the GPU's name, or that a
+    # small structure is left to the CPU) or one warning on the screen and in name.lst (a card that cannot be used, or that failed):
+    # above the first cycle, where it is decided
+    wanted = bool((flags or {}).get("gpu")) or gpu.environment_always()
+    gpu.configure(wanted, gpu.environment_always(), inform=lambda text: out.lst_note(" " + text),
+                  warn=lambda text: out.stars("Warning: " + text))
+    if wanted:
+        gpu.begin(gpu.EARLY_STAGE)
     # shelxl closes the run with its 'finished' box, except when it cannot open
     # the .ins or the .hkl
     closing = True
@@ -2488,7 +2522,9 @@ def run(name, threads=None, stream=None, flags=None):
         return 0
     finally:
         fork_blocks.configure()
+        gpu.finish()
         out.flush_early()
+        out.end_borrowing()
         if closing:
             # no 'Please cite' paragraph between the profile and the frame (spec §9.3)
             out.stdout_only()

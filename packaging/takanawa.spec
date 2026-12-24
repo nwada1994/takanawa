@@ -61,13 +61,20 @@ kernel = sorted(f for suffix in ("dylib", "so", "dll")
                 for f in glob.glob(os.path.join(root, "src", "takanawa", "_rows*." + suffix)))
 assert kernel, "the C++ kernel is not built (scripts/build_native.sh)"
 
+# takanawa's CUDA kernel as PTX (src/takanawa/product.ptx, in git, made by scripts/build_ptx.sh): text that the NVIDIA driver
+# compiles for the card, which `takanawa --gpu` loads (gpu.py looks for it beside itself).  Nothing of NVIDIA's goes into the
+# folder: no CUDA runtime, no cuBLAS, and not the driver (libcuda.so.1, nvcuda.dll), which is the user's own
+# (packaging/left_out.py leaves such names out whatever brings them, scripts/dev/check_left_out.py checks the folder).
+ptx = os.path.join(root, "src", "takanawa", "product.ptx")
+assert os.path.isfile(ptx), "the PTX of the CUDA kernel is missing (git has it; scripts/build_ptx.sh makes it)"
+
 a = Analysis(
     [os.path.join(here, "entry.py")],
     pathex=[os.path.join(root, "src")],
     hiddenimports=extensions,
     # libtbx reads its environment from <prefix>/share/cctbx/libtbx_env
     # (<prefix>/Library/share/cctbx/libtbx_env on Windows)
-    datas=[(libtbx_env, libtbx_env_dest)],
+    datas=[(libtbx_env, libtbx_env_dest), (ptx, "takanawa")],
     binaries=[(f, "takanawa") for f in kernel],
     # GPL/LGPL code that takanawa never loads stays out of the executable:
     # readline (GPL-3), ANN (LGPL-2.1), CMA-ES (LGPL-2.1), CCP4's MTZ library

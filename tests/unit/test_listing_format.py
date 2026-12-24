@@ -286,7 +286,9 @@ def run_text(tmp_path, ins, hkl_ins, name="t"):
 
 
 def heading_blanks(lines, prefix):
-    """(blank lines before, blank lines after) of the first line that starts with prefix."""
+    """(blank lines before, blank lines after) of the first line that starts with prefix; the ' GPU: ' line of `--gpu`
+    (`TAKANAWA_GPU=always` runs the suite with it) is no line here: it takes one of the blank lines of the heading."""
+    lines = [line for line in lines if not line.startswith(" GPU: ")]
     k = next(i for i, line in enumerate(lines) if line.startswith(prefix))
     before = 0
     while not lines[k - 1 - before].strip():
