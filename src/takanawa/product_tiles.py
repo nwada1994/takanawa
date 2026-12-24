@@ -56,7 +56,7 @@ def spare_tiles(p, threads, float32):
     stays below SPARE_BYTES, else as many as SPARE_BYTES holds (one at least)."""
     edges = layout(p)
     widest = max(b - a for a, b in zip(edges, edges[1:]))
-    return max(1, min(threads, SPARE_BYTES // (widest * widest * (4 if float32 else 8))))
+    return max(1, min(threads, SPARE_BYTES // max(widest * widest * (4 if float32 else 8), 1)))
 
 
 def plan(p, blocks, workers, block, float32, limit):
