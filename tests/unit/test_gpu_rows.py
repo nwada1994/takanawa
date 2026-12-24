@@ -858,3 +858,22 @@ def test_a_card_that_cannot_load_the_kernels_of_the_rows_in_any_way_does_the_pro
         assert fresh_counts()["sums"] > before["sums"] and np.all(np.isfinite(got["matrix"])), kind
         gpu_fake.close(driver)
         monkeypatch.undo()
+
+
+def test_giving_the_rows_back_never_raises_whatever_one_of_them_does(fake, monkeypatch):
+    """`Device.release_extras` (the end of the cycles, `finish`, the exit of the process) goes on to the next one and to the product
+    and the context when a `Rows` raises."""
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    r = refinement("plain")
+    state(r, True)
+    rows = the_rows_of(r)
+    d = rows.device
+
+    def broken():
+        raise RuntimeError("the rows cannot be closed")
+    monkeypatch.setattr(rows, "close", broken)
+    d.release_extras()
+    gpu.finish()
+    fake.leaks = True
+    gpu.release()
+    assert gpu._device is None and fake.retained[0] == 0
