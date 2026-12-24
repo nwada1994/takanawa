@@ -1035,6 +1035,7 @@ D の持ち方（`product.cu` の `d_index`、`gpu.band_elements`）: 上三角�
 - 偽のドライバ（`gpu_fake.py` に、バンドの D、`tk_product_exact`（倍精度の積）、`tk_add_band_double` を足した）で、カードが最後の su の行列を作る形、見張り（線を 1.0001 にして倍精度に戻す、コレスキーが無い行列、有限でない和、`LostColumn`）、倍精度に戻したときの行列が直の倍精度の道と同じ（`tests/unit/test_gpu_final_su.py`）、`L.S. 0`（`test_gpu_run.py`: カードを使う run の `.lst` の行の位置、見張りで戻る run）、`end_cycles` が行を返さず最後の su のあとで返すこと、カードの失敗（`failed in the product of the final su`）、判定（`test_gpu.py`: 遅いカードと速い CPU、測りは要るときだけ、√2 の累乗）。
 - PTX の試験: 3 つのカーネル、TwoSum が残ること（`sub.rn.f32` 640、`fma.rn.f32` 512、積の `mul` が無い）、PTX が源と同じ。
 - **Mac**（`tests/unit`、`tests/test_blas3_product.py`）: 5931 通過・41 skip・失敗 0（3 分 9 秒。skip は本物のカードの試験）。
+- **`--gpu` 無しの出力は 5ebf5fe と同じ**: COD の 3 件（2023249、2243923、2244034）と CCDC の 2 件（2333601、2506278）で、`.res`、`.lst`、`.fcf`、画面を、時刻・時間・メモリの行を除いて比べた（`-t6`、Linux、AVX2 つき）: **5 件とも 0 行の違い**。
 - **Linux（GTX 1080 Ti）**: 本物のカードの試験（`test_gpu_final_su.py` の本物のカードの 4 通りと、`test_gpu.py`、`test_gpu_rows.py`、`test_gpu_run.py`、`test_gpu_ptx.py`）も、既定の試験の中で動く。**`TAKANAWA_GPU=always`（全部の run がカードを使い、最後の su の行列もカード）の既定の試験 8587 通過・43 skip・2 xfail・失敗 0（8 分 3 秒）、`--gpu` 無し（環境変数も無し）の既定の試験 8587 通過・43 skip・2 xfail・失敗 0（7 分 24 秒）、`TAKANAWA_GPU=always` の slow の試験 1977 通過・13 skip・17 xfail・失敗 0（58 分 43 秒）**（slow は AVX2 無しの C++ のカーネルで回した。上の「測りの注意」。ビットは同じなので、回し直していない。ほかの 2 つは AVX2 つき、最後のコード）。最初の `TAKANAWA_GPU=always` の既定の試験は 1 件落ちた（`test_distance_restraints.py` の「単精度の行列を倍精度で作り直す」。100 パラメータ未満の行列は scitbx が因子で上書きするので、見張りが先に因子を作ると行列が読めなくなった。見張りは小さい行列では自分のコピーで調べる形に直した）。
 
 ### 精度（この作業。通し、倍精度の takanawa との差）
