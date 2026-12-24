@@ -818,7 +818,7 @@ D-158（持ち主、2026-12-23）: 「最後の su の行列は、su の誤差�
 - **選んだ形**: 行はカードの float（`rows.cu`、サイクルと同じ）。積は `tk_product_exact`（`product.cu`）: **4 行ずつ `fmaf` で足した float の鎖の和を、float の対 (hi, lo) に TwoSum で足す**（鎖の和の足し算の丸めの誤差を `lo` に集める）。サイクルの積（256 行の鎖、float の合計）より、行列の要素の誤差 max |Δ| / sqrt(d_i d_j) が **15〜50 倍小さく**（2.2〜3.6e-7 → 7〜8e-9）、カーネルの時間は **2.1 倍**（p = 6611、2048 行の塊で 12.6 → 26.5 ms）。2530724 の 1 回の和は約 1.6 秒。
 - **見張り**（`Refinement._final_matrix_is_reliable`）: コレスキー因子があり、逆行列が有限で、`require_identified` が通り、**A_ii (A⁻¹)_ii（= 1 / (1 − R_i²)）の最大が 1000 以下**のときだけ、その行列を使う。外れたら CPU の倍精度で作り直す（DEBUG のログだけ。`L.S. 0` では `.lst` の GPU の行が「使わなかった」になる）。**COD の 17 件と CCDC の 3 件（2333601、2506278、2530724）で掛かったのは 0 件**（最大は 2333601 の 488）。
 - **誤差**: 見張りを通る実構造の su の相対のずれは **6.1e-7 以下**（2333601 が最大）。見張りを通る合成の入力（条件の悪い対）でも 6e-6 以下。
-- **時間**（`-t6`、L.S. 10、前は 5ebf5fe）: 2333601 4.00 → **3.88** 秒、2506278 9.94 → **8.50**、2530724 68.45 → **52.86**（`L.S. 0` は 2506278 で 5.84 → 5.00、2530724 で 34.6 → 23.0 秒。2333601 は 2.33 → 2.40 秒の損なので、`L.S. 0` では CPU に残す）。ホストの最大の常駐メモリも減る（2506278 で 949 → 482 MB）。
+- **時間**（`-t6`、L.S. 10、前は 5ebf5fe）: 2333601 4.01 → **3.67** 秒、2506278 9.95 → **7.71**、2530724 68.41 → **48.52**（`L.S. 0` は 2506278 で 5.87 → 4.19、2530724 で 34.7 → 18.9 秒。2333601 は `L.S. 0` では CPU に残す）。ホストの最大の常駐メモリも減る（2506278 で 948 → 481 MB）。
 - **VRAM**: D は上三角のバンド（128 行ずつ）で **8 p² → 4 p²**、倍精度の塊のための 8 p² のスクラッチは**バンド 1 つ（1 MiB × p / 1000）**に。`memory_needed` = 4 p² + 行のバッファ + 256 MiB（下の式と表）。同じカードに入る p がほぼ 2 倍になる。
 - **CPU だけの run**: 同じ工夫（float の行 + 短い鎖の `ssyrk`）は**得が無い**（短い鎖の `ssyrk` は倍精度の `dsyrk` の 2.6〜2.9 倍遅い。下の表）。製品には入れていない。
 - **カードを使うかの判定**: カードの公称の FP32 と CPU の `ssyrk`（起動時に 5 ms 弱、境の近くだけ測る。√2 の累乗に丸める）で、遅いカードと速い CPU の組ではカードを使わない。1080 Ti + Ryzen 5 3500 では今までの線と同じ。
@@ -972,9 +972,11 @@ D の持ち方（`product.cu` の `d_index`、`gpu.band_elements`）: 上三角�
 
 | 構造（p） | 回数 | 前（5ebf5fe） | **後** | 前 − 後 | ホストのメモリ（前 → 後、MB） |
 |---|---:|---|---|---:|---|
-| CCDC 2333601（1529） | 5 | 4.00（3.98〜4.04） | **3.88**（3.82〜3.99） | 0.12 | 606 → 368 |
-| CCDC 2506278（2442） | 5 | 9.94（9.92〜9.95） | **8.50**（8.47〜8.56） | 1.44 | 949 → 482 |
-| CCDC 2530724（6611） | 3 | 68.45（68.22〜68.76） | **52.86**（52.66〜53.06） | 15.6 | 1582 → 1519 |
+| CCDC 2333601（1529） | 5 | 4.01（3.99〜4.05） | **3.67**（3.61〜3.74） | 0.34 | 606 → 368 |
+| CCDC 2506278（2442） | 5 | 9.95（9.89〜9.98） | **7.71**（7.69〜7.74） | 2.24 | 948 → 481 |
+| CCDC 2530724（6611） | 3 | 68.41（68.30〜68.43） | **48.52**（48.28〜48.63） | 19.9 | 1596 → 1516 |
+
+**測りの注意（Linux の作業の木）**: 最初に測った後の値（3.88、8.50、52.86 秒）は、`rsync --delete` が `_rows_avx2.so`（Mac に無い C++ の AVX2 版。git の外）を消していたので、AVX2 無しの C++ のカーネルで走っていた（`_rows.so` だけ）。CPU の行を使う所（`check_rows` の見本、強度）が 0.8 秒遅かった。AVX2 を作り直して測り直したのが上の表（ビットは同じ。R1 の行の md5 は前後で同じ）。試験の一式（下）は、最初の分を AVX2 無しで、直したあとの `TAKANAWA_GPU=always` の既定と `--gpu` 無しの既定を AVX2 つきで回した。
 
 `L.S. 0`（最後の su だけ。`--gpu`、`-t6`、交互。2333601 と 2506278 は 3 回ずつ、2530724 は 2 回ずつ。最後のコードで、`.lst` の GPU の行が上に出る形）:
 
@@ -988,20 +990,21 @@ D の持ち方（`product.cu` の `d_index`、`gpu.band_elements`）: 上三角�
 
 目標（2530724 の最後の su の行列の和が 3 秒以下）: 行のカーネル + 積の和は **約 1.6 秒**（積のカーネル 2.1 倍 × 0.77 秒）。
 
-**2530724 の残りの内訳**（後。cProfile、`--gpu`、`-t6`、L.S. 10、57.5 秒。cProfile を付けない run は 52.9 秒。`~/tmp/tk/gpusu/prof_cum.txt`、`prof_tot.txt`）:
+**2530724 の残りの内訳**（後。cProfile、`--gpu`、`-t6`、L.S. 10、52.8 秒。cProfile を付けない run は 48.5 秒。AVX2 つきの C++ のカーネル。`~/tmp/tk/gpusu/prof_cum.txt`、`prof_tot.txt`）:
 
 | 所 | 回数 | 時間（秒） | 説明 |
 |---|---:|---:|---|
-| `lapack.inverse`（`dpotri`） | 13 | 11.1（自分の分 10.0） | 逆行列。サイクルごとに 1 回（su の表のため）と最後 |
-| `time.sleep`（カードの待ち） | 17 337 | 9.45 | `Rows.sums` 11 回の待ち（積のカーネル。サイクルごとに約 0.9 秒、最後は約 1.6 秒） |
-| `native_rows.rows`（C++ のカーネルが 6 本のスレッドで作る行。`check_rows` の見本、Fc の強度） | 952 | 9.0（スレッドの合計） | 壁時間ではこの 1/6 と重なる分 |
+| `lapack.inverse`（`dpotri`） | 13 | 10.8（自分の分 9.6） | 逆行列。サイクルごとに 1 回（su の表のため）と最後 |
+| `time.sleep`（カードの待ち） | 17 455 | 9.5 | `Rows.sums` 11 回の待ち。サイクルの積が 1 回に約 0.85 秒、最後の su の行列（`exact` の積）が約 1.7 秒（積のカーネル 2.1 倍 × 0.77 秒 + 行） |
 | `lapack.factorise`（`dpotrf`） | 11 | 5.2（自分の分 4.6） | コレスキー分解 |
-| `smtbx` の `least_squares.__init__` | 13 | 1.35 | 最小二乗のオブジェクトを作る |
-| `lapack.pack_upper`、`reduced_equations`、`native_tables.symmetric_product` | 11、11、43 | 1.1、0.8、0.8 | 詰めた三角の出し入れ、スケール因子の消去、su の表の積 |
-| `Refinement._fourier_data_made_at_scale` | 3 | 3.3 | 差フーリエ・.fcf の強度 |
-| `cycle_tables.cycle_tables` | 10 | 1.8 | サイクルの表 |
+| `native_rows.rows`（C++ のカーネルが 6 本のスレッドで作る行。`check_rows` の見本、Fc の強度） | 952 | 4.7（スレッドの合計。壁時間は重なる） | |
+| `smtbx` の `least_squares.__init__` | 13 | 1.5 | 最小二乗のオブジェクトを作る |
+| `lapack.pack_upper`、`reduced_equations`、`native_tables.symmetric_product` | 11、11、43 | 1.1、0.7、0.8 | 詰めた三角の出し入れ、スケール因子の消去、su の表の積 |
+| `Refinement._fourier_data_made_at_scale` | 3 | 2.1 | 差フーリエ・.fcf の強度 |
+| `cycle_tables.cycle_tables` | 10 | 1.7 | サイクルの表 |
+| `job._final`（最終の計算と表） | 1 | 7.6 | |
 
-最後の su の行列の分（今は）: 行と積 1.6 秒（カード）+ 見張りの因子と逆行列（約 1.4 秒。su を作る逆行列と同じ物で、2 回は作らない）。**残りの大きい物は、逆行列（11 秒）、カードの待ち（サイクルの積 9 秒）、コレスキー（5 秒）、C++ のカーネルの行（`check_rows` の見本など）**。逆行列とコレスキーは倍精度で、1080 Ti の倍精度は CPU の 6 コアと同程度（D-156）。
+最後の su の行列の分（今は）: 行と積の和が約 1.7 秒（カード）+ 見張りの因子と逆行列（約 1.4 秒。su を作る逆行列と同じ物で、2 回は作らない）。**残りの大きい物は、逆行列（11 秒）、カードの待ち（サイクルの積 9 秒）、コレスキー（5 秒）、C++ のカーネルの行（`check_rows` の見本など）**。逆行列とコレスキーは倍精度で、1080 Ti の倍精度は CPU の 6 コアと同程度（D-156）。
 
 ### カードを使うかの判定を、機械に合わせる
 
@@ -1038,7 +1041,7 @@ D の持ち方（`product.cu` の `d_index`、`gpu.band_elements`）: 上三角�
 
 D-158（行の終わりに足す）と §8.1 の GPU の項:
 
-- *The matrix of the final su on the card (D-158).* With `--gpu`, where the card made the cycles (or the run is an `L.S. 0` of a structure that is big enough for the card), the matrix of the final su (and the matrix of the last cycle where the su come from it) is made on the card too: the rows are the card's float rows, as in the cycles, and the product is that of a second kernel of takanawa's own, `tk_product_exact`, in which the sums over the rows are chains of 4 float additions added to a pair of floats by TwoSum (a relative error of about 8e-9 of sqrt(d_i d_j) in the matrix, 30 to 50 times smaller than that of the product of the cycles, for 2.1 times its time; the order of the additions is fixed in the code as before). The matrix is kept only where the su that come from it are good enough: it has a Cholesky factor, its sums and inverse are finite, no column of it is float noise after the scale factor is taken out, no block of rows left float's range, and the largest A_ii (A^-1)_ii (that is 1 / (1 − R_i^2) for the multiple correlation R_i of the parameter i with the others) is at most 1000. The error of the matrix is multiplied by that number in the su; the relative error of the su measured with this kernel is 6e-7 or less in the deposited structures (17 of COD, CCDC 2333601, 2506278 and 2530724; none of them is above the line: the largest A_ii (A^-1)_ii is 488) and 6e-6 or less in synthetic inputs below the line, against 1e-4, which would show in the digits that are written. Otherwise, and for a matrix after linear constraints or whose rows the card does not make, the CPU makes the matrix in double precision as before; nothing is said of it in the .lst (DEBUG log only), except for an `L.S. 0`, whose line says that the card was not used. Measured (GTX 1080 Ti, Ryzen 5 3500, `-t6`, `L.S. 10`): CCDC 2333601 4.00 → 3.88 s, 2506278 9.94 → 8.50 s, 2530724 68.5 → 52.9 s, and with `L.S. 0` 2506278 5.84 → 5.00 s and 2530724 34.6 → 23.0 s (2333601 2.33 → 2.40 s: a structure of that size is left to the CPU in an `L.S. 0`).
+- *The matrix of the final su on the card (D-158).* With `--gpu`, where the card made the cycles (or the run is an `L.S. 0` of a structure that is big enough for the card), the matrix of the final su (and the matrix of the last cycle where the su come from it) is made on the card too: the rows are the card's float rows, as in the cycles, and the product is that of a second kernel of takanawa's own, `tk_product_exact`, in which the sums over the rows are chains of 4 float additions added to a pair of floats by TwoSum (a relative error of about 8e-9 of sqrt(d_i d_j) in the matrix, 30 to 50 times smaller than that of the product of the cycles, for 2.1 times its time; the order of the additions is fixed in the code as before). The matrix is kept only where the su that come from it are good enough: it has a Cholesky factor, its sums and inverse are finite, no column of it is float noise after the scale factor is taken out, no block of rows left float's range, and the largest A_ii (A^-1)_ii (that is 1 / (1 − R_i^2) for the multiple correlation R_i of the parameter i with the others) is at most 1000. The error of the matrix is multiplied by that number in the su; the relative error of the su measured with this kernel is 6e-7 or less in the deposited structures (17 of COD, CCDC 2333601, 2506278 and 2530724; none of them is above the line: the largest A_ii (A^-1)_ii is 488) and 6e-6 or less in synthetic inputs below the line, against 1e-4, which would show in the digits that are written. Otherwise, and for a matrix after linear constraints or whose rows the card does not make, the CPU makes the matrix in double precision as before; nothing is said of it in the .lst (DEBUG log only), except for an `L.S. 0`, whose line says that the card was not used. Measured (GTX 1080 Ti, Ryzen 5 3500, `-t6`, `L.S. 10`): CCDC 2333601 4.01 → 3.67 s, 2506278 9.95 → 7.71 s, 2530724 68.4 → 48.5 s, and with `L.S. 0` 2506278 5.87 → 4.19 s and 2530724 34.7 → 18.9 s (2333601, 2.35 s, is left to the CPU in an `L.S. 0`).
 - *The memory of the card.* D is the upper triangle in bands of 128 rows (4 p^2 bytes plus 512 p), a block that was made again in double is sent to the card a band at a time, and `memory_needed` is D, one band, two sets of rows and 256 MiB. In use (the rows on the card): 160 MiB + 4 p^2 + 29 000 p bytes (515 MiB for 6606 parameters, 2275 MiB for 19 998); cards of 4, 8, 12, 16 and 24 GB take structures of about 23 800, 38 200, 48 900, 57 900 and 72 900 parameters.
 - *Which machine takes the card (D-158: the choice is not slower than the CPU alone).* The line of "a structure too small for the card" is made for the card of the machine: the time that the card saves the CPU is that of the rows and the product on the CPU, which goes with the speed of one thread of its `ssyrk` (measured once at the start, 5 to 9 ms, rounded to a power of the square root of 2, and only where the choice depends on it) and the number of threads, less that of the card, which goes with its nominal FP32; it has to be more than the fixed cost of 0.15 s, and the final su counts as 1.3 cycles (0.7 in an `L.S. 0`). On the machine of the measurements the line is as it was (cycles × n × p × (p + 1700) of 1.2e11 at 6 threads); a slow card with a fast CPU takes no structure.
 - *The .lst.* `GPU: <name> (product of the normal equations)` is written after the first cycle that stayed in single precision, above the heading of that cycle; a first sum of the card that is thrown away (a column that is float noise, no Cholesky factor, sums that are not finite on the CPU either) leaves `GPU: not used, the product was made in double precision (…)`.
@@ -1063,7 +1066,7 @@ L.S. ごとの su の相対の最大: L.S. 0（最後の su だけ。24 行）**
 
 | | 基準（spec §2）の外の行 | CPU だけとの違い |
 |---|---|---|
-| CCDC 2333601 | 2970 行を比べて**外は 0** | 表の行は全部同じ。違うのは FVAR 2〜6 の**値**の 7 桁目以降だけ（例: 0.4407231754850854 と 0.4407233481917185。許し 0.0015 の中）。**su の行は全部同じ値** |
+| CCDC 2333601 | 2970 行を比べて**外は 0** | 表の行は全部同じ。違うのは FVAR 2〜8 の**値**の 7 桁目以降だけ（例: 0.4407231754850854 と 0.4407233481917185。許し 0.0015 の中）。**su の行は全部同じ値** |
 | CCDC 2506278 | 4359 行を比べて外は 4（wR2、Restrained GooF、H6LA と H6LB の位置） | **CPU だけと同じ 4 行、同じ値**。違うのは FVAR 2 の値の 8 桁目だけ。su の行は全部同じ |
 
 2506278 の外の 4 行は、CPU だけの takanawa でも同じ（spec §2 の基準の外の既知の差）。**最後の su の行列をカードで作ったことで、su の新しい外れは無い**（su の列は、印字の桁で CPU だけと同じ）。
