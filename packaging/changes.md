@@ -12,9 +12,11 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 - Without `--gpu` the card is not touched.
 - Not tried yet: cards newer than the GTX 10 generation, a computer with two or more cards, a Windows PC with a card (only a stand-in for the driver was), and Olex2 (write `--gpu` in the Command line field of the settings of the method). Please report how it goes.
 
-**Faster with many restraints.** The restraints are put into the normal matrix without the many zeros of their rows. In a structure of 6611 parameters with many RIGU and SIMU they take 1.3 s instead of 75 s in 10 cycles (the whole run 172 s instead of 244 s, on a Ryzen 5 3500 with 6 threads), and the largest use of memory is 4.0 GB instead of 5.8 GB. The results are the same but for rounding in the last digits.
+**Faster with many restraints.** The restraints are put into the normal matrix without the many zeros of their rows. In a structure of 6611 parameters with many RIGU and SIMU they take 1.3 s instead of 75 s in 10 cycles (the whole run 172 s instead of 244 s, on a Ryzen 5 3500 with 6 threads). The results are the same but for rounding in the last digits.
 
 **Faster outside the normal matrix.** The reading of an HKLF 4 file, the tables of a cycle, the difference map, the .fcf and the statistics of the reflections are faster, with the same output: on an Apple M1 (8 threads) a structure of 515 parameters takes 1.35 s instead of 1.62 s and one of 2442 parameters 24.6 s instead of 27.2 s.
+
+**Less main memory for large structures.** The threads share the matrices of the normal equations instead of holding one each. A structure of 6611 parameters took 5.8 GB in 0.4.0 (6 threads) and takes 1.6 GB (2.0 GB with 24 threads). A larger one needs about 1.2 GB + 20 p² bytes for p parameters: 3.2 GB for 10000, about 14 GB for 25000. Above 3072 parameters the last printed digit of a few numbers can differ, as it can between `-t1` and `-t6`.
 
 **Corrected**
 
