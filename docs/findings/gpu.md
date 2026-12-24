@@ -816,9 +816,9 @@ D-158（持ち主、2026-12-23）: 「最後の su の行列は、su の誤差�
 ### 要約
 
 - **選んだ形**: 行はカードの float（`rows.cu`、サイクルと同じ）。積は `tk_product_exact`（`product.cu`）: **4 行ずつ `fmaf` で足した float の鎖の和を、float の対 (hi, lo) に TwoSum で足す**（鎖の和の足し算の丸めの誤差を `lo` に集める）。サイクルの積（256 行の鎖、float の合計）より、行列の要素の誤差 max |Δ| / sqrt(d_i d_j) が **15〜50 倍小さく**（2.2〜3.6e-7 → 7〜8e-9）、カーネルの時間は **2.1 倍**（p = 6611、2048 行の塊で 12.6 → 26.5 ms）。2530724 の 1 回の和は約 1.6 秒。
-- **見張り**（`Refinement._final_matrix_is_reliable`）: コレスキー因子があり、逆行列が有限で、`require_identified` が通り、**A_ii (A⁻¹)_ii（= 1 / (1 − R_i²)）の最大が 1000 以下**のときだけ、その行列を使う。外れたら CPU の倍精度で作り直す（DEBUG のログだけ。`L.S. 0` では `.lst` の GPU の行が「使わなかった」になる）。**COD の 17 件と CCDC の 3 件（2333601、2506278、2530724）で掛かったのは 0 件**（最大は 2333601 の 488）。
-- **誤差**: 見張りを通る実構造の su の相対のずれは **6.1e-7 以下**（2333601 が最大）。見張りを通る合成の入力（条件の悪い対）でも 6e-6 以下。
-- **時間**（`-t6`、L.S. 10、前は 5ebf5fe）: 2333601 4.01 → **3.67** 秒、2506278 9.95 → **7.71**、2530724 68.41 → **48.52**（`L.S. 0` は 2333601 で 2.36 → 2.22、2506278 で 5.87 → 4.17、2530724 で 34.7 → 18.9 秒）。ホストの最大の常駐メモリも減る（2506278 で 948 → 481 MB）。
+- **見張り**（`Refinement._final_matrix_is_reliable`）: コレスキー因子があり、逆行列が有限で、`require_identified` が通り、**D_i (A⁻¹)_ii の最大が 1000 以下**のときだけ、その行列を使う。D_i = A_ii（消去、restraint、DAMP のあとの対角）と「スケール因子を消す前の対角（`k² d_i / norm`、DAMP の分を掛けた物）」の**大きいほう**（A_ii (A⁻¹)_ii = 1 / (1 − R_i²) は、列が消去で小さくならなければ D_i (A⁻¹)_ii と同じ。レビューの指摘 1 の直し: 下の「レビューの指摘の直し」）。外れたら CPU の倍精度で作り直す（DEBUG のログだけ。`L.S. 0` では `.lst` の GPU の行が「使わなかった」になる）。**COD の 17 件と CCDC の 3 件（2333601、2506278、2530724）、合成の 5000 パラメータ 2 件で掛かったのは 0 件**（最大は 2333601 の 489。前の測り方の最大は 488）。
+- **誤差**: 見張りを通る実構造の su の相対のずれは **6.2e-7 以下**（2333601 が最大）。見張りを通る合成の入力（条件の悪い対）でも 6e-6 以下。
+- **時間**（`-t6`、L.S. 10、前は 5ebf5fe）: 2333601 4.01 → **3.67** 秒、2506278 9.95 → **7.71**、2530724 68.41 → **48.52**（`L.S. 0` は自由変数のある入力で、下の「レビューの指摘の直し」の表: 行列を 1 回だけ作る形に直したあとの値）。ホストの最大の常駐メモリも減る（2506278 で 948 → 481 MB）。
 - **VRAM**: D は上三角のバンド（128 行ずつ）で **8 p² → 4 p²**、倍精度の塊のための 8 p² のスクラッチは**バンド 1 つ（1 MiB × p / 1000）**に。`memory_needed` = 4 p² + 行のバッファ + 256 MiB（下の式と表）。同じカードに入る p がほぼ 2 倍になる。
 - **CPU だけの run**: 同じ工夫（float の行 + 短い鎖の `ssyrk`）は**得が無い**（短い鎖の `ssyrk` は倍精度の `dsyrk` の 2.6〜2.9 倍遅い。下の表）。製品には入れていない。
 - **カードを使うかの判定**: カードの公称の FP32 と CPU の `ssyrk`（起動時に 5 ms 弱、境の近くだけ測る。√2 の累乗に丸める）で、遅いカードと速い CPU の組ではカードを使わない。1080 Ti + Ryzen 5 3500 では今までの線と同じ。
@@ -829,9 +829,9 @@ D-158（持ち主、2026-12-23）: 「最後の su の行列は、su の誤差�
 `--gpu` でカードがサイクルを作った run（と、`L.S. 0` でカードを使うと決まった run）は、最後の su の行列（`Refinement._build_covariance_of`。`_last_cycle_in_double` も同じ関数を通る）を次の形で作る。
 
 1. `native_rows.build` が `ls.for_final_su` を見て、`final_sums` を呼ぶ。`gpu.choose_final`（カードがサイクルで使われていれば同じ `Product` と `Rows`）→ `gpu_rows.begin`（行の道具）→ **`check_rows`（サイクルと同じ見張り。サイクルが 1 本も無い `L.S. 0` でも要る）** → `Rows.sums(exact=True)`。D は、塊の順に、`tk_product_exact` が足す。カードが使えない、行をカードで作れない入力（Debye-Waller の補正など）、float の範囲を出た旗、有限でない和、`LostColumn` は、CPU の倍精度（今までの形）。
-2. 行列を作ったあと、ダンピングを足し、**見張り**に掛ける: 因子と逆行列を 1 回作り（su を作る逆行列と同じ物。因子が保持するので、2 回目は無い）、`A_ii × (A⁻¹)_ii` の最大を測る。1000 を超える、有限でない、コレスキーが失敗する、のどれかなら、同じ `ls` で CPU の倍精度の行列を作り直す（**2 回目の重みは 1 回目と同じスケール因子で作る**: `ls.final_scale`。作り直しを倍精度の直の道と同じビットにするため。試験で確かめた）。
+2. 行列を作ったあと、ダンピングを足し、**見張り**に掛ける: 因子と逆行列を 1 回作り（su を作る逆行列と同じ物。因子が保持するので、2 回目は無い）、`D_i × (A⁻¹)_ii` の最大を測る（D_i は上の要約）。1000 を超える、有限でない、コレスキーが失敗する、のどれかなら、同じ `ls` で CPU の倍精度の行列を作り直す（**2 回目の重みは 1 回目と同じスケール因子で作る**: `ls.final_scale`。作り直しを倍精度の直の道と同じビットにするため。試験で確かめた）。
 3. 行列がカードで出来て見張りを通ったら、行のバッファ（`Rows`）をカードに返す（`gpu.release_rows`）。**`end_cycles` はもう行を返さない**（最後の su の行列まで残す。カードの上の約 200〜300 MiB。主メモリは変わらない）。
-4. `L.S. 0`: `gpu.plan` は、`n_cycles + FINAL`（`FINAL` = 1.9。最後の su の行列をカードが作ると、CPU の行と積のサイクル 1.9 回分が減る。`L.S. 0` は `FINAL_ALONE` = 1.5: カードの立ち上げがサイクルに隠れない分。下の「時間とメモリ」の測りから）で、小さい構造かを決める。`job.refine_files` は、`L.S. 0` で `--gpu` のとき、サイクルの直後に `full_covariance()` を 1 回呼ぶ（行列は遅延して作られ、リストが最初に su を求める所＝最終の表の途中に `GPU:` の行が出るため）。`.lst` の GPU の行は、サイクルのある run と同じ場所（最終の計算の見出しの上）に出る。見張りで倍精度に戻った `L.S. 0` は `GPU: not used, the matrix of the final su was made in double precision`。
+4. `L.S. 0`: **最後の su の行列から出る su を書く入力だけ**（自由変数があり、CGLS でない。`L.S. 0` で su を書くのは自由変数の行だけ: `listing_values.su_written`。`job._final_su_is_asked`）が、カードで行列を作る。ほかの `L.S. 0`（自由変数が無い、CGLS 0）は行列を作らず、`.lst` は今までの `GPU: not used, there is no least-squares cycle (L.S. 0)`（`gpu.plan(final_su=False)`）。作る `L.S. 0` では、`gpu.plan` が `n_cycles + FINAL`（`FINAL` = 1.9。最後の su の行列をカードが作ると、CPU の行と積のサイクル 1.9 回分が減る。`L.S. 0` は `FINAL_ALONE` = 1.5: カードの立ち上げがサイクルに隠れない分。下の「時間とメモリ」の測りから）で、小さい構造かを決める。`job.refine_files` は、最終の評価のあとに自由変数の su（`free_variable_su()`。行列は遅延して作られ、リストが最初に su を求める所＝最終の表の途中に `GPU:` の行が出るため、その前に）を 1 回作り、`JobResult.free_variable_su` に取っておく（リストはそれを使う。行列は 1 回）。作ったあとで最終の状態をもう一度 `evaluate()` する（行列の build が `ls` に残す Fc²、重み、スケールが `.res` と `.fcf` に入らないように）。`.lst` の GPU の行は、サイクルのある run と同じ場所（最終の計算の見出しの上）に出る。見張りで倍精度に戻った `L.S. 0` は `GPU: not used, the matrix of the final su was made in double precision`。
 5. **線形の constraint（`_linear_transform`）がある入力は、最後の su の行列を今までどおり倍精度で作る**（`ls.final_double`。`require_identified` の線形の道は足していない）。
 
 D の持ち方（`product.cu` の `d_index`、`gpu.band_elements`）: 上三角を、128 行ずつのバンド y（各行は列 128 y から最後の列まで）として順に並べる。要素の数は p²/2 + 64 p。`Product.finish` は、バンドの一部（1 つのバンドの中の行は連続）を、ページロックの 2 つの半分に交互に持ち帰り、詰めた三角に詰める（今までの形と同じ。ホストに p × p は無い）。倍精度の塊（`add_double`）は、128 行の帯ごとにカードへ送り（スクラッチは 8 TILE_ROWS p バイトの 1 つ）、`tk_add_band_double` が D に足し、帯ごとに待つ（稀な道）。
@@ -861,46 +861,48 @@ D の持ち方（`product.cu` の `d_index`、`gpu.band_elements`）: 上三角�
 
 ### 誤差の表（最後の su: カードの run と倍精度の run の su の相対の差の最大）
 
-`scripts/dev/probe_gpu_su.py su`（`TAKANAWA_GPU=always`、L.S. 0、`-t6`。入力は `~/tmp/tk/lowprec/data/`: CCDC、COD の deposit、合成の対と殻。条件の悪い入力は `--any-damp`（DAMP 0 でもカードに作らせる）と `--no-guard`（見張りで倍精度に戻さない）で、誤差そのものを見る）。**VIF** = A_ii (A⁻¹)_ii の最大（ダンピングの後）。
+`scripts/dev/probe_gpu_su.py su`（`TAKANAWA_GPU=always`、L.S. 0、`-t6`。入力は `~/tmp/tk/lowprec/data/`: CCDC、COD の deposit、合成の対と殻。条件の悪い入力は `--any-damp`（DAMP 0 でもカードに作らせる）と `--no-guard`（見張りで倍精度に戻さない）で、誤差そのものを見る。プローブは自由変数の無い入力でも、`L.S. 0` の行列をカードに作らせる）。**VIF** = A_ii (A⁻¹)_ii の最大（ダンピングの後）。**D** = 見張りの値 D_i (A⁻¹)_ii の最大（D_i は、A_ii と消去の前の対角の大きいほう。レビューの指摘 1 の直しのあと。**この節のこの先の表の VIF の列は、直したあとの D に替えた**。前の A_ii (A⁻¹)_ii は括弧に）。
 
 実構造（見張りを通る。製品の形）:
 
-| 入力 | p | VIF | su の相対のずれ |
+| 入力 | p | D（括弧は前の VIF） | su の相対のずれ |
 |---|---:|---:|---:|
-| CCDC 2333601 | 1528 | 488 | 6.0e-7 |
-| CCDC 2506278 | 2441 | 19.7 | 1.1e-7 |
-| CCDC 2530724 | 6610 | 77 | 1.1e-7 |
-| 合成の 5000 パラメータ（555 原子）2 件 | 約 5000 | 330、76 | 6.2e-7、1.3e-7 |
-| COD 17 件の deposit | 3〜515 | 1.0〜307（最大は 2023249） | 6.1e-7 以下（2023249）。ほかは 3.2e-7 以下 |
+| CCDC 2333601 | 1528 | 489（488） | 6.2e-7 |
+| CCDC 2506278 | 2441 | 19.7（19.7） | 1.0e-7 |
+| CCDC 2530724 | 6610 | 77（77） | 1.2e-7 |
+| 合成の 5000 パラメータ（555 原子）2 件 | 約 5000 | 330（330）、76.3（76.2） | 6.2e-7、1.3e-7 |
+| COD 17 件の deposit | 3〜515 | 1.7〜308（最大は 2023249。前は 1.0〜307） | 6.0e-7（2023249）。ほかは 1.2e-7 以下 |
 
 条件の悪い合成の入力（`pair` = 同じ元素の 2 原子の距離を縮めた物、`shell` = 臭素の占有率・U・スケール因子の相関を強めた物）で、積の形ごとの su の相対のずれ（見張り無し）:
 
-| 入力（DAMP） | VIF | 鎖 16 行 | 8 行 | **4 行（製品）** | 2 行 | 積も対 |
+| 入力（DAMP） | D（括弧は前の VIF） | 鎖 16 行 | 8 行 | **4 行（製品）** | 2 行 | 積も対 |
 |---|---:|---:|---:|---:|---:|---:|
-| shell 2.0（0） | 7.0 | 5.7e-8 | 8.6e-8 | 8.1e-8 | 7.8e-8 | 7.9e-8 |
-| shell 0.5（0） | 39.5 | 1.4e-6 | 3.6e-7 | 5.0e-7 | 1.0e-6 | 8.7e-7 |
-| pair 0.3（0） | 172 | 2.7e-6 | 7.7e-7 | 4.4e-7 | 1.9e-7 | 6.3e-8 |
-| shell 0.2（0） | 225 | 8.8e-6 | 4.5e-6 | 9.1e-7 | 6.5e-7 | 1.2e-6 |
-| pair 11 件（0.7。ダンピングで VIF が約 650 に収まる） | 124〜672 | 1.0e-6〜9.4e-6 | 1.0e-6〜5.0e-6 | 4.5e-7〜3.8e-6 | 2.2e-7〜1.9e-6 | 7.1e-8〜1.3e-7 |
-| pair + 占有率 4 件（0.7） | 699〜702 | 7.7e-6〜1.8e-5 | 5.1e-6〜1.0e-5 | 2.1e-6〜5.7e-6 | 1.7e-6〜3.8e-6 | 9.9e-8〜2.1e-7 |
-| shell 0.1（0） | 858 | 6.4e-5 | 2.9e-5 | **2.5e-6** | 7.9e-6 | 1.4e-6 |
-| shell 0.05（0） | 3.6e3 | 1.9e-4 | 1.9e-4 | 1.5e-4 | 6.5e-5 | 7.5e-5 |
-| shell 0.02（0） | 3.2e4 | 4.9e-4 | 1.5e-3 | 1.5e-3 | 9.3e-4 | 5.2e-4 |
-| pair 0.12（0） | 5.0e4 | 6.1e-4 | 2.5e-4 | 8.0e-5 | 6.8e-5 | 1.3e-6 |
-| shell 0.01（0） | 9.0e4 | 2.7e-3 | 1.4e-3 | 8.9e-4 | 1.7e-3 | 1.2e-3 |
+| shell 2.0（0） | 55（7.0） | 5.7e-8 | 8.6e-8 | 8.1e-8 | 7.8e-8 | 7.9e-8 |
+| shell 0.5（0） | 313（39.5） | 1.4e-6 | 3.6e-7 | 5.0e-7 | 1.0e-6 | 8.7e-7 |
+| pair 0.3（0） | 173（172） | 2.7e-6 | 7.7e-7 | 4.4e-7 | 1.9e-7 | 6.3e-8 |
+| shell 0.2（0） | 1.8e3（225） | 8.8e-6 | 4.5e-6 | 9.1e-7 | 6.5e-7 | 1.2e-6 |
+| pair 11 件（0.7。ダンピングで VIF が約 650 に収まる） | 125〜672（124〜672） | 1.0e-6〜9.4e-6 | 1.0e-6〜5.0e-6 | 4.5e-7〜3.8e-6 | 2.2e-7〜1.9e-6 | 7.1e-8〜1.3e-7 |
+| pair + 占有率 4 件（0.7） | 699〜703（699〜702） | 7.7e-6〜1.8e-5 | 5.1e-6〜1.0e-5 | 2.1e-6〜5.7e-6 | 1.7e-6〜3.8e-6 | 9.9e-8〜2.1e-7 |
+| shell 0.1（0） | 6.4e3（858） | 6.4e-5 | 2.9e-5 | **2.5e-6** | 7.9e-6 | 1.4e-6 |
+| shell 0.05（0） | 2.5e4（3.6e3） | 1.9e-4 | 1.9e-4 | 1.5e-4 | 6.5e-5 | 7.5e-5 |
+| shell 0.02（0） | 2.1e5（3.2e4） | 4.9e-4 | 1.5e-3 | 1.5e-3 | 9.3e-4 | 5.2e-4 |
+| pair 0.12（0） | 5.0e4（5.0e4） | 6.1e-4 | 2.5e-4 | 8.0e-5 | 6.8e-5 | 1.3e-6 |
+| shell 0.01（0） | 4.4e5（9.0e4） | 2.7e-3 | 1.4e-3 | 8.9e-4 | 1.7e-3 | 1.2e-3 |
 
-- **VIF が約 3000 より大きい所では、積の形に依らず、行（float）の誤差が残る**（積も対にした形でも shell 0.05 で 7.5e-5、shell 0.02 で 5.2e-4）。積を精度よくしても、float の行では su の 1e-4 は VIF 数千までしか保てない。対（`pair`）は積の誤差で決まり（pair 0.12 は 6.1e-4 → 8.0e-5 → 1.3e-6）、殻（`shell`）は行の誤差で決まる。
-- 実構造の su のずれは、同じ VIF の合成の入力よりずっと小さい（2333601 は VIF 488 で 6e-7、合成の対は VIF 650〜700 で 2〜6e-6）。
+- **D が約 2.5e4（前の VIF で約 3000）より大きい所では、積の形に依らず、行（float）の誤差が残る**（積も対にした形でも shell 0.05 で 7.5e-5、shell 0.02 で 5.2e-4）。積を精度よくしても、float の行では su の 1e-4 は D 数万までしか保てない。対（`pair`）は積の誤差で決まり（pair 0.12 は 6.1e-4 → 8.0e-5 → 1.3e-6）、殻（`shell`）は行の誤差で決まる。
+- **`shell` の誤差は新しい D で説明できる**（レビューの指摘 1 の問い）。製品の鎖 4 行の su の誤差を D で割ると、shell 2.0〜0.01 で 4e-10〜7e-9（2.0: 1.0e-9、0.5: 1.5e-9、0.1: 4.1e-10、0.05: 5.9e-9、0.02: 7.0e-9、0.01: 2.0e-9）、pair は 1.6e-9〜8.2e-9（pair + 占有率の 5.7e-6 / 699 が最大）で、**ほぼ全部が積の誤差の大きさ（約 8e-9。上の「作り」）以下**。前の VIF では shell 0.05 が 4.1e-8、0.02 が 4.6e-8（pair の 5〜6 倍）と合わず、`shell` の誤差が VIF のわりに大きい理由が分からなかった。shell は占有率・U・スケール因子の相関で、列がスケール因子とほぼ平行なので、消去で対角が 1/5〜1/7 に減る（D / VIF = 2.5e4 / 3.6e3 など）。誤差は消去の前の対角に比例するのに、VIF は消去のあとの対角で測っていた。極端な shell 0.005（D 4.7e6）は 1.4e-8 で、すこし超える（行の float の誤差。線の遥か上）。
+- 実構造の su のずれは、同じ D の合成の入力よりずっと小さい（2333601 は D 489 で 6e-7、合成の対は D 650〜700 で 2〜6e-6）。
 
 ### 見張りの線の決め方
 
-指示の規則: 「線は 1 の測りの条件数の列から、余裕を 10 倍取って決める」。su のずれが 1e-4（印字の桁に出ない線）に届く VIF を、上の列から読み、その 1/10 を線にする。
+指示の規則: 「線は 1 の測りの条件数の列から、余裕を 10 倍取って決める」。su のずれが 1e-4（印字の桁に出ない線）に届く値を、上の列から読み、その 1/10 を線にする。**以下の値は、直したあとの見張りの D**（前の VIF は括弧、上の表）。
 
-- 鎖 16 行: 1e-4 に届くのは VIF 約 1500（shell 0.1 で 6.4e-5、0.05 で 1.9e-4）→ 線 150。**2333601（488）と COD の 2023249（307）が掛かる**ので、使えない。
-- **鎖 4 行（製品）: 届くのは VIF 約 3000〜3600（shell 0.1 で 2.5e-6、0.05 で 1.5e-4）→ 線 300〜360**。
-- 余裕を 10 倍ではなく、「線の下の合成の入力の最大が 1e-5 以下」と読み替えると、鎖 4 行は **VIF 1000 まで**（VIF 858 で 2.5e-6、699〜702 の対で 5.7e-6 以下）、鎖 8 行は 700 まで、鎖 16 行は 300 まで。
+- 鎖 16 行: 1e-4 に届くのは D 約 8e3（shell 0.1 の 6.4e3 で 6.4e-5、0.05 の 2.5e4 で 1.9e-4、pair 0.12 は 5.0e4 で 6.1e-4）→ 線 約 800。
+- 鎖 8 行: 約 1.3e4（shell 0.1 で 2.9e-5、0.05 で 1.9e-4）→ 線 約 1300。
+- **鎖 4 行（製品）: 約 2e4（shell 0.05 の 2.5e4 で 1.5e-4、pair 0.12 の 5.0e4 で 8.0e-5）→ 線 約 2000**。
+- 前の見張り（消去のあとの VIF）で同じ規則を読むと、鎖 16 行は線 150、鎖 4 行は 300〜360 で、2333601（488）と COD の 2023249（307）が掛かった。それで規則を「線の下の合成の入力の su のずれが 1e-5 以下」に替えて 1000 にした。**D で測ると、前の規則（10 倍）のままでも実構造は掛からない**（鎖 4 行は線 約 2000、実構造の最大は 2333601 の 489）。
 
-**製品の線は 1000**（`single.MAX_FINAL_VIF`）。10 倍の規則をそのまま使うと 2333601 が掛かるので、規則を「線の下の合成の入力の su のずれが 1e-5 以下」に替えた（持ち主の線 1e-4 に対して 10 倍の余裕。VIF 858 の `shell0.1` が 2.5e-6、699〜702 の対が 5.7e-6）。実構造の最大の VIF（2333601 の 488）には 2 倍の余裕しかない。**持ち主に確かめてほしい点**: 線を 300 にして 2333601 を倍精度に戻す（su の誤差の余裕が 10 倍）か、1000（実構造の余裕が 2 倍、su の誤差の余裕が 10 倍）か。
+**製品の線は 1000 のまま**（`single.MAX_FINAL_VIF`。指示で動かさない。**意味は D になった**）。1000 は、「線の下の合成の入力の su のずれが 1e-5 以下」を満たす（誤差 ≒ 8e-9 × D から、1000 で約 8e-6。D 703 までの対が 5.7e-6）。実構造の最大の D（2333601 の 489）には 2 倍の余裕。**持ち主に確かめてほしい点**: 線を 300 にして 2333601 と COD の 2023249（308）を倍精度に戻す（su の誤差の余裕が 10 倍）か、1000（実構造の余裕が 2 倍、su の誤差の余裕が 10 倍）か。上の D の読みでは、10 倍の規則の線（約 2000）が 1000 より緩いので、1000 は規則より 2 倍厳しい。
 
 線を超える入力は CPU の倍精度で作り直す（DEBUG のログだけ）。作り直しは、サイクルで使うのと同じ形ではなく、今までの最後の su の行列と同じビット。
 
@@ -1061,3 +1063,86 @@ L.S. ごとの su の相対の最大: L.S. 0（最後の su だけ。24 行）**
 | CCDC 2506278 | 4359 行を比べて外は 4（wR2、Restrained GooF、H6LA と H6LB の位置） | **CPU だけと同じ 4 行、同じ値**。違うのは FVAR 2 の値の 8 桁目だけ。su の行は全部同じ |
 
 2506278 の外の 4 行は、CPU だけの takanawa でも同じ（spec §2 の基準の外の既知の差）。**最後の su の行列をカードで作ったことで、su の新しい外れは無い**（su の列は、印字の桁で CPU だけと同じ）。
+
+
+### レビューの指摘の直し（2026-12-24、`feat/gpu-su` のレビュー: 直したあとマージしてよい。指摘 1〜5）
+
+#### 指摘 1（必須）: 見張りが、スケール因子の消去の前の対角も見る
+
+**何が足りなかったか**: カードの積の誤差は、消去の**前**の対角 d_i に比例する（約 8e-9 × sqrt(d_i d_j)）。見張りの A_ii (A⁻¹)_ii の A_ii は、消去、restraint、DAMP の**あと**の値で、スケール因子とほぼ平行な列（自由変数に結んだ占有率など）は消去で対角が 1/100〜1/1000 に減るので、誤差は相対で同じだけ大きく出るのに VIF には出ない。止めるのは「1e-4 以上残る」（`single.MIN_KEPT`）だけで、2 つの線が掛け合わさる（レビューの上限は 1e4 × 1000）。
+
+**直し**:
+
+- `native_rows.reduced_equations` が持っていた `k * k * before / norm` を `ls.final_noise` に残す（最後の su の行列の build だけ。倍精度の build も残す。`build_up` ごとに忘れる）。
+- `Refinement.final_diagonal(ls, direct)`: **D_i = max(A_ii, final_noise_i × (1 + DAMP/1000))**。見張り（`_final_matrix_is_reliable`）は **max_i D_i (A⁻¹)_ii ≤ `MAX_FINAL_VIF`（1000。動かしていない）**。コレスキーの因子・逆行列の有限・`require_identified` は今までどおり。100 パラメータ未満の numpy の道（自分の写しの上）も同じ関数を通る。
+- **並びと単位**（式で確かめた）: `tk_reduce_packed` は N を `(k² N + k (yc gkᵀ + gk ycᵀ) + yc2 gk gkᵀ) / norm` に置き換える。`k² N_ii / norm` は、その式の第 1 項の対角で、**消去のあとの行列と同じ単位**（同じ `norm` で割る）。DAMP は `_damp_covariance` が対角に (1 + DAMP/1000) を掛けるので、A_ii にはあって、`k² N_ii / norm` には無い: D_i の消去の前の値にも同じ因子を掛ける（0.07 % の差。DAMP を掛けても、消去で減らなかった列は D_i = A_ii になる）。restraint の行は消去のあとに倍精度で足される（正確な物）ので、restraint で大きくなる列は A_ii のほうが大きく D_i = A_ii（安全側）。線形の constraint の入力はカードの道に入らない（`final_double`）。逆行列は A と同じ行列（DAMP、消去、restraint のあと）のもの: 誤差の伝わり方は δ(A⁻¹)_ii ≈ ε Σ_jk (A⁻¹)_ij sqrt(d_j d_k) (A⁻¹)_ki で、D_j (A⁻¹)_jj の最大が上限になる（Cauchy-Schwarz。列がそろうとき）。
+- 試験（`test_gpu_final_su.py`）: (1) **スケールとほぼ平行な列が 2 本あり、互いにも相関する行列**（消去で 5e-4 が残り、消去のあとの A_ii (A⁻¹)_ii は 200 ほど。D は 4e5）を、100 パラメータ未満（numpy の道）と以上（LAPACK の道）で: 見張りは倍精度に戻す。**前の見張り（`final_noise` を見ない形）は通してしまう**（一時的に戻して確かめた。試験は落ちる）。何も消えなかった行列は前と同じ値。(2) 同じことを `_build_covariance_of` の道で（`final_noise` を大きくした run は倍精度の行列、ビットも同じ）。(3) `final_noise` が、カードの build と CPU の倍精度の build で 1e-5 以内で同じ。
+
+**実際の構造で取り直した値**（`probe_gpu_su.py su`、`TAKANAWA_GPU=always`、L.S. 0、`-t6`。COD は 17 件、CCDC は 3 件、合成の 5000 パラメータは 2 件）:
+
+| | p | D（新）の最大 | A_ii (A⁻¹)_ii（前の VIF）の最大 | 線 1000 に**掛かった件数** | su の相対のずれの最大（カード対倍精度） |
+|---|---:|---:|---:|---:|---:|
+| COD 17 件 | 3〜515 | 308（2023249） | 307 | **0** | 6.0e-7（2023249）。ほかは 1.2e-7 以下 |
+| CCDC 2333601 | 1528 | 489 | 488 | **0** | 6.2e-7 |
+| CCDC 2506278 | 2441 | 19.7 | 19.7 | **0** | 1.0e-7 |
+| CCDC 2530724 | 6610 | 77 | 77 | **0** | 1.2e-7 |
+| 合成の 5000 パラメータ 2 件 | 約 5000 | 330、76.3 | 330、76.2 | **0** | 6.2e-7、1.3e-7 |
+
+**実構造で掛かった物は 0 件**（新旧の値はほぼ同じで、3 つの CCDC と合成の 2 件は 0.2 % 以内）。COD の 2 件（1569783、1570811）は行をカードで作れない入力（「16 より多い対称操作」）なので、カードの列は倍精度の行列の値（D は 2.5 と 2.3、前の VIF は 1.0 と 1.6）。いちばん差が出た 2 件でも 1000 の 1/400 以下。**線は動かしていない**（1000 のまま。上の「見張りの線の決め方」）。
+
+条件の悪い合成の入力（`pair`、`shell`）の D と su のずれは、上の誤差の表の VIF の列を D に替えた（括弧が前の VIF）。**`shell` の誤差は D で説明できる**（誤差 / D は 4e-10〜7e-9。前の VIF では 5 倍まで合わなかった。上の表の下の 1 行）。
+
+#### 指摘 2（必須）: `L.S. 0` が使わない行列を作って捨てる
+
+**直し**: `L.S. 0` でカードに行列を作らせるのは、**その行列から出る su を書く入力だけ**（自由変数があり、CGLS でない: `job._final_su_is_asked`。`L.S. 0` で su を書くのは自由変数の行だけ）。ほかの `L.S. 0`（自由変数が無い、`CGLS 0`）は今までの `GPU: not used, there is no least-squares cycle (L.S. 0)` で、行列は `--gpu` 無しと同じく作らない（`gpu.plan(..., final_su=False)`）。作る `L.S. 0` は、最終の評価のあとに `free_variable_su()` を 1 回呼び（`GPU:` の行を最終の見出しの上に出すため）、答えを `JobResult.free_variable_su` に取っておく。リストはそれを使う（行列は **1 回**）。そのあと最終の状態をもう一度 `evaluate()` する（行列の build が `ls` に残す Fc²、重み、スケールが `.res`、`.fcf`、統計に入らないように）。呼ぶのを最終の評価の**あと**にした理由: 前の形（最終の評価の前）は、`ANIS` のある `L.S. 0` で、`run` の終わりの `apply_delayed_anis` が原子を替える前の `ls`（最初の評価のもの）から行列を作るので、答えを取っておくと古い構造の su になりうる。最終の評価の `ls` は、リストが使う状態と同じ。
+
+| 入力（偽のドライバ、COD 2243923。数えたのは `_build_covariance_of` の回数） | `--gpu` 無し | 前（15667f3） | 直したあと |
+|---|---:|---:|---:|
+| `L.S. 0`、自由変数なし | 0 | 1（どこにも使わない） | **0** |
+| `CGLS 0` | 0 | 1 | **0** |
+| `L.S. 0`、自由変数あり | 1 | 2 | **1** |
+
+試験（`test_gpu_run.py`）: 自由変数あり（行列 1 回、`.lst` の GPU の行が最終の見出しの上、`.res` と自由変数の su が CPU だけと同じ）、自由変数なしと `CGLS 0`（行列 0 回、カードに触らない、`GPU: not used, there is no least-squares cycle (L.S. 0)`、`.lst` のそのほかの行は CPU だけと同じ）、`--gpu` 無しの回数（なし 0、あり 1）、見張りで戻る `L.S. 0`（行列 1 回）、DAMP が 0.7 未満の `L.S. 0`（自由変数あり: `the product is made in double precision (DAMP …)`）。`test_gpu.py`: `plan(final_su=False)`。前の形（15667f3）はこの試験の 4 つが落ちる。
+
+前の報告の `L.S. 0` の時間（2333601 2.36 → 2.22、2506278 5.87 → 4.17、2530724 34.7 → 18.9 秒）は、自由変数のある入力で、前は行列を 2 回カードで作っていた。直したあとの値は下の「時間」。
+
+#### 指摘 3: 判定の中の例外で run が止まる
+
+`gpu.is_small` は、`gflops` が 0 以下か数でない（ドライバがクロックを 0 と答えるカード、仮想の GPU）ときは `REF_GFLOPS`、`rate` が 0 以下のときは `REF_RATE` と見なす。`gpu.cpu_rate` の失敗（時間が 0、スレッドが起こせない、`ssyrk` が投げる）は `None`（呼ぶ側はもう `None` を `REF_RATE` と読む。1 プロセスで 1 回だけ試す）。試験（`test_gpu.py`）: 3 種類の `gflops`（0、−1、nan）で `is_small`、`too_small_for_this_machine`、`plan` が落ちず、基準のカードと同じ答え。`cpu_rate` は、時計が止まる、スレッドが起こせない、`ssyrk` が投げる、の 3 通りで `None`。前の形は 7 つとも落ちる。
+
+#### 指摘 4: 行列を作ったあと、`ls.fc_sq` と重みがカードの float 由来の値になる
+
+**直し**: 行列を作ったあとの `ls.fc_sq`、`ls.weights`、混ぜた強度、m、残差の和、`objective`、`chi_sq`、スケール因子、SWAT の状態は、**倍精度の値**（目的関数の式、同じ model、同じスケール: `native_rows.build` の `numbers_in_double`、強度は `_line_intensities` が持つ倍精度の物）に戻す。試験: CPU だけの run（倍精度の build）と、`fc_sq`、重みが 1e-12 以内、`scale_factor`、`sum_w_yo_sq`、`objective`、`chi_sq`、`goof` が相対 1e-12 以内で同じ（強度の丸めの差だけ）。
+
+**途中で見つけたこと（直した）**: 最初は行列を作った直後に倍精度の値に替えたが、`shell` の入力の su が 2.5e-6 → 3.3e-4 に悪くなった。消去（`reduced_equations`）は、行列を作った**同じ float の数**（Fc²、重み）の和を引く（`yc2` = Σ w c²、`yo·yc`、`yc` の列）。スケール因子とほぼ平行な列は消去で 1e-4 しか残らないので、消す和の数が行列の数と相対で 1e-9 違うと、残りの 1e-5 の誤差になる。**消去には、カードの数のまま渡し、消去が済んだあとで倍精度の値に替える**（`reduced_equations` の終わりで `ls.native["double_numbers"]`）。替え直した値の `shell` の su は、前と同じ（0.1 で 2.6e-6）。試験（`test_gpu_final_su.py`）で、消去がカードの数を取ること（float と 1e-9 以上違う）と、あとの値が倍精度であることを見る。**戻せない事情は無かった**（`_line_intensities` は同じパラメータなら保持した値を返すので、費用はほぼ 0）。
+
+#### 指摘 5: 細かい 3 つ
+
+- **行が run の終わりまで残る**: `end_cycles` が行を返さなくなったので、最後の su の行列が CPU の倍精度の道（カードが使えない、`check_rows` の `LostColumn`、float の範囲の旗、有限でない和、線形の constraint）のとき、行（カードとページロックのメモリ）が run の終わりまで残った。`native_rows.build` が、最後の su の行列の build のあと（誰が作っても）`gpu.release_rows()` を呼ぶ。試験（`test_gpu_final_su.py`）: 倍精度の道（`final_double`）、有限でない和で、行が閉じる。
+- `_build_covariance_of` の途中で例外が出ても `ls.final_scale` を `finally` で None に戻す。試験: 見張りが例外を投げても None。
+- 古い説明の 2 か所: `_final_matrix_is_reliable` の `single.MAX_VIF`（`MAX_FINAL_VIF`）、`gpu.release_rows` の「倍精度で CPU が作る」。`single.py` の最初の説明の `L.S. 0 is double throughout` も、`--gpu` の `L.S. 0` を書き足した。
+
+#### 試験、時間、出力（直したあと。最後のコミット前の木）
+
+- **Mac**（`tests/unit`、`tests/test_blas3_product.py`）: **5949 通過・41 skip・失敗 0**（3 分 15 秒。skip は本物のカードの試験。前は 5931: 新しい試験 18）。
+- **Linux（GTX 1080 Ti、AVX2 つき、写しを rsync したあとに `_rows_avx2.so` があることを確かめた）**: 試験は `flock -s`。**`TAKANAWA_GPU=always` の既定 8605 通過・43 skip・2 xfail・失敗 0（8 分 15 秒）、`--gpu` 無し（環境変数も無し）の既定 8605 通過・43 skip・2 xfail・失敗 0（12 分 41 秒。ほかの作業と並んだ）、`TAKANAWA_GPU=always` の slow 1977 通過・13 skip・17 xfail・失敗 0（59 分 41 秒）**。
+- **`--gpu` 無しの出力は 5ebf5fe（= main の `src`。main との違いは spec だけ）と同じ**: COD の 3 件（2023249、2243923、2244034）と CCDC の 2 件（2333601、2506278）で、`.res`、`.lst`、`.fcf`、画面を比べた（`-t6`、`flock -x`）: `.fcf`、`.lst`、画面は時刻・時間・メモリの行を除いて同じ、`.res` は `TITL` 行と「created by … at 時刻」の行（時計）だけが違う。**5 件とも 0 行の違い**。
+- **時間**（`-t6`、`--gpu`、L.S. 10、`flock -x`。前の値は 2333601 3.67、2506278 7.71、2530724 48.52 秒）: 2333601 3.71、3.64、3.62 秒（3 回）、2506278 7.81、7.74、7.69（3 回）、2530724 48.81（1 回）。**変わらない**（0.1 秒以内、2530724 は +0.3 秒）。R1 の行の md5 は前と同じ（88a0fd64、10f89059、76641afd）。
+- **`L.S. 0` の時間**（`-t6`、`--gpu`、`flock -x`、自由変数のある入力。前 = 5ebf5fe。秒、中央値（最小〜最大）。直した形は行列を **1 回**だけ作る）:
+
+  | 構造 | 回数 | 前（5ebf5fe） | 前の報告の「後」（15667f3。行列が 2 回） | **直したあと** |
+  |---|---:|---|---:|---|
+  | CCDC 2333601 | 3 | 2.34（2.33〜2.39） | 2.22 | **2.15**（2.12〜2.22） |
+  | CCDC 2506278 | 3 | 5.86（5.84〜5.87） | 4.17 | **3.91**（3.91〜3.92） |
+  | CCDC 2530724 | 2 | 34.70（34.67〜34.72） | 18.9 | **15.86**（15.77〜15.94） |
+
+  R1 の行の md5 は前後で同じ（98d57fbc、10f89059、e16f76f5）。2530724 の差 2.2〜3 秒は、行列を作る 1.7 秒の 2 回目と、見張りの因子と逆行列約 1.4 秒の 2 回目が無くなった分。
+
+#### spec へ入れるとよい文（英語の案。spec は書かない。最後の su の行列。前の報告の案を、新しい見張りの式と `L.S. 0` の扱いに合わせた物）
+
+- *D-158 (append) / §8.1, the normal equations on a GPU*: With `--gpu`, where the card made the cycles (or the run is an `L.S. 0` that asks for an su that only the matrix of the final structure gives, the su of the free variables, and the structure is big enough for the card), the matrix of the final su (and the matrix of the last cycle where the su come from it) is made on the card too: the rows are the card's float rows and the product is a second kernel, `tk_product_exact`, whose sums over the rows are chains of 4 float additions added to a pair of floats by TwoSum (relative error about 8e-9 of sqrt(d_i d_j), the d_i the diagonal of the sums, 30 to 50 times smaller than that of the cycles' product, at 2.1 times its time). The matrix is kept only where it has a Cholesky factor, its sums and its inverse are finite, no column is float noise after the scale factor is taken out, no block left float's range, and the largest D_i (A^-1)_ii is at most 1000; A is the matrix as the su are made from it (the scale factor taken out, the restraints and DAMP added) and D_i is the larger of A_ii and the diagonal of the sums before the scale factor was taken out (in the units of A, times 1 + DAMP/1000): the error of the card's product is proportional to the latter, and a column that is nearly parallel to the scale factor's (all the occupancies tied to a free variable) keeps a small part of it, so that its error is a larger part of what is left (D_i (A^-1)_ii is A_ii (A^-1)_ii = 1 / (1 - R_i^2) where nothing was taken out of the column). Otherwise (and for a matrix after linear constraints, or whose rows the card does not make) the CPU makes it in double precision as before. The elimination of the scale factor takes the card's own numbers, which its sums are made of; Fc^2, the weights and the sums of the residuals that the build leaves are those of double precision, as the CPU's matrix leaves them. Measured relative error of the su: 6.2e-7 or less in the deposited structures (17 of COD, CCDC 2333601, 2506278, 2530724, and two synthetic ones of 5000 parameters; none above the line, the largest D_i (A^-1)_ii is 489), 6e-6 or less in synthetic inputs below the line (against 1e-4: the error is at most about 1e-8 D_i (A^-1)_ii). Times (GTX 1080 Ti, Ryzen 5 3500, `-t6`, `L.S. 10`): 2333601 4.01 -> 3.67 s, 2506278 9.95 -> 7.71 s, 2530724 68.4 -> 48.5 s; `L.S. 0` of an input with free variables: 2333601 2.34 -> 2.15 s, 2506278 5.86 -> 3.91 s, 2530724 34.7 -> 15.9 s.
+- *§8.1, `L.S. 0`*: An `L.S. 0` makes the matrix of the final su only where the .lst writes an su from it (the su of the free variables; not with CGLS), once, and keeps the su for the listing; an `L.S. 0` that writes none (no free variable, `CGLS 0`) makes no matrix, and with `--gpu` the .lst says `GPU: not used, there is no least-squares cycle (L.S. 0)` as before. In the list of runs that make no single-precision sum, `L.S. 0` stays only for these.
+- *The memory of the card*: D is the upper triangle in bands of 128 rows (4 p^2 + 512 p bytes); a block made again in double goes to the card a band at a time; `memory_needed` is D, one band, two sets of rows and 256 MiB. In use (rows on the card): 160 MiB + 4 p^2 + 29 000 p bytes (515 MiB at 6606 parameters, 2275 MiB at 19 998); cards of 4, 8, 12, 16 and 24 GB take about 23 800, 38 200, 48 900, 57 900 and 72 900 parameters. The rows stay on the card after the last cycle for the matrix of the final su and are given back when it is made, by whoever makes it.
+- *Which machine takes the card*: the line of a structure "too small for the card" is made for the card (nominal FP32; a card that says 0 is taken as that of the measurements) and the CPU (speed of one thread of its `ssyrk`, timed once at the start in 5 to 17 ms only where the choice depends on it, rounded to a power of the square root of 2; a CPU that cannot be timed is taken as that of the measurements), and the final su counts as 1.9 cycles (1.5 in an `L.S. 0`); on the machine of the measurements the line is cycles x n x p x (p + 1700) = 1.2e11 as before; a slow card with a fast CPU takes no structure.
+- *The .lst*: `GPU: <name> (product of the normal equations)` is written after the first cycle that stayed in single precision (or, in an `L.S. 0`, after the matrix of the final su was made on the card); a thrown-away first sum leaves `GPU: not used, the product was made in double precision (...)`, a matrix of the final su that the guard sent back `GPU: not used, the matrix of the final su was made in double precision`.
+- *D-154 safeguard (1)*: add "(with `--gpu` see D-158)".
