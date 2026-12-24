@@ -49,7 +49,7 @@ def _row_chunks(n):
 
 def unpack_upper(packed, n, dense):
     """The upper triangle of the row-major n x n array `dense` from the packed triangle (a flex.double), a piece at a time: no
-    numpy copy of all of it is held besides `dense` (tk_unpack of the whole needs one)."""
+    numpy copy of all of it is held besides `dense` (the whole at once needs one)."""
     start = 0
     for first, end, count in _row_chunks(n):
         piece = np.frombuffer(packed.slice_to_byte_str(start, start + count), dtype=float)     # (one copy of the piece)

@@ -3,7 +3,7 @@ scripts/dev/check_left_out.py, which .github/workflows/build.yml runs, checks th
 
 PyInstaller's hook for numpy collects every shared library of numpy's conda dependencies, which brings in the libraries of
 Python's own dependencies that takanawa and cctbx do not use.  The dependencies of Python that come in this way are SQLite and
-ICU only; MKL, TBB, hwloc and libxml2 come in as dependencies of numpy's BLAS (mkl), and are in the list for Windows only, and so
+ICU only (and NVIDIA's CUDA libraries, which nothing brings in today, for `takanawa --gpu` uses the user's driver only); MKL, TBB, hwloc and libxml2 come in as dependencies of numpy's BLAS (mkl), and are in the list for Windows only, and so
 is libiconv, which libxml2 uses.  The names are matched without regard to case, on the file name only, with the wildcards of
 fnmatch.
 """
@@ -18,6 +18,19 @@ SQLITE_AND_ICU = (
     "libicu*",              # Linux, macOS
     "sqlite3.dll",          # Windows
     "icu*.dll",             # Windows: icudt (the data, 33.6 MB), icuuc, icuin, icuio, icutu, icutest
+)
+
+# NVIDIA's libraries, on every system: none is part of takanawa's folder.  `takanawa --gpu` opens the driver that the user has
+# (libcuda.so.1 of the NVIDIA driver on Linux, nvcuda.dll of System32 on Windows) and the kernel is PTX that the driver compiles,
+# so no CUDA runtime, cuBLAS, NVRTC or the like is needed, and none that came in by accident (a conda package that depends on
+# one) may stay: a libcuda.so.1 inside the folder would be opened instead of the driver, the folder being in the library path of
+# the one file's launcher.  (The names of the files of NVIDIA's CUDA 12 and 13 on Linux and Windows.)
+NVIDIA = (
+    "libcuda.so*", "libcuda.dylib", "libcuda.*.dylib",
+    "libcudart*", "libcublas*", "libnvrtc*", "libnvjitlink*", "libnvidia-*", "libnvvm*", "libcudnn*", "libcufft*", "libcurand*",
+    "libcusolver*", "libcusparse*", "libnpp*", "libnvtoolsext*", "libnvperf*", "libnccl*", "libnvml*",
+    "nvcuda.dll", "nvcuda64.dll", "cudart*.dll", "cublas*.dll", "nvrtc*.dll", "nvjitlink*.dll", "nvml.dll", "cudnn*.dll",
+    "cufft*.dll", "curand*.dll", "cusolver*.dll", "cusparse*.dll", "nppc*.dll", "nvtoolsext*.dll", "nccl*.dll",
 )
 
 # Windows: Intel MKL has the BLAS and LAPACK that numpy, scipy and cctbx call in one library, mkl_rt, which opens its parts by
@@ -52,7 +65,7 @@ LIBICONV = (
 
 def patterns(system):
     """The patterns of the files left out of the folder of `system` (sys.platform)."""
-    return SQLITE_AND_ICU + (MKL_NOT_USED + LIBICONV if system == "win32" else ())
+    return SQLITE_AND_ICU + NVIDIA + (MKL_NOT_USED + LIBICONV if system == "win32" else ())
 
 
 def is_left_out(path, system):

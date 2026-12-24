@@ -17,6 +17,12 @@ from test_product_tiles import needs, reference, rows_of, small_tiles, sums
 from test_single_product import refinement, tie_occupancies, values_and_su
 
 
+@pytest.fixture(autouse=True)
+def the_cpu_route(monkeypatch):
+    """The CPU's route: TAKANAWA_GPU=always in the environment (the whole suite on the card) must not take the product from it."""
+    monkeypatch.delenv("TAKANAWA_GPU", raising=False)
+
+
 @pytest.fixture
 def tiles_seen(monkeypatch):
     """The tiles (i0, i1, j0, j1) of the products that are made, in order."""

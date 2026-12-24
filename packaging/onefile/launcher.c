@@ -407,6 +407,10 @@ static uint64_t now(void)
 static uint64_t process_number(void) { return GetCurrentProcessId(); }
 static uint64_t error_number(void) { return GetLastError(); }
 
+/* a virus scanner holds a file that was just made for a moment, and a file that was removed while it was held stays as a "delete
+   pending" name that keeps its folder from being removed: a removal that does nothing is tried again, for 1.5 seconds in all */
+static int wait_for_the_scanner(int tries) { if (tries > 15) return 0; Sleep(100); return 1; }
+
 static uint8_t *memory(uint64_t size) { return HeapAlloc(GetProcessHeap(), 0, (SIZE_T)size + 1); }
 static void give_back(uint8_t *p) { HeapFree(GetProcessHeap(), 0, p); }
 
@@ -591,6 +595,9 @@ static void say(const pchar *text)
 static uint64_t now(void) { return (uint64_t)time(NULL); }
 static uint64_t process_number(void) { return (uint64_t)getpid(); }
 static uint64_t error_number(void) { return (uint64_t)errno; }
+
+/* (a file that cannot be removed here is a permission, which time does not change) */
+static int wait_for_the_scanner(int tries) { (void)tries; return 0; }
 static uint8_t *memory(uint64_t size) { return malloc((size_t)size + 1); }
 static void give_back(uint8_t *p) { free(p); }
 
@@ -787,11 +794,18 @@ static int remove_child_but_used(const pchar *folder, const pchar *name) { retur
 
 static int is_other(const pchar *folder, const pchar *name) { (void)folder; return is_used_file(name) ? -1 : 0; }
 
-/* a folder of ours; .used goes last, so that what is left (a stopped removal, files that cannot be removed) is still known as ours */
-static int remove_version(pchar *root)
+/* a folder of ours; .used goes last, so that what is left (a stopped removal, files that cannot be removed) is still known as ours.
+   `patient`: the folder is the one that this start unpacked and does not need (another start was faster): what a virus scanner
+   holds for a moment is waited for (wait_for_the_scanner, Windows), so that no `~new` folder is left; the removal of an old
+   version does not wait (it may be in use by another start, and a start does not wait for that) */
+static int remove_version(pchar *root, int patient)
 {
-    while (each_name(root, remove_child_but_used) > 0) {}
-    return each_name(root, is_other) ? -1 : remove_tree(root);
+    int tries = 0, bad;
+    for (;;) {
+        while (each_name(root, remove_child_but_used) > 0) {}
+        bad = each_name(root, is_other) ? -1 : remove_tree(root);
+        if (!bad || !patient || !wait_for_the_scanner(++tries)) return bad;
+    }
 }
 
 /* the folder `root` gets the time of its last start, which clean_one reads */
@@ -831,7 +845,7 @@ static int clean_one(const pchar *base, const pchar *name)
     used = read_digits(text, n);
     if (used == 0 || used + (uint64_t)(kind == 2 ? 3600 : 30 * DAY) > now()) return -1;
     path[length_of(path) - 6] = 0;
-    return remove_version(path);
+    return remove_version(path, 0);
 }
 
 static int complete(const pchar *root)
@@ -975,7 +989,7 @@ static int start(char **arguments)
                 }
                 there = 1;      /* another start was faster */
             }
-            if (why || there) remove_version(fresh);
+            if (why || there) remove_version(fresh, 1);
         }
         /* a folder that has lost files, which are put back (another start may be using it) */
         if (!why && there) {

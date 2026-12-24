@@ -49,12 +49,14 @@ def micro(angles='90 90 90', special=False, isotropic=(), fvar=None):
 
 
 def agree(new, old, what):
-    """`new` (sparse_rows.Rows) and `old` (DenseRows): the same rows to 1e-12 of the largest value."""
+    """`new` (sparse_rows.Rows) and `old` (DenseRows): the same rows to 1e-12 of the largest value; a `delta` is the
+    difference of two numbers of the size of 1, so the rounding of those (the libm of Windows differs) is allowed too."""
     assert new.reported_count == old.reported_count, what
     for field in ('delta', 'weights', 'reporting_weights'):
         a, b = np.asarray(getattr(new, field)), np.asarray(getattr(old, field))
         assert a.shape == b.shape
-        assert np.max(np.abs(a - b), initial=0) <= 1e-12 * max(np.max(np.abs(b), initial=0), 1e-300), (what, field)
+        rounding = 1e-14 if field == 'delta' else 0
+        assert np.max(np.abs(a - b), initial=0) <= 1e-12 * max(np.max(np.abs(b), initial=0), 1e-300) + rounding, (what, field)
     design = old.design
     assert new.design.shape == design.shape
     assert np.max(np.abs(new.design - design), initial=0) <= 1e-12 * max(np.max(np.abs(design), initial=0), 1e-300), what

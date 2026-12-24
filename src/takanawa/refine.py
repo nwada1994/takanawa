@@ -31,7 +31,8 @@ from scitbx.lstbx import normal_eqns_solving
 from smtbx.refinement import constraints, least_squares
 from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
 
-from . import adp, blas, cycle_tables, dwcut, extinction, inverse, lapack, listing, native_rows, native_tables, origin, reflections, restraints, single
+from . import adp, blas, cycle_tables, dwcut, extinction, gpu, inverse, lapack, listing, native_rows, native_tables, origin, reflections
+from . import restraints, single
 from . import hklf5 as hklf5_module
 from . import swat as swat_module
 from . import fourier_data as fourier
@@ -2189,6 +2190,7 @@ class Refinement:
                 callback(c)
             if should_stop is not None and should_stop():
                 break
+        gpu.end_cycles(self.single.reason)
         if self._anis_due(len(self.cycles)):
             self.apply_delayed_anis()
         return self.cycles
