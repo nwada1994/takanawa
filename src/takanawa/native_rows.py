@@ -824,7 +824,6 @@ def build(ls, objective_only):
                 made = None
                 if _finite(ls.native_sums):
                     ls.final_card = True
-                    gpu.release_rows()          # (the matrix of the final su was the last use of the card's rows)
                     # the numbers of the reflections are double's, not the card's (float): after the su the .lst goes on with the table of
                     # the reflections that disagree, the analysis of variance and the absolute structure, which take them from here, and
                     # they are those that the CPU's matrix leaves (the same model, the same scale)
@@ -853,6 +852,10 @@ def build(ls, objective_only):
                 float32 = False
                 ls.native_sums = None       # (the sums that are not finite go before the new ones are made: a triangle less held)
                 ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n))
+            if ls.for_final_su:
+                # the matrix of the final su is the last use of the rows that the card holds (they were kept after the last cycle for it,
+                # and where it is made on the CPU, the card's, the guard's or the rows' choice, they are not wanted any more)
+                gpu.release_rows()
     if not objective_only:
         ls.built_single = float32
     if lines.hklf5 is not None and not np.all(np.isfinite(calculated)):

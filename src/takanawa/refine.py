@@ -2322,18 +2322,20 @@ class Refinement:
             # card's was not good enough) is made with the same one, not with that of the first
             ls.final_scale = None
             try:
-                ls.build_up()
-                self._damp_covariance(ls)
-                on_card = getattr(ls, "final_card", False)
-                if on_card and not self._final_matrix_is_reliable(ls):
+                try:
+                    ls.build_up()
+                    self._damp_covariance(ls)
+                    on_card = getattr(ls, "final_card", False)
+                    if on_card and not self._final_matrix_is_reliable(ls):
+                        on_card = False
+                except single.LostColumn as error:        # (a column of the matrix made on the card is float noise after the scale factor)
+                    single.LOG.debug("the matrix of the final su made on the card is made again in double: %s", error)
                     on_card = False
-            except single.LostColumn as error:        # (a column of the matrix made on the card is float noise after the scale factor)
-                single.LOG.debug("the matrix of the final su made on the card is made again in double: %s", error)
-                on_card = False
-            if getattr(ls, "final_card", False) and not on_card:
-                ls.final_double = True
-                ls.build_up()
-            ls.final_scale = None
+                if getattr(ls, "final_card", False) and not on_card:
+                    ls.final_double = True
+                    ls.build_up()
+            finally:
+                ls.final_scale = None       # (an error in a build must not leave it: the next build of this object takes the scale of its own)
             gpu.final_done(on_card)
         self._damp_covariance(ls)
 

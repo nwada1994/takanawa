@@ -133,6 +133,40 @@ def test_the_rows_stay_on_the_card_after_the_cycles_for_the_final_su_and_are_giv
     assert rows.closed
 
 
+def test_the_rows_are_given_back_where_the_cpu_makes_the_matrix_too(fake, monkeypatch):
+    """The rows were kept after the last cycle for the matrix of the final su, and the CPU's matrix (where the card cannot make it: the
+    matrix after linear constraints, sums that are not finite, rows that are float noise) is the last use of them as well: they are not
+    kept to the end of the run."""
+    r = after_a_cycle_on_the_card()
+    rows = r.ls.native["gpu_rows"]
+    gpu.end_cycles(None)
+    assert not rows.closed
+    in_double(r)                    # (the matrix that `_build_covariance_of` makes for the final su after linear constraints: final_double)
+    assert rows.closed
+    r = after_a_cycle_on_the_card()
+    rows = r.ls.native["gpu_rows"]
+    fake.poison = lambda sums: sums.__setitem__((0, 1), float("nan"))
+    matrix, ls = the_final_matrix(r)
+    assert not ls.final_card and rows.closed
+    fake.poison = None
+
+
+def test_an_error_in_the_build_of_the_matrix_does_not_leave_the_scale_of_its_weights(fake, monkeypatch):
+    """`final_scale` (the scale that a second build of the matrix takes) is forgotten whatever happens in the builds."""
+    from takanawa import refine
+    r = after_a_cycle_on_the_card()
+    r._setup()
+    r._set_weighting()
+
+    def broken(self, ls):
+        assert ls.final_scale is not None           # (the build kept it for a second one)
+        raise RuntimeError("the guard failed")
+    monkeypatch.setattr(refine.Refinement, "_final_matrix_is_reliable", broken)
+    with pytest.raises(RuntimeError, match="the guard failed"):
+        r._build_covariance_of(r.ls)
+    assert r.ls.final_scale is None
+
+
 def test_a_matrix_with_a_large_inflation_is_made_again_in_double(fake, monkeypatch):
     """The guard: A_ii (A^-1)_ii of the matrix above the line (the matrix of a structure whose parameters are nearly dependent):
     the CPU makes it in double, and the su are those of the double matrix, bit for bit."""

@@ -812,7 +812,7 @@ def finish():
 
 def release_rows():
     """The rows that the card made (gpu_rows.Rows) are given back: what they hold on the card and in page-locked memory is not
-    needed after the last cycle (the matrix of the final su is made in double on the CPU), and a run ends."""
+    needed after the matrix of the final su is made (`native_rows.build`: whoever made it), and a run ends."""
     if _device is not None and not _device.closed and not _device.hung:
         _device.release_extras()
 
