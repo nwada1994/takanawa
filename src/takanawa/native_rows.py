@@ -736,6 +736,7 @@ def build(ls, objective_only):
         p = (np.maximum(fo[start:end], 0.0) + 2.0 * scale * c) / 3.0
         ap = a * p
         return 1.0 / (sigma[start:end] * sigma[start:end] + ap * ap + b * scale * m * p)
+
     def numbers_in_double():
         """(the mixed intensity, the calculated one, m, the weights) of every reflection from the intensities of the lines in double
         (the objective's formulas, the scale of this build)."""
