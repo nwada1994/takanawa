@@ -730,7 +730,7 @@ D（8 p² バイト）を、ページロックのメモリに持ち続けてい�
 
 - **4（行のメモリの見積もり）**: `gpu_rows.memory_needed(p, n, block, atoms, entries, heavy, lines, types)`: 2 組の行（`2 × 4 · min(block, n) · p`）、`grad`、`heavy`、反射ごとの量（`info` 48、`out` 32、双晶の割合 64 バイト）、1 回だけ送る配列と毎サイクルの配列（ヤコビアンの項の数 `entries` から）に 1/8 の余白、余白 64 MiB。試験が、実際の確保（偽のドライバの `bytes_held`）以上で、実際の 1.3 倍以内（+ 64 KiB）であることを、プレーン、EXTI、双晶で見る。`prepare` も `begin` の同じ `try` に入れ、OOM（`CUDA_ERROR_OUT_OF_MEMORY`）なら `kept.close()`、`gpu_rows_refused` に理由を書き、警告なしで積だけをカードで作る（その run では行をもう頼まない）。9 番目の確保（最初の `prepare` の中）を 1 回だけ失敗させる試験で見た。
 - **5（fork した子の `Rows.__del__`）**: `Rows.close` の頭で `os.getpid() != device.pid or device.hung` なら `forget()`（ドライバを呼ばない）。`Device.pid` を替えて子の形にした試験で、`__del__` がドライバを呼ばないこと。
-- **6（小さい物）**: `gpu_rows.py` の頭の説明を直した（双晶も HKLF 5 も載せる、操作の上限は 16、送りと D の帯）。`probe_gpu_rows.py` に `--log FILE`（`takanawa.gpu` と `takanawa.single` の DEBUG のログを残す）を足した（`.lst` には書かない。持ち主の判断どおり DEBUG のログのまま）。`Rows.abandon` は `hung` のカードを待たない。
+- **6（小さい物）**: `gpu_rows.py` の頭の説明を直した（双晶も HKLF 5 も載せる、操作の上限は 16、送りと D の帯）。`probe_gpu_rows.py` に `--log FILE`（`takanawa.gpu` と `takanawa.single` の DEBUG のログを残す）を足した（`.lst` には書かず、DEBUG のログだけに残す）。`Rows.abandon` は `hung` のカードを待たない。
 
 ### 確かめた文書（この作業）
 
