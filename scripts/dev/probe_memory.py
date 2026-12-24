@@ -83,7 +83,7 @@ TARGETS = [
     ("takanawa.refine", "Refinement.statistics_at_osf"), ("takanawa.refine", "Refinement.free_statistics"),
     ("takanawa.refine", "Refinement.most_disagreeable"), ("takanawa.refine", "Refinement.fourier_data"),
     ("takanawa.native_rows", "build"), ("takanawa.native_rows", "normal_sums"), ("takanawa.native_rows", "check_rows"),
-    ("takanawa.native_rows", "reduced_equations"),
+    ("takanawa.native_rows", "reduced_equations"), ("takanawa.native_rows", "normal_sums_gpu"),
     ("takanawa.lapack", "factorise"), ("takanawa.lapack", "Factor.solve"), ("takanawa.lapack", "Factor.inverse"),
     ("takanawa.inverse", "KeptInverse.__call__"),
     ("takanawa.cycle_tables", "cycle_tables"),

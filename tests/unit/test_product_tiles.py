@@ -116,6 +116,22 @@ def test_a_tile_is_added_to_the_packed_triangle_as_the_triangle_of_the_whole_is(
 
 
 @needs
+def test_the_scale_factor_is_taken_out_of_a_packed_triangle_as_out_of_the_dense_matrix():
+    """tk_reduce_packed does in place, element by element, what tk_reduce does from the dense matrix (the sum of the GPU's route is
+    dense, the CPU's is packed: native_rows.reduced_equations takes both)."""
+    lib, rng = native_rows.LIB, np.random.default_rng(7)
+    p = 41
+    dense = rng.standard_normal((p, p))
+    yc, gk = rng.standard_normal(p), rng.standard_normal(p)
+    k, yc2, norm = 1.37, 4.2, 0.83
+    expected = np.empty(p * (p + 1) // 2)
+    lib.tk_reduce(p, dense.ctypes.data, yc.ctypes.data, gk.ctypes.data, k, yc2, norm, expected.ctypes.data)
+    packed = dense[np.triu_indices(p)].copy()
+    lib.tk_reduce_packed(p, packed.ctypes.data, yc.ctypes.data, gk.ctypes.data, k, yc2, norm)
+    assert np.array_equal(packed, expected)
+
+
+@needs
 @pytest.mark.parametrize("float32", [True, False], ids=["single", "double"])
 def test_one_tile_gives_the_sums_of_the_whole_products_bit_for_bit(float32):
     p, n, block = 90, 1000, 128
