@@ -448,8 +448,19 @@ class FakeDriver:
         return 0
 
 
+def end_the_opening_thread():
+    """No thread that opens a card goes on into the next test: on a busy machine a real card may take longer to open than
+    `gpu.finish` waits, and the thread would then open it in the middle of a test with the fake one."""
+    late = gpu._thread
+    if late is not None and late.is_alive():
+        gpu._cancel.set()
+        gpu._go.set()
+        late.join(60)
+
+
 def reset_module(monkeypatch):
     """gpu.py's own state (the driver, the card that is open, what was given up) put away for a test, and back afterwards."""
+    end_the_opening_thread()
     for name, value in (("_library", None), ("_library_reason", None), ("_driver", None), ("_driver_reason", None),
                         ("_disabled", None), ("_device", None), ("_thread", None), ("PLAN", gpu.Plan())):
         monkeypatch.setattr(gpu, name, value)
@@ -466,6 +477,7 @@ def install(monkeypatch, fake):
 
 def close(fake):
     """The end of a test: the card that was opened is given back, and the fake has nothing left on its devices."""
+    end_the_opening_thread()
     gpu.release()
     if not fake.leaks:
         assert fake.bytes_held() == 0
