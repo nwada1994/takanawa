@@ -1025,3 +1025,16 @@ D-158（行の終わりに足す）と §8.1 の GPU の項:
 - *Which machine takes the card (D-158: the choice is not slower than the CPU alone).* The line of "a structure too small for the card" is made for the card of the machine: the time that the card saves the CPU is that of the rows and the product on the CPU, which goes with the speed of one thread of its `ssyrk` (measured once at the start, 5 to 9 ms, rounded to a power of the square root of 2, and only where the choice depends on it) and the number of threads, less that of the card, which goes with its nominal FP32; it has to be more than the fixed cost of 0.15 s, and the final su counts as 2.3 cycles. On the machine of the measurements the line is as it was (cycles × n × p × (p + 1700) of 1.2e11 at 6 threads); a slow card with a fast CPU takes no structure.
 - *The .lst.* `GPU: <name> (product of the normal equations)` is written after the first cycle that stayed in single precision, above the heading of that cycle; a first sum of the card that is thrown away (a column that is float noise, no Cholesky factor, sums that are not finite on the CPU either) leaves `GPU: not used, the product was made in double precision (…)`.
 - *D-154, safeguard (1)*: "(1) the normal matrix of the final su … is made in double" becomes "… is made in double on the CPU; with `--gpu` it is made on the card (D-158), where it passes the checks that D-158 has".
+
+### 精度（この作業。通し、倍精度の takanawa との差）
+
+`scripts/dev/compare_single.py`（既定の takanawa と `TAKANAWA_DOUBLE=1` の差。`TAKANAWA_GPU=always`、`-t6`。CCDC の 2 件（L.S. 0、1、3、10）と COD の 22 入力（L.S. 0、1、10）の 73 行に、CCDC 2530724 の L.S. 0、1 を足した 75 行。入力は前の節と同じ）。**最後の su の行列がカードで作られるので、L.S. 0 でも su がずれる**（前の表は 0）。
+
+| | 値 / su の最大 | su の相対の最大 | R1、wR2、GooF の差の最大 | 1e-3 su までのサイクル数 | 最後まで単精度 |
+|---|---:|---:|---|---|---|
+| CPU の単精度（0.4.0。倍精度の最後の su） | 4.9e-5 | 5.7e-6 | 8.2e-9、1.6e-9、3.4e-8 | | 全部 |
+| 行をカードで（前の節。最後の su は倍精度） | 4.5e-5 | 3.1e-6 | 8.2e-9、1.5e-9、3.3e-8 | 全部同じ | 全部 |
+| **最後の su もカード（この作業）** | **4.5e-5** | **3.1e-6** | 8.2e-9、1.5e-9、3.3e-8 | **全部同じ** | **全部** |
+
+L.S. ごとの su の相対の最大: L.S. 0（最後の su だけ。24 行）**1.1e-6**（COD 2023249 の CGLS）、L.S. 1（25 行）3.1e-6（COD 2023092、HKLF 5）、L.S. 3（2 行）3.1e-6（CCDC 2506278）、L.S. 10（24 行）2.4e-6（CCDC 2333601）。値 / su は最後の su と無関係（サイクルの値）で、前の節と同じ（4.5e-5 は COD 2243923 の L.S. 1）。CCDC 2530724: L.S. 0 は su 1.1e-7、L.S. 1 は値 1.0e-5 su、su 9.8e-7。**倍精度に戻された最後の su の行列は、見張りに掛かった 0 件**（上）。
+
