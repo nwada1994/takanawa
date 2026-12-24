@@ -86,14 +86,49 @@ def test_the_plan_holds_few_designs_and_fits_the_memory():
         assert max(d for _, d in held) == held[3][1] == held[4][1]
     # a block has fewer blocks than threads
     assert product_tiles.plan(6611, 2, 8, 2048, True, None)[0] == 2
-    # the memory limit: the designs go first, then the threads
-    big = product_tiles.plan(13500, 60, 24, 2048, False, None)
-    assert big[1] == product_tiles.MIN_DESIGNS
-    widest = max(np.diff(product_tiles.layout(13500)))
-    tiles = (24 + product_tiles.spare_tiles(13500, 24, False)) * widest * widest * 8
-    limited = product_tiles.plan(13500, 60, 24, 2048, False, 8 * (13500 * 13501 // 2) + 2 * 2048 * 13500 * 8 + tiles)
-    assert limited[1] == 2 and limited[0] == 24
+    # the memory limit: the designs go first (down to the fewest that keep the threads at work), then the threads
+    wide, item = 6611, 4
+    widest = max(np.diff(product_tiles.layout(wide)))
+    tiles = (24 + product_tiles.spare_tiles(wide, 24, True)) * widest * widest * item
+    packed, design = 8 * (wide * (wide + 1) // 2), 2048 * wide * item
+    assert product_tiles.plan(wide, 60, 24, 2048, True, None) == (24, 9)
+    assert product_tiles.plan(wide, 60, 24, 2048, True, packed + 5 * design + tiles) == (24, 5)
+    assert product_tiles.plan(wide, 60, 24, 2048, True, packed + 3 * design + tiles) == (24, product_tiles.MIN_DESIGNS)
+    fewer = product_tiles.plan(wide, 60, 24, 2048, True, packed + 3 * design + tiles - 4 * widest * widest * item)
+    assert fewer[1] == product_tiles.MIN_DESIGNS and 20 <= fewer[0] < 24
     assert product_tiles.plan(13500, 60, 24, 2048, False, 1) == (1, 1)
+    assert product_tiles.plan(13500, 60, 24, 2048, False, None)[1] == product_tiles.MIN_DESIGNS
+
+
+def threads_that_fitted(threads, p, block, float32, limit):
+    """The threads that the sums had before the tiles (main's `threads_that_fit`: each its rows and its dense p x p product, and
+    the dense sum), under `limit` bytes."""
+    row = part = 4 if float32 else 8
+    while threads > 1 and p * (8 * p + (threads + 1) * part * p + threads * row * block) > limit:
+        threads -= 1
+    return threads
+
+
+@pytest.mark.parametrize("p, float32, limit", [(3000, False, 1), (3000, False, 2), (3000, True, 1), (2442, False, 1),
+                                                (3000, False, 4), (3000, True, 2), (1500, False, 1)])
+def test_a_matrix_of_one_tile_in_little_memory_keeps_the_blocks_in_flight_that_it_had(p, float32, limit):
+    """A matrix that is one tile has one block for every thread (the blocks in flight are the threads that work): with the
+    memory short the plan takes threads away, but does not leave them waiting for a design (what it did: (12, 1) for p = 3000,
+    24 threads, 1 GB: one block at a time)."""
+    limit *= 2 ** 30
+    before = threads_that_fitted(24, p, 2048, float32, limit)
+    threads, designs = product_tiles.plan(p, 100, 24, 2048, float32, limit)
+    assert designs == threads and abs(threads - before) <= 1       # (the spare tiles are counted as they are now)
+
+
+def test_the_blocks_in_flight_of_many_tiles_are_not_fewer_than_the_threads_that_work_need():
+    edges = product_tiles.layout(4884)
+    tiles = (len(edges) - 1) * len(edges) // 2
+    for threads in (1, 2, 6, 24):
+        for limit in (None, 2 ** 31, 2 ** 29, 1):
+            count, designs = product_tiles.plan(4884, 100, threads, 2048, False, limit)
+            assert 1 <= count <= threads
+            assert designs >= min(count, max(-(-count // tiles), product_tiles.MIN_DESIGNS))
 
 
 @needs

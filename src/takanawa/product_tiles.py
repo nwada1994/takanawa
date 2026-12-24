@@ -62,25 +62,31 @@ def spare_tiles(p, threads, float32):
 def plan(p, blocks, workers, block, float32, limit):
     """(threads, designs): the threads of the sums and the rows of blocks that may be held at once.  The designs are the most of
     DESIGN_BYTES (and never fewer than MIN_DESIGNS or than the threads need tiles to work on), and as few as the memory that takanawa
-    may take (`limit` bytes, or None) asks for: the designs go first, then the threads."""
+    may take (`limit` bytes, or None) asks for: the designs go first, down to the fewest that keep the threads at work (a matrix of
+    one tile has one block for each thread: the threads are the blocks in flight), then the threads."""
     threads = max(1, min(workers, blocks))
     edges = layout(p)
     count = len(edges) - 1
     tiles = count * (count + 1) // 2
     item = 4 if float32 else 8
     design = block * p * item
-    designs = min(threads, max(MIN_DESIGNS, DESIGN_BYTES // max(design, 1)))
-    designs = max(designs, min(threads, -(-threads // tiles)))      # a block has tiles enough for the threads that need work
     widest = max(b - a for a, b in zip(edges, edges[1:]))
+
+    def fewest(threads):
+        """The designs that a block has tiles enough for the threads that need work (the rows of the next block are made while
+        the tiles of one are)."""
+        return min(threads, max(-(-threads // tiles), MIN_DESIGNS))
 
     def needed(threads, designs):
         return (8 * (p * (p + 1) // 2) + designs * design
                 + (threads + spare_tiles(p, threads, float32)) * widest * widest * item)
-    while limit is not None and needed(threads, designs) > limit and (designs > 1 or threads > 1):
-        if designs > 1:
+    designs = max(fewest(threads), min(threads, max(MIN_DESIGNS, DESIGN_BYTES // max(design, 1))))
+    while limit is not None and needed(threads, designs) > limit and (designs > fewest(threads) or threads > 1):
+        if designs > fewest(threads):
             designs -= 1
         else:
             threads -= 1
+            designs = fewest(threads)
     return threads, max(1, min(designs, threads))
 
 
