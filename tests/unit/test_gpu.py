@@ -418,7 +418,8 @@ def test_the_small_structure_line_and_its_threshold(fake):
     assert gpu.is_small(10, 4420, 344, 6) and gpu.is_small(10, 4420, 344, 1)               # 3.1e10 (a loss of 0.11 s and 0.00 s)
     assert not gpu.is_small(10, 30000, 1529, 6) and not gpu.is_small(10, 100000, 1529, 6)  # 1.5e12 and more: the card gains seconds
     assert gpu.is_small(10, 4000, 1000, 6) and not gpu.is_small(10, 5000, 1000, 6)          # 1.2e11 at 6 threads (p + 1700 = 2700)
-    line = gpu.SMALL * (1 / 6) ** gpu.THREADS_EXPONENT / (10 * 1000 * 2700)               # the number of measurements at one thread
+    gain = 6 ** gpu.THREADS_EXPONENT - gpu.CARD_FRACTION            # what the card gains per unit of W at one thread (the card's part costs)
+    line = gpu.SMALL * (1 - gpu.CARD_FRACTION) / gain / (10 * 1000 * 2700)                 # the number of measurements at one thread
     assert gpu.is_small(10, int(line) - 5, 1000, 1) and not gpu.is_small(10, int(line) + 5, 1000, 1)
     say = Say().configure()
     gpu.PLAN.cycles = 10
@@ -426,6 +427,55 @@ def test_the_small_structure_line_and_its_threshold(fake):
     assert say.informed == [gpu.SMALL_LINE]
     assert gpu.choose(2442, 200000, 2048, 6) is None        # (decided: not asked again; the CPU is the run's)
     assert say.informed == [gpu.SMALL_LINE]
+
+
+def test_a_slow_card_and_a_fast_cpu_are_not_a_pair_for_any_structure(fake, monkeypatch):
+    """The card is chosen only where it is the faster (D-158: not slower than the CPU alone): the same structure that the machine of
+    the measurements gives to the card stays with the CPU when the card is of 2 TFLOPS and the CPU 2.5 times faster, and a slow
+    card with the CPU of the measurements gets the big ones only."""
+    assert not gpu.is_small(10, 30000, 1529, 6)                                        # (the machine of the measurements)
+    assert gpu.is_small(10, 10 ** 9, 1529, 6, 2000.0, 2.5 * gpu.REF_RATE)             # (slower than the CPU: nothing is big enough)
+    assert not gpu.is_small(10, 30000, 1529, 6, 2000.0, gpu.REF_RATE)                  # (a slow card does gain on a big structure)
+    assert not gpu.is_small(10, 12000, 515, 6) and gpu.is_small(10, 12000, 515, 6, 2000.0, gpu.REF_RATE)       # (on a smaller one it does not)
+    assert gpu.is_small(10, 30000, 1529, 6, 11340.0, 8 * gpu.REF_RATE)                 # (a CPU 8 times faster takes this one, too)
+    # `plan` asks the card for its speed and the CPU for its rate, and says that the structure is small for this machine
+    fake.devices[:] = [gpu_fake.card("Slow", sms=4, cores_clock_khz=1_000_000)]       # (4 x 128 x 2 x 1.0 GHz: about 1 TFLOPS)
+    monkeypatch.setattr(gpu, "cpu_rate", lambda workers: 2.5 * gpu.REF_RATE)
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(10, None, True, 1529, 30000, 6)
+    assert say.informed == [gpu.SMALL_LINE] and gpu._thread is None and gpu.PLAN.state == "cpu"
+    # the same structure, the card of the measurements, the CPU of the measurements: the card
+    fake.devices[:] = [gpu_fake.card()]
+    monkeypatch.setattr(gpu, "cpu_rate", lambda workers: gpu.REF_RATE)
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(10, None, True, 1529, 30000, 6)
+    assert say.informed == [] and gpu._thread is not None and gpu.PLAN.sized
+
+
+def test_the_cpu_is_timed_only_where_the_choice_depends_on_it(fake, monkeypatch):
+    """A structure that is big for the card of the measurements even if the CPU were 8 times faster, or small even if it were 8 times
+    slower, does not ask for the rate of the CPU (10 ms); the rate that is asked for is rounded to a power of the square root of 2, so
+    that the noise of the timing does not change what is chosen."""
+    asked = []
+    monkeypatch.setattr(gpu, "cpu_rate", lambda workers: asked.append(workers) or gpu.REF_RATE)
+    assert gpu.too_small_for_this_machine(10, 90000, 2442, 6, 11340.0) is False and asked == []        # (9e12: big)
+    assert gpu.too_small_for_this_machine(10, 1000, 100, 6, 11340.0) is True and asked == []           # (tiny)
+    assert gpu.too_small_for_this_machine(10, 5000, 1000, 6, 11340.0) is False and asked == [6]        # (1.35e11: near the line)
+    assert gpu.too_small_for_this_machine(10, 4000, 1000, 6, 11340.0) is True and asked == [6, 6]      # (1.08e11)
+
+
+def test_the_measured_rate_of_the_cpu_is_on_a_grid(monkeypatch):
+    import math
+    from takanawa import blas
+    if blas.ssyrk() is None:
+        pytest.skip("no ssyrk")
+    gpu._rates.clear()
+    rate = gpu.cpu_rate(2)
+    assert rate is not None and abs(math.log(rate / gpu.REF_RATE, gpu.RATE_STEP) - round(math.log(rate / gpu.REF_RATE, gpu.RATE_STEP))) < 1e-9
+    assert gpu.cpu_rate(2) == rate                  # (once for each number of threads)
+    gpu._rates.clear()
 
 
 def test_a_big_structure_gets_the_card_and_one_line(fake):

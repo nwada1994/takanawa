@@ -31,6 +31,7 @@ import collections
 import ctypes
 import functools
 import logging
+import math
 import os
 import sys
 import threading
@@ -56,6 +57,13 @@ SMALL = 1.2e11
 ROWS = 1700             # the rows cost as much as the product of a block with p + 1700 columns, per row of the data
 FINAL = 2.3             # the CPU's double matrix of the final su costs as much as this many cycles in single precision (the card makes it)
 THREADS_EXPONENT = 0.6  # the CPU's time that the card saves, against the number of threads (the part that is not threaded does not shrink)
+# The same measurements, for another card and another CPU (docs/findings/gpu.md, "The choice of the machine"): of the time that the CPU
+# takes for the rows and the product that the card makes, the card takes CARD_FRACTION on the machine of the measurements, and this
+# machine is REF_GFLOPS (the card: the nominal FP32 of `Info`) and REF_RATE (the CPU: GFLOPS of one thread in `cpu_rate`, 6 threads).
+REF_GFLOPS = 11340.0
+REF_RATE = 90.0
+CARD_FRACTION = 0.079
+RATE_STEP = 2 ** 0.5    # the rate of the CPU that is measured is rounded to a power of this, so that the choice does not follow the noise
 HEADROOM = 256 * 2 ** 20            # free memory that is left on the card besides what the product asks for
 BAND_BYTES = 2 ** 26                # the rows of D that are copied to the host at a time when the sum is packed (`Product.finish`)
 TILE_ROWS = 128                     # rows of a band of D (TILE_I of product.cu: `Device` checks it with tk_config)
@@ -1132,6 +1140,7 @@ class Plan:
         self.inform, self.warn = inform, warn
         self.early = None           # why the card cannot be used, known before it is opened (no driver: `begin`)
         self.cycles = None
+        self.sized = False          # `plan` has looked at the size of the structure and the speed of the machine: `choose` does not
         self.state = None
         self.sums = 0               # sums of the normal equations that were asked for (the cycle in which a failure happened)
         self.on_card = False        # the last sum was made by the card (`choose`, native_rows.normal_sums_gpu)
@@ -1163,11 +1172,79 @@ def _give_up(text):
     _say(PLAN.warn, text)
 
 
-def is_small(cycles, n, p, workers):
+def is_small(cycles, n, p, workers, gflops=REF_GFLOPS, rate=REF_RATE):
     """Whether the card would be slower than the CPU for `cycles` sums of n measurements and p parameters, with `workers`
-    threads on the CPU: the rows and the product that the card saves the CPU take 1.34e-12 W s on 6 threads (W = cycles n p (p +
-    ROWS)) and the start and the copies of the card 0.15 s (SMALL, THREADS_EXPONENT: docs/findings/gpu.md)."""
-    return cycles * n * p * (p + ROWS) < SMALL * (max(workers, 1) / 6) ** THREADS_EXPONENT
+    threads on the CPU: the rows and the product that the card saves the CPU take 1.34e-12 W s on 6 threads of the machine of the
+    measurements (W = cycles n p (p + ROWS)) and the start and the copies of the card 0.15 s (SMALL, THREADS_EXPONENT:
+    docs/findings/gpu.md).  The card of `gflops` (nominal FP32) does its part in CARD_FRACTION x REF_GFLOPS / gflops of what the CPU
+    needs on the machine of the measurements, and the CPU in REF_RATE / `rate` times that (`rate`: GFLOPS of one of its threads, see
+    `cpu_rate`); where the card is not the faster, nothing is big enough."""
+    gain = (max(workers, 1) / 6) ** -THREADS_EXPONENT * REF_RATE / rate - CARD_FRACTION * REF_GFLOPS / gflops
+    return gain <= 0 or cycles * n * p * (p + ROWS) < SMALL * (1 - CARD_FRACTION) / gain
+
+
+_rates = {}
+
+
+def cpu_rate(workers):
+    """The GFLOPS of one thread of the CPU's `ssyrk` while `workers` threads make one each (a block of 128 rows of 512 columns, the
+    best of three, about 5 ms in all: measured once for each number of threads in the process), or None where there is no `ssyrk`.
+    The rate is that of the code that the card saves the CPU (the product of float32 rows), under the load of all the threads."""
+    if workers not in _rates:
+        from . import blas
+        syrk = blas.ssyrk()
+        if syrk is None:
+            _rates[workers] = None
+            return None
+        n, p = 128, 512
+        rows = np.random.default_rng(1).standard_normal((n, p)).astype(np.float32)
+        outs = [np.empty((p, p), dtype=np.float32) for _ in range(workers)]
+        best = [float("inf")] * workers
+
+        def work(k):
+            syrk(101, 121, 112, p, n, 1.0, rows.ctypes.data, p, 0.0, outs[k].ctypes.data, p)       # (once to warm up)
+            for _ in range(3):
+                started = time.perf_counter()
+                syrk(101, 121, 112, p, n, 1.0, rows.ctypes.data, p, 0.0, outs[k].ctypes.data, p)
+                best[k] = min(best[k], time.perf_counter() - started)
+        with blas.threads(1):
+            pool = [threading.Thread(target=work, args=(k,)) for k in range(workers)]
+            for thread in pool:
+                thread.start()
+            for thread in pool:
+                thread.join()
+        rate = n * p * p / (sum(best) / workers) / 1e9
+        _rates[workers] = REF_RATE * RATE_STEP ** round(math.log(rate / REF_RATE, RATE_STEP))
+        LOG.debug("the CPU makes %.1f GFLOPS in one thread of %d (taken as %.1f)", rate, workers, _rates[workers])
+    return _rates[workers]
+
+
+def too_small_for_this_machine(cycles, n, p, workers, gflops):
+    """`is_small` for the card of `gflops` and the CPU that this is run on: the rate of the CPU is measured (`cpu_rate`) only where the
+    choice depends on it, that is where the card wins if the CPU were 8 times faster than that of the measurements, and loses if it
+    were 8 times slower."""
+    if not is_small(cycles, n, p, workers, gflops, REF_RATE * 8):
+        return False
+    if is_small(cycles, n, p, workers, gflops, REF_RATE / 8):
+        return True
+    rate = cpu_rate(max(workers, 1))
+    return is_small(cycles, n, p, workers, gflops, REF_RATE if rate is None else rate)
+
+
+def _too_small(cycles, n, p, workers):
+    """Whether the structure is too small for the card of this machine (`too_small_for_this_machine`): for any card and any CPU of the
+    sizes that matter (a card of infinite speed, a CPU 8 times slower than that of the measurements) it is, and the driver is not
+    even looked at; else the best card is asked for its nominal speed (the driver is started, no context is made), and where the
+    machine is not clear the CPU is timed for 10 ms.  A driver that cannot say, a machine without a card, leave the structure to
+    `start_card` and `choose`, which say what is the matter."""
+    if is_small(cycles, n, p, workers, float("inf"), REF_RATE / 8):
+        return True
+    try:
+        info = best_device()
+    except Exception as e:      # noqa: BLE001 - GpuError, or what is not the driver's answer: `choose` makes the same call and says so
+        LOG.debug("the cards are not asked for their speed: %s", _as_error(e))
+        return False
+    return info is not None and too_small_for_this_machine(cycles, n, p, workers, info.gflops)
 
 
 def plan(n_cycles, double_reason, native, p, n, workers):
@@ -1187,11 +1264,12 @@ def plan(n_cycles, double_reason, native, p, n, workers):
         not_used("the product is made in double precision (%s)" % double_reason)
     elif not native:
         not_used("the product is made in double precision (no C++ kernel for this input)")
-    elif not (PLAN.always or environment_always()) and is_small(n_cycles + FINAL, n, p, workers):
+    elif not (PLAN.always or environment_always()) and _too_small(n_cycles + FINAL, n, p, workers):
         PLAN.state = "cpu"
         cancel_start()
         _say(PLAN.inform, SMALL_LINE)
-    else:
+    elif PLAN.state is None:
+        PLAN.sized = True       # (`choose` does not ask again)
         start_card()
 
 
@@ -1234,7 +1312,8 @@ def choose(p, n, rows, workers):
         if plan.early:
             _give_up(NOT_FOUND % plan.early)
             return None
-        if not (plan.always or environment_always()) and plan.cycles is not None and is_small(plan.cycles, n, p, workers):
+        if not (plan.always or environment_always()) and not plan.sized and plan.cycles is not None \
+                and is_small(plan.cycles + FINAL, n, p, workers):
             plan.state = "cpu"
             cancel_start()
             _say(plan.inform, SMALL_LINE)
