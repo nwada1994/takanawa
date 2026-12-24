@@ -78,8 +78,10 @@ def plan(p, blocks, workers, block, float32, limit):
         return min(threads, max(-(-threads // tiles), MIN_DESIGNS))
 
     def needed(threads, designs):
-        return (8 * (p * (p + 1) // 2) + designs * design
-                + (threads + spare_tiles(p, threads, float32)) * widest * widest * item)
+        # the tiles that the threads make, those that wait (spare), and those whose turn it is, which get a buffer when the others
+        # are all in use (one for each tile of the matrix that a thread can be at, at most: `acquire`)
+        buffers = threads + spare_tiles(p, threads, float32) + min(threads, tiles)
+        return 8 * (p * (p + 1) // 2) + designs * design + buffers * widest * widest * item
     designs = max(fewest(threads), min(threads, max(MIN_DESIGNS, DESIGN_BYTES // max(design, 1))))
     while limit is not None and needed(threads, designs) > limit and (designs > fewest(threads) or threads > 1):
         if designs > fewest(threads):

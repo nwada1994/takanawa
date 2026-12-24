@@ -454,6 +454,7 @@ def _stable_least_squares(*args, **kwargs):
         def solve(self):
             """The step, from LAPACK's Cholesky factor; scitbx's where LAPACK is not used or the matrix is not
             positive definite (it raises the failure)."""
+            self._lapack_step = None            # (scitbx's step, if LAPACK's factor is not made: not an earlier one of LAPACK's)
             self._factor = lapack.factorise(self.normal_matrix_packed_u(), self.reparametrisation.n_independents)
             if self._factor is None:
                 return super().solve()
@@ -464,7 +465,8 @@ def _stable_least_squares(*args, **kwargs):
 
         def release_factor(self):
             """Give back LAPACK's factor (and the inverse made from it) of a cycle that is done: a covariance matrix asked for later
-            makes it again from the normal matrix, which is still here (the step stays)."""
+            makes it again from the normal matrix, which is still here (and the step with it: nothing reads the step of a cycle that is
+            done)."""
             self._factor = None
 
         def covariance_matrix(self, jacobian_transpose=None, normalised_by_goof=True):

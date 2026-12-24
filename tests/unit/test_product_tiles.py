@@ -89,12 +89,13 @@ def test_the_plan_holds_few_designs_and_fits_the_memory():
     # the memory limit: the designs go first (down to the fewest that keep the threads at work), then the threads
     wide, item = 6611, 4
     widest = max(np.diff(product_tiles.layout(wide)))
-    tiles = (24 + product_tiles.spare_tiles(wide, 24, True)) * widest * widest * item
+    count = len(product_tiles.layout(wide)) - 1
+    tiles = (24 + product_tiles.spare_tiles(wide, 24, True) + min(24, count * (count + 1) // 2)) * widest * widest * item
     packed, design = 8 * (wide * (wide + 1) // 2), 2048 * wide * item
     assert product_tiles.plan(wide, 60, 24, 2048, True, None) == (24, 9)
     assert product_tiles.plan(wide, 60, 24, 2048, True, packed + 5 * design + tiles) == (24, 5)
     assert product_tiles.plan(wide, 60, 24, 2048, True, packed + 3 * design + tiles) == (24, product_tiles.MIN_DESIGNS)
-    fewer = product_tiles.plan(wide, 60, 24, 2048, True, packed + 3 * design + tiles - 4 * widest * widest * item)
+    fewer = product_tiles.plan(wide, 60, 24, 2048, True, packed + 3 * design + tiles - 8 * widest * widest * item)
     assert fewer[1] == product_tiles.MIN_DESIGNS and 20 <= fewer[0] < 24
     assert product_tiles.plan(13500, 60, 24, 2048, False, 1) == (1, 1)
     assert product_tiles.plan(13500, 60, 24, 2048, False, None)[1] == product_tiles.MIN_DESIGNS

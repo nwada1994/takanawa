@@ -690,6 +690,7 @@ def build(ls, objective_only):
             if float32 and not all(np.isfinite(part).all() for part in ls.native_sums):
                 single.LOG.debug("the sums are not finite in single precision: made again in double")
                 float32 = False
+                ls.native_sums = None       # (the sums that are not finite go before the new ones are made: a triangle less held)
                 ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n))
     if not objective_only:
         ls.built_single = float32
