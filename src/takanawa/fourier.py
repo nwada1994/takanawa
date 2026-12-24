@@ -372,6 +372,75 @@ def image_distances(frac, sites, space_group, unit_cell):
     return np.array([shortest_length(delta[:, k, :], unit_cell) for k in range(len(sites))])
 
 
+# What follows leaves out of the searches above the rows that cannot be the shortest, with a bound that is cheap to make.  The rows
+# that are left are searched by `shortest_vectors` as they were, so that the lengths, the translations and the order of equal
+# lengths are those of the search over every row (docs/findings/qpeaks.md, section 24).
+
+# a probe of this many rows (the ones with the smallest bounds) gives the upper bound of the shortest length of all
+PROBE_ROWS = 16
+# the bounds are made a little smaller, for the rounding of the lengths that they are compared with
+BOUND_SAFETY = 1e-9
+
+
+def _sites_frac(xs):
+    """The sites of the atoms of `xs`, fractional, as an array of shape (n, 3) (the scatterers' own values)."""
+    return xs.sites_frac().as_double().as_numpy_array().reshape(-1, 3)
+
+
+@lru_cache(maxsize=16)
+def _smallest_scale(parameters):
+    """The smallest singular value of the orthogonalization matrix of a cell (the cell parameters as a tuple): |ortho v| >= it |v|."""
+    from cctbx import uctbx
+    ortho = np.array(uctbx.unit_cell(parameters).orthogonalization_matrix()).reshape(3, 3)
+    return float(np.linalg.svd(ortho, compute_uv=False)[-1])
+
+
+def length_bounds(delta, unit_cell):
+    """A lower bound, for each row of `delta` (fractional, shape (n, 3)), of the length in Angstrom that `shortest_vectors` gives it.
+    The row without its nearest lattice translation has no component above 1/2, and a translation can only lengthen each component,
+    so the vector is at least that long, and a vector of length l in fractional coordinates is at least s l in Angstrom, s the
+    smallest singular value of the orthogonalization matrix."""
+    reduced = delta - np.round(delta)
+    return _smallest_scale(tuple(unit_cell.parameters())) * np.sqrt((reduced * reduced).sum(axis=-1)) * (1.0 - BOUND_SAFETY)
+
+
+def candidate_vectors(delta, unit_cell, margin):
+    """(rows, length, shift): `shortest_vectors` of the rows of `delta` (fractional, shape (n, 3)) that can have a length within
+    `margin` Angstrom of the shortest of all (in the order of the rows), and its result for them.  The rows that are left out have
+    a length above the shortest by more than `margin`."""
+    n = len(delta)
+    bound = length_bounds(delta, unit_cell)
+    if n <= PROBE_ROWS:
+        rows = np.arange(n)
+    else:
+        probe = np.argpartition(bound, PROBE_ROWS)[:PROBE_ROWS]
+        upper = shortest_vectors(delta[probe], unit_cell)[0].min()
+        rows = np.flatnonzero(bound <= upper + margin)
+    length, shift = shortest_vectors(delta[rows], unit_cell)
+    return rows, length, shift
+
+
+def _site_bounds(frac, sites, space_group):
+    """`frac` minus the images of `sites` (shape (operators, sites, 3)) as `image_distances` makes them."""
+    sites = np.asarray(sites, dtype=float).reshape(-1, 3)
+    operators = list(space_group.all_ops())
+    rotations = np.array([op.r().as_double() for op in operators]).reshape(-1, 3, 3)
+    translations = np.array([op.t().as_double() for op in operators]).reshape(-1, 3)
+    images = np.einsum("oij,aj->oai", rotations, sites) + translations[:, None, :]
+    return np.asarray(frac, dtype=float)[None, None, :] - images
+
+
+def within_distance(frac, sites, space_group, unit_cell, limit):
+    """Whether any of the `sites` is not more than `limit` Angstrom from the point `frac` (images and lattice translations counted),
+    which is `image_distances(...).min() <= limit` where the distances of the sites that are certainly farther are not made."""
+    if len(sites) == 0:
+        return False
+    delta = _site_bounds(frac, sites, space_group)
+    near = np.flatnonzero(length_bounds(delta, unit_cell).min(axis=0) <= limit)
+    return bool(len(near)) and bool(
+        image_distances(frac, np.asarray(sites, dtype=float).reshape(-1, 3)[near], space_group, unit_cell).min() <= limit)
+
+
 def output_structure(model):
     """A geometry-preserving copy with the model's full atom labels for output.
 
@@ -402,9 +471,19 @@ def nearest_atom(frac, xs):
     scatterers = xs.scatterers()
     if len(scatterers) == 0:
         return None
-    distances = image_distances(frac, [s.site for s in scatterers], xs.space_group(), xs.unit_cell())
+    sites = _sites_frac(xs)
+    space_group, unit_cell = xs.space_group(), xs.unit_cell()
+    # (the sites that cannot be the nearest are left out; of the others the first of the least distances is the one)
+    bound = length_bounds(_site_bounds(frac, sites, space_group), unit_cell).min(axis=0)
+    if len(sites) > PROBE_ROWS:
+        probe = np.argpartition(bound, PROBE_ROWS)[:PROBE_ROWS]
+        upper = image_distances(frac, sites[probe], space_group, unit_cell).min()
+        near = np.flatnonzero(bound <= upper)
+    else:
+        near = np.arange(len(sites))
+    distances = image_distances(frac, sites[near], space_group, unit_cell)
     k = int(np.argmin(distances))
-    return float(distances[k]), scatterers[k].label
+    return float(distances[k]), scatterers[int(near[k])].label
 
 
 @dataclass
@@ -629,6 +708,31 @@ def local_maxima(v, neighbours=26):
     return np.argwhere(found) + 1
 
 
+class ImageTable:
+    """The images of the atoms of a structure under the operators of its space group (one row for each atom and operator, the atoms
+    first), which `near_atom_copy` and the tables of the Q peaks take for every peak: made once for a structure and kept
+    (`images_of`)."""
+
+    def __init__(self, xs, sites):
+        self.operators = list(xs.space_group().all_ops())
+        self.rotations = np.array([op.r().as_double() for op in self.operators]).reshape(-1, 3, 3)
+        self.translations = np.array([op.t().as_double() for op in self.operators]).reshape(-1, 3)
+        self.sites = sites
+        self.images = (np.einsum("oij,aj->aoi", self.rotations, sites) + self.translations[None, :, :]).reshape(-1, 3)
+
+
+_TABLE = [None, None]       # [the key, the table] of the last structure
+
+
+def images_of(xs):
+    """The ImageTable of `xs`, made again where the space group or a site is not that of the last one."""
+    sites = _sites_frac(xs)
+    key = (xs.space_group().type().hall_symbol(), sites.tobytes())
+    if _TABLE[0] != key:
+        _TABLE[:] = [key, ImageTable(xs, sites)]
+    return _TABLE[1]
+
+
 def near_atom_copy(frac, xs):
     """(position, distance, label): the copy of the point `frac` (the point moved by a
     symmetry operator and a lattice translation) that lies nearest to an atom of
@@ -639,21 +743,15 @@ def near_atom_copy(frac, xs):
     frac = np.asarray(frac, dtype=float)
     if len(scatterers) == 0:
         return tuple(frac), None, None
-    operators = list(xs.space_group().all_ops())
-    rotations = np.array([op.r().as_double() for op in operators]).reshape(-1, 3, 3)
-    translations = np.array([op.t().as_double() for op in operators]).reshape(-1, 3)
-    sites = np.array([s.site for s in scatterers]).reshape(-1, 3)
-    images = np.einsum("oij,aj->aoi", rotations, sites) + translations[None, :, :]
-    delta = (frac[None, None, :] - images).reshape(-1, 3)
-    length = np.empty(len(delta))
-    shift = np.empty((len(delta), 3), dtype=np.int64)
-    for start in range(0, len(delta), CHUNK):
-        part = slice(start, start + CHUNK)
-        length[part], shift[part] = shortest_vectors(delta[part], xs.unit_cell())
-    row = int(np.flatnonzero(length <= length.min() + NEAR_TOLERANCE)[0])
-    atom, operator = divmod(row, len(operators))
-    copy = np.linalg.solve(rotations[operator], frac - translations[operator] + shift[row])
-    return tuple(float(x) for x in copy), float(length[row]), scatterers[atom].label
+    table = images_of(xs)
+    delta = frac[None, :] - table.images
+    # (only the rows that can be within NEAR_TOLERANCE of the shortest are searched: candidate_vectors)
+    rows, length, shift = candidate_vectors(delta, xs.unit_cell(), NEAR_TOLERANCE)
+    near = int(np.flatnonzero(length <= length.min() + NEAR_TOLERANCE)[0])
+    row = int(rows[near])
+    atom, operator = divmod(row, len(table.operators))
+    copy = np.linalg.solve(table.rotations[operator], frac - table.translations[operator] + shift[near])
+    return tuple(float(x) for x in copy), float(length[near]), scatterers[atom].label
 
 
 def peak_list(values, grid, xs, count, density=None, signed=False, maxima=None):
@@ -700,8 +798,7 @@ def peak_list(values, grid, xs, count, density=None, signed=False, maxima=None):
             copy, distance, label = near_atom_copy(frac, xs)
             if distance is not None and distance * distance < limit:
                 continue
-            if kept and image_distances(frac, [k[1] for k in kept], space_group,
-                                        unit_cell).min() <= MERGE_DISTANCE:
+            if kept and within_distance(frac, [k[1] for k in kept], space_group, unit_cell, MERGE_DISTANCE):
                 continue
             kept.append((height, frac, multiplicity, (copy, distance, label)))
         if len(kept) == count or done == len(candidates):

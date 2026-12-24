@@ -171,6 +171,8 @@ END
 def test_objective_scale_weights_and_all_equations_use_the_corrected_fc(monkeypatch):
     monkeypatch.setenv("TAKANAWA_DOUBLE", "1")      # Fc^2 to 3e-14 (single.py's float rows give 1e-7)
     r = refinement()
+    r.scale = None          # the first build finds its scale with the weights 1/sigma^2 (what an osf of 1.0 starts from)
+    r._setup()
     r.ls.build_up()
     ls = r.ls
     xs = r.model.xray_structure

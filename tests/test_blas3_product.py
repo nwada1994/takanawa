@@ -171,6 +171,7 @@ def compare(tolerances, cod, riding_u, weighting_b, **kwargs):
     reference.ls = Reference(reference.fo_sq.as_xray_observations(),
         reference.reparametrisation, restraints_manager=reference.model.restraints_manager,
         weighting_scheme=least_squares.mainstream_shelx_weighting(reference.a, reference.b),
+        initial_scale_factor=reference.scale,       # (the first build weighs with the scale factor that the product's does: osf^2 of the input)
         may_parallelise=False)
     reference.ls.distance_restraints = reference.model.distance_restraints
     for r in (product, reference):

@@ -78,7 +78,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 - [`convergence-29.md`](convergence-29.md): Two real structures where takanawa alone fails to converge: the hypotheses tested and the diagnosis. (step 29)
 - [`damp.md`](damp.md): DAMP: how SHELXL scales the diagonal of the normal matrix by (1 + damp/1000), its defaults, and the checks. (D-55, I-28, step 12d)
 - [`i28-shift-scale.md`](i28-shift-scale.md): SHELXL's shift scale in each cycle: the first-cycle rule and the later limit, fitted to SHELXL output. (I-28, step 12b)
-- [`ls0-and-sigma0.md`](ls0-and-sigma0.md): L.S. 0 osf handling, negative and zero sigma values, and the .fcf scale. (D-30, D-32, I-25)
+- [`ls0-and-sigma0.md`](ls0-and-sigma0.md): L.S. 0 osf handling, negative and zero sigma values, the .fcf scale, and the scale factor that the first build starts from (the osf of the input; a collapse to 0 with 1/sigma^2 weights). (D-30, D-32, I-25)
 - [`lsx-nextra.md`](lsx-nextra.md): The third number of L.S. and CGLS (nextra), which adds parameters to GooF and similar statistics. (D-138; earlier D-91)
 - [`npd.md`](npd.md): Non-positive-definite U values and the limits SHELXL applies in each cycle, with the rule and the warnings. (I-26)
 - [`npd-exponent-cut.md`](npd-exponent-cut.md): Cutting the Debye-Waller exponent at 1 per reflection for strongly negative U, and its effect on the checks. (step 12a, D-44, D-54)
@@ -99,7 +99,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 - [`map-labels.md`](map-labels.md): The full residue-suffixed name of the nearest atom in the Highest and Deepest lines.
 - [`qgrid-index-support.md`](qgrid-index-support.md): A test of whether the representative-reflection index range changes the automatic map grid; no product change. (D-42)
 - [`qgrid-resume.md`](qgrid-resume.md): Checking candidate extensions of the automatic map grid, which were rejected as a general rule. (D-42)
-- [`qpeaks.md`](qpeaks.md): Work log of the Q-peak list: peaks near atoms, layer axes, and the differences still open at the time. (D-39, D-42, D-47)
+- [`qpeaks.md`](qpeaks.md): Work log of the Q-peak list: peaks near atoms, layer axes, the differences still open at the time, and the speed of the nearest-image searches (a lower bound leaves out the images that cannot be nearest; the output is unchanged). (D-39, D-42, D-47)
 - [`qpeaks-centric.md`](qpeaks-centric.md): Q-peak list differences for centrosymmetric inputs, and whether the map or the peak search causes them. (step 29)
 - [`qpeaks-end-boundary.md`](qpeaks-end-boundary.md): Q-peak tests with the END line removed, and the Gaussian merge boundary of the peak list.
 - [`qpeaks-merge.md`](qpeaks-merge.md): Merging the Q-peak work into main, with the tests and the differences recorded as known limits.

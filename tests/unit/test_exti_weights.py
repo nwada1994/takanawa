@@ -187,14 +187,18 @@ def test_extinction_with_partly_fixed_u_is_refused_not_dropped_from_the_listing(
 def test_cycle_r1_is_that_of_the_state_before_the_shifts():
     r, ext = _extinction_refinement()
     before = r.evaluate()
+    # the statistics of the first cycle are SHELXL's at the start, with the osf of the input (statistics_at_osf): the state
+    # before the shifts, with the weights and Fc^2 at osf^2
+    assert r.osf_start is not None
+    at_start = r.statistics_at_osf(r.osf_start ** 2)
     value_before = ext.value
     cycle = r.cycle()
     assert ext.value != value_before
     after = r.evaluate()
     assert abs(after.r1_all - before.r1_all) > 1e-3
-    assert cycle.stats.r1_gt == pytest.approx(before.r1_gt, rel=1e-6)
-    assert cycle.stats.r1_all == pytest.approx(before.r1_all, rel=1e-6)
-    assert cycle.stats.wr2 == pytest.approx(before.wr2, rel=1e-6)
+    assert cycle.stats.r1_gt == pytest.approx(at_start.r1_gt, rel=1e-6)
+    assert cycle.stats.r1_all == pytest.approx(at_start.r1_all, rel=1e-6)
+    assert cycle.stats.wr2 == pytest.approx(at_start.wr2, rel=1e-6)
 
 
 def _refinement_with_b(b, k_res_used=False):

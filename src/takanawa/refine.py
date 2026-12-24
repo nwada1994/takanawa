@@ -114,6 +114,14 @@ def find_bad_ueq_dependence(ins):
 # the cap, when it applies the shifts (shelxl lets it down to -0.001 and up to 2.0)
 SMTBX_U_ISO_FLOOR = 0.0001
 SMTBX_U_ISO_CAP = 1.0
+# the wR2 from which the end of the builds of `evaluate` is made again from another start (Refinement._scale_not_collapsed): where the
+# scale factor has fallen towards 0 the calculated intensities hardly correlate with the observed ones, and wR2 is near 1, but not
+# always 1 (0.99 and lower were seen), while a model that has found its scale has less, mostly far less.  The end with the smaller
+# wR2 of the two is kept, so a model that is bad at its right scale only costs the builds (docs/findings/ls0-and-sigma0.md, section 5)
+COLLAPSED_WR2 = 0.8
+# ... where it is smaller by this at least: a collapse costs 0.1 and more, and the ends of a bad model that has not collapsed differ by
+# less than 0.004, which is no reason to leave the path of the first start
+COLLAPSE_GAIN = 0.01
 
 
 @dataclass
@@ -743,7 +751,13 @@ class Refinement:
             self.constraints.append(swat)
         self.connectivity = model.connectivity_table()
         self._plain_connectivity = PlainConnectivity(self.connectivity)
-        self.scale = None
+        # The scale factor that the weights of the first build are made with: osf^2 of the input, as SHELXL starts from the
+        # FVAR it reads.  An osf that is 1.0 in single precision (or none) is where SHELXL estimates one from the data; the
+        # first build then finds a scale by itself (None: the least squares with weights 1/sigma^2, see `evaluate`).  It is the first
+        # build of `evaluate` only: the builds go on until the scale factor stops changing, and the first matrix of the cycles is
+        # made with that one (job.py calls `evaluate` first), not with osf^2.
+        self.osf_start = self._osf_of_input()
+        self.scale = None if self.osf_start is None else self.osf_start ** 2
         self.cycle_scale = None
         self._covariance_ls = None
         self.cycles = []
@@ -926,6 +940,14 @@ class Refinement:
                 raise NotImplementedError("a general TWIN with %s is calculated on takanawa's C++ kernel only, which this refinement "
                                           "does not use" % reason)
 
+    def _osf_of_input(self):
+        """The osf (the first FVAR) of the input, or None where it is not positive or is 1.0 in single precision: SHELXL
+        estimates an osf there (docs/findings/ls0-and-sigma0.md, 2.4), which is not reproduced."""
+        from .shelx import policy
+        free = self.model.free_variables
+        osf = free[0] if free else 1.0
+        return float(osf) if osf > 0 and not policy.is_osf_one(osf) else None
+
     @property
     def basf_fractions(self):
         """The fractions that BASF names (xray.twin_component of an HKLF 4 twin, xray.twin_fraction of the batches
@@ -1034,14 +1056,25 @@ class Refinement:
         """Statistics of the current model, without changing it.
 
         The weights of a build use the scale factor of the previous build (on
-        the very first build, one found with sigma weights), so the residuals
-        are rebuilt until the scale factor no longer changes.  Only the
-        objective is built: no normal matrix is needed for the statistics.
+        the very first build, osf^2 of the input, or, with no osf of the input
+        that SHELXL would not estimate, one found with sigma weights), so the
+        residuals are rebuilt until the scale factor no longer changes.  Only
+        the objective is built: no normal matrix is needed for the statistics.
         """
         if self.swat is not None:
             # the calculation after the cycles limits the spacing (swat.py)
             self.swat.clamp = True
         self._setup()
+        start = self.scale
+        self._scale_fixed_point(max_builds, tolerance)
+        stats = self._statistics()
+        if stats.wr2 >= COLLAPSED_WR2:
+            stats = self._scale_not_collapsed(stats, start, max_builds, tolerance)
+        return stats
+
+    def _scale_fixed_point(self, max_builds, tolerance):
+        """The builds of `evaluate`: each makes its weights with the scale factor of the one before it (the first with `self.scale`,
+        or, where that is None, with the one that the first pass finds), until the scale factor stops changing."""
         k = None
         for _ in range(max_builds):
             self._set_weighting()
@@ -1051,6 +1084,28 @@ class Refinement:
                 break
             k = k_new
         self.scale = self.ls.scale_factor()
+
+    def _scale_not_collapsed(self, stats, start, max_builds, tolerance):
+        """The builds of `evaluate` ended at a scale factor near 0 (wR2 near 1).  Where the calculated intensities at low angles are far
+        above the observed ones, the weights 1/sigma^2 of the first pass (an input with no osf, or an osf that is 1.0: SHELXL estimates
+        one) find a scale factor that is a thousandth of the right one, and the builds stay at the scale factor of 0, which is a fixed
+        point of the weights and of the scale too.  They are made again from sum(Fo^2) / sum(Fc^2), and the end with the smaller wR2 is
+        kept (docs/findings/ls0-and-sigma0.md, section 5).  `start` is the scale factor that the first builds started from: where the
+        second ends are not better by COLLAPSE_GAIN, they are made again from it, so that nothing is different from the builds alone."""
+        fo = np.asarray(self.ls.observations.fo_sq.data().as_numpy_array(), dtype=float)
+        fc = np.asarray(self.ls.fc_sq.data().as_numpy_array(), dtype=float)
+        ratio = float(np.sum(fo) / np.sum(fc)) if np.sum(fc) > 0 else 0.0
+        if not (ratio > 0 and math.isfinite(ratio)):
+            return stats
+        self.scale = ratio
+        self._setup()
+        self._scale_fixed_point(max_builds, tolerance)
+        again = self._statistics()
+        if again.wr2 < stats.wr2 - COLLAPSE_GAIN:
+            return again
+        self.scale = start
+        self._setup()
+        self._scale_fixed_point(max_builds, tolerance)
         return self._statistics()
 
     def fcf_scale(self):
@@ -1284,6 +1339,10 @@ class Refinement:
                                   getattr(self.ls, "regularized_columns", ()))
             self.cycle_scale = self.ls.scale_factor()
         stats = self._statistics()
+        if self.osf_start is not None and not self.cycles:
+            # SHELXL's statistics of the first cycle are those of its start, with the weights and Fc at the osf of the input
+            # (the one pass of statistics_at_osf, as at L.S. 0: docs/findings/ls0-and-sigma0.md)
+            stats = self.statistics_at_osf(self.osf_start ** 2)
         extinction_row = None
         if self.extinction is not None and self._linear_transform is None:
             index = self.extinction.grad_index

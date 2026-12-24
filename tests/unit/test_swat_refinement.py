@@ -36,7 +36,24 @@ def _refinement(g=0.4, u=2.5, true_g=0.6, true_u=3.0):
     text = probe.micro()
     hkl = _data(text, true_g, true_u)
     base = probe.base.refinement(text, hkl)
-    return base, Refinement(base.model, base.fo_sq, swat=swat.Swat(g, u))
+    r = Refinement(base.model, base.fo_sq, swat=swat.Swat(g, u))
+    # the first build finds its scale with the weights 1/sigma^2, as for an osf of 1.0 (the numbers of the tests below were made so;
+    # the osf^2 start is compared with it in the first test below and in test_first_scale.py)
+    r.scale = None
+    r._setup()
+    return base, r
+
+
+def test_the_calculation_after_the_cycles_is_the_same_from_osf_squared_and_from_the_weights_of_sigma():
+    """The builds of `evaluate` go on until the scale factor stops changing, so the start of the first one (osf^2 of the input, or the
+    least squares with the weights 1/sigma^2 that the other tests here start from) is not in the answer, with SWAT as without it."""
+    base, from_sigma = _refinement()
+    from_osf = Refinement(base.model, base.fo_sq, swat=swat.Swat(0.4, 2.5))
+    assert from_osf.scale == pytest.approx(base.model.free_variables[0] ** 2, rel=1e-12) and from_sigma.scale is None
+    stats_sigma, stats_osf = from_sigma.evaluate(), from_osf.evaluate()
+    assert from_sigma.swat.clamp and from_osf.swat.clamp
+    assert from_osf.scale == pytest.approx(from_sigma.scale, rel=1e-5)
+    assert stats_osf.wr2 == pytest.approx(stats_sigma.wr2, rel=1e-5)
 
 
 def test_two_parameters_more_and_their_names():

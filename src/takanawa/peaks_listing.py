@@ -40,42 +40,59 @@ def site_symmetry(xs, point, rotations=None, translations=None):
     return out
 
 
+# the length (Angstrom) within which `nearest_atoms` first looks for the images of the atoms; the search is made again over a
+# distance twice as long where the nearest atoms are not all inside it
+FIRST_REACH = 3.5
+
+
 def nearest_atoms(xs, point, labels, count=N_NEAREST):
     """[(distance, label)] of the `count` nearest atoms to `point`, H atoms included, each image of an atom
     (symmetry equivalent and lattice translation) counted, two images that the site symmetry of the point makes one
-    counted once.  `labels` are the names that the table shows."""
+    counted once.  `labels` are the names that the table shows.
+
+    Only the images that can be within a reach of the point are searched (`fourier.length_bounds`), and the reach is doubled
+    until the last of the atoms that are listed is inside it: the images that are left out are all farther than that."""
     scatterers = xs.scatterers()
     if len(scatterers) == 0:
         return []
     unit_cell = xs.unit_cell()
-    rotations, translations = _operators(xs)
+    table = fourier.images_of(xs)
+    rotations, translations = table.rotations, table.translations
     ortho = np.array(unit_cell.orthogonalization_matrix()).reshape(3, 3)
     point = np.asarray(point, dtype=float)
     site = site_symmetry(xs, point, rotations, translations)
-    sites = np.array([s.site for s in scatterers]).reshape(-1, 3)
-    images = np.einsum("oij,aj->aoi", rotations, sites) + translations[None, :, :]
-    delta = (point[None, None, :] - images).reshape(-1, 3)
-    length, shift = fourier.shortest_vectors(delta, unit_cell)
-    copy = point[None, :] - (delta + shift)      # the image of the atom nearest the point
+    delta = point[None, :] - table.images
+    bound = fourier.length_bounds(delta, unit_cell)
     n_ops = len(rotations)
-    kept = []
-    for row in np.argsort(length, kind="stable"):
-        atom = int(row) // n_ops
-        position = copy[row]
-        duplicate = False
-        for _, other, where in kept:
-            if other != atom:
-                continue
-            for r, t in site:
-                if np.linalg.norm(((r @ position + t) - where) @ ortho.T) < SAME_POSITION:
-                    duplicate = True
+    reach = FIRST_REACH
+    while True:
+        rows = np.flatnonzero(bound <= reach) if reach < bound.max() else np.arange(len(delta))
+        if not len(rows):
+            reach *= 2
+            continue
+        length, shift = fourier.shortest_vectors(delta[rows], unit_cell)
+        copy = point[None, :] - (delta[rows] + shift)      # the image of the atom nearest the point
+        kept = []
+        for i in np.argsort(length, kind="stable"):
+            atom = int(rows[i]) // n_ops
+            position = copy[i]
+            duplicate = False
+            for _, other, where in kept:
+                if other != atom:
+                    continue
+                for r, t in site:
+                    if np.linalg.norm(((r @ position + t) - where) @ ortho.T) < SAME_POSITION:
+                        duplicate = True
+                        break
+                if duplicate:
                     break
-            if duplicate:
+            if not duplicate:
+                kept.append((float(length[i]), atom, position))
+            if len(kept) == count:
                 break
-        if not duplicate:
-            kept.append((float(length[row]), atom, position))
-        if len(kept) == count:
+        if len(rows) == len(delta) or (len(kept) == count and kept[-1][0] <= reach):
             break
+        reach *= 2
     return [(distance, labels[atom]) for distance, atom, _ in kept]
 
 

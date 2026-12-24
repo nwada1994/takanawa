@@ -114,8 +114,8 @@ or after the name):
 
     C:\takanawa\takanawa.exe name --gpu
 
-It makes the rows of the normal equations and their product, the part of a
-cycle that takes the most time for a structure of some thousand parameters, on
+It makes the normal equations and the solution of each cycle, the part of a
+run that takes the most time for a structure of some thousand parameters, on
 the card. It needs a card of the GTX 10 generation (Pascal, compute capability
 6.1) or a newer one, and the NVIDIA driver 527.41 or newer: a driver that is
 older has to be updated (no CUDA toolkit is needed, and nothing else is
@@ -131,10 +131,10 @@ free memory of the card, an error in the middle of the run), takanawa goes on
 with the CPU and says so in one line on the screen and in name.lst
 (** Warning: --gpu: no GPU used (...) **); the exit code is that of a
 run without --gpu. On a GeForce GTX 1080 Ti and a 6-core Ryzen 5 3500 a
-structure of 2442 parameters (10 cycles, -t6) takes 10.0 s with --gpu instead
-of 21.4 s without it; one of 1529 parameters 4.0 s instead of 5.9 s, and one
-of 6611 parameters with many restraints 69 s instead of 165 s. The card needs
-about 0.3 GB for 2400 parameters, 0.8 GB for 6600 and 1.2 GB for 10000. Cards
+structure of 2442 parameters (10 cycles, -t6) takes 6.2 s with --gpu instead
+of 20.8 s without it; one of 1529 parameters 3.1 s instead of 5.7 s, and one
+of 6611 parameters with many restraints 33 s instead of 162 s. The card needs
+about 0.3 GB for 2400 parameters, 0.6 GB for 6600 and 0.9 GB for 10000. Cards
 newer than that one and computers with more than one card were not tried, and
 Windows only with a stand-in for the driver (the first report from a Windows
 PC with a card is welcome).

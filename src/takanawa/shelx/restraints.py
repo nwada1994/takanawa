@@ -235,6 +235,12 @@ class Resolver:
         self.by_name = {}
         for a in ins.atoms:
             self.by_name.setdefault((a.residue_number, a.name.upper()), []).append(a)
+        self._links = None          # part_links(ins), made at the first instruction that needs it (not for each one)
+
+    def part_links(self):
+        if self._links is None:
+            self._links = part_links(self.ins)
+        return self._links
 
     def _select(self, token, instruction, residue):
         s = parse_selector(token, instruction.record)
@@ -425,7 +431,7 @@ class Resolver:
                             instruction.keyword in ADP_COMMANDS and not instruction.suffix)
                         and not insfile._is_hydrogen(a)]
                 result = ResolvedInstruction(instruction, residue, tuple(selections),
-                                             tuple(ordered_atoms), tuple(ambiguous_ends), part_links(self.ins))
+                                             tuple(ordered_atoms), tuple(ambiguous_ends), self.part_links())
                 if instruction.keyword in PAIR_COMMANDS:
                     result.pairs  # Reject odd lists even without a downstream adapter.
                 results.append(result)

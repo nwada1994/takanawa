@@ -511,12 +511,13 @@ def restraint_table(rows, ins, cycle, more=0):
             continue
         if kind == 'DFIX':
             kind_rows = [r for r in rows if r.kind in ('DFIX', 'DANG')]
+            first_of_residue = {}       # the least index of an atom, for each residue number
+            for a in ins.atoms:
+                first_of_residue[a.residue_number] = min(a.index, first_of_residue.get(a.residue_number, a.index))
             def distance_key(row):
                 suffix = row.record.suffix if row.record is not None else None
                 expanded = bool(suffix and not suffix.isdigit())
-                residue_start = min((a.index for a in ins.atoms
-                                     if a.residue_number == ins.atoms[row.atoms[0].index].residue_number),
-                                    default=0) if expanded else 0
+                residue_start = first_of_residue.get(ins.atoms[row.atoms[0].index].residue_number, 0) if expanded else 0
                 return row.target, row.sigma, expanded, residue_start
             kind_rows.sort(key=distance_key)
         else:

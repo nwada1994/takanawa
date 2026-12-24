@@ -120,18 +120,18 @@ takanawa name --gpu
 ```
 
 - What it makes: the rows of the normal equations (F and its derivatives, the Jacobian, the weights, the extinction and SWAT
-  corrections, twins and HKLF 5 data) and their product, the largest part of a cycle for a structure of a thousand parameters or
-  more, on the card, in single precision with the safeguards of 0.4.0. Only the atoms and the sparse Jacobian (about 1 MB a
+  corrections, twins and HKLF 5 data), their product and the solution of each cycle, the largest part of a run for a structure of
+  a thousand parameters or more, on the card, in single precision with safeguards that go back to double precision on the CPU. Only the atoms and the sparse Jacobian (about 1 MB a
   cycle) go to the card. A few inputs (a Debye-Waller correction, a group of more than 16 operations besides the inversion and
   the centring) keep their rows on the CPU and only the product goes to the card. The refined values are those of the run
   without `--gpu` to far less than their s.u.; without `--gpu` nothing changes, not a byte of the output.
 - What it needs: a card of the GTX 10 generation (Pascal) or a newer one, and the NVIDIA driver r525 or newer (Linux 525.60,
   Windows 527.41; an older driver has to be updated). Nothing else is installed: the program carries its kernels as text that the
-  driver compiles for the card, and uses no CUDA library. The card needs about 0.3 GB for a structure of 2400 parameters, 0.8 GB
-  for 6600 and 1.2 GB for 10000. Linux and Windows; macOS has no CUDA, and there `--gpu` says so in one line and runs on the CPU.
+  driver compiles for the card, and uses no CUDA library. The card needs about 0.3 GB for a structure of 2400 parameters, 0.6 GB
+  for 6600 and 0.9 GB for 10000; one of 8 GB takes about 37000. Linux and Windows; macOS has no CUDA, and there `--gpu` says so in one line and runs on the CPU.
 - How much it helps, in seconds on a GeForce GTX 1080 Ti with the 6-core Ryzen 5 3500 of the table above, `-t6`, 10 cycles, the
-  same program without and with `--gpu`: CCDC 2506278 (2442 parameters) 21.4 → 10.0, CCDC 2333601 (1529 parameters) 5.9 → 4.0,
-  CCDC 2530724 (6611 parameters, many restraints) 165 → 69. It pays from roughly 600 parameters at 10 cycles (about 15
+  same program without and with `--gpu`: CCDC 2506278 (2442 parameters) 20.8 → 6.2, CCDC 2333601 (1529 parameters) 5.7 → 3.1,
+  CCDC 2530724 (6611 parameters, many restraints) 162 → 33. It pays from roughly 600 parameters at 10 cycles (about 15
   reflections per parameter; more cycles or reflections, or fewer threads, lower the limit). A smaller structure is left to the
   CPU, and name.lst says so in one line (`GPU: not used, the CPU is faster for a structure of this size`), so `--gpu` can stay
   set in a GUI. The `.lst` names the card when it is used.
