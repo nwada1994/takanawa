@@ -170,7 +170,8 @@ class _OnceInverted:
 
     def covariance_matrix(self):
         if self._covariance is None:
-            self._covariance = self._ls.covariance_matrix() * self._scale**2
+            self._covariance = self._ls.covariance_matrix()     # (a matrix of its own: scaled where it is, not in a copy)
+            self._covariance *= self._scale**2
         return self._covariance
 
     def __getattr__(self, name):
@@ -459,7 +460,12 @@ def _stable_least_squares(*args, **kwargs):
             self._lapack_step = self._factor.solve(self.opposite_of_gradient())
 
         def step(self):
-            return self._lapack_step if self._factor is not None else super().step()
+            return self._lapack_step if self._lapack_step is not None else super().step()
+
+        def release_factor(self):
+            """Give back LAPACK's factor (and the inverse made from it) of a cycle that is done: a covariance matrix asked for later
+            makes it again from the normal matrix, which is still here (the step stays)."""
+            self._factor = None
 
         def covariance_matrix(self, jacobian_transpose=None, normalised_by_goof=True):
             if getattr(self, 'linear_transform', None) is not None:
@@ -1300,6 +1306,9 @@ class Refinement:
         self._make_cycle_tables(cycle, ls, full_step, terms)
         self.scale = self.ls.scale_factor()
         self.cycles.append(cycle)
+        release = getattr(self.ls, "release_factor", None)      # (smtbx's own least-squares class has none)
+        if release is not None:
+            release()
         return cycle
 
     def _make_cycle_tables(self, cycle, ls, full_step, terms):
@@ -2265,13 +2274,19 @@ class Refinement:
             try:
                 self.build_covariance()
                 jac = self.reparametrisation.jacobian_transpose_matching_grad_fc()
-                self._full_covariance = (self.covariance_ls().covariance_matrix(jacobian_transpose=jac)
-                                         * self.su_scale() ** 2)
+                covariance = self.covariance_ls().covariance_matrix(jacobian_transpose=jac)
+                covariance *= self.su_scale() ** 2              # (in place: the matrix is a new one)
+                self._full_covariance = covariance
+                # the matrix of the final structure has a factor: the last cycle's, kept for where it has none, is not asked for
+                # again (its normal matrix is two triangles of memory)
+                self._last_cycle = self._last_cycle_double = None
             except RuntimeError as error:
                 if not _cholesky_failure(error) or self._last_cycle is None or self._linear_transform is not None:
                     raise
                 ls, jac, scale = self._last_cycle_in_double()
-                self._full_covariance = ls.covariance_matrix(jacobian_transpose=jac) * scale ** 2
+                covariance = ls.covariance_matrix(jacobian_transpose=jac)
+                covariance *= scale ** 2
+                self._full_covariance = covariance
                 self.covariance_of_last_cycle = True
         return self._full_covariance
 
