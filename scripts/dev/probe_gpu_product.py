@@ -300,7 +300,7 @@ def command_capture(args):
     wanted, kept, state = set(args.blocks), {}, {"calls": 0, "done": False, "last": None}
     original, original_sums = product_tiles.product, nr.normal_sums
 
-    def block_product(design, i0, i1, j0, j1, out):
+    def tile_product(design, i0, i1, j0, j1, out):
         original(design, i0, i1, j0, j1, out)
         if design.dtype == np.float32 and not state["done"] and i0 == j0 == 0:          # (the first tile of a block: one thread)
             if state["calls"] in wanted:
@@ -313,7 +313,7 @@ def command_capture(args):
             return original_sums(*a, **k)
         finally:
             state["done"] = True
-    product_tiles.product, nr.normal_sums = block_product, normal_sums
+    product_tiles.product, nr.normal_sums = tile_product, normal_sums
     os.chdir(args.workdir)
     text = Path(args.name + ".ins").read_text(encoding="latin-1")
     import re

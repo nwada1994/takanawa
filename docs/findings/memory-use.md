@@ -1,6 +1,6 @@
 # メインメモリの使い方（perf/memory、2026-12-24、issue #10、D-159）
 
-takanawa が使うメインメモリを、段階ごと・配列ごとに測り、減らした。**2530724（6611 パラメータ、`-t6`、L.S. 10、Linux、CPU だけ）の最大の常駐メモリは 3619 MiB（3.8 GB）→ 1568 MiB（1.64 GB）**。`-t24` は `-t6` の 1.24 倍（1948 MiB）。出力は、3072 パラメータまでは main とビットまで同じ。それより大きいと、単精度の積の丸めの違いだけ（「出力の比べ」）。
+takanawa が使うメインメモリを、段階ごと・配列ごとに測り、減らした（2026-12-24 に、レビューの指摘の直しと、`--gpu` 入りの main の取り込みを足した。「レビューの後の直し」）。**2530724（6611 パラメータ、`-t6`、L.S. 10、Linux、CPU だけ）の最大の常駐メモリは 3619 MiB（3.8 GB）→ 1568 MiB（1.64 GB）**。`-t24` は `-t6` の 1.24 倍（1948 MiB）。出力は、3072 パラメータまでは main とビットまで同じ。それより大きいと、単精度の積の丸めの違いだけ（「出力の比べ」）。
 
 ## 要約
 
@@ -9,7 +9,7 @@ takanawa が使うメインメモリを、段階ごと・配列ごとに測り�
 - **結果**: 2530724 `-t6` 1568 MiB（目標 2 GB 以下）。`-t24` は 1948 MiB（1.24 倍）。p = 11989 の合成構造は `-t6` で main の 11862 MiB（12.4 GB）→ 3059 MiB（3.2 GB）、p = 14986 は 5431 MiB（5.7 GB）。**最大の常駐メモリの見積もり（3072 より大きい p）: 1.2 GB + 20 p² バイトを超えない**（2530724 の 6611 は 1.64 GB、合成の 11989 は 3.2 GB、14986 は 5.7 GB で、見積もりは 2.1、4.1、5.7 GB）。p が大きいとき（8000 以上）の山は最後の su の計算の 0.3〜0.6 GB + 20 p²、p が小さいときはサイクルの積の 0.3〜0.6 GB + 12 p² + 行の入れ物（最大 0.5 GB）+ 底の持ち越し。3072 以下は、スレッドごとに約 15 p² バイトが加わる。
 - **出力**: COD の 86 件と CCDC の 2333601、2506278 は、main と `-t1`・`-t6`・`TAKANAWA_DOUBLE=1` で `.res`、`.lst`、`.fcf` が 0 行の違い。3072 パラメータより大きい 2530724 は、倍精度の経路（`TAKANAWA_DOUBLE=1`）で 0 行の違い、既定（単精度）では、3 つのファイルで丸めの違いだけ（「出力の比べ」）。
 - **時間**: Apple M1 の `-t8` で、p = 67 から 4996 まで前と同じ（±1 %）。x86（Ryzen 5 3500）は、排他の鍵が取れず（ほかの作業者の試験で load 15〜30）、2530724 の壁時計の前後の組は測れなかった。ほぼ空いた間に回せた合成構造（p = 11989、`-t6`）は、main 211 秒、新しい版 209 秒（user 956 → 978 秒）で同じ。`normal_sums` だけの測りでは、タイルにする大きさ（p > 3072）は `-t6` で 0〜+4 %（揺れの中）、1 スレッドの CPU 秒で p = 6611 の全体が +7 %。p ≤ 3072 は前と同じ作りで、同じ。
-- **GPU の道**: 今回は測っただけ（`feat/gpu-product` で `-t6 --gpu`: 2506278 は 1165 MiB、2530724 は 4731 MiB。「GPU の道」）。
+- **GPU の道**（`--gpu`、main を merge した）: 2530724 の `-t6 --gpu` のホストの最大の常駐メモリは main 4729 MiB → 1995 MiB。最後の su の行列が `product_tiles` を通り、サイクルの和（カードの D）は帯ごとに詰めた三角に受ける（「レビューの後の直しと main の取り込み」）。
 
 ## 道具と測り方
 
@@ -187,12 +187,15 @@ Opus 5.6 のレビューの指摘（番号は指摘の番号）を直し、ロ�
 - **マージのあと使われなくなった C++ の関数を消した**: `tk_reduce`（密な和の還元。`tk_reduce_packed` だけが残る）、`tk_pack`、`tk_unpack`（全体。一部ずつの `tk_pack_rows`、`tk_unpack_rows` が残る）、`tk_add_upper`、`tk_add_upper_float`（`tk_add_tile` が代わり）。`rows.cpp` の `tk_version` と `native_rows.VERSION` は 10。`feat/gpu-rows` の GPU の道が使う `threads_that_fit`、`InOrder`、`syrk`（`normal_sums_gpu`）は残した。`block_product` は前から無い。`threads_that_fit`、`InOrder`、`syrk` は、CPU の道ではもう使わない。
 - `scripts/dev/probe_gpu_product.py` の `split`、`capture` は、`block_product` ではなく `product_tiles.product`（タイルの積）を見張るようにした。
 
-TODO_MEASURED
+### 確かめ（Linux、GTX 1080 Ti、`-t6`、merge のあとの版）
+
+- **出力**: COD の 10 件（双晶 2020921・2023184・2312546、HKLF 5 2022754・2023092・2022623・2023478、EXTI 2022623・2023478・2312546・2237875・2023023、どれも無い 2243923）と CCDC の 2333601、2506278（p ≤ 3072）を、merge の前の main（df737ec）と新しい版で、`--gpu` 無しと `TAKANAWA_GPU=always`（カードの道）の 2 通りに回し、`.res`、`.lst`、`.fcf`（時間・メモリ・Time profile の行を除く。`~/tmp/tk/ram2/cmp.py`）を比べた: **2 通りとも、12 件全部、3 つのファイルで 0 行の違い**（2022623 は main も新しい版も `.fcf` を作らない）。p ≤ 3072 は積が 1 つのタイルなので、前と同じ作りのはずの所の確かめ。2530724（p = 6611、タイル 7 × 7）の `--gpu` も、main と `.res`、`.lst`、`.fcf` が 0 行の違い（上、「GPU の道」）。
+- **試験**: Mac `tests/unit` 5739 通過、21 skip（カードの無い機械で飛ぶ 13 件を含む）、失敗 0。Linux: TLINUX
 
 ## GPU の道
 
 - merge の前の測り（`feat/gpu-product` の a44f8d9、`-t6 --gpu`。ホストの最大の常駐メモリ MiB。main の CPU の道と、この版の CPU の道は、同じ run の表と並べる）: 2506278（p = 2442）は GPU 1165（main CPU 1020、この版 965）、2530724（p = 6611）は GPU 4731（main CPU 3619、この版 1568）。GPU の道でも、サイクルの積はカード（`normal_sums_gpu`、ホストの山は 1454 MiB）、最後の su の行列は CPU の倍精度の積（`normal_sums`）なので、山はそこ（main の CPU の道と同じ形、スレッドごとに p² × 8 の部分）。
-- merge のあと（上の「4」）: 最後の su の行列は新しい `product_tiles` を通り、サイクルの和（カードの D）は帯ごとに詰めた三角に受けるので、GPU の道のホストの山も下がる。TODO_GPUPEAK
+- merge のあと（上の「4」）: 最後の su の行列は新しい `product_tiles` を通り、サイクルの和（カードの D）は帯ごとに詰めた三角に受けるので、GPU の道のホストの山も下がる。**2530724（p = 6611、`-t6 --gpu`、`TAKANAWA_GPU=always`、`/usr/bin/time -v`、1 回ずつ、Linux）のホストの最大の常駐メモリ: main（df737ec）4729 MiB（4.96 GB）→ 2.0 GB（1995 MiB）**。壁時計は 3:01 → 3:02（同じ）、`.res`、`.lst`、`.fcf` は 0 行の違い。CPU だけの 1568 MiB より 427 MiB 高いのは、カードの道のピン留めの入れ物（スロット 8 枚、2048 × p × 4 バイト = 52 MiB ずつ）とドライバ。
 - 合わせ方の注意（`feat/gpu-rows` へ）: `normal_sums_gpu` の `normal = np.empty((p, p))` と `product.finish(normal)` は、詰めた 1 次元（`np.empty(p * (p + 1) // 2)`）に替える。`reduced_equations` は 2 次元を受けない。`test_single_product.py` の `BLOCK_PRODUCT = native_rows.block_product` と `products`、`break_products` は、`product_tiles.product(design, i0, i1, j0, j1, out)` の見張りに替える（`the_cpu_route` の fixture はそのまま）。`tk_version` は 10（`_rows*.so` を作り直す）。`block_product`、`tk_add_upper`、`tk_pack`、`tk_unpack`、`tk_reduce` は無い。行をカードで作る道が、CPU の `normal_sums` と同じ形の和（詰めた三角）を作ればよい。
 
 ## 残っている物
