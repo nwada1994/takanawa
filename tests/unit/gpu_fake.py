@@ -16,6 +16,14 @@ stream and run only when something asks for them (a query or a synchronisation, 
 in the order of the events), reading the host memory and the card's at that time, as a real card does.  A host buffer that is
 written again before its copy has run, or a kernel that runs before the copy it waits for, gives wrong sums; memory that is freed
 under queued work is in `violations`.
+
+`FakeDriver(delay_pageable=True)` is a driver whose copy from memory that is not page-locked (`cuMemcpyHtoD`) returns once the bytes
+are in its own staging memory, as the Driver API says ("API synchronization behavior"), and whose DMA to the card lands only when the
+legacy default stream or the whole context is waited for (`cuCtxSynchronize`, `cuStreamSynchronize(0)`, a copy of the card's
+memory to the host, `cuMemFree`), never for the wait for a stream that was made with CU_STREAM_NON_BLOCKING (which the legacy stream does
+not order with: "Stream synchronization behavior").  A kernel of such a stream that reads what the copy was to bring reads what was there
+before.  `run_first` (a stream) is the stream that the card runs first whenever the host waits for another one, and `ignore_waits` the
+events whose `cuStreamWaitEvent` does nothing: a wait that is missing then shows in the sums.
 """
 
 import ctypes
@@ -28,6 +36,7 @@ from takanawa import gpu
 ERRORS = {
     2: ("CUDA_ERROR_OUT_OF_MEMORY", "out of memory"),
     100: ("CUDA_ERROR_NO_DEVICE", "no CUDA-capable device is detected"),
+    500: ("CUDA_ERROR_NOT_FOUND", "named symbol not found"),
     209: ("CUDA_ERROR_NO_BINARY_FOR_GPU", "no kernel image is available for execution on the device"),
     218: ("CUDA_ERROR_INVALID_PTX", "a PTX JIT compilation failed"),
     222: ("CUDA_ERROR_UNSUPPORTED_PTX_VERSION", "the provided PTX was compiled with an unsupported toolchain."),
@@ -53,7 +62,12 @@ def card(name="NVIDIA Fake 1", sms=28, cores_clock_khz=1_480_000, capability=(6,
 class FakeDriver:
     """The library of the driver: `FakeDriver(devices)`; `max_ptx` is the highest PTX `.version` that it reads."""
 
-    def __init__(self, devices=None, max_ptx=(8, 8), init_error=0, lazy=False, missing=()):
+    def __init__(self, devices=None, max_ptx=(8, 8), init_error=0, lazy=False, missing=(), rows=False, delay_pageable=False):
+        self.rows = rows                # the kernels of the rows (rows.cu) are there, made by gpu_rows_fake.py
+        self.delay_pageable = delay_pageable
+        self.dma = []                   # the copies from pageable memory that have returned and not landed (delay_pageable)
+        self.run_first = None           # a stream that the card runs first when the host waits for another one
+        self.ignore_waits = set()       # events whose cuStreamWaitEvent does nothing
         self.devices = devices if devices is not None else [card()]
         self.max_ptx = max_ptx
         self.init_error = init_error
@@ -86,12 +100,13 @@ class FakeDriver:
 
     # -- what the tests control
 
-    def fail(self, name, after=0, code=719, sticky=False):
-        """The calls of `name` after the first `after` of them (counted from now) answer `code`; with `sticky` the first of them
-        breaks the context: every call of the driver that follows (but the questions about the errors) answers `code` too, as
-        the driver does after an error that it cannot recover from (the launch failure, an illegal address)."""
+    def fail(self, name, after=0, code=719, sticky=False, once=False):
+        """The calls of `name` after the first `after` of them (counted from now) answer `code` (with `once` the first of them
+        only); with `sticky` the first of them breaks the context: every call of the driver that follows (but the questions about
+        the errors) answers `code` too, as the driver does after an error that it cannot recover from (the launch failure, an
+        illegal address)."""
         with self.lock:
-            self.failures[name] = (self.calls.get(name, 0) + after, code, sticky)
+            self.failures[name] = (self.calls.get(name, 0) + after, code, sticky, once)
 
     def raises(self, name, exception, after=0):
         """The calls of `name` after the first `after` of them raise `exception` (ctypes: an ArgumentError, an OSError)."""
@@ -124,7 +139,7 @@ class FakeDriver:
                 if self.broken and name not in ("cuGetErrorName", "cuGetErrorString"):
                     return self.broken
                 limit = self.failures.get(name)
-                if limit is not None and count > limit[0]:
+                if limit is not None and count > limit[0] and (not limit[3] or count == limit[0] + 1):
                     if limit[2]:
                         self.broken = limit[1]
                         self.queues.clear()         # the card runs nothing any more
@@ -245,7 +260,18 @@ class FakeDriver:
         return any(pointer <= address < pointer + size for queue in self.queues.values() for touches, _ in queue
                    for address in touches)
 
+    def _land(self):
+        """The copies from pageable memory that returned and are on their way land (the legacy stream, the whole context)."""
+        with self.lock:
+            dma, self.dma = self.dma, []
+        for action in dma:
+            action()
+
+    def _pinned(self, address):
+        return any(device is None and base <= address < base + array.size for base, (array, device) in list(self.memory.items()))
+
     def _cuMemFree_v2(self, pointer):
+        self._land()
         with self.lock:
             array, device = self.memory.pop(pointer)
             self.allocated[device] -= array.size
@@ -299,9 +325,15 @@ class FakeDriver:
         return 0
 
     def _cuMemcpyHtoD_v2(self, destination, source, size):
+        if self.delay_pageable and not self._pinned(source):
+            staged = ctypes.create_string_buffer(ctypes.string_at(source, size), size)      # (the source is free to change now)
+            with self.lock:
+                self.dma.append(lambda: ctypes.memmove(destination, staged, size))
+            return 0
         return self._copy(destination, source, size)
 
     def _cuMemcpyDtoH_v2(self, destination, source, size):
+        self._land()
         return self._copy(destination, source, size)
 
     def _cuMemcpyDtoHAsync_v2(self, destination, source, size, stream):
@@ -317,14 +349,22 @@ class FakeDriver:
     def _cuModuleLoadDataEx(self, out, image, count, options, values):
         text = image.decode("latin-1")
         version = next(line.split()[1] for line in text.splitlines() if line.startswith(".version"))
+        if b"tk_rows_f" in image and not self.rows:
+            return 218          # a card that does not take the kernels of the rows (the module of rows.ptx does not load)
         self.ptx_versions.append(version)
         if tuple(int(x) for x in version.split(".")) > self.max_ptx:
             return 222
         self._out(out).value = 0x5000
         return 0
 
+    FUNCTIONS = {b"tk_product_upper": 0x5001, b"tk_add_upper_double": 0x5002}
+    ROWS_FUNCTIONS = {b"tk_rows_f": 0x5003, b"tk_rows_heavy": 0x5004, b"tk_rows_gather": 0x5005, b"tk_rows_sums": 0x5006}
+
     def _cuModuleGetFunction(self, out, module, name):
-        self._out(out).value = {b"tk_product_upper": 0x5001, b"tk_add_upper_double": 0x5002}[name]
+        functions = {**self.FUNCTIONS, **(self.ROWS_FUNCTIONS if self.rows else {})}
+        if name not in functions:
+            return 500          # CUDA_ERROR_NOT_FOUND: this driver does not know the kernels of the rows (gpu_rows.attach)
+        self._out(out).value = functions[name]
         return 0
 
     def _cuModuleGetGlobal_v2(self, address, size, module, name):
@@ -339,7 +379,15 @@ class FakeDriver:
         def argument(i, kind):
             return kind.from_address(params[i]).value
         # (the driver copies the arguments when the kernel is launched, the work is done when the card gets to it)
-        if function == 0x5001:
+        if function in self.ROWS_FUNCTIONS.values():
+            import gpu_rows_fake
+            name = {v: k for k, v in self.ROWS_FUNCTIONS.items()}[function].decode()
+            arguments = gpu_rows_fake.copy_of(params)
+
+            def work():
+                gpu_rows_fake.launch(name, arguments)
+            touches = gpu_rows_fake.touches(arguments)
+        elif function == 0x5001:
             a, d, n, p = (argument(0, ctypes.c_uint64), argument(1, ctypes.c_uint64), argument(2, ctypes.c_int),
                           argument(3, ctypes.c_int))
 
@@ -378,7 +426,15 @@ class FakeDriver:
     def _cuEventCreate(self, out, flags):
         return self._handle(out)
 
+    def _first(self, stream):
+        """The stream that goes first (`run_first`) when the host waits for another one."""
+        if self.run_first is not None and stream != self.run_first:
+            self._run(self.run_first)
+
     def _cuStreamSynchronize(self, stream):
+        if not stream:
+            self._land()
+        self._first(stream)
         self._run(stream)
         return 0
 
@@ -387,6 +443,7 @@ class FakeDriver:
             return NOT_READY
         if self._still_at_work(stream, bool(self.queues.get(stream))):
             return NOT_READY
+        self._first(stream)
         self._run(stream)
         return 0
 
@@ -411,6 +468,7 @@ class FakeDriver:
         return 0
 
     def _cuCtxSynchronize(self):
+        self._land()
         self._run_all()
         return 0
 
@@ -423,7 +481,7 @@ class FakeDriver:
     def _cuStreamWaitEvent(self, stream, event, flags):
         """The work that is queued on `stream` after this waits for the record that `event` has now (its own stream is run up to it)."""
         record = self.records.get(event, 0)
-        if record:
+        if record and event not in self.ignore_waits:
             self._enqueue(stream, (), lambda: self._reach(event, record))
         return 0
 

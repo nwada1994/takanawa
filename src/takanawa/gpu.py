@@ -35,6 +35,7 @@ import os
 import sys
 import threading
 import time
+import weakref
 from pathlib import Path
 
 import numpy as np
@@ -48,9 +49,12 @@ USED = collections.Counter()        # what this process made on the card: sums, 
 # driver r525").  An older driver answers CUDA_ERROR_UNSUPPORTED_PTX_VERSION.
 PTX_DRIVER = {"8.0": 525}
 WAIT_LIMIT = 60.0       # seconds that a wait for the card may take (a block takes milliseconds); then the card is given up
-# The structure is too small for the card when W = cycles x measurements x p^2 is below this, times threads / 6 (the CPU's
-# product takes W / 5.9e11 s on 6 threads and the start of the card costs 0.12 s: docs/findings/gpu.md, "Break-even")
-SMALL = 1.5e11
+# The structure is too small for the card when W = cycles x n x p x (p + ROWS) is below SMALL x (threads / 6)^0.6: what the card saves
+# the CPU (the rows of the normal equations, ~ n p, and their product, ~ n p^2: 1.34e-12 W seconds on 6 threads) does not pay for its
+# fixed cost of 0.15 s (the start, the first copies, the sum back).  Measured on a GTX 1080 Ti and a Ryzen 5 3500: docs/findings/gpu.md
+SMALL = 1.2e11
+ROWS = 1700             # the rows cost as much as the product of a block with p + 1700 columns, per row of the data
+THREADS_EXPONENT = 0.6  # the CPU's time that the card saves, against the number of threads (the part that is not threaded does not shrink)
 HEADROOM = 256 * 2 ** 20            # free memory that is left on the card besides what the product asks for
 BAND_BYTES = 2 ** 26                # the rows of D that are copied to the host at a time when the sum is packed (`Product.finish`)
 LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x800
@@ -404,6 +408,7 @@ class Device:
             raise GpuError("no NVIDIA GPU that can run the kernel (compute capability 6.1 or higher)")
         self._local = threading.local()
         self.products = []
+        self.extras = weakref.WeakSet()  # what else holds memory on the card (gpu_rows.Rows): `close` and `forget` are theirs
         self.context = _c_void()
         self.module = _c_void()
         self.copy_stream = _c_void()
@@ -424,6 +429,9 @@ class Device:
             self.context_seconds = time.perf_counter() - started
             _stop_if_cancelled()
             self._load_module()
+            _stop_if_cancelled()
+            from . import gpu_rows
+            gpu_rows.attach(self)           # the kernels of the rows (a card that does not take them does the product only)
             _stop_if_cancelled()
             self.copy_stream, self.compute_stream = _c_void(), _c_void()
             for stream in (self.copy_stream, self.compute_stream):
@@ -570,6 +578,14 @@ class Device:
         for stream in streams or (self.copy_stream, self.compute_stream):
             self.poll(lambda stream=stream: self.drv.cuStreamQuery(stream), "the work on the card")
 
+    def release_extras(self):
+        """Give back what the rows hold on the card (the end of a run, the final su, a Product that is made again).  Never raises."""
+        for extra in list(self.extras):
+            try:
+                extra.close()
+            except Exception:       # noqa: BLE001
+                LOG.debug("closing the rows failed", exc_info=True)
+
     def close(self):
         """Return the module, the streams and the context (and the buffers that the Product made on it): the work that is
         queued on the streams is waited for first, so that nothing is freed under a running kernel.  Never raises.  A card that
@@ -589,16 +605,19 @@ class Device:
                 LOG.debug("cuCtxSetCurrent failed", exc_info=True)
             self.wait_for_the_queues()
         if self.hung or os.getpid() != self.pid:
-            for product in list(self.products):
+            for product in list(self.products) + list(self.extras):
                 product.forget()
             self.products = []
         else:
+            self.release_extras()               # (the rows of the card first: they read what the products hold)
             for product in list(self.products):
                 product.close()
             if not self.hung:                   # (a product waits for its own work first, and the card may stop to answer there)
                 for stream in (self.copy_stream, self.compute_stream):
                     if stream:
                         self.give_back(drv.cuStreamDestroy_v2, stream)
+                from . import gpu_rows
+                gpu_rows.detach(self)
                 if self.module:
                     self.give_back(drv.cuModuleUnload, self.module)
                 if getattr(self, "_retained", False):
@@ -613,7 +632,7 @@ class Device:
             self.bind()
         except GpuError:
             pass
-        for stream in (self.copy_stream, self.compute_stream):
+        for stream in [self.copy_stream, self.compute_stream] + [getattr(extra, "stream", None) for extra in list(self.extras)]:
             if stream and not self.hung:
                 try:
                     self.poll(lambda stream=stream: self.drv.cuStreamQuery(stream), "the work that is queued")
@@ -766,6 +785,14 @@ def finish():
     stays open for the process (a second run in it starts at once) and is given back when the process ends."""
     cancel_start()
     configure(False)
+    release_rows()
+
+
+def release_rows():
+    """The rows that the card made (gpu_rows.Rows) are given back: what they hold on the card and in page-locked memory is not
+    needed after the last cycle (the matrix of the final su is made in double on the CPU), and a run ends."""
+    if _device is not None and not _device.closed and not _device.hung:
+        _device.release_extras()
 
 
 def memory_needed(p, rows, workers, blocks=None):
@@ -882,12 +909,16 @@ class Product:
     @_driver_calls
     def add_double(self, matrix):
         """D += the upper triangle of `matrix` (p x p float64, C order), for a block that the host made in double.  Waits
-        for it (it is rare), so that the matrix may be freed when this returns."""
+        for it (it is rare), so that the matrix may be freed when this returns.  The copy is queued in the stream of the kernel
+        and the matrix is not touched until the wait ends: a copy from memory that is not page-locked (`cuMemcpyHtoD`) returns when
+        the bytes are in the driver's staging memory, "the DMA to final destination may not have completed", and it is not ordered
+        with the work of a stream that was made with CU_STREAM_NON_BLOCKING (Driver API, "API synchronization behavior", "Stream
+        synchronization behavior"; docs/findings/gpu.md)."""
         d, drv = self.device, self.device.drv
         d.bind()
         if not self.scratch:
             self.scratch = d.alloc(8 * self.p * self.p)
-        drv.check(drv.cuMemcpyHtoD_v2(self.scratch, _address(matrix), 8 * self.p * self.p), "cuMemcpyHtoD")
+        drv.check(drv.cuMemcpyHtoDAsync_v2(self.scratch, _address(matrix), 8 * self.p * self.p, d.compute_stream), "cuMemcpyHtoDAsync")
         count = self.p * self.p
         d.launch(d.add_double, ((count + 255) // 256, 1, 1), (256, 1, 1),
                  [_dev_ptr(self.d_pointer), _dev_ptr(self.scratch), _c_int(self.p)], d.compute_stream)
@@ -895,31 +926,34 @@ class Product:
         USED["blocks in double"] += 1
 
     @_driver_calls
-    def finish(self, out):
+    def finish(self, out, stage=None):
         """Wait for everything queued, and copy D into `out`: p x p float64 in C order (all of D), or the upper triangle by rows
         (one dimension, p (p + 1) / 2 float64: the packed sum that the CPU's route makes, `product_tiles`).  The packed one is
-        taken in bands of rows and packed as they come (`_packed`): the host never holds a p x p matrix."""
+        taken in bands of rows and packed as they come (`_packed`; `stage` the page-locked memory that the bands go through, if
+        the slots are not there for it): the host never holds a p x p matrix."""
         d, drv = self.device, self.device.drv
         d.synchronize()
         p = self.p
         if out.ndim == 2:
             drv.check(drv.cuMemcpyDtoH_v2(_address(out), self.d_pointer, 8 * p * p), "cuMemcpyDtoH")
         else:
-            self._packed(out)
+            self._packed(out, stage)
         for slot in self.slots:
             slot.busy = False
         with self.lock:
             self.idle = list(self.slots)
         USED["sums"] += 1
 
-    def _packed(self, out):
-        """D (all the work on the card is done) into `out`, the packed upper triangle, in bands of rows.  The bands go through the
-        page-locked memory of a slot (its rows are done with: the two halves of it are two bands), the card copies one band while
-        the host packs the one before, so that the host does no more than the copy of the whole of D took.  Where there is no
-        slot, or a slot is too small for a row of D in each half, through a band of BAND_BYTES of pageable memory, one after the
-        other."""
+    def _packed(self, out, stage=None):
+        """D (all the work on the card is done) into `out`, the packed upper triangle, in bands of rows.  The bands go through
+        page-locked memory, `stage` = (address, bytes) or the memory of a slot (its rows are done with): the two halves of it are
+        two bands, the card copies one band while the host packs the one before, so that the host does no more than the copy of
+        the whole of D took.  Where there is none, or it is too small for a row of D in each half, through a band of BAND_BYTES of
+        pageable memory, one after the other."""
         d, drv, p = self.device, self.device.drv, self.p
-        rows = self.rows // 4 if self.slots else 0              # (rows of D, 8 p bytes each, in half of a slot: 4 rows x p bytes)
+        if stage is None and self.slots:
+            stage = (self.slots[0].host_pointer, 4 * self.rows * p)    # (the rows of a slot are float32: 4 bytes each)
+        rows = 0 if stage is None else stage[1] // 2 // (8 * p)       # (rows of D, 8 p bytes each, in half of the memory)
         if rows < 1:
             rows = max(1, BAND_BYTES // (8 * p))
             band = np.empty((min(rows, p), p))
@@ -928,7 +962,7 @@ class Product:
                 drv.check(drv.cuMemcpyDtoH_v2(_address(band), self.d_pointer + 8 * i0 * p, 8 * (i1 - i0) * p), "cuMemcpyDtoH")
                 _pack_band(out, band, i0, i1, p)
             return
-        address = self.slots[0].host_pointer
+        address = stage[0]
         halves = [np.ctypeslib.as_array((ctypes.c_double * (rows * p)).from_address(address + 8 * rows * p * k)).reshape(rows, p)
                   for k in range(2)]
         bands = [(i0, min(i0 + rows, p)) for i0 in range(0, p, rows)]
@@ -949,12 +983,13 @@ class Product:
                 if k + 2 < len(bands):
                     issue(k + 2)
         finally:
-            try:
-                d.synchronize()     # (nothing is left on its way to a band when this returns, nor when it raises)
-            except Exception:       # noqa: BLE001 - when this raises, the error that is on its way is the one that matters
-                LOG.debug("the copies of the sum are not waited for", exc_info=True)
-            for event in events:
-                d.destroy_event(event)
+            if not d.hung:          # (a card that did not answer is not waited for again: another 60 s)
+                try:
+                    d.synchronize()     # (nothing is left on its way to a band when this returns, nor when it raises)
+                except Exception:       # noqa: BLE001 - when this raises, the error that is on its way is the one that matters
+                    LOG.debug("the copies of the sum are not waited for", exc_info=True)
+                for event in events:
+                    d.destroy_event(event)
 
     def abandon(self):
         """After a failure: wait for what is queued, so that no buffer is under a running kernel (not for a card that did not
@@ -1011,6 +1046,7 @@ def product(p, rows, workers=6, blocks=None):
             for kept in d.products:
                 if kept.p == p and kept.rows == rows and not kept.closed:
                     return kept
+            d.release_extras()                  # (the rows of a card hold memory too, for the p that is no more: a late ANIS makes p grow)
             for kept in list(d.products):       # (one that cannot be used again holds memory that the new one may need)
                 kept.close()
             if d.hung:                          # (the wait before the memory was freed ended without an answer)
@@ -1085,9 +1121,9 @@ def _give_up(text):
 
 def is_small(cycles, n, p, workers):
     """Whether the card would be slower than the CPU for `cycles` sums of n measurements and p parameters, with `workers`
-    threads on the CPU: the CPU's product takes W / (0.98e11 x threads) seconds, W = cycles x n x p^2, and the start of the card
-    0.12 s (SMALL, measured on a GTX 1080 Ti and a Ryzen 5 3500: docs/findings/gpu.md)."""
-    return cycles * n * p * p < SMALL * max(workers, 1) / 6
+    threads on the CPU: the rows and the product that the card saves the CPU take 1.34e-12 W s on 6 threads (W = cycles n p (p +
+    ROWS)) and the start and the copies of the card 0.15 s (SMALL, THREADS_EXPONENT: docs/findings/gpu.md)."""
+    return cycles * n * p * (p + ROWS) < SMALL * (max(workers, 1) / 6) ** THREADS_EXPONENT
 
 
 def plan(n_cycles, double_reason, native, p, n, workers):
@@ -1118,7 +1154,8 @@ def plan(n_cycles, double_reason, native, p, n, workers):
 
 def end_cycles(double_reason):
     """The end of the cycles: when no sum was made in single precision (the first cycle had to be made again in double), the
-    .lst says that the card was not used."""
+    .lst says that the card was not used.  What the rows hold is given back (`release_rows`) before the final su is made."""
+    release_rows()
     if wanted() and PLAN.state is None:
         not_used("the product was made in double precision" + (" (%s)" % double_reason if double_reason else ""))
 
@@ -1135,11 +1172,15 @@ def not_used(reason):
     _say(PLAN.inform, NOT_USED_LINE % reason)
 
 
+NOT_CHOSEN = object()       # for `normal_sums`: the card has not been chosen for this sum yet
+
+
 def choose(p, n, rows, workers):
     """The Product to make this sum of the normal equations on (p parameters, n measurements, blocks of `rows` rows, `workers`
     threads), or None for the CPU: when the card is not wanted, was given up, or the structure is too small.  The first call
-    decides and writes the line of the .lst (or the warning); later calls give the Product again (a kept one); a card that fails
-    now is given up for the rest of the run (`failed`)."""
+    decides and writes the line of the .lst that says why not, or the warning; the line that says that the card was used is
+    `made_on_card`'s, after its first sum; later calls give the Product again (a kept one); a card that fails now is given up for
+    the rest of the run (`failed`)."""
     plan = PLAN
     plan.on_card = False
     if plan.state == "cpu" or not wanted():
@@ -1165,11 +1206,17 @@ def choose(p, n, rows, workers):
             return None
         failed(error)
         return None
-    if first:
-        plan.state = "gpu"
-        plan.name = made.device.info.name
-        _say(plan.inform, USED_LINE % plan.name)
     return made
+
+
+def made_on_card(made):
+    """The card has made a sum of the normal equations (`made`: its Product): the first one is what the .lst says it was used for
+    (`choose` does not say it before: a first cycle that goes on in double precision, `end_cycles`, did not use the card)."""
+    PLAN.on_card = True
+    if PLAN.state is None and wanted():
+        PLAN.state = "gpu"
+        PLAN.name = made.device.info.name
+        _say(PLAN.inform, USED_LINE % PLAN.name)
 
 
 def failed(error):

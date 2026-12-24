@@ -367,10 +367,12 @@ def test_by_default_nothing_of_the_card_is_started_before_the_structure_is_known
     assert fake.count("cuInit") == 0 and gpu._thread is None and say.informed == [gpu.SMALL_LINE]
     say = Say().configure()
     gpu.begin()
-    gpu.plan(10, None, True, 2442, 89240, 6)
+    gpu.plan(10, None, True, 2442, 90000, 6)
     assert gpu._thread is not None
-    made = gpu.choose(2442, 89240, 2048, 6)
+    made = gpu.choose(2442, 90000, 2048, 6)
     assert made is not None and fake.count("cuInit") == 1 and fake.retained[0] == 1
+    assert say.informed == []                       # (the line that says that the card was used waits for its first sum)
+    gpu.made_on_card(made)
     assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"]
 
 
@@ -384,8 +386,8 @@ def test_the_driver_can_be_started_early_and_the_context_waits_for_the_structure
     assert not gpu._thread.is_alive() and fake.count("cuDevicePrimaryCtxRetain") == 0
     gpu.configure(True)
     gpu.begin("driver")
-    gpu.plan(10, None, True, 2442, 89240, 6)
-    assert gpu.choose(2442, 89240, 2048, 6) is not None
+    gpu.plan(10, None, True, 2442, 90000, 6)
+    assert gpu.choose(2442, 90000, 2048, 6) is not None
     assert fake.retained[0] == 1 and fake.count("cuInit") == 1
 
 
@@ -405,15 +407,19 @@ def test_without_a_driver_the_thread_is_not_started_and_the_reason_is_known(monk
 # ---- what the plan decides and says
 
 def test_the_small_structure_line_and_its_threshold(fake):
-    """W = cycles x n x p^2 below 1.5e11 x threads / 6 is small (the card does not pay for its start)."""
-    assert gpu.is_small(10, 20000, 515, 6)          # 5.3e10
-    assert not gpu.is_small(10, 100000, 1529, 6)    # 2.3e12
-    assert gpu.is_small(10, 10000, 1000, 6) and not gpu.is_small(10, 10000, 1000, 3)     # fewer threads: the line is lower
-    assert not gpu.is_small(10, 15000, 1000, 6) and gpu.is_small(10, 14999, 1000, 6)     # 1.5e11 at 6 threads
+    """W = cycles x n x p x (p + 1700) below 1.2e11 x (threads / 6)^0.6 is small (the card does not pay for its start): the
+    structures of docs/findings/gpu.md that were measured, on each side of the line."""
+    assert gpu.is_small(10, 7726, 515, 6)           # 8.9e10: the card loses 0.03 s (measured)
+    assert not gpu.is_small(10, 7726, 515, 2) and not gpu.is_small(10, 7726, 515, 1)      # fewer threads: the line is lower
+    assert gpu.is_small(10, 4420, 344, 6) and gpu.is_small(10, 4420, 344, 1)               # 3.1e10 (a loss of 0.11 s and 0.00 s)
+    assert not gpu.is_small(10, 30000, 1529, 6) and not gpu.is_small(10, 100000, 1529, 6)  # 1.5e12 and more: the card gains seconds
+    assert gpu.is_small(10, 4000, 1000, 6) and not gpu.is_small(10, 5000, 1000, 6)          # 1.2e11 at 6 threads (p + 1700 = 2700)
+    line = gpu.SMALL * (1 / 6) ** gpu.THREADS_EXPONENT / (10 * 1000 * 2700)               # the number of measurements at one thread
+    assert gpu.is_small(10, int(line) - 5, 1000, 1) and not gpu.is_small(10, int(line) + 5, 1000, 1)
     say = Say().configure()
     gpu.PLAN.cycles = 10
-    assert gpu.choose(515, 20000, 2048, 6) is None
-    assert say.informed == [" ".join(["GPU: not used, the CPU is faster for a structure of this size"])]
+    assert gpu.choose(515, 8000, 2048, 6) is None
+    assert say.informed == [gpu.SMALL_LINE]
     assert gpu.choose(2442, 200000, 2048, 6) is None        # (decided: not asked again; the CPU is the run's)
     assert say.informed == [gpu.SMALL_LINE]
 
@@ -422,17 +428,32 @@ def test_a_big_structure_gets_the_card_and_one_line(fake):
     say = Say().configure()
     gpu.PLAN.cycles = 10
     made = gpu.choose(2442, 200000, 2048, 6)
-    assert made is not None
+    assert made is not None and say.informed == [] and say.warned == []        # (the line waits for the first sum that the card made)
+    gpu.made_on_card(made)
     assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"] and say.warned == []
     assert gpu.choose(2442, 200000, 2048, 6) is made        # the later sums: the same, and nothing more is said
+    gpu.made_on_card(made)
     assert len(say.informed) == 1
+
+
+def test_the_line_is_not_written_for_a_first_sum_that_the_card_did_not_make(fake):
+    """A first cycle that goes on in double precision (single.LostColumn) never reaches the card's sum: `end_cycles` says that the
+    card was not used, and there is no line that says that it was."""
+    say = Say().configure()
+    gpu.PLAN.cycles = 10
+    assert gpu.choose(2442, 200000, 2048, 6) is not None
+    gpu.end_cycles("the rows had to be made again in double")
+    assert say.informed == ["GPU: not used, the product was made in double precision (the rows had to be made again in double)"]
+    assert gpu.PLAN.state == "cpu" and not any("(product of the normal equations)" in line for line in say.informed)
 
 
 def test_always_is_a_small_structure_on_the_card_too(fake, monkeypatch):
     say = Say().configure(wanted=True)
     monkeypatch.setenv("TAKANAWA_GPU", "always")
     gpu.PLAN.cycles = 10
-    assert gpu.choose(67, 1051, 256, 6) is not None
+    made = gpu.choose(67, 1051, 256, 6)
+    assert made is not None
+    gpu.made_on_card(made)
     assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"]
 
 
@@ -791,7 +812,9 @@ def test_a_driver_that_has_not_the_functions_is_too_old(monkeypatch):
 def test_a_name_that_is_not_utf8_is_shown_with_a_replacement(fake):
     fake.devices[:] = [gpu_fake.card(b"NVIDIA \xff\xfe Card")]
     say = Say().configure(always=True)
-    assert gpu.choose(2442, 200000, 2048, 6) is not None
+    made = gpu.choose(2442, 200000, 2048, 6)
+    assert made is not None
+    gpu.made_on_card(made)
     assert say.informed == ["GPU: NVIDIA \ufffd\ufffd Card (product of the normal equations)"] and say.warned == []
 
 
@@ -1017,6 +1040,46 @@ def test_a_block_beyond_floats_range_is_added_in_double_in_its_place(monkeypatch
     assert state["raised"] == 1 + 3                 # once in the CPU's run, once in each of the three of the GPU
     assert runs[0][0].tobytes() == runs[1][0].tobytes() == runs[2][0].tobytes()
     assert scaled_error(runs[0][0], cpu[0]) < 1e-5
+
+
+def add_double_before(self, matrix):
+    """`Product.add_double` as it was: the matrix is copied by `cuMemcpyHtoD`, in the legacy stream."""
+    d, drv = self.device, self.device.drv
+    d.bind()
+    if not self.scratch:
+        self.scratch = d.alloc(8 * self.p * self.p)
+    drv.check(drv.cuMemcpyHtoD_v2(self.scratch, gpu._address(matrix), 8 * self.p * self.p), "cuMemcpyHtoD")
+    count = self.p * self.p
+    d.launch(d.add_double, ((count + 255) // 256, 1, 1), (256, 1, 1),
+             [gpu._dev_ptr(self.d_pointer), gpu._dev_ptr(self.scratch), gpu._c_int(self.p)], d.compute_stream)
+    d.synchronize(d.compute_stream)
+
+
+def sum_of_a_double_block(monkeypatch, method=None):
+    driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(lazy=True, delay_pageable=True))
+    if method is not None:
+        monkeypatch.setattr(gpu.Product, "add_double", method)
+    made = gpu.product(60, 64, 2)
+    matrix = np.arange(3600.0).reshape(60, 60) + 1.0
+    made.start()
+    made.add_double(matrix)
+    out = np.empty((60, 60))
+    made.finish(out)
+    gpu_fake.close(driver)
+    return driver, out, np.triu(matrix)
+
+
+def test_a_block_made_in_double_is_copied_in_the_stream_of_its_kernel(monkeypatch):
+    """A copy from pageable memory (`cuMemcpyHtoD`) returns when the bytes are in the driver's staging memory and is not ordered with a
+    stream made with CU_STREAM_NON_BLOCKING (Driver API, "API synchronization behavior"): `add_double` queues the copy in the stream of
+    its kernel (a driver whose DMA lands late shows it)."""
+    driver, out, expected = sum_of_a_double_block(monkeypatch)
+    assert driver.count("cuMemcpyHtoD_v2") == 0 and np.array_equal(out, expected)
+
+
+def test_the_driver_that_lands_a_copy_late_shows_the_form_of_add_double_that_was(monkeypatch):
+    driver, out, expected = sum_of_a_double_block(monkeypatch, add_double_before)
+    assert driver.count("cuMemcpyHtoD_v2") == 1 and not np.array_equal(out, expected)
 
 
 @needs_gpu

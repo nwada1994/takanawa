@@ -24,23 +24,24 @@ TAKANAWA_PYTHON=3.12 scripts/bootstrap.sh     # another Python for the env
 
 ## The GPU (`takanawa --gpu`)
 
-`--gpu` makes the product of the normal equations (and the sum over the blocks of reflections) on an NVIDIA card (spec D-156,
-`docs/findings/gpu.md`). The kernel is `src/takanawa/native/product.cu`; what runs is its PTX, `src/takanawa/product.ptx`, which
-**is in git**: the NVIDIA driver compiles that text for the card when `--gpu` starts, so nothing of NVIDIA (no CUDA toolkit,
+`--gpu` makes the rows of the normal equations, their product and the sum over the blocks of reflections on an NVIDIA card (spec
+D-156, D-158, `docs/findings/gpu.md`). The kernels are `src/takanawa/native/product.cu` (the product) and `rows.cu` (the rows); what
+runs is their PTX, `src/takanawa/product.ptx` and `rows.ptx`, which **are in git**: the NVIDIA driver compiles that text for the card when `--gpu` starts, so nothing of NVIDIA (no CUDA toolkit,
 no cuBLAS) is needed to run takanawa, build the executable or run the tests, and the executable has none. `gpu.py` reaches the
 driver by `ctypes` (`libcuda.so.1`, `nvcuda.dll` of System32) and uses nothing else.
 
-Making the PTX is needed only when `product.cu` changes, on a Linux x86_64 machine, with the conda-forge packages of CUDA 12.0
+Making the PTX is needed only when `product.cu` or `rows.cu` changes, on a Linux x86_64 machine, with the conda-forge packages of CUDA 12.0
 in a folder of their own (not in `env/`, and not in git):
 
 ```sh
 .tools/bin/micromamba create -p .tools/cuda120 -c conda-forge --override-channels cuda-nvcc=12.0 gxx_linux-64=12 cuda-cudart-dev=12.0
 scripts/build_ptx.sh          # writes src/takanawa/product.ptx; CUDA_TOOLS=<folder> if it is elsewhere than .tools/cuda120
+scripts/build_ptx.sh rows     # writes src/takanawa/rows.ptx
 ```
 
 CUDA 12.0's nvcc is the one that is used because its PTX has `.version 8.0`, which the drivers of r525 (CUDA 12.0, 2022) and
 newer read; CUDA 12.9's PTX is the same but for `.version 8.8`, which needs r575. CUDA 13 cannot make code for Pascal (the
-GTX 10 cards). The first lines of the PTX say what it was made from (the SHA-256 of `product.cu` with its line ends made LF), and
+GTX 10 cards). The first lines of the PTX say what it was made from (the SHA-256 of the source with its line ends made LF), and
 `tests/unit/test_gpu_ptx.py` fails when the two differ, so a change of the source that was not followed by `scripts/build_ptx.sh`
 is found by every test run (also on a runner without a card). The order of the additions of the kernel is fixed in the source and
 in the PTX (`fma.rn`, `add.rn`, no atomic), so by the way it is made the sums are the same for any `-t`, any run and any card
@@ -61,8 +62,17 @@ several cards, a card without memory, a driver that is too old, errors in the mi
 call fails, and exceptions that ctypes raises), a card that does not answer, the thread that opens the card.  The fake can be a
 card that is slow to start (`FakeDriver(lazy=True)`: the copies and the kernels wait in the queue of their stream and run only
 when a query, a synchronisation or `cuStreamWaitEvent` asks for them, reading the host memory then, so that a wait that is
-missing in `gpu.py` gives wrong sums; most of the tests of `test_gpu.py` run with both fakes).  The tests marked `needs_gpu` (`tests/unit/test_gpu.py`) run the real kernel and are skipped where
-there is no card.  `scripts/dev/probe_gpu_product.py` measures the kernel, the start and the parts of a run.
+missing in `gpu.py` gives wrong sums; most of the tests of `test_gpu.py` run with both fakes).  Three more options show what a
+test of the real card cannot: `delay_pageable=True` (a copy out of memory that is not page-locked returns before it has landed, and
+lands when the legacy stream or the whole context is waited for, as the Driver API says; a copy that is not in the stream of its
+kernel gives wrong sums), `run_first` (the stream that the card runs first when the host waits for another one) and
+`ignore_waits` (events whose `cuStreamWaitEvent` does nothing: a wait between the rows and the product that is missing shows).
+`FakeDriver(rows=True)` has the kernels of the rows too, made on the CPU by `gpu_rows_fake.py` from the C++ kernel in double
+(`tests/unit/test_gpu_rows.py`: the arrangement, the numbers of the least squares, the failures, the order of the streams).  The
+tests marked `needs_gpu` (`tests/unit/test_gpu.py`, the `real` card of `test_gpu_rows.py`) run the real kernel and are skipped where
+there is no card.  `scripts/dev/probe_gpu_product.py` measures the kernel, the start and the parts of a run;
+`scripts/dev/probe_gpu_rows.py` the rows (accuracy against the CPU's, the time of each kernel, the memory of the card; `--log FILE`
+keeps the DEBUG log of `takanawa.gpu` and `takanawa.single`, which is where a run that went to the CPU says why).
 
 ## Building the executable
 

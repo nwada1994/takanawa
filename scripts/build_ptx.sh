@@ -1,5 +1,6 @@
 #!/bin/bash
-# Build takanawa's CUDA kernel (src/takanawa/native/product.cu) to PTX: src/takanawa/product.ptx.  Unlike the C++ library
+# Build takanawa's CUDA kernels (src/takanawa/native/product.cu, and rows.cu with `scripts/build_ptx.sh rows`) to PTX:
+# src/takanawa/product.ptx and rows.ptx.  Unlike the C++ library
 # of scripts/build_native.sh, the PTX is in git (it is 54 KB of text), so that nobody who runs takanawa, builds the executable
 # or runs the tests needs an NVIDIA tool; this script is run when product.cu changes, and a unit test
 # (tests/unit/test_gpu_ptx.py) fails when the PTX is not that of the source.
@@ -14,7 +15,7 @@
 # CUDA_HOST_CXX overrides the host compiler.  Extra flags for experiments: PTX_FLAGS (for instance "-DTK_CHUNK=0").  PTX_OUT
 # overrides the output file (an experiment is not given the name of the file that the test looks at).
 #
-# The first lines of the file say what it was made from and with (the test reads the hash): the SHA-256 of product.cu with
+# The first lines of the file say what it was made from and with (the test reads the hash): the SHA-256 of the source with
 # its line ends made LF, the compiler, the command.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -26,8 +27,9 @@ if [ -z "$tools" ]; then
 fi
 [ -n "$tools" ] || { echo "no CUDA 12.0 toolchain: set CUDA_TOOLS (scripts/build_ptx.sh, docs/development.md)" >&2; exit 1; }
 host="${CUDA_HOST_CXX:-$tools/bin/x86_64-conda-linux-gnu-g++}"
-source=src/takanawa/native/product.cu
-out="${PTX_OUT:-src/takanawa/product.ptx}"
+name="${1:-product}"
+source=src/takanawa/native/$name.cu
+out="${PTX_OUT:-src/takanawa/$name.ptx}"
 flags="-ptx -arch=compute_61 -fmad=false -O3 -Wno-deprecated-gpu-targets"
 # -fmad=false: the compiler makes no fused multiply-add of its own; the kernel writes every fmaf it wants (the order of the
 # additions is fixed in the source, so that the sums do not depend on the card).  No -use_fast_math, no -ftz.
@@ -38,10 +40,10 @@ hash=$(tr -d '\r' < "$source" | sha256sum | cut -d' ' -f1)
 release=$("$tools/bin/nvcc" --version | grep "^Cuda compilation tools")
 gcc=$("$host" -dumpfullversion)
 {
-  echo "// takanawa: the PTX of src/takanawa/native/product.cu, made by scripts/build_ptx.sh (docs/development.md); not to be edited."
-  echo "// product.cu sha256 (line ends LF): $hash"
+  echo "// takanawa: the PTX of src/takanawa/native/$name.cu, made by scripts/build_ptx.sh (docs/development.md); not to be edited."
+  echo "// $name.cu sha256 (line ends LF): $hash"
   echo "// $release; host compiler gcc $gcc (conda-forge)"
-  echo "// nvcc $flags -ccbin g++ ${PTX_FLAGS:-} product.cu"
+  echo "// nvcc $flags -ccbin g++ ${PTX_FLAGS:-} $name.cu"
   cat "$body"
 } > "$out"
-echo "$out $(wc -c < "$out") bytes, product.cu sha256 $hash"
+echo "$out $(wc -c < "$out") bytes, $name.cu sha256 $hash"

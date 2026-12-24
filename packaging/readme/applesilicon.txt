@@ -82,10 +82,10 @@ As shelxl. In the folder of the structure:
 
 With it in a folder of your PATH, type takanawa name.
 
---gpu (the product of the normal equations on an NVIDIA card, Linux and
-Windows) does nothing on a Mac: macOS has no CUDA driver. takanawa accepts it,
-says so in one line (** Warning: --gpu: no GPU used (macOS has no CUDA
-driver); the CPU does the work **) and goes on with the CPU.
+--gpu (the rows of the normal equations and their product on an NVIDIA card,
+Linux and Windows) does nothing on a Mac: macOS has no CUDA driver. takanawa
+accepts it, says so in one line (** Warning: --gpu: no GPU used (macOS has no
+CUDA driver); the CPU does the work **) and goes on with the CPU.
 
 In ShelXle, set the path of the SHELXL executable in the settings to the
 file takanawa where you put it. To go back to shelxl, set the path back.

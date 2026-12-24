@@ -1,6 +1,6 @@
 # 正規方程式の積を GPU（CUDA）で作る試作（issue #10 の 1 歩目、spec D-156）
 
-1 塊の行の単精度の積 Σ w g gᵀ（CPU では `ssyrk`）と、塊どうしの倍精度の和を、GTX 1080 Ti で作る自作のカーネルで作り、速さと精度を cuBLAS と CPU の両方と比べた。**この前半（「製品に入れた形」より前）は試作の記録**で、そのときは `--gpu` をコマンドラインに入れていなかった（切り替えは環境変数 `TAKANAWA_GPU_TRIAL=1` だけ。試験は `test_gpu_trial.py`、PTX は git の外の `_product.ptx`）。製品の `--gpu`（`TAKANAWA_GPU=always`、`tests/unit/test_gpu.py`、git の中の `product.ptx`）は後半の「製品に入れた形」に書いた。ブランチは `feat/gpu-product`。CCDC の値は書かない（構造の番号で指す）。入力と結果は Linux の `~/tmp/tk/gpu/`（試作）と `~/tmp/tk/gpu2/`（製品。git の外）。
+1 塊の行の単精度の積 Σ w g gᵀ（CPU では `ssyrk`）と、塊どうしの倍精度の和を、GTX 1080 Ti で作る自作のカーネルで作り、速さと精度を cuBLAS と CPU の両方と比べた。**この前半（「製品に入れた形」より前）は試作の記録**で、そのときは `--gpu` をコマンドラインに入れていなかった（切り替えは環境変数 `TAKANAWA_GPU_TRIAL=1` だけ。試験は `test_gpu_trial.py`、PTX は git の外の `_product.ptx`）。製品の `--gpu`（`TAKANAWA_GPU=always`、`tests/unit/test_gpu.py`、git の中の `product.ptx`）は後半の「製品に入れた形」に書いた。ブランチは `feat/gpu-product`。**行の生成もカードに載せた作業（D-158、`feat/gpu-rows`）は、末尾の「行をカードで作る」の節**（試作・製品の節の「行は CPU」は、その前の版の話）。CCDC の値は書かない（構造の番号で指す）。入力と結果は Linux の `~/tmp/tk/gpu/`（試作）、`~/tmp/tk/gpu2/`（製品）、`~/tmp/tk/gpurows/`（行。git の外）。
 
 ## 要約
 
@@ -493,3 +493,318 @@ CPU の run は 8.2 秒（R1 と wR2 の列は同じ）。偽のドライバの�
 - **cuBLAS の `sgemm`**の誤差は測っていない（`ssyrk` だけ）。
 - **GPU の 2 ブロック / SM のバリアの待ち**など、カーネルをさらに 2 割ほど速くする余地はある（cuBLAS の `ssyrk` の約 0.7 → 0.9）が、通しは行の生成が律速で、2506278 では効かない。大きい p（4884 以上）で効く。
 - 通しの時間の合格（17 秒）は 0.2 秒の余裕（16.73〜16.78 秒）。持ち主が重視するなら、行の生成か最後の倍精度の積に手を入れる。
+
+## 行をカードで作る（`takanawa --gpu`、2026-12-24、issue #10、D-158、ブランチ `feat/gpu-rows`）
+
+D-158（持ち主、2026-12-23）: 「`--gpu` では可能な限り計算を GPU に載せ、CPU とのデータの行き来を抑える」。上の「製品に入れた形」までは、行（F、|F|² の微分、ヤコビアンの転置、√w。2530724 で 1 サイクル約 3 GB）を CPU が作ってカードへ送っていた。ここでは**行の生成をカードに載せ**、1 サイクルにカードへ送るのは原子・疎なヤコビアン・数個の数（約 1 MB）、戻るのは D（和の行列）・yo・yc・反射ごとの数（Fc²、重み、…）だけにした。CCDC の値は書かない（構造の番号で指す。CCDC の原子や反射の数も書かない）。入力と結果は Linux の `~/tmp/tk/gpurows/`（git の外）。
+
+### 作り
+
+カーネルは `src/takanawa/native/rows.cu`（PTX は git の `src/takanawa/rows.ptx`。`scripts/build_ptx.sh rows`、CUDA 12.0 の nvcc）、ホスト側は `src/takanawa/gpu_rows.py`。`--gpu` で最初のサイクルの `normal_sums` の前に `gpu_rows.begin` が呼ばれ、カードの上の行が使えるときは、1 塊（最大 2048 反射）ごとに次の 5 つの命令が **カードの上の順番どおりに**並ぶ（ホストのスレッドは 1 本。行の生成に CPU のスレッドは要らない）。
+
+1. `tk_rows_f`（1 反射を 1 つのワープが受け持つ）: F と |F|²（原子の和は型ごとに double、sin・cos・exp は `rows.cpp` と同じ float の級数）、続けて**原子ごとの微分**（x、y、z、等方 U、占有率、U\*の 6 つ。12 個の float）を `grad`（反射 × 12 × 原子の数）へ。型ごとの和は、レーンがそれぞれの原子（j、j + 32、…）を受け持ち、最後にバタフライで足す（順は固定）。位相は**32 ビットの固定小数点**（座標・並進は 2⁻³² 回転単位、h·R は整数）で作り、積が 2³² を巻き戻るのが「整数の回転を落とす」ことになる（`fp32.md` の `Jp`。座標は最大 1.2e-10 回転、F と微分で同じ量だけ動く）。1 反射ごとの数（Fc²、重み、EXTI の m と倍率、SWAT の倍率と追加の列、√w、w·Fo、w·Fc²）も同じワープが倍精度で作る（`native_rows.build` の numpy と同じ式と順）。双晶と HKLF 5 では、測定の線を順に（線の順に）処理し、線ごとの微分に領域の割合を掛けて足し、強度は割合ごとの和から測定の強度にする。
+2. `tk_rows_heavy`: ヤコビアンの 1 行（独立パラメータ）が 5 つ以上の全パラメータの列で出来る列（無秩序の自由変数など）だけを、行 × 列ごとに 1 ワープで作る。
+3. `tk_rows_gather`（1 スレッドが 1 つの独立パラメータの列を、64 行ずつ）: ヤコビアンの疎な行（全パラメータの列の順に並べ直したもの。CPU が足す順と同じ）で `grad` の列を集め、双晶の割合の列、EXTI・SWAT の倍率と列を足し、√w を掛けて `rows` へ。yo = Σ w fo g と yc = Σ w c g は 64 行ごとに倍精度（行の順）で作る。
+4. `tk_rows_sums`: 64 行ごとの yo、yc を、順に足して全体に足す。
+5. 積のカーネル（`product.cu`）が `rows` を読み、D に足す。
+
+**2 本目の stream**: 行の生成（1〜4）は専用の stream、積は積の stream。`rows` は 2 組持ち、イベント（`ready`、`done`）で「行ができた」「積が読み終わった」を渡す。積は塊の順に 1 本の stream に入るので、D の和の順は変わらない。行の生成は積の影に入る。
+
+**グラフの外の決まり**（D-154、D-158）: (1) `check_rows` の見本の反射の行は**カードが作った行**（`Rows.sample`）を倍精度の行と比べる。(2) float の範囲を出た塊（|F|² が 3e38 を超える、NaN、重みが NaN）は、カードが旗を立て、**そのサイクルの和は今までの道（CPU の行 + カードの積）でやり直す**（警告なし。DEBUG のログ）。(3) 有限でない和、`require_identified`、コレスキーの失敗は今までのとおり（行列は同じ形で返る）。(4) カードの失敗（割り当て・起動・コピー・待ちの上限 60 秒）は `gpu.failed`（今までと同じ警告、CPU が続ける）。行のためのメモリが足りないだけのとき（`CUDA_ERROR_OUT_OF_MEMORY`）は警告なしで積だけをカードで作る。(5) 載せない物の理由は DEBUG のログ（`the rows are not made on the card: …`）。
+
+足し算の順は源（`rows.cu`）で決めてあり、PTX の丸めの指定（`.rn`）、`atom`/`red` が無いこと、`.approx` の命令が無いことを `tests/unit/test_gpu_ptx.py` が毎回見る。**同じ入力は、`-t`、回、カードの種類によらず同じビット**（`-t` はカードの道に効かない）。
+
+載せる物と載せない物: プレーン、EXTI、SWAT、ABIN（f_mask 経由）、双晶、HKLF 5 と、その組み合わせを載せた。載せない物は Debye-Waller 補正（NPD の原子の微分の列が反射ごとの複素数で来る。稀）、1 つの測定が 32 を超える線、領域が 16 を超える、群の操作（インバージョンと centring を除く）が 16 を超える（Fm-3m、Ia-3d など。パラメータが少なく CPU が速い）、回転が整数でない群。これらは今までの道（CPU の行 + カードの積）で動く。
+
+### 作りの試し（4 通り以上）
+
+2506278（p = 2441）の最初のサイクルを `scripts/dev/probe_gpu_rows.py bench` で繰り返し、各カーネルの時間（イベント。1 サイクルあたり ms）と `Rows.sums` の壁時間。最初の 3 行は、ほかの作業で CPU が埋まった機械での値（カーネルの時間はそれほど揺れないが壁時間は揺れる）。
+
+| 作り | F と微分 | gather | その他 | 壁時間 |
+|---|---:|---:|---|---:|
+| ① ワープ = 1 反射、レーン = 原子。位相は 64 ビット固定小数点、演算の表は全部グローバルメモリから、gather は 1 スレッドが 256 行（多くの列でできる行が 1 つあり、その行のスレッドが遅い） | 46 | **280** | | 約 430 |
+| ② gather を 64 行ずつの部分に分け、多い列（5 つ以上）を別のカーネル（`tk_rows_heavy`）、反射ごとの数を共有メモリへ | 46 | 8 | heavy 2 | 約 160 |
+| ③ F: 32 ビットの固定小数点、演算の表を反射ごとに共有メモリ、読み取り専用の配列に `__ldg`、等方の原子は exp を飛ばす（u = 0 なら 1 で、同じビット） | **24** | 8.5 | | 約 150 |
+| ④ F の書き込み: 原子ごとの 12 個の float を、float4 3 つで原子の番号の所へ書く / **32 原子ずつを共有メモリで揃えて 1.5 KB の連続で書く** | 20 / **13** | 9.3 | | 133 |
+| ⑤ D をページロックのメモリに持ち帰る（毎回 50 MB のページ割り当てを無くす） | 13 | 9.3 | | 117 |
+| ⑥ **行の生成と積を 2 本の stream で重ねる** | 14 | 9.6 | 積 84 | **104** |
+| ⑦ 双晶と HKLF 5 を足した後、レジスタ 80 → 64、共有メモリ 27 → 21 KB（1 つの SM に 4 ブロック） | 14.2 | 9.6 | | 106〜109 |
+
+④ の「連続で書く」は、レーンごとに 48 バイトの塊を書く形が、F のカーネルの残りの全部の 1.8 倍の時間（`-DTK_NO_WRITE` で書き込みを外した版が 8.5 ms、書き込みありが 24 ms）を食っていたのを見て替えた。D のページロックと 2 本の stream で壁時間が 133 → 117 → 104 ms。積のカーネルだけは約 84 ms。
+
+### 壊れ方の試験（本物のカード、本物のコマンドライン。行がカードの上にあるとき）
+
+`cli.main(["2333601", "-t6", "--gpu"])` を、ドライバの関数を 1 つだけ壊して回した（`~/tmp/tk/gpurows/failrun3.py`、`fails3.sh`。CCDC なので結果は `out/` の側にだけ書いた）。ドライバの呼び出しの数え方: `cuMemAlloc_v2` の 1 回目が D、2 回目からが行のバッファ。**どれも、終了コード 0、最後の R1 と wR2 が CPU の run と同じ、警告は画面と .lst に 1 行ずつ（出る場合）、カードのメモリは 3 MiB に戻る（`nvidia-smi`）**:
+
+| 壊し方 | 画面と .lst の警告（短縮） |
+|---|---|
+| ドライバが無い | `no GPU used (the NVIDIA driver (libcuda.so.1) is not installed)` |
+| 古いドライバ（`cuModuleLoadDataEx` が 222） | `no GPU used (the NVIDIA driver is too old for the kernel (PTX 8.0, driver r525 or newer is needed))` |
+| **行のモジュールだけ**読めない（2 回目の `cuModuleLoadDataEx`） | **警告なし**。積だけがカード（`.lst` の GPU の行は普通） |
+| 行の最初のバッファが OOM（`cuMemAlloc_v2` の 2 回目）、途中（5 回目）が OOM | **警告なし**。積だけがカード（行のバッファは返す。その run では行をカードで作ることをもうしない） |
+| 2 回目からの割り当てが全部 OOM | `the GPU failed in the product of cycle 1 (cuMemAlloc (11 MB): CUDA_ERROR_OUT_OF_MEMORY …)` |
+| `cuLaunchKernel` が 4 回目から / 61 回目から失敗（719） | `the GPU failed in the product of cycle 1 (cuLaunchKernel: CUDA_ERROR_LAUNCH_FAILED …)` |
+| `cuMemcpyHtoD_v2`（原子とヤコビアンの送り。直す前の形。今は `cuMemcpyHtoDAsync_v2`）が 4 回目から失敗 | `… failed in the product of cycle 3 (cuMemcpyHtoD: …)` |
+| `cuMemsetD32Async` が 13 回目から失敗 | `… cycle 1 (cuMemsetD32Async: …)` |
+| `cuStreamWaitEvent` が 21 回目から失敗 | `… cycle 1 (cuStreamWaitEvent: …)` |
+| 持ち帰った D に NaN / yo に NaN | （この時点では）**警告なし**。有限でない和は D-154 の安全策が倍精度でやり直す（毎サイクルなので遅い）。main の取り込み後は、CPU の行で和を作り直して有限なら**カードのせい**とし、警告 1 行でカードをやめる（末尾の節） |
+| カードが旗を立て続ける（`cuMemcpyDtoH_v2` の 4 バイトを 1 に） | **警告なし**。毎サイクル、今までの道（CPU の行 + カードの積） |
+| ストリームが終わらない（`cuStreamQuery` が NOT_READY。上限 3 秒にして） | `… cycle 1 (the GPU did not finish the work on the card in 3 seconds)` |
+| `--gpu --gpu`、`--gpu name`（名前の前） | 警告なし、GPU の行が 1 つ |
+| `--gpu=1` / 名前なしの `--gpu` | ` ** Bad command line **`、終了コード 1 / 使い方、終了コード 0 |
+| 実行中に `name.fin` ができる | 止まる。終了コード 0 |
+| Ctrl-C（SIGINT）を 2、4、6 秒で | 終了コード 130。カードは 3 MiB に戻る |
+
+偽のドライバ（`tests/unit/gpu_fake.py` の `rows=True`、`gpu_rows_fake.py`: 行のカーネルを CPU の倍精度のカーネルとヤコビアンの疎な行で動かす）の単体試験は、この全部と、旗、`KeyboardInterrupt`、メモリの返し、`check_rows` が受け取る行がカードの物であることを見る（GPU の無い機械でも通る）。
+
+### 確かめた文書（行をカードで作る作業）
+
+CUDA 12.9.1 の文書（`docs.nvidia.com/cuda/archive/12.9.1/`。文字にしたものは `scratchpad/cudadocs/` と `drvapi/`）と、nvcc は 12.0.76（PTX の作り。`scripts/build_ptx.sh rows`）。
+
+| 文書 | 節 | 確かめたこと | 効いた所 |
+|---|---|---|---|
+| Programming Guide | Read-Only Data Cache Load Function（`__ldg`）、Global Memory | 計算能力 5.0 以上で、カーネルの間ずっと読み取り専用の物は `__ldg` で L1/テクスチャのキャッシュを通る。`const __restrict__` の付いたポインタなら、コンパイラが自分で見つけることもある | `rows.cu` の読み取り専用の配列の読み（原子・反射・演算の表）に `__ldg`。構造体の中のポインタには `restrict` が付けられないので明示した（初版は `__ldg` が無く、③で他の変更と一緒に入れて F が 46 → 24 ms） |
+| Programming Guide | Warp Synchronize Functions（`__syncwarp`）、Warp Shuffle（`__shfl_xor_sync`） | sm_6x 以下では、`mask` の全スレッドが**収束して**同じ `__syncwarp` を実行する。`__syncwarp` はメモリの順も保つ（同じワープのスレッドがメモリ経由で渡せる） | ワープ全体が必ず通る所にだけ置いた（`tk_rows_f` の早い `return` は 1 ワープまるごと）。共有メモリの表とタイルを渡すのに使う |
+| Programming Guide | Compute Capability 6.x（SM の構成）、Shared Memory | 6.1 は L1/テクスチャが 48 KB、共有メモリが SM あたり 96 KB（1 ブロック 48 KB まで） | 共有メモリを 21 KB（レジスタ 64 個）にして 1 つの SM に 4 ブロック（27 KB だと 3 ブロック） |
+| Programming Guide | `__global__` function parameters | 引数は定数メモリで渡り、古い構造は 4 KB まで（Volta から 32 KB） | 引数の構造体 `RowsParams` は 712 バイト（ptxas の `cmem[0]` 1032 から運転手の 320 を引いた値。試験が見る） |
+| Driver API | Stream Management（`cuStreamWaitEvent`）、Event Management（`cuEventRecord`） | イベントは何度でも記録し直せて、`cuStreamWaitEvent` は**呼んだ時に最後に記録された**状態を待つ。1 回目の記録の前は空の仕事 | `ready[2]`、`done[2]` の再利用。3 つ目の塊から前の積の `done` を待つ（最初の 2 塊は待たない） |
+| Driver API | Stream synchronization behavior（レガシーの既定ストリーム）、API synchronization behavior（Memcpy） | レガシーの既定のストリームは、**非ブロックのストリームとは同期しない**。同期の `cuMemcpy…` は既定のストリームを通る。device → host は終わってから戻る | 2 本の非ブロックのストリームの仕事は、`cuMemcpyDtoH_v2`（同期）の前に `synchronize` で待つ（`Rows.sample`、`sums`）。**原子の送りを同期の `cuMemcpyHtoD_v2` にしたのは誤り**（ページ可能なメモリからの同期のコピーは、中継のメモリに写した時点で戻り、DMA の完了は保証されず、非ブロックのストリームとも順序が付かない。レビューの指摘 1）。末尾の「直しとマージ」で `cuMemcpyHtoDAsync_v2` に直した |
+| nvcc ユーザーガイド | `--prec-div`、`--prec-sqrt`、`--fmad` | 既定は IEEE の丸め（`--prec-div=true`、`--prec-sqrt=true`）。`--fmad=false` で FMA を勝手に作らない | 倍精度の `/` と `sqrt` は `div.rn.f64`、`sqrt.rn.f64`。`-fmad=false` で `fmaf` を明示（前の作業と同じ） |
+| PTX ISA | `cvt`（丸めの指定） | 整数から float への変換は丸めの指定が要る（`.rn`） | `(float)(int)位相` が `cvt.rn.f32.s32`（PTX の中で確かめた: `tests/unit/test_gpu_ptx.py` は、`add`、`sub`、`mul`、`fma`、`div`、`sqrt` が全部 `.rn` であること、`.approx`、`atom`、`red`、`.func`、`.ftz` が無いことを見る） |
+
+### 精度
+
+**行**（`scripts/dev/probe_gpu_rows.py compare`。最初のサイクルの、散らした 6 か所の反射の行を、倍精度の行（CPU）と比べる）: 列ごとの rms（差 / 倍精度の行）の最大。CPU の float32 の行とカードの行の比が 1 前後（カードの位相は固定小数点なので入力の丸めが違う）。
+
+| 入力 | p | CPU の float32 | カード | カード / CPU |
+|---|---:|---:|---:|---:|
+| CCDC 2333601 | 1528 | 5.0e-7 | 5.0e-7 | 0.99 |
+| CCDC 2506278 | 2441 | 9.5e-7 | 1.1e-6 | 1.17 |
+| COD 2243787（EXTI） | 280 | 2.6e-7 | 2.6e-7 | 0.98 |
+| COD 2023477（EXTI） | 405 | 2.8e-7 | 3.0e-7 | 1.09 |
+| swat-t-p212121-79（SWAT） | 56 | 2.4e-7 | 2.6e-7 | 1.10 |
+| COD 2243787 の双晶 | 280 | 1.4e-6 | 1.3e-6 | 0.99 |
+| COD 2023091（HKLF 5） | 187 | 3.0e-7 | 3.2e-7 | 1.08 |
+| COD 2023092（HKLF 5） | 53 | 2.4e-7 | 2.5e-7 | 1.05 |
+
+誤差は CPU の float32 の行の 1.2 倍以内（指示の線は 2 倍）。
+
+**1 サイクルの和**（同じ比べ。CPU の倍精度の行から作った和を基準に、`N` の上三角のフロベニウス相対誤差、yo と yc はノルムに対する相対）: カードは CPU の float32 と同じか少し小さい（例: 2333601 は N 1.10e-7 対 1.14e-7、yo 9.4e-8 対 1.0e-7、yc 1.4e-7 対 1.5e-7。2506278 は 6.8e-8 対 8.0e-8）。反射ごとの Fc²（最大の相対誤差。平均の 1e-4 以下は 1e-4 に切って）と重みの誤差も同じ程度（2333601: Fc² 1.5e-5 と 1.5e-5、重み 1.8e-6 と 2.1e-6）。
+
+**通し**（`scripts/dev/compare_single.py`。既定の takanawa と `TAKANAWA_DOUBLE=1` の差。同じ入力・L.S. で `TAKANAWA_GPU=always`。CCDC の 2 件と COD の 22 入力、L.S. 0、1、10（CCDC は 0、1、3、10）の 73 行。入力は上の「通し（倍精度の takanawa との差）」と同じ）:
+
+| | 値 / su の最大 | su の相対の最大 | R1、wR2、GooF の差の最大 | 1e-3 su までのサイクル数 | 最後まで単精度 |
+|---|---:|---:|---|---|---|
+| CPU の単精度（前の表） | 4.9e-5 | 5.7e-6 | 8.2e-9、1.6e-9、3.4e-8 | | 全部 |
+| **行をカードで**（双晶と HKLF 5 も） | **4.5e-5** | **3.1e-6** | 8.2e-9、1.5e-9、3.3e-8 | **全部同じ** | **全部** |
+
+双晶（COD 2243787）と HKLF 5（2023091、2023092）の行がカードの上なのが、この表の最後の版（双晶と HKLF 5 はそれ以前の版ではカードの上に無く、CPU の行だった）。この 3 つの値 / su の最大は 9.6e-6 以下で、CPU の単精度の同じ行（9.5e-6 以下）と同じ程度。CCDC 2530724（p = 6611）は L.S. 1 で値 1.0e-5 su、su 1.1e-6、L.S. 3 で 9.8e-6 su、7.0e-7（CCDC の 2 件の最大は 1.2e-5、3.1e-6）。
+
+単体試験（`tests/unit/test_native_paths.py`、`test_hklf5_rows.py`、`test_twin_*.py`、`test_exti_*.py`、`test_swat*.py`、`test_abin_*.py`、`test_single_product.py` など 615 件）を `TAKANAWA_GPU=always` で本物のカードで回して全部通る（行をカードで作った和が 92 回で、どれも行が載った）。
+
+### 時間
+
+条件: Linux（Ryzen 5 3500、6 コア、GTX 1080 Ti、ドライバ 580.196）、`-t6`、L.S. 10、`flock -x`（ほかの作業の無い機械。各 run の前に CPU が 92% 以上空くのを待つ）、CPU（`--gpu` 無し）・**今まで**（`--gpu`。行は CPU、積はカード。dbc7dbf）・**新**（行もカード。7f9e447）を交互に。壁時間（秒）、中央値（最小〜最大）。ログは Linux の `~/tmp/tk/gpurows/f_*.log`、`repeat_new.log`。
+
+| 構造（p、L.S.） | 回数 | CPU | 今まで | **新** | 新 / CPU |
+|---|---:|---|---|---|---:|
+| CCDC 2506278（2442、10） | 5 + 8 | 26.67（26.60〜28.03） | 17.09（17.02〜17.22） | **15.13**（15.06〜15.19、別の 8 回は 14.79〜14.98。1 回だけ 26.34） | 0.57 |
+| CCDC 2333601（1529、10） | 5 | 8.39（8.37〜11.02） | 7.05（7.01〜7.11） | **6.48**（6.45〜6.49） | 0.77 |
+| CCDC 2530724（6611、10） | 1 | 244.7 | 159.2 | **154.1** | 0.63 |
+| COD 2023249（515、20） | 10 | 2.04 | 2.04 | 2.05（小さいので CPU。`GPU: not used` の 1 行） | 1.00 |
+| COD 2244034（344、20） | 10 | 1.35 | 1.34 | 1.35（同上） | 1.00 |
+| COD 2243923（67、10） | 10 | 0.64 | 0.64 | 0.64（同上） | 1.00 |
+
+- 2506278 の「1 回だけ 26.34」: 5 回目の 1 回（CPU の時間と同じ）。同じ条件の別の 8 回（14.79〜14.98）には無く、画面が残っていないので原因は分からない（機械の負荷の瞬間か、カードが使われなかったか）。
+- カードの最大の使用量（`nvidia-smi` を 100 ms ごと、context 込み）: 2506278 は 297 MiB（今まで 351）、2333601 は 221（259）、2530724 は 757（895）。
+- 目標（`normal_sums` に当たる時間が、カードのカーネル（積と和）の時間の 1.3 倍以下）: **2506278 で `Rows.sums` 10 回が 1.04 秒、積のカーネルが 0.92 秒（比 1.13）、2530724 で 8.46 秒と 7.70 秒（比 1.10）**（`probe_gpu_rows.py split`。積のカーネルの時間は、カードのイベント。行のカーネルは積と重なるので、積のカーネルの時間の外に出るのは行の最初の塊と、D などを持ち帰る分だけ）。今まで（`normal_sums_gpu`）は 2506278 で 3.1 秒、2530724 で 15.3 秒。
+- 1 サイクルの内訳（`probe_gpu_rows.py bench`、2506278、p = 2441、静かな機械）: `Rows.sums` の壁時間 103.9 ms（最小 103.7）。カーネルのイベントの時間は、F と微分 14.5、gather 10.1、積 93（2 本の stream が重なるので、積の時間は行のカーネルと取り合った分を含む。行を重ねる前の積だけは 84 ms）。2530724（p = 6610）は 840 ms（最小 839）、F 53、gather 43、積 765。乱数の構造（`memory` コマンド、反射は 15 p）の p = 4878 で 1 サイクル 269 ms のうち積が 249 ms、p = 9999 で 2128 ms のうち積が 2011 ms で、**行の生成は積の中に隠れる**（壁時間は積の 1.05〜1.1 倍）。
+
+### 小さい構造の判定（行をカードで作るとき）
+
+`--gpu` を付けた小さい構造の run（`TAKANAWA_GPU=always` でカードを使わせた）と CPU の run を、L.S. 10 で、`-t6` で 12 構造（3 回ずつ交互、`~/tmp/tk/gpurows/f_thr6.log`）、`-t1`、`-t2` で 3 構造:
+
+| 構造 | n | p | `-t6` カード − CPU（秒） | `-t1` | `-t2` |
+|---|---:|---:|---:|---:|---:|
+| COD 1570811 | 105 | 12 | +0.15 | | |
+| COD 2243923 | 1051 | 67 | +0.14 | | |
+| COD 2022948 | 1411 | 88 | +0.12 | | |
+| COD 2244157 | 1980 | 110 | +0.12 | | |
+| COD 2023085 | 2887 | 105 | +0.13 | +0.10 | +0.12 |
+| COD 2023450 | 2752 | 218 | +0.13 | | |
+| COD 2243994 | 3777 | 268 | +0.11 | | |
+| COD 2023475 | 5484 | 274 | +0.10 | | |
+| COD 2243787 | 6797 | 280 | +0.10 | | |
+| COD 2244034 | 4420 | 344 | +0.11 | 0.00 | +0.06 |
+| COD 2023249 | 7726 | 515 | +0.03 | **−0.27** | **−0.10** |
+| CCDC 2333601 | （書かない） | 1529 | **−1.89** | | |
+
+（n は COD の測定の数。CCDC の n は書かない。）固定の損は 0.15 秒（立ち上げ、最初のコピー、和を持ち帰る分）。得は、CPU が行と積に使う時間で、**行は n·p に、積は n·p² に比例する**: 損得の差 = 0.15 − (a · サイクル数 · n · p + b · サイクル数 · n · p²)（`-t6`）を 2333601 と 2023249 の 2 点で合わせると a = 2.3e-9、b = 1.34e-12（秒）で、ほかの 5 構造の損（+0.10〜+0.13）を ±0.01 で当てる。式にすると、`-t6` で得 = 1.34e-12 · W、W = サイクル数 · n · p · (p + 1700)。`-t` が小さいと CPU が遅い分、得が大きい（2023249 で 6、2、1 スレッドの得が 0.12、0.25、0.42 秒: スレッド数の −0.6 乗）。
+
+> **GPU を使うのは W ≥ 1.2e11 × (スレッド数 / 6)^0.6 のとき**（`gpu.is_small`。今までは W = サイクル数 · n · p² ≥ 1.5e11 × スレッド数 / 6）。上の 15 の測定（12 + 3）に当てると、損になる所（+0.03 の 2023249 の `-t6` を含む）は CPU、得になる所は GPU になる（2023249 の `-t1`、`-t2` は GPU、2244034 の `-t1` は損得なしの CPU）。今までの式は 2023249 の `-t1` で CPU（得を逃す）、新しい式は逃さない。
+
+載せない入力（Debye-Waller の補正、1 つの測定が 32 線を超える、操作が 16 を超える群）は積だけがカードなので、得は積の分（b の項）だけで、この式では損になりうる（境のあたりで +0.1 秒以下）。
+
+### カードのメモリ
+
+`probe_gpu_rows.py memory --p N`（乱数の構造。異方性の原子 N / 9 個、反射 15 p、2 つの操作）の、自分のプロセスの確保量（`cuMemGetInfo` の差。context の約 160 MiB は別）:
+
+| p | D と積のバッファ | 行（`grad` + 2 組の行 + ほか） | 合計（context 込みの目安） | 1 サイクル（積） |
+|---:|---:|---:|---:|---:|
+| 4878 | 182 MiB | 152 MiB | 約 0.5 GiB | 269 ms（249） |
+| 6597（反射 18 p） | 334 MiB | 200 MiB | 約 0.7 GiB | 730 ms（680） |
+| 9999 | 764 MiB | 304 MiB | 約 1.2 GiB | 2128 ms（2011） |
+
+実構造の run の `nvidia-smi` の最大（context 込み、100 ms ごと）は 2530724（p = 6611）で 757 MiB（今まで 895）。式: D = 8 p² バイト（半分は使わない）、行 = 2 組 × 2048 × p × 4 バイト、`grad` = 2048 × 12 × 原子の数 × 4 バイト、反射ごとに約 80 バイト。**p = 4884 も 10000 も 8 GB のカードに収まる**（p = 10000 で 1.2 GiB）。D だけで 8 p² なので、8 GB に入る p は約 2 万まで（D と積のスクラッチで 16 p²）。（持ち帰る D をページロックの 8 p² バイトで持つ形は、末尾の「直しとマージ」で、詰めた三角を 2 × 16 MiB のページロックの帯で受ける形に替えた。ホストは p × p を持たない。）
+
+### 次の段への注意と秒の見込み（cProfile、2 つの構造、`--gpu`、`-t6`）
+
+行をカードで作ったあとの 1 回の run（2506278、14.4 秒。`~/tmp/tk/gpurows/f_prof.log`、`f_split.log`）と 2530724（152 秒。`f_prof2.log`、`f_split2.log`）で、時間が残っている所:
+
+| 所 | 2506278 | 2530724 | カードの上に載せたときの見込み |
+|---|---:|---:|---|
+| サイクルのカード（行・積・D を持ち帰る） | 1.0 秒（10 回） | 8.5 秒 | — （この作業。積のカーネルの 1.1 倍） |
+| **最後の su の行列**（倍精度の行と積、CPU） | **2.5 秒** | **21 秒** | D-158 で float でもよい。行（カードで作れる）と積（カード）で 2506278 は約 0.15 秒、2530724 は約 1 秒。su の誤差の測りと、相関が強い所だけ倍精度にする検査が要る |
+| 行だけの計算（F と |F|²。`intensities`、Fourier・.fcf・統計のため、倍精度）| 0.96 秒（8 回） | 未測定 | `tk_rows_f` の位相 1 だけ（倍精度の位相で）: カードで 0.05 秒ほど。2506278 で 0.9 秒の得 |
+| コレスキー分解と解（`do_scale_shifts`、dpotrf） | 0.85 秒（10 回） | 未測定 | 倍精度の `potrf` は p = 2441 で 5e9 flop、1080 Ti（倍精度 0.35 TFLOPS）で約 15 ms + D の行き来 5 ms で、CPU の 85 ms より短い: 0.6 秒の得。D をカードに残せば行き来は無い |
+| 逆行列（`lapack.inverse`、dpotri） | 0.80 秒（12 回） | 未測定（p = 6611 で 1 回 約 5 秒の見込み） | p³ の倍精度。2506278 は CPU と同じ程度で、得は小さい（0.4 秒） |
+| restraint の行を足す（`restraints.add_to`、密な行列） | 小さい | **46 秒（10 サイクル）** | 行をカードで作る前から CPU の仕事（D-157 の restraint の高速化）。D をカードに置けば、疎な restraint の行の足し込みはカードで作れる |
+| restraint の評価（`evaluate_rigu` など） | 小さい | 17 秒 | 同上（CPU の Python と numpy の仕事） |
+| 差フーリエ・.fcf・サイクルの表・原子の一覧 | 2.1 + 1.4 + 1.3 + 0.3 秒 | 未測定 | カードの仕事ではない（cctbx の FFT、Python の表） |
+
+2506278 で、カードに載せられる所（最後の su 2.4 秒、Fc だけ 0.9 秒、コレスキー 0.6 秒、逆行列 0.4 秒）を全部載せると約 4.3 秒の得で、14.4 秒が約 10 秒になる（残りは差フーリエ、.fcf、表、Python の読み込みと立ち上げ）。2530724 は、152 秒のうち **restraint が 63〜66 秒、最後の su が 21 秒、逆行列と共分散が数十秒**で、行のカードはもう効かない（サイクルのカードは 8.5 秒）。この構造で CPU に圧勝するには、restraint の行の足し込みと評価、最後の su の行列、逆行列が先。
+
+D をカードに残す形（次の段のコレスキー）への注意: 今は D（8 p² バイト。詰めた三角で受けるので、ホストが受けるのは p = 2441 で 24 MB、p = 6611 で 175 MB。持ち帰りは 1 サイクル p = 2441 で約 4 ms、p = 6611 で約 30 ms）を毎サイクル持ち帰る。コレスキーまでカードの上にするとこの行き来が無くなり、解（p 個の数）だけが戻る。restraint の行（疎）を D にカードの上で足すには、restraint の行の p 列の数と列の番号をカードへ送る（1 サイクル数 MB）。
+
+### 試験（行をカードで作る作業）
+
+- **新しい単体試験**: `tests/unit/test_gpu_rows.py`（偽のドライバ `gpu_fake.FakeDriver(rows=True)` の上で、カードのカーネルの代わりに `gpu_rows_fake.py`（C++ の倍精度のカーネルとヤコビアンの疎な行）が動く。GPU の無い機械で全部通り、本物のカードがあれば同じ試験が本物のカードでも動く）: ヤコビアンの疎な行と原子の 12 個の並び、プレーン・EXTI・SWAT・ABIN・双晶・EXTI と双晶・HKLF 5 の 3 件で、行をカードで作った和が CPU の単精度の和（`state(r, True)`、各部が最大の値の 1e-5 以内）と合うこと、載せない物（DW）は載らず積だけがカードに行くこと、`-t` と回によらず同じビット、`check_rows` の見本がカードの行であること、その列が雑音のとき倍精度に落ちること、カードの失敗（割り当て、起動、コピー、memset、イベント、持ち帰り）で CPU の結果とバイト単位で同じになり警告 1 行で後始末をすること、旗（float の範囲）で今までの道に戻ること、`KeyboardInterrupt` のあとカードが使えること、行のメモリだけが足りないとき警告なしで積だけをカードで作ること、行のモジュールが読めない（偽のドライバが知らない）ときも同じこと、小さい構造の線。`test_gpu_ptx.py` は 2 つの PTX（源の SHA-256、命令の丸め、`.approx`・`atom`・`.func` が無いこと、パッケージに入ること）。
+- **Mac**（`tests/unit`、`tests/regression`、`tests/test_blas3_product.py`、最後のコミット）: 5492 通過、32 skip（本物のカードの試験）。
+- **Linux（GTX 1080 Ti）**: 本物のカードの単体試験（`test_gpu_rows.py`、`test_gpu_ptx.py`、`test_gpu.py`、`test_gpu_run.py`、`test_native_paths.py`）169 件が通る。**`TAKANAWA_GPU=always`（全部の run がカードを使う。4 並列で 1 枚を分け合う）で、既定の試験 8136 通過・38 skip・2 xfail・失敗 0（24 分）、slow の試験 1971 通過・19 skip・17 xfail・失敗 0（2 時間）**。`--gpu` 無し（環境変数も無し）の既定の試験は 8136 通過・38 skip・2 xfail・失敗 0（16 分。slow の `--gpu` 無しは回していない: `--gpu` 無しの出力は上の 20 件で main と同じ）。前の版（行は CPU）の同じ試験は 8081 と 1971。双晶、HKLF 5、EXTI、SWAT、ABIN の単体試験（`test_native_paths.py`、`test_hklf5_*`、`test_twin_*`、`test_exti_*`、`test_swat*`、`test_abin_*`、`test_single_product.py`、`test_fork_blocks.py` の 615 件）は、`always` で本物のカードで通り、行をカードで作った和が 92 回。
+- **`--gpu` 無しは main と 1 バイトも変わらない**: main（50c3ff3）と最後の版で、COD の 18 件と CCDC の 2 件の `.res`、`.lst`、`.fcf`、画面、終了コードを、時刻・時間・メモリの行を除いて比べた（`-t6`、`~/tmp/tk/gpurows/identity3.py`）: **20 件全部で同じ**。
+
+## 直しとマージ（2026-12-24、`feat/gpu-rows`、レビューの指摘と `main`（edc851f）との合わせ）
+
+前の節の作業のレビュー（Opus、読み取りだけ）の判定は「直しのあとマージしてよい」（式に、黙って違う結果になる食い違いは無い。マージの前に直すのは指摘 1 と 2、3 と 4 も同じときに）。ここは、その直し、`main`（`--gpu` の積と、メインメモリの削減 D-159 が入っている）の取り込み、本物のカードでの確かめ、合わせたあとの時間。CCDC の値と反射の数は書かない。入力と結果は Linux の `~/tmp/tk/rowsfix/`（git の外）。
+
+### main との合わせ
+
+`main` を `feat/gpu-rows` に merge した（rebase はしない）。衝突は `gpu.py`（`Device.close`）、`native_rows.py`（import、`normal_sums`、`build`）、`tests/unit/gpu_fake.py`（`__init__`、`_cuLaunchKernel`）の 3 つ。レビューの「マージのときに合わせる所」のとおりに合わせた:
+
+1. **有限でない和の見分け**: main は `gpu.PLAN.on_card` が真のときだけ CPU の単精度で作り直して見分ける。`gpu.made_on_card(product)` が、`card.sums()` が成功したときにも、`normal_sums_gpu` が成功したときにも立てる。有限でないとき、`ls.native_sums` を先に外し、CPU の行で作り直し（`card=False`）、有限ならカードのせいとして外し（`gpu.not_finite`。警告 1 行）、有限でなければ入力のせいで、カードは責めない。カードの和の `normal` はホストの普通の配列なので、カードを閉じても無効な番地を指さない。
+2. `normal_sums(…, card=True, product=NOT_CHOSEN)`: 両方を残した（`card=False` のときは `product` を見ない）。
+3. **例外**: `gpu_rows.begin`（`prepare` を含む）、`Rows.sample`、`Rows.sums` を `gpu._driver_calls` で包む（`build` は `GpuError` しか受けない）。`check_rows` 全体は包まない（`LostColumn` が化ける）。
+4. **`gpu_rows.attach`** は `Exception` を受けて「行だけ無し」（`rows.ptx` の `OSError`、ログの `UnicodeDecodeError`。`Cancelled` は通す）。ログは `decode(errors="replace")` と `_one_line`。
+5. **後始末**: `Device.close` は「待つ（行の stream も）→ 行 → 積 → stream → 行のモジュール → 積のモジュール → context」の順。`hung` と fork の枝は行にも `forget()`。`Rows.close` は main の `Product.close` と同じ形（stream、event、各バッファ、ページロックのメモリを 1 つずつ `give_back`。カードが `hung` なら `forget()`、fork した子なら何も呼ばない）。`release_extras` は例外を出さない。
+6. **`gpu.product()`**: 古い `Product` を閉じる前に、行を閉じる（p が途中で増える遅れた ANIS で、古い `Rows` が場所を取ったままにならない）。同じ p と塊の `Product` が残っていれば行は閉じない。
+7. `memory_needed` は main の `blocks` 付きの形のまま。行の分は `begin` が別に見る（足りなければ積だけ）。
+8. **偽のドライバ**（`gpu_fake.py`）: 行のカーネルの起動を、積と同じに、`_enqueue` に載せる（`Params` は毎回同じ物を書き換えるので、起動のときに `from_buffer_copy` で写す。`touches` に行が読み書きする物を入れる）。「ページ可能なメモリからの `cuMemcpyHtoD_v2` が戻ったあと、DMA が着くのが遅い」型（`delay_pageable`）、ある stream を先に動かす型（`run_first`）、ある event の `cuStreamWaitEvent` を無かったことにする型（`ignore_waits`）、ちょうど 1 回だけ失敗させる（`fail(..., once=True)`）を足した。行のカーネルを持たない偽のドライバでは行のモジュールが読めない（218）ことにした（main の試験が数える `cuModuleUnload` を増やさない）。
+9. **`is_small`**: 式はブランチの物（W = サイクル数 · n · p · (p + 1700) ≥ 1.2e11 × (スレッド数 / 6)^0.6）、`plan` の `native`（`native_rows.usable`）の条件と文は main の物。main の CPU が速くなった（D-157 など）あとの境の近くを下で測り直した。
+10. `native_rows.VERSION` は 10（main）。`rows.cpp` の差分に `tk_rows_single` の変更は無く、カードの式はそのまま（`rows.cu`、`rows.ptx` は変えていない）。
+
+main の取り込みで、**D はホストでは詰めた三角**（`normal_sums` の戻り値と同じ）で受ける形に揃えた（下の指摘 3）。`GPU:` の行は、カードの最初の和が出来たあとに書く（指摘 2）。その試験は main の 6 つの試験（`choose` の直後に行を見ていた）を、`made_on_card` のあとに見る形に替えた。
+
+### 指摘 1: 原子とヤコビアンの送りが、カーネルの前に着く保証が無い
+
+**文書**（CUDA 12.0.1 の Driver API、`docs.nvidia.com/cuda/archive/12.0.1/cuda-driver-api/`。自分で取って読んだ）:
+- 「API synchronization behavior」の Memcpy、Synchronous: "For transfers from pageable host memory to device memory, a stream sync is performed before the copy is initiated. The function will return once the pageable buffer has been copied to the staging memory for DMA transfer to device memory, but the DMA to final destination may not have completed."（ページ可能なメモリからの同期のコピーは、中継のメモリに写した時点で戻る）。ピンドメモリからは「ホストに対して同期」。device → host は終わってから戻る。Asynchronous: "For all other transfers, the function is fully asynchronous. If pageable memory must first be staged to pinned memory, this will be handled asynchronously with a worker thread."（`Async` はページ可能なメモリからでも非同期。元のメモリはストリームの同期まで変えない）。Memset: 同期の memset も、ピンドメモリと Unified Memory の外ではホストに対して非同期。
+- 「Stream synchronization behavior」: "The legacy default stream is an implicit stream which synchronizes with all other streams in the same CUcontext except for non-blocking streams"。行の stream は `CU_STREAM_NON_BLOCKING`。
+
+つまり、前の作りの `cuMemcpyHtoD_v2`（レガシーの既定ストリーム）の戻りは、DMA の完了も、非ブロックの stream の `tk_rows_f` との順序も保証しない。2 サイクル目からは同じ番地に前のサイクルの値が残っているので、カーネルが着く前の値を読んでも有限で近い値になり、`check_rows` を抜けうる。
+
+**直し**: `gpu_rows.Packed.put(arrays, stream)` は `cuMemcpyHtoDAsync_v2` を行の stream（`Rows.stream`。作るのを `fixed.put` の前にした）に置き、元の配列を `Packed.host` に持つ（`Packed.done()` が `Rows.sample` と `Rows.sums` の stream の同期のあとで手放す。同期の前に次の `put` が来たら先に同期する）。**`gpu.Product.add_double`（`cuMemcpyHtoD_v2` のすぐあとに `compute_stream` でカーネル）の同じ形も**、`cuMemcpyHtoDAsync_v2` を `compute_stream` に置く形に直した（関数の最後が `synchronize(compute_stream)` なので、元の行列は戻るまで変わらない）。ページロックのメモリに写してから送る形は取らなかった（ドライバが裏のスレッドで中継するので、1 サイクル約 1 MB で遅くならない。同期のコピーの形と交互に 5 回ずつ: 2506278 は 9.97 秒と 9.93 秒、2333601 は 4.04 秒と 4.03 秒で、差は揺れの中）。
+`cuMemcpyHtoD`、`cuMemset`、`cuMemcpyDtoD` の全部を見た: `cuMemcpyHtoD_v2` はこの 2 か所だけだった。`cuMemset` は全部 `cuMemsetD32Async`（stream 順）。`cuMemcpyDtoH_v2`（同期）は、読む物を作った stream を `synchronize` で待ったあと（`Rows.sample`、`Rows.sums`、`Product.finish`）か、モジュールの最初の設定の読み出し。`cuMemcpyDtoD` は使っていない。
+**試験**: 偽のドライバの `delay_pageable`（ページ可能なメモリからの `cuMemcpyHtoD_v2` が戻り、DMA は、レガシーの stream や context の同期、同期の device → host のコピー、`cuMemFree` のときに着く。非ブロックの stream の同期では着かない）で、直した形が CPU の和と合うこと、直す前の形（試験の中の `put_before`、`add_double_before`）では最初の行が違うこと（カードが以前に持っていた物から作られる）を見る。
+
+### 指摘 2: 最初のサイクルが倍精度に落ちると、`.lst` が「GPU を使った」と嘘を書く
+
+`gpu.choose` が先、`check_rows` が後になった（行の見本がカードの行になったため）ので、`choose` が書いていた `GPU: <名前> (product of the normal equations)` が、最初のサイクルが `LostColumn` で倍精度に落ちる run（異常散乱なしで対称中心にある重原子、P2₁ の極軸）でも出ていた（レビューが偽のドライバで再現）。**`choose` は書かず、`gpu.made_on_card(product)`（`card.sums()` か `normal_sums_gpu` の成功のあと）が、最初のときに `state` を `gpu` にして書く**。最初のサイクルが倍精度に落ちた run は `end_cycles` が `GPU: not used, the product was made in double precision (…)` を書く。最初の和でカードが失敗したときは、行は書かれず警告 1 行だけ（前は行のあとに警告）。試験: `test_gpu_run.py` の `test_a_first_cycle_that_goes_on_in_double_precision_is_not_said_to_have_used_the_card`（行をカードで作る偽のドライバで `check_rows` が `LostColumn` を出す run を、`job.run` で回し、`.lst` に「使った」の行が無く「not used」が 1 行あること。`choose` が書く形に戻すと落ちることを確かめた）、`test_gpu.py` の `choose` と `made_on_card`。
+
+### 指摘 3: ページロックの D を run の終わりまで持つ
+
+D（8 p² バイト）を、ページロックのメモリに持ち続けていた（p = 6611 で約 350 MB、p = 10000 で 760 MB）。D-159（主メモリを減らす）と逆。**直し**: D は `perf/memory` の形、**詰めた上三角**で受ける。`Rows` が持つページロックのメモリは 2 × 16 MiB（`gpu_rows.STAGE` の 2 枚）だけ。`Product.finish(out, stage)`（1 次元の `out`）が、D を帯（行）ごとにこの 2 枚へ `cuMemcpyDtoHAsync_v2` で受け、カードが次の帯を写す間にホストが前の帯を `out` に詰める（main が積の側に入れた形と同じ。`Product._packed(out, stage)`）。ホストの `normal` は毎サイクル新しい詰めた配列（`np.empty(p (p + 1) / 2)`）で、`reduced_equations` がそれを使う。**p × p は、ホストのどこにも無い**。`end_cycles`（最後のサイクルのあと、最後の su の行列を作る前）が `gpu.release_rows()` で、行のカードのバッファとページロックのメモリを返す。旗が立ったとき（行をやり直す）は、D を受けずに積の stream だけ待つ（`Product.abandon`）。
+`Product._packed` の `finally` の `synchronize` は、`hung` のカードをもう 60 秒待たない（`hung` なら待たず、event も返さない）。`Rows.abandon` も同じ。ホストのメモリの見積もり（`threads_that_fit`、`product_tiles.plan`）には、ページロックの 32 MiB（p によらない定数）を入れていない（この道では CPU のスレッドは行を作らない。積だけの道に戻ったときの 32 MiB は、メモリの上限の半分の枠に比べて無視できる）。
+速さ: 乱数の構造（`probe_gpu_rows.py memory`）で、帯の大きさ（4、16、32 MiB）では 1 サイクルの時間が変わらない（他の作業が走る機械での測り）。静かな機械（`flock -x`）で、前の形（ページロックの密な 8 p² を 1 回持ち帰る）と交互に 2 回ずつ: **p = 4884 で 1 サイクル 260 → 267 ms（+7 ms、+2.7%）、p = 10000 で 2082〜2121 → 2131〜2151 ms（+29〜+49 ms、+1.4〜2.3%）**。詰める分（Python の行ごとの代入、毎サイクルの新しい配列のページ割り当て）。run 全体では 10 サイクルで 0.1〜0.5 秒で、下の表のとおり、速さは落ちていない（2530724 は 68.6 秒で、main の `--gpu` の 74.3 秒より速い）。カードで詰めて半分にして送る形（`tk_pack`）は、この差が run 全体の 0.5% 未満なので、足さなかった。
+
+### 指摘 4、5、6
+
+- **4（行のメモリの見積もり）**: `gpu_rows.memory_needed(p, n, block, atoms, entries, heavy, lines, types)`: 2 組の行（`2 × 4 · min(block, n) · p`）、`grad`、`heavy`、反射ごとの量（`info` 48、`out` 32、双晶の割合 64 バイト）、1 回だけ送る配列と毎サイクルの配列（ヤコビアンの項の数 `entries` から）に 1/8 の余白、余白 64 MiB。試験が、実際の確保（偽のドライバの `bytes_held`）以上で、実際の 1.3 倍以内（+ 64 KiB）であることを、プレーン、EXTI、双晶で見る。`prepare` も `begin` の同じ `try` に入れ、OOM（`CUDA_ERROR_OUT_OF_MEMORY`）なら `kept.close()`、`gpu_rows_refused` に理由を書き、警告なしで積だけをカードで作る（その run では行をもう頼まない）。9 番目の確保（最初の `prepare` の中）を 1 回だけ失敗させる試験で見た。
+- **5（fork した子の `Rows.__del__`）**: `Rows.close` の頭で `os.getpid() != device.pid or device.hung` なら `forget()`（ドライバを呼ばない）。`Device.pid` を替えて子の形にした試験で、`__del__` がドライバを呼ばないこと。
+- **6（小さい物）**: `gpu_rows.py` の頭の説明を直した（双晶も HKLF 5 も載せる、操作の上限は 16、送りと D の帯）。`probe_gpu_rows.py` に `--log FILE`（`takanawa.gpu` と `takanawa.single` の DEBUG のログを残す）を足した（`.lst` には書かず、DEBUG のログだけに残す）。`Rows.abandon` は `hung` のカードを待たない。
+
+### 確かめた文書（この作業）
+
+| 文書 | 節 | 確かめたこと | 効いた所 |
+|---|---|---|---|
+| Driver API（CUDA 12.0.1） | API synchronization behavior（Memcpy、Memset） | ページ可能なメモリからの同期のコピーは中継のメモリに写した時点で戻り、DMA の完了は保証されない。`Async` は完全に非同期（ページ可能なメモリは裏のスレッドで中継。元は stream の同期まで変えない）。同期の memset はピンドメモリ以外でホストに対して非同期 | `Packed.put`、`Product.add_double` を `cuMemcpyHtoDAsync_v2` に。元の配列を同期まで持つ |
+| Driver API（CUDA 12.0.1） | Stream synchronization behavior（Default stream） | レガシーの既定ストリーム（同期の `cuMemcpy…` が通る所）は、`CU_STREAM_NON_BLOCKING` の stream とは同期しない | 非ブロックの stream の仕事の前に着く保証は、同期のコピーには無い。偽のドライバの `delay_pageable` |
+| Driver API（CUDA 12.0.1） | `cuMemcpyHtoD`、`cuMemcpyHtoDAsync`、`cuMemsetD32`、`cuMemsetD32Async`（Memory Management） | 同期の物は既定のストリームに入る。`Async` は渡したストリームの順 | 全部の呼び出しを見直した（指摘 1） |
+
+### 試験（この作業）
+
+- **偽のドライバの試験**（GPU の無い機械で通る。`test_gpu_rows.py` の偽のドライバは eager と lazy（`delay_pageable` つき）の 2 通り、`card` の試験は本物のカードも）: 原子とヤコビアンの送りが行の stream の `Async` であること（`cuMemcpyHtoD_v2` が 0 回）と、`delay_pageable` で直す前の形が見つかること（`Packed.put`、`Product.add_double`）、`ready` と `done` の待ちを外すと違う和になること（`run_first`、`ignore_waits`）、まだ待たれていない送りの上に次の `put` が来ても先に着くこと、和が詰めた三角で（`normal.shape == (p (p + 1) / 2,)`）ホストに p × p が無いこと（ページロックは 2 × `STAGE` が最大）、帯の大きさ（4 行から 1 行まで、帯より行が大きい）によらず同じ和、`end_cycles` で行が返り次の run で作り直すこと、`gpu.product` が p の違う古い行を先に返すこと、`memory_needed` が実際の確保以上で 1.3 倍以内、`prepare` の中の OOM で積だけになり行が返ること、ドライバの答えでない例外（`OSError`）が警告 1 行と CPU の結果になること、カードの和が有限でないとき CPU が作り直しカードを外すこと、後始末（待ちが終わらない、全部の呼び出しがエラー、`cuMemFree` や `cuStreamDestroy` が例外、行の `close` が例外、fork した子）、`Device.close` が行の stream を待つこと、行のモジュールが読めない 3 通り（ドライバの答え、ファイルが読めない、ログが UTF-8 でない）、`hung` のカードを `abandon` と `_packed` の `finally` が待たないこと。
+- `test_gpu_run.py`: 行をカードで作る run の `.lst`（使った行が 1 つ）、**最初のサイクルが倍精度に落ちた run の `.lst`（「使った」が無い）**。`test_gpu.py`: `choose` と `made_on_card`、`add_double`。
+- **Mac**（`tests/unit`、`tests/test_blas3_product.py`）: 5903 通過・37 skip・失敗 0（3 分 7 秒。skip は本物のカードの試験）。
+- **Linux（GTX 1080 Ti）**: 本物のカードの単体試験（`test_gpu_rows.py`、`test_gpu.py`、`test_gpu_run.py`、`test_gpu_ptx.py`）332 通過・1 skip・失敗 0（偽のドライバの試験が、本物のカードの変種でも動く）。**`TAKANAWA_GPU=always`（全部の run がカードを使う）で、既定の試験 8555 通過・43 skip・2 xfail・失敗 0（11 分 49 秒）、slow の試験 1977 通過・13 skip・17 xfail・失敗 0（56 分）**。`--gpu` 無し（環境変数も無し）の既定の試験は 8555 通過・43 skip・2 xfail・失敗 0（16 分 16 秒）。slow の `--gpu` 無しは回していない（出力は main と同じ。下）。
+- **`--gpu` 無しの出力は main（edc851f）と同じ**: COD の 10 件（1566848、1567881、1570811、1571068、2022811、2023085、2023249、2243787、2243994、2244034）と CCDC の 2 件で、`.res`、`.lst`、`.fcf`、画面、終了コードを、時刻・時間・メモリの行を除いて比べた（`-t6`、`~/tmp/tk/rowsfix/identity4.py`）: **12 件全部で 0 行の違い**。
+
+### 精度（この作業）
+
+`scripts/dev/compare_single.py`（既定の takanawa と `TAKANAWA_DOUBLE=1` の差。`TAKANAWA_GPU=always`。CCDC の 2 件と COD の 22 入力の 73 行。前の節と同じ入力・L.S.）: 値 / su の最大 **4.5e-5**（COD 2243923、L.S. 1）、su の相対の最大 **3.1e-6**（CCDC 2506278、L.S. 3）、R1・wR2・GooF の差の最大 8.2e-9、1.5e-9、3.3e-8、**1e-3 su までのサイクル数は CPU の単精度と全部同じ、全部が単精度のまま終わった**。前の節の値（4.5e-5、3.1e-6、8.2e-9、1.5e-9、3.3e-8）と同じで、CPU の単精度の表（4.9e-5、5.7e-6）の範囲に入る。CCDC 2530724（p = 6611）は L.S. 1 で 1.0e-5 su、su の相対 1.1e-6、L.S. 3 で 9.8e-6 su、7.0e-7（前と同じ）。行の式とカーネルは変えていないので、行の精度の表（上）も同じ。
+
+### 壊れ方の試験（本物のカード、本物のコマンドライン。この作業の版）
+
+`cli.main(["2333601", "-t6", "--gpu"])` を、ドライバの関数を 1 つだけ壊して回した（`~/tmp/tk/rowsfix/failrun4.py`、`fails4.sh`。前の節の 25 通りのうち、行に関わる物と後始末が変わった物に、新しい 4 通りを足した。カードを壊すカーネル（不正な番地）は起こしていない）。**どれも、終了コード 0（Ctrl-C は 130）、最後の R1 と wR2 が CPU の run と同じ、警告は画面と .lst に 1 行ずつ（出る場合）、カードのメモリは終わると 5 MiB（何も走っていないときの値）に戻る（`nvidia-smi`）**:
+
+| 壊し方 | 画面と .lst の警告（短縮）、`.lst` の GPU の行 |
+|---|---|
+| ドライバが無い / 古いドライバ（`cuModuleLoadDataEx` が 222） | `no GPU used (…)`。GPU の行は無い |
+| 行のモジュールだけ読めない（2 回目の `cuModuleLoadDataEx`） | 警告なし。積だけがカード（GPU の行あり） |
+| 行の最初のバッファが OOM（`cuMemAlloc_v2` の 2 回目）/ 途中（5 回目） | 警告なし。積だけがカード |
+| **新**: `prepare` の最初のバッファ（9 回目の `cuMemAlloc_v2` だけ）が OOM | 警告なし。積だけがカード（行のバッファは返す） |
+| 2 回目からの割り当てが全部 OOM | `the GPU failed in the product of cycle 1 (cuMemAlloc (11 MB): CUDA_ERROR_OUT_OF_MEMORY …)`。GPU の行は無い（最初の和が出来ていない） |
+| `cuLaunchKernel` が 4 回目から / 61 回目から失敗（719） | `… cycle 1 (cuLaunchKernel: CUDA_ERROR_LAUNCH_FAILED …)`。GPU の行は無い |
+| 原子の送り（**`cuMemcpyHtoDAsync_v2`**）が 4 回目から / **新**: 1 回目から失敗 | `… cycle 3 (cuMemcpyHtoDAsync: …)`（GPU の行あり）/ `… cycle 1 (…)`（無し） |
+| `cuMemsetD32Async` が 13 回目から、`cuStreamWaitEvent` が 21 回目から失敗 | `… cycle 1 (cuMemsetD32Async: …)`、`… (cuStreamWaitEvent: …)`。GPU の行は無い |
+| 持ち帰った D（詰めた三角）に NaN / yo に NaN | `… cycle 1 (the sums of the GPU were not finite, those of the CPU are)`（main の見分け: CPU の行で作り直すと有限なので、カードのせい。GPU の行はある） |
+| カードが旗を立て続ける（`cuMemcpyDtoH_v2` の 4 バイトを 1 に） | 警告なし。毎サイクル、今までの道（CPU の行 + カードの積） |
+| ストリームが終わらない（`cuStreamQuery` が NOT_READY。上限 3 秒にして） | `… cycle 1 (the GPU did not finish the work on the card in 3 seconds)` |
+| **新**: 30 回目の `cuLaunchKernel` のあと、全部のドライバの呼び出しが 719（context が壊れた形） | `… cycle 1 (cuLaunchKernel: CUDA_ERROR_LAUNCH_FAILED …)`。run は終わり、終了コード 0 |
+| `--gpu --gpu`、`--gpu name`（名前の前）、`--gpu=1`、名前なしの `--gpu`、実行中に `name.fin` | 前の節と同じ（警告なし・GPU の行 1 つ / `Bad command line`・終了コード 1 / 使い方・終了コード 0 / 止まる・終了コード 0） |
+| Ctrl-C（SIGINT）を 2、4、6 秒で | 終了コード 130 |
+
+### 時間（`flock -x`、ほかの作業の無い機械、各 run の前に CPU が 92% 以上空くのを待つ。`-t6`、L.S. 10、2026-12-24 14:34〜14:54）
+
+壁時間（秒）、中央値（最小〜最大）。**CPU** は同じ版を `--gpu` 無しで、**今まで**は `main`（edc851f）の `--gpu`（行は CPU、積はカード）、**新**は行もカード。**直す前**は merge の前の版（ec37957。メモリの削減の前の main の上）。ホストは最大の常駐メモリ（`/usr/bin/time`）、カードは `nvidia-smi` の最大（100 ms ごと、context 込み）。ログは `~/tmp/tk/rowsfix/timing.log`（交互に、構造ごとに `rowscpu`、`rows`、`old`、`maing`）。
+
+| 構造（p） | 回数 | CPU | 今まで（main の `--gpu`） | 直す前 | **新** | 新 / CPU |
+|---|---:|---|---|---|---|---:|
+| CCDC 2506278（2442） | 5 | 21.40（21.34〜21.45） | 12.01（11.91〜12.08） | 14.85 | **9.95**（9.93〜9.99） | 0.46 |
+| CCDC 2333601（1529） | 5 | 5.87（5.78〜5.89） | 4.63（4.62〜4.83） | 6.31 | **4.02**（3.98〜4.06） | 0.68 |
+| CCDC 2530724（6611、restraint が多い） | 3 / 1 | 165.3 | 74.3 | 153.8 | **68.6**（68.4〜68.7） | 0.41 |
+
+| 構造（p） | CPU のホスト | 今まで | 直す前 | **新のホスト** | 新のカード（今まで） |
+|---|---:|---:|---:|---:|---:|
+| 2506278 | 1108 MB | 1141 MB | 1170 MB | **976 MB** | 297 MiB（351） |
+| 2333601 | 558 MB | 710 MB | 714 MB | **621 MB** | 221 MiB（259） |
+| 2530724 | 1571 MB | 2072 MB | 6313 MB | **1622 MB** | 757 MiB（895） |
+
+- 行をカードで作ると、main の `--gpu`（積だけ）より、2506278 で 12.0 → 9.95 秒、2333601 で 4.63 → 4.02 秒、2530724 で 74.3 → 68.6 秒。ホストのメモリは、行（2530724 で 1 サイクル約 3 GB）を CPU が作らないので、積だけの `--gpu` より少なく、CPU だけと同じ程度（2530724 は +51 MB。ページロックの 32 MiB と CUDA の context）。
+- 2530724 の 68.6 秒の内訳は測り直していない。restraint の行の足し込みは、main の D-157 で 63〜66 秒から 1.3 秒になった（`restraint-speed.md`）ので、前の節の内訳（restraint 63〜66 秒）は古い。
+
+### 26 秒の件（前の節: 2506278 の 5 回のうち 1 回だけ 26.34 秒）
+
+`takanawa.gpu` と `takanawa.single` の DEBUG のログを取りながら（`~/tmp/tk/rowsfix/dbg.py`、`dbg30.sh`）、2506278 を `--gpu`、`-t6`、L.S. 10 で **30 回**、`flock -x` の静かな機械で回した。**30 回とも 9.90〜10.06 秒、警告 0、`.lst` に GPU の行、DEBUG のログは `GPU: …` の 1 行だけ**（行を CPU に戻した理由も、倍精度に落ちた理由も出ていない）。遅い回は出なかったので、原因は分からないまま。前の測りの 26.34 秒は、CPU の時間と同じで、カードが使われなかった run と思われる。画面が残っていないので、警告が出たかは分からない。仮説は 2 つ: (1) カードを開く時に、ほかの作業の `nvidia-smi` や試験がカードを握っていて「カードが使えない」警告になった（`flock -x` は他の作業の試験を止めるが、`flock` を取らないプログラムは止めない）、(2) 最初のサイクルが `LostColumn` で倍精度に落ちた（指摘 2 の道。今は `.lst` が「not used」と言う）。(2) は同じ入力なら毎回同じに起きるはずで、5 回に 1 回と合わず、30 回でも出なかった。今後 26 秒が出たら、`.lst` の GPU の行と DEBUG のログ（`probe_gpu_rows.py --log`）が理由を残す。
+
+### 小さい構造の判定の確かめ直し（境の近くの 3 つ。`TAKANAWA_GPU=always` と CPU、`-t6`、5 回ずつ交互、秒）
+
+W = サイクル数 · n · p · (p + 1700)、線は 1.2e11（`-t6`）。
+
+| 入力 | W / 線 | CPU | カード | カード − CPU | 判定（`gpu.is_small`） |
+|---|---:|---:|---:|---:|---|
+| COD 2023249（p = 515）、L.S. 10 | 0.73 | 1.05 | 1.10 | +0.05 | 小さい（CPU）。合っている |
+| COD 2023249、L.S. 20 | 1.47 | 1.40 | 1.38 | −0.02 | カード。損得なし（−0.02 秒） |
+| CCDC 2333601（p = 1529）、L.S. 1 | 1.25 | 2.89 | 2.76 | −0.13 | カード。合っている |
+
+式は、損になる所を CPU、得になる所をカードにする（境の ±0.1 秒の中では損得なし）。固定の損 0.15 秒と得の係数 1.34e-12 は変えない（main の CPU が速くなったあとでも、符号は合う: 予測は +0.03、−0.09、−0.05 秒で、測りは +0.05、−0.02、−0.13 秒）。「約 800 パラメータ」は、式から出し直すと、n が p の 15 倍（COD の 9 件が 13〜24 倍）で 10 サイクルなら **約 600**（n が 12 p で 650、24 p で 450）。公開文書はこの値にした。
+

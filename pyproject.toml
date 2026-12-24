@@ -21,7 +21,7 @@ takanawa = "takanawa.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-takanawa = ["product.ptx"]      # the CUDA kernel as text (`takanawa --gpu`); the C++ library is built, not packed
+takanawa = ["product.ptx", "rows.ptx"]      # the CUDA kernels as text (`takanawa --gpu`); the C++ library is built, not packed
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
