@@ -58,10 +58,10 @@ WAIT_LIMIT = 60.0       # seconds that a wait for the card may take (a block tak
 SMALL = 1.2e11
 ROWS = 1700             # the rows cost as much as the product of a block with p + 1700 columns, per row of the data
 # The matrix of the final su that the card makes saves the CPU's double matrix: as much as FINAL cycles of the rows and the product in
-# the measure above (measured with 2333601, 2506278 and 2530724: 4.00 -> 3.88, 9.94 -> 8.50, 68.5 -> 52.9 s), and as much as
-# FINAL_ALONE in an `L.S. 0`, where the start of the card is not hidden by a cycle (5.84 -> 5.00 s for 2506278, 2.33 -> 2.40 s for 2333601).
-FINAL = 1.3
-FINAL_ALONE = 0.7
+# the measure above (measured with 2333601, 2506278 and 2530724, -t6, L.S. 10: 4.01 -> 3.67, 9.95 -> 7.71, 68.4 -> 48.5 s), and as much
+# as FINAL_ALONE in an `L.S. 0`, where the start of the card is not hidden by a cycle (2333601 2.35 -> 2.22 s, 2506278 5.87 -> 4.17 s).
+FINAL = 1.9
+FINAL_ALONE = 1.5
 THREADS_EXPONENT = 0.6  # the CPU's time that the card saves, against the number of threads (the part that is not threaded does not shrink)
 # The same measurements, for another card and another CPU (docs/findings/gpu.md, "The choice of the machine"): of the time that the CPU
 # takes for the rows and the product that the card makes, the card takes CARD_FRACTION on the machine of the measurements, and this
