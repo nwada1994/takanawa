@@ -777,6 +777,15 @@ def memory_needed(p, rows, workers, blocks=None):
     return 16 * p * p + slots * 4 * rows * p + HEADROOM
 
 
+def _pack_band(out, band, i0, i1, p):
+    """The upper triangle of the rows i0:i1 of D (`band`: one row of D in each of its rows) into `out`, the packed upper triangle of
+    the p x p matrix by rows."""
+    start = i0 * p - i0 * (i0 - 1) // 2
+    for i in range(i0, i1):
+        out[start:start + p - i] = band[i - i0, i:]
+        start += p - i
+
+
 class Slot:
     """A block of rows on its way to the card: page-locked host memory that the threads write the rows into (`host`, rows x
     p float32), the same on the card (`pointer`), and the event of the kernel that read it."""
@@ -889,27 +898,63 @@ class Product:
     def finish(self, out):
         """Wait for everything queued, and copy D into `out`: p x p float64 in C order (all of D), or the upper triangle by rows
         (one dimension, p (p + 1) / 2 float64: the packed sum that the CPU's route makes, `product_tiles`).  The packed one is
-        copied in bands of rows (BAND_BYTES of D each) and packed as they come: the host never holds a p x p matrix."""
+        taken in bands of rows and packed as they come (`_packed`): the host never holds a p x p matrix."""
         d, drv = self.device, self.device.drv
         d.synchronize()
         p = self.p
         if out.ndim == 2:
             drv.check(drv.cuMemcpyDtoH_v2(_address(out), self.d_pointer, 8 * p * p), "cuMemcpyDtoH")
         else:
-            rows = max(1, BAND_BYTES // (8 * p))
-            band = np.empty((min(rows, p), p))
-            for i0 in range(0, p, rows):
-                i1 = min(i0 + rows, p)
-                drv.check(drv.cuMemcpyDtoH_v2(_address(band), self.d_pointer + 8 * i0 * p, 8 * (i1 - i0) * p), "cuMemcpyDtoH")
-                start = i0 * p - i0 * (i0 - 1) // 2
-                for i in range(i0, i1):
-                    out[start:start + p - i] = band[i - i0, i:]
-                    start += p - i
+            self._packed(out)
         for slot in self.slots:
             slot.busy = False
         with self.lock:
             self.idle = list(self.slots)
         USED["sums"] += 1
+
+    def _packed(self, out):
+        """D (all the work on the card is done) into `out`, the packed upper triangle, in bands of rows.  The bands go through the
+        page-locked memory of a slot (its rows are done with: the two halves of it are two bands), the card copies one band while
+        the host packs the one before, so that the host does no more than the copy of the whole of D took.  Where there is no
+        slot, or a slot is too small for a row of D in each half, through a band of BAND_BYTES of pageable memory, one after the
+        other."""
+        d, drv, p = self.device, self.device.drv, self.p
+        rows = self.rows // 4 if self.slots else 0              # (rows of D, 8 p bytes each, in half of a slot: 4 rows x p bytes)
+        if rows < 1:
+            rows = max(1, BAND_BYTES // (8 * p))
+            band = np.empty((min(rows, p), p))
+            for i0 in range(0, p, rows):
+                i1 = min(i0 + rows, p)
+                drv.check(drv.cuMemcpyDtoH_v2(_address(band), self.d_pointer + 8 * i0 * p, 8 * (i1 - i0) * p), "cuMemcpyDtoH")
+                _pack_band(out, band, i0, i1, p)
+            return
+        address = self.slots[0].host_pointer
+        halves = [np.ctypeslib.as_array((ctypes.c_double * (rows * p)).from_address(address + 8 * rows * p * k)).reshape(rows, p)
+                  for k in range(2)]
+        bands = [(i0, min(i0 + rows, p)) for i0 in range(0, p, rows)]
+        events = []
+        try:
+            events = [d.event(), d.event()]
+
+            def issue(k):
+                i0, i1 = bands[k]
+                drv.check(drv.cuMemcpyDtoHAsync_v2(_address(halves[k % 2]), self.d_pointer + 8 * i0 * p, 8 * (i1 - i0) * p,
+                                                   d.copy_stream), "cuMemcpyDtoHAsync")
+                drv.check(drv.cuEventRecord(events[k % 2], d.copy_stream), "cuEventRecord")
+            for k in range(min(2, len(bands))):
+                issue(k)
+            for k, (i0, i1) in enumerate(bands):
+                d.wait_event(events[k % 2])
+                _pack_band(out, halves[k % 2], i0, i1, p)
+                if k + 2 < len(bands):
+                    issue(k + 2)
+        finally:
+            try:
+                d.synchronize()     # (nothing is left on its way to a band when this returns, nor when it raises)
+            except Exception:       # noqa: BLE001 - when this raises, the error that is on its way is the one that matters
+                LOG.debug("the copies of the sum are not waited for", exc_info=True)
+            for event in events:
+                d.destroy_event(event)
 
     def abandon(self):
         """After a failure: wait for what is queued, so that no buffer is under a running kernel (not for a card that did not

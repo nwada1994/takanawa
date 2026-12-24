@@ -548,7 +548,7 @@ def test_the_card_that_fails_at_the_start_leaves_the_cpu_result_as_it_was(monkey
 @needs_cpu_kernel
 @pytest.mark.parametrize("name, after, code", [("cuMemAlloc_v2", 1, 2), ("cuMemHostAlloc", 0, 2), ("cuLaunchKernel", 3, 719),
                                                ("cuMemcpyHtoDAsync_v2", 4, 719), ("cuEventRecord", 7, 719),
-                                               ("cuMemcpyDtoH_v2", 0, 719)])
+                                               ("cuMemcpyDtoHAsync_v2", 0, 719), ("cuMemcpyDtoHAsync_v2", 1, 719)])
 def test_a_failure_in_the_middle_of_a_sum_is_the_cpu_result_and_one_line(monkeypatch, fake, name, after, code):
     """A command of the driver that fails when some blocks are done (an allocation of a slot, a copy, a launch, the copy of the
     sum back): the card is given back, one line says what happened (and in which cycle), and the sum is the CPU's, bit for bit."""
@@ -848,7 +848,7 @@ def test_a_thread_that_cannot_be_made_is_no_reason_not_to_use_the_card(monkeypat
     ("cuMemcpyHtoDAsync_v2", 3, UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")),
     ("cuEventRecord", 5, ValueError("ctypes object is deleted")),
     ("cuStreamQuery", 0, OSError("the driver went away")),
-    ("cuMemcpyDtoH_v2", 1, TypeError("wrong type")),
+    ("cuMemcpyDtoHAsync_v2", 1, TypeError("wrong type")),
     ("cuGetErrorName", 0, UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"))])
 def test_an_exception_of_the_driver_side_that_is_not_a_gpu_error_is_the_cpu_result_and_one_line(monkeypatch, fake, name, after, error):
     """The calls of the driver can raise what ctypes raises (a bad argument, an access violation), and what decoding a text of the
@@ -940,22 +940,28 @@ def test_the_lazy_card_runs_nothing_until_it_is_asked(monkeypatch):
     gpu_fake.close(fake)
 
 
-@pytest.mark.parametrize("p, band", [(37, 1), (37, 8 * 37), (37, 8 * 37 * 5), (37, 8 * 37 * 37), (1, 8), (64, 8 * 64 * 3)])
-def test_the_sum_comes_from_the_card_in_bands_of_rows_as_the_packed_triangle_of_the_whole(monkeypatch, fake, p, band):
-    """`finish` into a packed array (the CPU's form: no p x p matrix on the host) copies D in bands of BAND_BYTES: the same numbers as
-    the whole of D, upper triangle by rows, with one band, with bands of a row, and with a last band that is shorter."""
-    made = gpu.product(p, 32, 2)
+@pytest.mark.parametrize("p, rows, band", [(37, 32, 0), (37, 4, 0), (1, 32, 0), (64, 32, 0), (50, 33, 0), (37, 2, 1), (37, 2, 8 * 37 * 5),
+                                          (37, 3, 8 * 37 * 37), (1, 2, 8)])
+def test_the_sum_comes_from_the_card_in_bands_of_rows_as_the_packed_triangle_of_the_whole(monkeypatch, fake, p, rows, band):
+    """`finish` into a packed array (the CPU's form: no p x p matrix on the host) takes D in bands of rows: the same numbers as the
+    whole of D, upper triangle by rows.  A slot of 4 or more rows has two bands of rows / 4 rows in its page-locked memory, one is
+    copied while the one before is packed (5 bands of 8 rows here, with a last band that is shorter, and one band); a smaller slot
+    leaves it to bands of BAND_BYTES of pageable memory (`band` bytes: a row at a time, five rows, all of D)."""
+    made = gpu.product(p, rows, 2)
     made.start()
     slot = made.take()
-    slot.host[:] = np.random.default_rng(5).standard_normal((32, p)).astype(np.float32)
-    made.add(slot, 32)
+    slot.host[:] = np.random.default_rng(5).standard_normal((rows, p)).astype(np.float32)
+    made.add(slot, rows)
     dense = np.empty((p, p))
     made.finish(dense)
     assert dense[0, 0] != 0.0
-    monkeypatch.setattr(gpu, "BAND_BYTES", band)
+    if band:
+        monkeypatch.setattr(gpu, "BAND_BYTES", band)
     packed = np.full(p * (p + 1) // 2, np.nan)
+    before = fake.count("cuMemcpyDtoHAsync_v2")
     made.finish(packed)
     assert np.array_equal(packed, dense[np.triu_indices(p)])
+    assert fake.count("cuMemcpyDtoHAsync_v2") - before == (-(-p // (rows // 4)) if rows >= 4 else 0)      # (the bands of the slot's memory)
 
 
 # ---- the card itself (where there is one)
