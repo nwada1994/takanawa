@@ -427,10 +427,13 @@ def run(case, n, variant, threads=8):
     env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), TAKANAWA_FP32=(variant + ",log=" + str(d / "log.jsonl")).lstrip(","),
                OMP_NUM_THREADS=str(threads), OPENBLAS_NUM_THREADS=str(threads))
     (d / "log.jsonl").unlink(missing_ok=True)
+    (d / "failed.txt").unlink(missing_ok=True)
+    (d / "result.json").unlink(missing_ok=True)
     started = time.time()
     out = subprocess.run([sys.executable, __file__, "worker", case, "--ls", str(n), "--variant", variant,
                           "--threads", str(threads)], env=env, capture_output=True, text=True)
     if out.returncode:
+        (d / "failed.txt").write_text(out.stdout[-2000:] + out.stderr[-3000:])      # the reason of a stop
         print(out.stdout[-2000:], out.stderr[-3000:])
         raise SystemExit("worker failed: %s %s %s" % (case, n, variant))
     return json.loads((d / "result.json").read_text()), time.time() - started
