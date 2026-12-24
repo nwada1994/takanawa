@@ -38,11 +38,15 @@ def plan(monkeypatch):
     gpu.enable()
 
 
-@pytest.fixture
-def fake(monkeypatch):
-    driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
+@pytest.fixture(params=["eager", "lazy"])
+def fake(request, monkeypatch):
+    """The fake driver with the kernels of the rows: eager (the work is done when it is queued) or lazy (it is done when the host
+    waits for it, and a copy from pageable memory lands late: the driver's own behaviour that the code must not rely on)."""
+    lazy = request.param == "lazy"
+    driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True, lazy=lazy, delay_pageable=lazy))
     yield driver
     gpu_fake.close(driver)
+    assert not driver.violations
 
 
 def refinement(kind):
@@ -191,12 +195,14 @@ def test_the_launch_arguments_are_what_the_kernels_are_compiled_to_read():
 
 # ---- the rows on the card (the fake one, and the real one where there is one)
 
-@pytest.fixture(params=["fake", pytest.param("real", marks=needs_gpu)])
+@pytest.fixture(params=["fake", "lazy", pytest.param("real", marks=needs_gpu)])
 def card(request, monkeypatch):
-    if request.param == "fake":
-        driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True))
-        yield "fake"
+    if request.param in ("fake", "lazy"):
+        lazy = request.param == "lazy"
+        driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True, lazy=lazy, delay_pageable=lazy))
+        yield request.param
         gpu_fake.close(driver)
+        assert not driver.violations
     else:
         gpu.release()
         gpu.enable()
@@ -285,7 +291,7 @@ def test_what_the_card_leaves_the_refinement_with_is_the_cpus(card, monkeypatch)
 # ---- failures: the CPU does the rest, with one line
 
 @pytest.mark.parametrize("name, after, code", [("cuLaunchKernel", 2, 719), ("cuLaunchKernel", 9, 719), ("cuMemAlloc_v2", 3, 2),
-                                               ("cuMemHostAlloc", 0, 2), ("cuMemcpyHtoD_v2", 0, 719),
+                                               ("cuMemHostAlloc", 0, 2), ("cuMemcpyHtoDAsync_v2", 0, 719),
                                                ("cuMemsetD32Async", 1, 719), ("cuMemcpyDtoH_v2", 3, 719)])
 def test_a_failure_of_the_card_in_the_rows_is_the_cpu_result_and_one_line(fake, monkeypatch, name, after, code):
     expected = state(refinement("plain"), True)
@@ -323,7 +329,7 @@ def test_a_value_beyond_floats_range_in_the_rows_makes_the_cycle_the_way_it_was_
     got = state(r, True)
     after = fresh_counts()
     assert count and after["rows sums"] == before["rows sums"]          # (no sum of the rows was made)
-    assert after["sums"] - before["sums"] == 2              # (the sum that was thrown away, and the product of the CPU's rows)
+    assert after["sums"] - before["sums"] == 1              # (the sum that was thrown away is not copied back: only the product of the CPU's rows)
     assert warned == []
     close_to(got, expected, 1e-5)
 
@@ -394,3 +400,133 @@ def test_a_card_without_the_kernels_of_the_rows_does_the_product_only(monkeypatc
     assert gpu._device.rows_kernels is None
     assert np.all(np.isfinite(got["matrix"]))
     gpu_fake.close(plain)
+
+
+# ---- what goes to the card does not rely on when a copy from pageable memory lands (Driver API, "API synchronization behavior")
+
+def matches(got, expected, tolerance=1e-5):
+    try:
+        close_to(got, expected, tolerance)
+    except AssertionError:
+        return False
+    return True
+
+
+def put_before(self, arrays, stream):
+    """`Packed.put` as it was: `cuMemcpyHtoD`, a copy from pageable memory in the legacy stream."""
+    offsets, total = {}, 0
+    for name, array in arrays.items():
+        total = -(-total // gpu_rows.ALIGN) * gpu_rows.ALIGN
+        offsets[name] = total
+        total += array.nbytes
+    total = max(-(-total // gpu_rows.ALIGN) * gpu_rows.ALIGN, gpu_rows.ALIGN)
+    d = self.device
+    if total > self.capacity:
+        d.free(self.pointer)
+        self.pointer = 0
+        self.pointer = d.alloc(total + total // 8)
+        self.capacity = total + total // 8
+    host = np.zeros(total, dtype=np.uint8)
+    for name, array in arrays.items():
+        host[offsets[name]:offsets[name] + array.nbytes] = np.ascontiguousarray(array).view(np.uint8).reshape(-1)
+    d.bind()
+    d.drv.check(d.drv.cuMemcpyHtoD_v2(self.pointer, host.ctypes.data, total), "cuMemcpyHtoD")
+    self.at = {name: self.pointer + offset for name, offset in offsets.items()}
+
+
+def first_sample(monkeypatch):
+    """What the card's sample of the first range of reflections is, against the CPU's rows of them (float32): [(card's, CPU's)]."""
+    seen, original = [], native_rows.check_rows
+
+    def check_rows(make_rows, n, p, float_rows=None):
+        if float_rows is not None and not seen:
+            start, end = native_rows.sample_ranges(n)[0]
+            theirs = np.empty((end - start, p), dtype=np.float32)
+            make_rows(start, end, theirs)
+            seen.append((float_rows(start, end), theirs))
+        return original(make_rows, n, p, float_rows)
+    monkeypatch.setattr(native_rows, "check_rows", check_rows)
+    return seen
+
+
+def test_the_atoms_and_the_jacobian_go_to_the_card_in_the_stream_of_the_rows(monkeypatch):
+    """The driver returns from a copy out of pageable memory when the bytes are in its staging memory, and the legacy stream that it is
+    made in does not order with the stream of the rows: the copy is made in that stream (`cuMemcpyHtoDAsync`), from memory that stays
+    until the stream is waited for.  A driver whose DMA lands late (FakeDriver(delay_pageable=True)) shows what the other form does."""
+    expected = state(refinement("plain"), True)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True, lazy=True, delay_pageable=True))
+    seen = first_sample(monkeypatch)
+    got = state(refinement("plain"), True)
+    assert driver.count("cuMemcpyHtoD_v2") == 0 and driver.count("cuMemcpyHtoDAsync_v2") >= 2
+    assert seen and seen[0][0] is not None and np.max(np.abs(seen[0][0] - seen[0][1])) <= 1e-5 * np.max(np.abs(seen[0][1]))
+    close_to(got, expected)
+    gpu_fake.close(driver)
+    assert not driver.violations
+
+
+@pytest.mark.filterwarnings("ignore:invalid value")
+def test_the_fake_driver_with_a_late_dma_shows_the_synchronous_form(monkeypatch):
+    """The test above can fail: with `put_before` (a copy that returns before it has landed, then the kernels of another stream) the
+    first rows that the card makes are made from what the card held before."""
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True, lazy=True, delay_pageable=True))
+    monkeypatch.setattr(gpu_rows.Packed, "put", put_before)
+    seen = first_sample(monkeypatch)
+    try:
+        state(refinement("plain"), True)
+    except (single.LostColumn, gpu.GpuError, FloatingPointError):
+        pass
+    assert driver.count("cuMemcpyHtoD_v2") >= 2 and seen
+    card_rows, cpu_rows = seen[0]
+    assert card_rows is None or not np.all(np.isfinite(card_rows)) or np.max(np.abs(card_rows - cpu_rows)) > 1e-3 * np.max(np.abs(cpu_rows))
+    gpu_fake.close(driver)
+
+
+def test_a_copy_that_nobody_waited_for_is_waited_for_before_its_source_and_place_change(fake):
+    """`Packed.put` twice in the stream, with nothing waited for between: the first copy has landed before the second goes."""
+    gpu.enable()
+    d = gpu.device()
+    packed = gpu_rows.Packed(d)
+    stream = _c_stream(d)
+    packed.put({"a": np.arange(4, dtype=np.int32)}, stream)
+    assert packed.host is not None
+    packed.put({"a": np.arange(8, dtype=np.int32), "b": np.ones(100000, dtype=np.float64)}, stream)     # (it grows: a new place)
+    d.synchronize(stream)
+    out = np.empty(8, dtype=np.int32)
+    d.drv.check(d.drv.cuMemcpyDtoH_v2(out.ctypes.data, packed.at["a"], 32), "cuMemcpyDtoH")
+    assert list(out) == list(range(8))
+    packed.done()
+    assert packed.host is None
+    packed.free()
+
+
+def _c_stream(d):
+    stream = gpu._c_void()
+    d.drv.check(d.drv.cuStreamCreate(ctypes.byref(stream), gpu.CU_STREAM_NON_BLOCKING), "cuStreamCreate")
+    return stream
+
+
+@pytest.mark.parametrize("missing, first", [(None, "compute"), (None, None), ("ready", "compute"), ("done", None)])
+def test_the_rows_and_the_product_wait_for_each_other(monkeypatch, missing, first):
+    """The product waits for the rows of its block (`ready`) and the rows of a block two further on wait for that product (`done`): a
+    card that runs the stream of the product before the stream of the rows when the host waits (`run_first`) and a card that runs the
+    rows ahead show the wait that is missing."""
+    expected = state(refinement("plain"), True)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True, lazy=True, delay_pageable=True))
+    if first:
+        driver.run_first = gpu.device().compute_stream.value
+    original = gpu_rows.Rows.sums
+
+    def sums(self):
+        if missing:
+            driver.ignore_waits.update(event.value for event in getattr(self, missing))
+        return original(self)
+    monkeypatch.setattr(gpu_rows.Rows, "sums", sums)
+    try:
+        same = matches(state(refinement("plain"), True), expected)
+    except (single.LostColumn, gpu.GpuError, FloatingPointError):
+        same = False
+    assert same == (missing is None)
+    gpu_fake.close(driver)

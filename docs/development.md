@@ -44,7 +44,8 @@ newer read; CUDA 12.9's PTX is the same but for `.version 8.8`, which needs r575
 GTX 10 cards). The first lines of the PTX say what it was made from (the SHA-256 of the source with its line ends made LF), and
 `tests/unit/test_gpu_ptx.py` fails when the two differ, so a change of the source that was not followed by `scripts/build_ptx.sh`
 is found by every test run (also on a runner without a card). The order of the additions of the kernel is fixed in the source and
-in the PTX (`fma.rn`, `add.rn`, no atomic), so the sums are the same for any `-t`, any run and any card.
+in the PTX (`fma.rn`, `add.rn`, no atomic), so by the way it is made the sums are the same for any `-t`, any run and any card
+(it was tried on one card, a GTX 1080 Ti).
 
 `TAKANAWA_GPU=always` in the environment is `--gpu` and also takes the card for a structure that is too small for it (without
 it such a structure is left to the CPU, with one line in the `.lst`): for the tests, which are of small structures.  It is not
@@ -57,8 +58,11 @@ TAKANAWA_GPU=always scripts/dev/full_tests.sh ~/tmp/tk/gpu-always      # the tes
 
 The tests that talk to the driver run on every machine with a fake driver (`tests/unit/gpu_fake.py`: a table of the functions of
 the driver that takanawa calls, devices that are host memory, a kernel that makes the product with numpy): the choice among
-several cards, a card without memory, a driver that is too old, errors in the middle of a sum, a card that does not answer, the
-thread that opens the card.  The tests marked `needs_gpu` (`tests/unit/test_gpu.py`) run the real kernel and are skipped where
+several cards, a card without memory, a driver that is too old, errors in the middle of a sum (also an error after which every
+call fails, and exceptions that ctypes raises), a card that does not answer, the thread that opens the card.  The fake can be a
+card that is slow to start (`FakeDriver(lazy=True)`: the copies and the kernels wait in the queue of their stream and run only
+when a query, a synchronisation or `cuStreamWaitEvent` asks for them, reading the host memory then, so that a wait that is
+missing in `gpu.py` gives wrong sums; most of the tests of `test_gpu.py` run with both fakes).  The tests marked `needs_gpu` (`tests/unit/test_gpu.py`) run the real kernel and are skipped where
 there is no card.  `scripts/dev/probe_gpu_product.py` measures the kernel, the start and the parts of a run.
 
 ## Building the executable

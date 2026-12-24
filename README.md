@@ -123,7 +123,7 @@ takanawa name --gpu
   more, on the card, in single precision with the safeguards of 0.4.0. The refined values are those of the run without `--gpu`
   to far less than their s.u.; without `--gpu` nothing changes, not a byte of the output.
 - What it needs: a card of the GTX 10 generation (Pascal) or a newer one, and the NVIDIA driver r525 or newer (Linux 525.60,
-  Windows 527.41; the one that goes with the card). Nothing else is installed: the program carries its kernel as text that the
+  Windows 527.41; an older driver has to be updated). Nothing else is installed: the program carries its kernel as text that the
   driver compiles for the card, and uses no CUDA library. Linux and Windows; macOS has no CUDA, and there `--gpu` says so in one
   line and runs on the CPU.
 - How much it helps, in seconds on a GeForce GTX 1080 Ti with the 6-core Ryzen 5 3500 of the table above, `-t6`, 10 cycles:
@@ -134,8 +134,9 @@ takanawa name --gpu
   takanawa goes on with the CPU, says so in one line on the screen and in name.lst (`** Warning: --gpu: no GPU used (...); the CPU
   does the work **`), and the exit code is that of a run without `--gpu`. With several cards the faster one is used;
   `CUDA_VISIBLE_DEVICES` chooses among them as for any CUDA program.
-- Not tried yet: cards newer than the GTX 10 generation, a Windows PC with a card (only a stand-in for the driver was), and Olex2
-  (write `--gpu` in the Command line field of the settings of the method, as `-t8`). Reports are welcome.
+- Not tried yet: cards newer than the GTX 10 generation, a computer with two or more cards, a Windows PC with a card (only a
+  stand-in for the driver was), and Olex2 (write `--gpu` in the Command line field of the settings of the method, as `-t8`).
+  Reports are welcome.
 
 In Olex2 (tried in Olex2 1.5 on Windows; on macOS and Linux only with stand-ins for Olex2):
 

@@ -159,10 +159,16 @@ class Listing:
         """A line of takanawa's own in name.lst only that is no warning (the `GPU:` line): a paragraph of its own, with a blank line
         before it (written now, ahead of the waiting blank lines) and a blank line after it, which is one of the blank lines of the
         heading that comes next (`gap`): the blank lines between the two lines that shelxl writes next to each other stay as many as
-        shelxl's, which the format checks count (listing_format_check)."""
-        self.apart_from_lines_above()
+        shelxl's, which the format checks count (listing_format_check).  The blank line is borrowed only when a blank line was
+        written before the note (after a warning there is none, and the heading keeps all of its own); a borrowing that no
+        heading took (the run stops before it) is given back by `end_borrowing`."""
+        wrote = self.apart_from_lines_above()
         self.lst_warning(text)
-        self._borrowed = 1
+        self._borrowed = 1 if wrote else 0
+
+    def end_borrowing(self):
+        """No heading comes that would take the blank line of a note (the run stopped): the next `gap` is what it asks for."""
+        self._borrowed = 0
 
     def lst_stars(self, message):
         """A ' ** ... ** ' line in name.lst only (shelxl writes some warnings there alone)."""
@@ -175,9 +181,11 @@ class Listing:
     def apart_from_lines_above(self):
         """A blank line in name.lst before the warnings that follow, unless the last line is blank or a warning
         already (a warning is written ahead of the waiting blank lines, so under a table's last row it would
-        otherwise stand with no blank line between)."""
+        otherwise stand with no blank line between).  Whether a blank line was written."""
         if self._last.strip() and not self._last.lstrip().startswith("**"):
             self.lst_warning("")
+            return True
+        return False
 
     def flush(self):
         """What is still in the buffers of name.lst and of the terminal, written out (before a fork)."""
@@ -681,7 +689,8 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
             _stop_for_missing_factors(refinement, entries, n_cycles, res_path)
     # for `--gpu`: the structure is known, so the card is wanted or not before the first evaluation (gpu.plan)
     if gpu.wanted():
-        gpu.plan(n_cycles, refinement.single.reason, native_rows.LIB is not None and blas.ssyrk() is not None,
+        gpu.plan(n_cycles, refinement.single.reason,
+                 native_rows.LIB is not None and blas.ssyrk() is not None and native_rows.usable(refinement.ls),
                  refinement.n_parameters, refinement.ls.observations.fo_sq.size(), fork_blocks.SETTINGS.workers)
     initial = refinement.evaluate()
     cycles = refinement.run(n_cycles, callback=log,
@@ -1226,11 +1235,10 @@ class _RestraintTables:
                     if id(row) not in seen:
                         seen.add(id(row))
                         rows_named.append(row)
-                labels = _distinct_labels([_row_label(row, self.ins)
-                                           for row in rows_named])
-                shown = ', '.join(labels[:3]) or '(no rows)'
-                if len(labels) > 3:
-                    shown += ', +%d more' % (len(labels) - 3)
+                labels, count = _first_row_labels(rows_named, self.ins)
+                shown = ', '.join(labels) or '(no rows)'
+                if count > 3:
+                    shown += ', +%d more' % (count - 3)
                 details.append('%s: %s' % (reason, shown))
             self.out.stars('Warning: takanawa restraint table cycle %d uncertainty: %s'
                            % (cycle, '; '.join(details)))
@@ -2169,6 +2177,40 @@ def _centre_name(ref, ins):
     return name if ref.operation == IDENTITY else '%s (op %s)' % (name, ref.operation)
 
 
+def _first_row_labels(rows, ins, shown=3):
+    """([the first `shown` labels of _distinct_labels([_row_label(row, ins) for row in rows])], the number of rows), made
+    without the label of every row (a table of RIGU and SIMU has more than a hundred thousand, and the warning names three):
+    the labels are made for the first rows and for the rows that can have the same label as one of them, the rows of the same
+    kind whose value, target and sigma agree to the eight digits of the label."""
+    n = len(rows)
+    if n <= 50 * shown:
+        return _distinct_labels([_row_label(row, ins) for row in rows])[:shown], n
+    import numpy as np
+    kinds = np.array([row.kind for row in rows])
+    numbers = [np.fromiter((getattr(row, name) for row in rows), dtype=float, count=n) for name in ("value", "target", "sigma")]
+    near = np.zeros(n, dtype=bool)
+    for head in rows[:shown]:
+        same = kinds == head.kind
+        for column, name in zip(numbers, ("value", "target", "sigma")):
+            x = getattr(head, name)
+            with np.errstate(invalid="ignore"):
+                same &= ((column == x) | (np.abs(column - x) <= 2e-7 * np.maximum(np.abs(column), abs(x)))
+                         | (np.isnan(column) & bool(np.isnan(x))))
+        near |= same
+    near[:shown] = True
+    labels = {int(i): _row_label(rows[int(i)], ins) for i in np.flatnonzero(near)}
+    from collections import Counter
+    counts = Counter(labels.values())
+    first, occurrences = [], Counter()
+    for i in range(shown):
+        label = labels[i]
+        if counts[label] > 1:
+            occurrences[label] += 1
+            label = '%s [row %d]' % (label, occurrences[label])
+        first.append(label)
+    return first, n
+
+
 def _distinct_labels(labels):
     """The labels, with '[row n]' after each one that several rows share (the restraint table's rule)."""
     from collections import Counter
@@ -2482,6 +2524,7 @@ def run(name, threads=None, stream=None, flags=None):
         fork_blocks.configure()
         gpu.finish()
         out.flush_early()
+        out.end_borrowing()
         if closing:
             # no 'Please cite' paragraph between the profile and the frame (spec §9.3)
             out.stdout_only()

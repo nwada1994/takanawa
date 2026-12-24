@@ -39,9 +39,14 @@ def synthetic(n, p, seed=3):
 
 
 def scaled_error(x, reference):
-    """The largest difference over the upper triangle, in units of sqrt(ref_ii ref_jj)."""
-    scale = np.sqrt(np.abs(np.diag(reference)))
-    return float(np.max(np.triu(np.abs(x - reference) / np.maximum(np.outer(scale, scale), 1e-300))))
+    """The largest difference of two packed upper triangles (by rows: the sums that `normal_sums` gives), in units of
+    sqrt(ref_ii ref_jj)."""
+    p = int((np.sqrt(8 * len(reference) + 1) - 1) / 2)
+    assert len(x) == len(reference) == p * (p + 1) // 2
+    rows, columns = np.triu_indices(p)
+    diagonal = np.arange(p) * p - np.arange(p) * (np.arange(p) - 1) // 2
+    scale = np.sqrt(np.abs(reference[diagonal]))
+    return float(np.max(np.abs(x - reference) / np.maximum(scale[rows] * scale[columns], 1e-300)))
 
 
 @pytest.fixture(autouse=True)
@@ -68,11 +73,14 @@ class Say:
         return self
 
 
-@pytest.fixture
-def fake(monkeypatch):
-    driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver())
+@pytest.fixture(params=[False, True], ids=["eager", "lazy"])
+def fake(monkeypatch, request):
+    """The fake driver, as a card that does the work at once and as one that is slow to start (`lazy`: it runs the copies and the
+    kernels when something asks for the stream or the event, and no sooner)."""
+    driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(lazy=request.param))
     yield driver
     gpu_fake.close(driver)
+    assert driver.violations == []
 
 
 # ---- no driver, no card: nothing is needed
@@ -140,8 +148,11 @@ def test_without_the_gpu_nothing_of_it_is_looked_at(monkeypatch):
     """Without `--gpu` and TAKANAWA_GPU=always `normal_sums` does not look at the card (no driver is opened), for any precision."""
     fo, make_rows = synthetic(300, 40)
 
+    looked = []
+
     def refuse(*args, **kwargs):
-        raise AssertionError("the GPU was looked at")
+        looked.append(args)
+        raise AssertionError("the GPU was looked at")      # (a failure of the card is the CPU's work: the call is what counts)
     for name in ("product", "device", "library", "driver"):
         monkeypatch.setattr(gpu, name, refuse)
     native_rows.normal_sums(40, fo, make_rows, 2, 64, True)
@@ -150,10 +161,14 @@ def test_without_the_gpu_nothing_of_it_is_looked_at(monkeypatch):
     native_rows.normal_sums(40, fo, make_rows, 2, 64, True)
     monkeypatch.setenv("TAKANAWA_GPU", "yes")        # only `always` is a value
     native_rows.normal_sums(40, fo, make_rows, 2, 64, True)
+    assert not looked
     monkeypatch.setenv("TAKANAWA_GPU", "always")
-    with pytest.raises(AssertionError):
-        native_rows.normal_sums(40, fo, make_rows, 2, 64, True)
+    native_rows.normal_sums(40, fo, make_rows, 2, 64, True)
+    assert looked
+    looked.clear()
     native_rows.normal_sums(40, fo, make_rows, 2, 64, False)       # double precision: never on the GPU
+    native_rows.normal_sums(40, fo, make_rows, 2, 64, True, card=False)     # nor where the caller says no card
+    assert not looked
 
 
 def test_a_failure_in_the_middle_is_not_tried_again(monkeypatch):
@@ -356,6 +371,8 @@ def test_by_default_nothing_of_the_card_is_started_before_the_structure_is_known
     assert gpu._thread is not None
     made = gpu.choose(2442, 90000, 2048, 6)
     assert made is not None and fake.count("cuInit") == 1 and fake.retained[0] == 1
+    assert say.informed == []                       # (the line that says that the card was used waits for its first sum)
+    gpu.made_on_card(made)
     assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"]
 
 
@@ -411,17 +428,32 @@ def test_a_big_structure_gets_the_card_and_one_line(fake):
     say = Say().configure()
     gpu.PLAN.cycles = 10
     made = gpu.choose(2442, 200000, 2048, 6)
-    assert made is not None
+    assert made is not None and say.informed == [] and say.warned == []        # (the line waits for the first sum that the card made)
+    gpu.made_on_card(made)
     assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"] and say.warned == []
     assert gpu.choose(2442, 200000, 2048, 6) is made        # the later sums: the same, and nothing more is said
+    gpu.made_on_card(made)
     assert len(say.informed) == 1
+
+
+def test_the_line_is_not_written_for_a_first_sum_that_the_card_did_not_make(fake):
+    """A first cycle that goes on in double precision (single.LostColumn) never reaches the card's sum: `end_cycles` says that the
+    card was not used, and there is no line that says that it was."""
+    say = Say().configure()
+    gpu.PLAN.cycles = 10
+    assert gpu.choose(2442, 200000, 2048, 6) is not None
+    gpu.end_cycles("the rows had to be made again in double")
+    assert say.informed == ["GPU: not used, the product was made in double precision (the rows had to be made again in double)"]
+    assert gpu.PLAN.state == "cpu" and not any("(product of the normal equations)" in line for line in say.informed)
 
 
 def test_always_is_a_small_structure_on_the_card_too(fake, monkeypatch):
     say = Say().configure(wanted=True)
     monkeypatch.setenv("TAKANAWA_GPU", "always")
     gpu.PLAN.cycles = 10
-    assert gpu.choose(67, 1051, 256, 6) is not None
+    made = gpu.choose(67, 1051, 256, 6)
+    assert made is not None
+    gpu.made_on_card(made)
     assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"]
 
 
@@ -432,7 +464,7 @@ def test_the_cycles_say_when_the_card_has_nothing_to_do(fake):
             (0, None, True, "GPU: not used, there is no least-squares cycle (L.S. 0)"),
             (10, "DAMP 0.5 is below 0.7", True, "GPU: not used, the product is made in double precision (DAMP 0.5 is below 0.7)"),
             (10, "TAKANAWA_DOUBLE is set", True, "GPU: not used, the product is made in double precision (TAKANAWA_DOUBLE is set)"),
-            (10, None, False, "GPU: not used, the product is made in double precision (the C++ kernel is missing)")):
+            (10, None, False, "GPU: not used, the product is made in double precision (no C++ kernel for this input)")):
         say = Say().configure()
         gpu.begin()
         gpu.plan(cycles, reason, native, 5000, 10 ** 6, 6)
@@ -491,7 +523,7 @@ def test_the_sums_on_the_fake_card_are_the_cpus(monkeypatch, fake, n, p, block):
     before = gpu.USED["blocks"]
     on_gpu = native_rows.normal_sums(p, fo, make_rows, 3, block, True)
     assert gpu.USED["blocks"] - before == (n + block - 1) // block
-    assert np.array_equal(np.tril(on_gpu[0], -1), np.zeros((p, p)))
+    assert on_gpu[0].shape == cpu[0].shape == (p * (p + 1) // 2,)        # the packed upper triangle, as on the CPU
     assert scaled_error(on_gpu[0], reference[0]) < 1e-5 and scaled_error(cpu[0], reference[0]) < 1e-5
     for a, b in zip(on_gpu[1:], cpu[1:]):
         assert a.tobytes() == b.tobytes()
@@ -537,7 +569,7 @@ def test_the_card_that_fails_at_the_start_leaves_the_cpu_result_as_it_was(monkey
 @needs_cpu_kernel
 @pytest.mark.parametrize("name, after, code", [("cuMemAlloc_v2", 1, 2), ("cuMemHostAlloc", 0, 2), ("cuLaunchKernel", 3, 719),
                                                ("cuMemcpyHtoDAsync_v2", 4, 719), ("cuEventRecord", 7, 719),
-                                               ("cuMemcpyDtoH_v2", 0, 719)])
+                                               ("cuMemcpyDtoHAsync_v2", 0, 719), ("cuMemcpyDtoHAsync_v2", 1, 719)])
 def test_a_failure_in_the_middle_of_a_sum_is_the_cpu_result_and_one_line(monkeypatch, fake, name, after, code):
     """A command of the driver that fails when some blocks are done (an allocation of a slot, a copy, a launch, the copy of the
     sum back): the card is given back, one line says what happened (and in which cycle), and the sum is the CPU's, bit for bit."""
@@ -622,6 +654,339 @@ def test_an_existing_product_is_kept_and_a_different_one_replaces_it(fake):
     assert second is not first and first.closed and len(gpu.device().products) == 1
 
 
+# ---- the review of the product: the memory of a product that is replaced, the cards after one that cannot be opened, what is
+# ---- given back after an error, exceptions that are not the driver's answers, the sums that are not finite, a card that is slow
+
+def test_a_product_that_cannot_be_used_again_is_closed_before_the_free_memory_is_measured(fake):
+    """L.S. n nrf with a late ANIS: p grows in the middle of a run, and the card has room for the new product only when the old one
+    has been given back (the free memory is what the old product leaves)."""
+    rows, workers, p1, p2 = 256, 2, 2000, 2200
+    fake.devices[:] = [gpu_fake.card("Tight", free=gpu.memory_needed(p2, rows, workers) + 10 * 2 ** 20)]
+    first = gpu.product(p1, rows, workers)
+    assert fake.devices[0]["free"] - fake.bytes_held() < gpu.memory_needed(p2, rows, workers)       # (with the old one kept: not enough)
+    second = gpu.product(p2, rows, workers)
+    assert second.p == p2 and first.closed and gpu.device().products == [second]
+    assert fake.bytes_held() == 8 * p2 * p2
+
+
+def test_a_card_that_does_not_answer_when_an_old_product_is_given_back_gets_no_new_one(monkeypatch, fake):
+    monkeypatch.setattr(gpu, "WAIT_LIMIT", 0.2)
+    gpu.product(60, 64, 2).start()
+    fake.stuck("cuStreamQuery")
+    fake.leaks = True
+    asked = fake.count("cuMemAlloc_v2"), fake.count("cuMemGetInfo_v2")
+    with pytest.raises(gpu.GpuError, match="did not answer"):
+        gpu.product(90, 64, 2)
+    assert (fake.count("cuMemAlloc_v2"), fake.count("cuMemGetInfo_v2")) == asked
+
+
+def test_a_card_that_stops_to_answer_while_it_is_given_back_is_asked_nothing_more(monkeypatch, fake):
+    """The queues end with an error (no wait), and then a product does not get an answer: the calls that may hang are left out."""
+    made = gpu.product(60, 64, 2)
+    device = made.device
+    monkeypatch.setattr(device, "wait_for_the_queues", lambda: None)
+    monkeypatch.setattr(made, "close", lambda: setattr(device, "hung", True))
+    fake.leaks = True
+    device.close()
+    for name in ("cuStreamDestroy_v2", "cuModuleUnload", "cuDevicePrimaryCtxRelease_v2"):
+        assert fake.count(name) == 0
+
+
+def test_the_slots_that_are_counted_are_no_more_than_the_blocks(fake):
+    """A block takes one slot at most: a structure of 3 blocks asks for 3 slots, not for the threads and two more."""
+    p, rows = 500, 256
+    assert gpu.memory_needed(p, rows, 6, 3) == 16 * p * p + 3 * 4 * rows * p + gpu.HEADROOM
+    assert gpu.memory_needed(p, rows, 6, 100) == gpu.memory_needed(p, rows, 6) == 16 * p * p + 8 * 4 * rows * p + gpu.HEADROOM
+    assert gpu.memory_needed(p, rows, 6, 0) == gpu.memory_needed(p, rows, 6, 1)
+    # `choose` gives the number of blocks of the structure: 300 measurements in blocks of 256 are 2
+    fake.devices[:] = [gpu_fake.card("Tight", free=gpu.memory_needed(p, rows, 6, 2) + 2 ** 20)]
+    say = Say().configure(always=True)
+    assert gpu.choose(p, 300, rows, 6) is not None and say.warned == []
+    gpu.release()
+    assert gpu.choose(p, 3000, rows, 6) is None and "MiB are needed" in say.warned[0]
+
+
+def test_a_third_card_is_tried_when_the_second_cannot_be_opened(fake):
+    """The first card has not the memory, the second cannot be opened (another program holds it): the third is the one, and the card
+    is not given up for good because one of the cards failed."""
+    fake.devices[:] = [gpu_fake.card("Best", sms=40, free=100 * 2 ** 20), gpu_fake.card("Second", sms=30, retain_error=304),
+                       gpu_fake.card("Third", sms=20)]
+    made = gpu.product(500, 256, 4)
+    assert names(made.device) == "Third" and gpu.unavailable() is None
+    assert fake.retained[0] == 0 and fake.retained[2] == 1
+    fake.devices[2]["free"] = 50 * 2 ** 20
+    gpu.release()
+    with pytest.raises(gpu.GpuError) as caught:
+        gpu.product(500, 256, 4)
+    assert all(name in str(caught.value) for name in ("Best", "Second", "Third"))
+    assert gpu.unavailable() is None
+
+
+def test_the_queue_is_not_waited_for_after_an_error_and_everything_is_given_back(fake):
+    """The query of a stream answers an error (the card is not running its queue): the wait ends, the buffers, the streams, the
+    module and the primary context are given back all the same."""
+    made = gpu.product(60, 64, 2)
+    made.start()
+    slot = made.take()
+    slot.host[:10] = 1.0
+    made.add(slot, 10)
+    fake.fail("cuStreamQuery", after=0, code=719)
+    gpu.release()
+    fake.queues.clear()                     # (a card that answers an error runs nothing of what is queued)
+    fake.violations.clear()
+    assert fake.bytes_held() == 0 and fake.retained[0] == 0 and gpu._device is None
+    assert fake.count("cuStreamDestroy_v2") == 2 and fake.count("cuModuleUnload") == 1
+
+
+def test_after_an_error_that_fails_every_call_each_buffer_and_the_context_are_still_given_back_one_call_at_a_time(fake):
+    """A launch failure breaks the context: every call that follows answers it.  `close` must not stop at the first answer: each
+    free, each destroy, the unload and the release of the primary context are called (the last one always)."""
+    made = gpu.product(60, 64, 2)
+    made.start()
+    for _ in range(3):
+        slot = made.take()
+        slot.host[:10] = 1.0
+        made.add(slot, 10)
+    fake.fail("cuLaunchKernel", after=0, code=719, sticky=True)
+    slot = made.take()
+    with pytest.raises(gpu.GpuError, match="CUDA_ERROR_LAUNCH_FAILED"):
+        made.add(slot, 10)
+    fake.leaks = True                       # (nothing is freed under a broken context: that is the card's)
+    before = {name: fake.count(name) for name in ("cuMemFree_v2", "cuMemFreeHost", "cuEventDestroy_v2", "cuStreamDestroy_v2",
+                                                 "cuModuleUnload", "cuDevicePrimaryCtxRelease_v2")}
+    gpu.release()
+    assert gpu._device is None and made.closed
+    after = {name: fake.count(name) - before[name] for name in before}
+    assert after["cuMemFree_v2"] == fake.count("cuMemAlloc_v2") and after["cuMemFreeHost"] == fake.count("cuMemHostAlloc")
+    assert after["cuEventDestroy_v2"] == fake.count("cuEventCreate") and after["cuStreamDestroy_v2"] == 2
+    assert after["cuModuleUnload"] == 1 and after["cuDevicePrimaryCtxRelease_v2"] == 1
+    fake.violations.clear()
+
+
+def test_a_call_that_raises_while_giving_back_does_not_stop_the_rest(fake):
+    made = gpu.product(60, 64, 2)
+    made.start()
+    slot = made.take()
+    fake.raises("cuMemFree_v2", OSError("bad address"), after=0)
+    gpu.release()
+    assert fake.count("cuMemFree_v2") == 2 and fake.count("cuMemFreeHost") == 1 and fake.retained[0] == 0
+    fake.leaks = True
+
+
+def test_a_failed_wait_of_the_product_alone_gives_the_buffers_back_too(fake):
+    made = gpu.product(60, 64, 2)
+    slot = made.take()
+    fake.fail("cuStreamQuery", after=0, code=719)
+    made.close()
+    assert made.closed and fake.count("cuMemFree_v2") == 2 and fake.count("cuMemFreeHost") == 1 and gpu.device().products == []
+    fake.fail("cuStreamQuery", after=10 ** 6)
+
+
+def test_an_abandoned_product_does_not_wait_for_a_card_that_did_not_answer(fake):
+    made = gpu.product(60, 64, 2)
+    slot = made.take()
+    slot.busy = True
+    made.device.hung = True
+    queries = fake.count("cuStreamQuery")
+    made.abandon()
+    assert fake.count("cuStreamQuery") == queries and not slot.busy and slot in made.idle
+    made.device.hung = False
+    made.abandon()
+    assert fake.count("cuStreamQuery") == queries + 2
+
+
+# ---- what is not the driver's answer is a reason not to use the card too
+
+def test_a_driver_that_has_not_the_functions_is_too_old(monkeypatch):
+    """"undefined symbol": a driver older than CUDA 11 has no cuDevicePrimaryCtxSetFlags_v2: the reason says that the driver is too
+    old, not the name of a symbol of a library."""
+    gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(missing=("cuDevicePrimaryCtxSetFlags_v2",)))
+    reason = gpu.unavailable()
+    assert "too old" in reason and "cuDevicePrimaryCtxSetFlags_v2" in reason and "r525" in reason and "\n" not in reason
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(10, None, True, 2442, 200000, 6)
+    assert len(say.warned) == 1 and "too old" in say.warned[0]
+
+
+def test_a_name_that_is_not_utf8_is_shown_with_a_replacement(fake):
+    fake.devices[:] = [gpu_fake.card(b"NVIDIA \xff\xfe Card")]
+    say = Say().configure(always=True)
+    made = gpu.choose(2442, 200000, 2048, 6)
+    assert made is not None
+    gpu.made_on_card(made)
+    assert say.informed == ["GPU: NVIDIA \ufffd\ufffd Card (product of the normal equations)"] and say.warned == []
+
+
+def test_the_log_of_the_jit_is_one_line_of_limited_length(monkeypatch, fake):
+    def refuses(self, out, image, count, options, values):
+        log = b"ptxas error   : Entry function 'tk_product_upper' uses too much shared data\nptxas fatal   : aborted \xff" + b" x" * 400
+        ctypes.memmove(values[2], log, len(log))
+        return gpu.CUDA_ERROR_INVALID_PTX
+    monkeypatch.setattr(type(fake), "_cuModuleLoadDataEx", refuses)
+    reason = gpu.unavailable()
+    assert reason is None
+    with pytest.raises(gpu.GpuError) as caught:
+        gpu.device()
+    text = str(caught.value)
+    assert "\n" not in text and "CUDA_ERROR_INVALID_PTX" in text and "ptxas error" in text and len(text) < 350
+    assert text.endswith("...") and fake.retained[0] == 0
+
+
+def test_a_kernel_file_that_cannot_be_read_is_a_reason_and_the_cpu(monkeypatch, fake):
+    real = gpu.Path.read_bytes
+
+    def refuses(self):
+        if self.name == "product.ptx":
+            raise PermissionError(13, "Permission denied")
+        return real(self)
+    monkeypatch.setattr(gpu.Path, "read_bytes", refuses)
+    say = Say().configure(always=True)
+    assert gpu.choose(2442, 200000, 2048, 6) is None
+    assert len(say.warned) == 1 and "the kernel (product.ptx) cannot be read: Permission denied" in say.warned[0]
+    assert fake.retained[0] == 0
+
+
+def test_a_thread_that_cannot_be_made_is_no_reason_not_to_use_the_card(monkeypatch, fake):
+    """The system has no thread for the start of the card: the first sum opens it, in its own thread, and waits."""
+    real = threading.Thread.start
+
+    def refuses(self):
+        if self.name == "takanawa-gpu-start":
+            raise RuntimeError("can't start new thread")
+        return real(self)
+    monkeypatch.setattr(threading.Thread, "start", refuses)
+    say = Say().configure()
+    gpu.begin("card")
+    gpu.plan(10, None, True, 2442, 200000, 6)
+    assert gpu._thread is None
+    assert gpu.choose(2442, 200000, 2048, 6) is not None and say.warned == []
+
+
+@needs_cpu_kernel
+@pytest.mark.parametrize("name, after, error", [
+    ("cuMemAlloc_v2", 1, ctypes.ArgumentError("argument 2: OverflowError: int too long to convert")),
+    ("cuMemHostAlloc", 0, MemoryError()),
+    ("cuLaunchKernel", 2, OSError("exception: access violation reading 0x0000000000000008")),
+    ("cuMemcpyHtoDAsync_v2", 3, UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")),
+    ("cuEventRecord", 5, ValueError("ctypes object is deleted")),
+    ("cuStreamQuery", 0, OSError("the driver went away")),
+    ("cuMemcpyDtoHAsync_v2", 1, TypeError("wrong type")),
+    ("cuGetErrorName", 0, UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"))])
+def test_an_exception_of_the_driver_side_that_is_not_a_gpu_error_is_the_cpu_result_and_one_line(monkeypatch, fake, name, after, error):
+    """The calls of the driver can raise what ctypes raises (a bad argument, an access violation), and what decoding a text of the
+    driver raises: the sum is the CPU's, bit for bit, and one line says what happened."""
+    fo, make_rows = synthetic(1200, 40)
+    expected = cpu_sums(40, fo, make_rows, 3, 100)
+    if name == "cuGetErrorName":            # (the text of an error of the driver that cannot be decoded)
+        fake.fail("cuLaunchKernel", after=2, code=719)
+    fake.raises(name, error, after=after)
+    say = Say().configure(always=True)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    got = native_rows.normal_sums(40, fo, make_rows, 3, 100, True)
+    for a, b in zip(got, expected):
+        assert a.tobytes() == b.tobytes()
+    assert len(say.warned) == 1 and say.warned[0].endswith("; the CPU does the rest of the work")
+    assert type(error).__name__ in say.warned[0]
+    assert gpu._device is None and gpu.unavailable() is not None
+    fake.queues.clear()
+    fake.violations.clear()
+    fake.leaks = True
+
+
+@needs_cpu_kernel
+def test_an_exception_while_the_card_is_opened_is_one_warning_and_the_cpu(monkeypatch, fake):
+    fo, make_rows = synthetic(300, 40)
+    expected = cpu_sums(40, fo, make_rows, 3, 64)
+    fake.raises("cuModuleLoadDataEx", OSError("bad address"))
+    say = Say().configure(always=True)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    got = native_rows.normal_sums(40, fo, make_rows, 3, 64, True)
+    for a, b in zip(got, expected):
+        assert a.tobytes() == b.tobytes()
+    assert len(say.warned) == 1 and say.warned[0].startswith("--gpu: no GPU used (") and "OSError: bad address" in say.warned[0]
+    assert fake.retained.get(0, 0) == 0
+
+
+# ---- the sums of the card that are not finite
+
+def test_sums_of_the_card_that_are_not_finite_where_those_of_the_cpu_are_finite_are_the_cards_doing(fake):
+    say = Say().configure(always=True)
+    gpu.PLAN.sums = 2
+    assert gpu.choose(60, 3000, 64, 2) is not None
+    gpu.not_finite(True)
+    assert len(say.warned) == 1 and say.warned[0] == (
+        "--gpu: the GPU failed in the product of cycle 3 (the sums of the GPU were not finite, those of the CPU are); "
+        "the CPU does the rest of the work")
+    assert gpu._device is None and gpu.choose(60, 3000, 64, 2) is None and len(say.warned) == 1
+
+
+def test_sums_that_are_not_finite_on_the_cpu_either_are_the_inputs_and_the_card_is_not_blamed(fake):
+    say = Say().configure(always=True)
+    assert gpu.choose(60, 3000, 64, 2) is not None
+    gpu.not_finite(False)
+    assert say.warned == [] and gpu._device is None and gpu.PLAN.state == "cpu"
+    assert gpu.choose(60, 3000, 64, 2) is None and say.warned == []
+
+
+@needs_cpu_kernel
+def test_the_card_that_answers_nan_is_told_by_the_cpu_s_sums(monkeypatch, fake):
+    """native_rows.build compares: the card's sums are not finite, the CPU's are: that is the card's, and the CPU's are the cycle's
+    (`gpu.not_finite`); here the same call of `build` is the helper `finite`."""
+    fo, make_rows = synthetic(400, 30)
+    expected = cpu_sums(30, fo, make_rows, 3, 100)
+    fake.poison = lambda sums: sums.__setitem__((0, 0), float("nan"))
+    say = Say().configure(always=True)
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    on_card = native_rows.normal_sums(30, fo, make_rows, 3, 100, True)
+    assert gpu.PLAN.on_card and not native_rows._finite(on_card)
+    again = native_rows.normal_sums(30, fo, make_rows, 3, 100, True, card=False)
+    assert native_rows._finite(again) and all(a.tobytes() == b.tobytes() for a, b in zip(again, expected))
+    gpu.not_finite(native_rows._finite(again))
+    assert len(say.warned) == 1 and "the sums of the GPU were not finite" in say.warned[0]
+
+
+def test_the_lazy_card_runs_nothing_until_it_is_asked(monkeypatch):
+    """The fake that is slow to start is slow: the copy, the kernel and the memset are queued, and `finish` (a query of the streams)
+    is what runs them, in the order of the events; the fake itself is guarded here, so that the tests that use it can be trusted."""
+    fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(lazy=True))
+    made = gpu.product(8, 16, 2)
+    made.start()
+    slot = made.take()
+    slot.host[:4] = 1.0
+    made.add(slot, 4)
+    assert fake.launched == 0 and any(fake.queues.values())
+    slot.host[:4] = 2.0                         # written again before the copy ran: the card reads this
+    out = np.empty((8, 8))
+    made.finish(out)
+    assert fake.launched == 1 and out[0, 0] == 16.0 and not any(fake.queues.values())
+    gpu_fake.close(fake)
+
+
+@pytest.mark.parametrize("p, rows, band", [(37, 32, 0), (37, 4, 0), (1, 32, 0), (64, 32, 0), (50, 33, 0), (37, 2, 1), (37, 2, 8 * 37 * 5),
+                                          (37, 3, 8 * 37 * 37), (1, 2, 8)])
+def test_the_sum_comes_from_the_card_in_bands_of_rows_as_the_packed_triangle_of_the_whole(monkeypatch, fake, p, rows, band):
+    """`finish` into a packed array (the CPU's form: no p x p matrix on the host) takes D in bands of rows: the same numbers as the
+    whole of D, upper triangle by rows.  A slot of 4 or more rows has two bands of rows / 4 rows in its page-locked memory, one is
+    copied while the one before is packed (5 bands of 8 rows here, with a last band that is shorter, and one band); a smaller slot
+    leaves it to bands of BAND_BYTES of pageable memory (`band` bytes: a row at a time, five rows, all of D)."""
+    made = gpu.product(p, rows, 2)
+    made.start()
+    slot = made.take()
+    slot.host[:] = np.random.default_rng(5).standard_normal((rows, p)).astype(np.float32)
+    made.add(slot, rows)
+    dense = np.empty((p, p))
+    made.finish(dense)
+    assert dense[0, 0] != 0.0
+    if band:
+        monkeypatch.setattr(gpu, "BAND_BYTES", band)
+    packed = np.full(p * (p + 1) // 2, np.nan)
+    before = fake.count("cuMemcpyDtoHAsync_v2")
+    made.finish(packed)
+    assert np.array_equal(packed, dense[np.triu_indices(p)])
+    assert fake.count("cuMemcpyDtoHAsync_v2") - before == (-(-p // (rows // 4)) if rows >= 4 else 0)      # (the bands of the slot's memory)
+
+
 # ---- the card itself (where there is one)
 
 @needs_gpu
@@ -637,7 +1002,7 @@ def test_the_product_on_the_gpu_is_that_of_the_cpu(monkeypatch, n, p, block):
     before = gpu.USED["blocks"]
     on_gpu = native_rows.normal_sums(p, fo, make_rows, 3, block, True)
     assert gpu.USED["blocks"] - before == (n + block - 1) // block          # the blocks went to the card
-    assert np.array_equal(np.tril(on_gpu[0], -1), np.zeros((p, p)))         # nothing below the diagonal, as on the CPU
+    assert on_gpu[0].shape == cpu[0].shape == (p * (p + 1) // 2,)           # the packed upper triangle, as on the CPU
     assert scaled_error(on_gpu[0], reference[0]) < 1e-5
     assert scaled_error(on_gpu[0], reference[0]) < 4 * max(scaled_error(cpu[0], reference[0]), 1e-7)
     for a, b in zip(on_gpu[1:], cpu[1:]):
@@ -675,6 +1040,46 @@ def test_a_block_beyond_floats_range_is_added_in_double_in_its_place(monkeypatch
     assert state["raised"] == 1 + 3                 # once in the CPU's run, once in each of the three of the GPU
     assert runs[0][0].tobytes() == runs[1][0].tobytes() == runs[2][0].tobytes()
     assert scaled_error(runs[0][0], cpu[0]) < 1e-5
+
+
+def add_double_before(self, matrix):
+    """`Product.add_double` as it was: the matrix is copied by `cuMemcpyHtoD`, in the legacy stream."""
+    d, drv = self.device, self.device.drv
+    d.bind()
+    if not self.scratch:
+        self.scratch = d.alloc(8 * self.p * self.p)
+    drv.check(drv.cuMemcpyHtoD_v2(self.scratch, gpu._address(matrix), 8 * self.p * self.p), "cuMemcpyHtoD")
+    count = self.p * self.p
+    d.launch(d.add_double, ((count + 255) // 256, 1, 1), (256, 1, 1),
+             [gpu._dev_ptr(self.d_pointer), gpu._dev_ptr(self.scratch), gpu._c_int(self.p)], d.compute_stream)
+    d.synchronize(d.compute_stream)
+
+
+def sum_of_a_double_block(monkeypatch, method=None):
+    driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(lazy=True, delay_pageable=True))
+    if method is not None:
+        monkeypatch.setattr(gpu.Product, "add_double", method)
+    made = gpu.product(60, 64, 2)
+    matrix = np.arange(3600.0).reshape(60, 60) + 1.0
+    made.start()
+    made.add_double(matrix)
+    out = np.empty((60, 60))
+    made.finish(out)
+    gpu_fake.close(driver)
+    return driver, out, np.triu(matrix)
+
+
+def test_a_block_made_in_double_is_copied_in_the_stream_of_its_kernel(monkeypatch):
+    """A copy from pageable memory (`cuMemcpyHtoD`) returns when the bytes are in the driver's staging memory and is not ordered with a
+    stream made with CU_STREAM_NON_BLOCKING (Driver API, "API synchronization behavior"): `add_double` queues the copy in the stream of
+    its kernel (a driver whose DMA lands late shows it)."""
+    driver, out, expected = sum_of_a_double_block(monkeypatch)
+    assert driver.count("cuMemcpyHtoD_v2") == 0 and np.array_equal(out, expected)
+
+
+def test_the_driver_that_lands_a_copy_late_shows_the_form_of_add_double_that_was(monkeypatch):
+    driver, out, expected = sum_of_a_double_block(monkeypatch, add_double_before)
+    assert driver.count("cuMemcpyHtoD_v2") == 1 and not np.array_equal(out, expected)
 
 
 @needs_gpu

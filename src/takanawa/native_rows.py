@@ -11,7 +11,6 @@ blocks, and what a block gives does not depend on the thread that makes it.
 
 from __future__ import annotations
 
-import contextlib
 import ctypes
 import itertools
 import os
@@ -24,7 +23,7 @@ from cctbx import xray
 from cctbx.array_family import flex
 from smtbx.refinement import least_squares
 
-from . import blas, fork_blocks, gpu, gpu_rows, single
+from . import blas, fork_blocks, gpu, gpu_rows, product_tiles, single
 from . import twin as twin_module
 from . import swat as swat_module
 
@@ -33,9 +32,8 @@ try:
 except ImportError:
     CPU_FEATURES = {}
 
-VERSION = 7                 # of the interface (tk_version): a library of another version is not used
+VERSION = 10                # of the interface (tk_version): a library of another version is not used
 SUFFIXES = {"darwin": ".dylib", "win32": ".dll"}
-SPARE_BYTES = 2 ** 28       # the parts of the normal matrix that may wait for their turn
 P = ctypes.c_void_p
 I = ctypes.c_int64
 
@@ -71,13 +69,16 @@ def _load():
         return None
     lib.tk_rows.argtypes = lib.tk_rows_single.argtypes = [P, I, P, P, P, P, P, P, P, P, P]
     lib.tk_weigh.argtypes = lib.tk_weigh_float.argtypes = [I, I, P, P, P, P, P, P]
-    lib.tk_reduce.argtypes = [I, P, P, P, ctypes.c_double, ctypes.c_double, ctypes.c_double, P]
-    lib.tk_pack.argtypes = lib.tk_unpack.argtypes = lib.tk_add_upper.argtypes = lib.tk_add_upper_float.argtypes = [I, P, P]
-    for function in (lib.tk_weigh, lib.tk_weigh_float, lib.tk_reduce, lib.tk_pack, lib.tk_unpack, lib.tk_add_upper,
-                     lib.tk_add_upper_float):
+    lib.tk_reduce_packed.argtypes = [I, P, P, P, ctypes.c_double, ctypes.c_double, ctypes.c_double]
+    lib.tk_add_tile.argtypes = lib.tk_add_tile_float.argtypes = [I, I, I, I, I, I, P, P]
+    lib.tk_pack_rows.argtypes = lib.tk_unpack_rows.argtypes = [I, I, I, P, P]
+    for function in (lib.tk_weigh, lib.tk_weigh_float, lib.tk_reduce_packed, lib.tk_add_tile, lib.tk_add_tile_float,
+                     lib.tk_pack_rows, lib.tk_unpack_rows):
         function.restype = None
     lib.tk_rows.restype = lib.tk_rows_single.restype = ctypes.c_int
     lib.tk_source.restype = ctypes.c_char_p
+    lib.tk_restraint_pairs.argtypes = [I, I, I, P, P, P, P, P, P]       # restraints.py
+    lib.tk_restraint_pairs.restype = I
     return lib
 
 
@@ -332,57 +333,25 @@ def threads_that_fit(threads, p, block, float32=False):
     return threads
 
 
-def normal_sums(p, fo, make_rows, workers, block, float32=False, product=gpu.NOT_CHOSEN):
+def normal_sums(p, fo, make_rows, workers, block, float32=False, card=True, product=gpu.NOT_CHOSEN):
     """(normal, yo_grad, yc_grad): sum w g g^T, sum w fo g and sum w c g over the measurements, where
-    `make_rows(start, end, design)` writes the rows g of start:end into `design` and returns (w, c).  `float32`: the rows
-    and the product of each block are float32 (single.py); the sums over the blocks are double either way.  With `--gpu` (gpu.py)
-    the product of the float32 blocks and the sum over the blocks are made on the GPU (`normal_sums_gpu`) when the card can be
-    used and the structure is not too small for it (`gpu.choose`; `product` the card that `build` chose, or None); without it nothing
-    of the GPU is looked at."""
-    if float32:
+    `make_rows(start, end, design)` writes the rows g of start:end into `design` and returns (w, c).  `normal` is the packed upper
+    triangle by rows (p (p + 1) / 2 numbers).  `float32`: the rows and the product of each block are float32 (single.py); the sums
+    over the blocks are double either way.  With `--gpu` (gpu.py) the product of the float32 blocks and the sum over the blocks are
+    made on the GPU (`normal_sums_gpu`) when the card can be used and the structure is not too small for it (`gpu.choose`, or
+    `product`: the card that `build` chose, None for the CPU); without it nothing of the GPU is looked at (`card` False: not even
+    then, `product` is not looked at).  On the CPU the product of a block is made in tiles that the threads share, and the blocks are
+    added in their order (product_tiles.py)."""
+    if float32 and card:
         made = gpu.choose(p, len(fo), block, workers) if product is gpu.NOT_CHOSEN else product
         if made is not None:
             sums = normal_sums_gpu(made, p, fo, make_rows, workers, block)
             if sums is not None:
                 return sums
-    n = len(fo)
-    normal, yo, yc = np.zeros((p, p)), np.zeros(p), np.zeros(p)
-    blocks = (n + block - 1) // block
-    kind = np.float32 if float32 else float
-
-    def add_part(part):
-        """The matrix of a part is float32 (a block of float rows) or double (a block made again in double: part[3])."""
-        matrix = part[0] if part[3] is None else part[3]
-        (LIB.tk_add_upper_float if matrix.dtype == np.float32 else LIB.tk_add_upper)(p, matrix.ctypes.data,
-                                                                                    normal.ctypes.data)
-        part[3] = None
-        np.add(yo, part[1], out=yo)
-        np.add(yc, part[2], out=yc)
-    threads = threads_that_fit(max(1, min(workers, blocks)), p, block, float32)
-    spare = threads if 8 * p * p * threads < SPARE_BYTES else 1
-    order = InOrder(add_part, lambda: [np.empty((p, p), dtype=kind), np.empty(p), np.empty(p), None], threads + spare)
-
-    def work(b, state):
-        start, end = b * block, min((b + 1) * block, n)
-        if "design" not in state:
-            state["design"] = np.empty((block, p), dtype=kind)
-        design = state["design"][:end - start]
-        try:
-            # (the columns of EXTI, SWAT and BASF that overflow float32 are inf, and the sums of the build are made again in
-            # double then, `build`: no warning of the numbers that this build throws away)
-            with np.errstate(over="ignore", invalid="ignore") if float32 else contextlib.nullcontext():
-                w, c = make_rows(start, end, design)
-        except FloatRange:
-            single.LOG.debug("the rows of %d reflections left float's range: this block again in double", end - start)
-            design = np.zeros((end - start, p))
-            w, c = make_rows(start, end, design)
-        part = order.buffer(b)
-        part[1].fill(0.0)
-        part[2].fill(0.0)
-        block_product(design, w, fo[start:end], c, part)
-        order.put(b, part)
-    run_blocks(work, blocks, threads, order.stop)
-    return normal, yo, yc
+    blocks = (len(fo) + block - 1) // block
+    threads, designs = product_tiles.plan(p, blocks, workers, block, float32, fork_blocks.memory_limit())
+    return product_tiles.Sums(LIB, p, fo, make_rows, block, float32, threads, designs, FloatRange, single.LOG.debug,
+                              run_blocks).run()
 
 
 class GpuPart:
@@ -402,7 +371,8 @@ def normal_sums_gpu(product, p, fo, make_rows, workers, block):
     their block into page-locked memory (the slots of `gpu.Product`); the blocks are submitted to the card in the order of the
     blocks (`InOrder`): the copy, then the kernel that adds the block's product to the sum D, in double, in that order.  A block
     that was made again in double is added to D as it is.  yo and yc are summed here in double, in the order of the blocks, as
-    on the CPU.  A failure of the driver gives everything back, is told to the user once (`gpu.failed`) and ends in None."""
+    on the CPU.  The sum is returned as the CPU's is, the packed upper triangle by rows (`Product.finish` takes it from the card in
+    bands: the host holds no p x p matrix).  A failure of the driver gives everything back, is told to the user once (`gpu.failed`) and ends in None."""
     n = len(fo)
     blocks = (n + block - 1) // block
     threads = threads_that_fit(max(1, min(workers, blocks)), p, block, True)
@@ -448,7 +418,7 @@ def normal_sums_gpu(product, p, fo, make_rows, workers, block):
         order.put(b, part)
     try:
         run_blocks(work, blocks, threads, order.stop)
-        normal = np.empty((p, p))
+        normal = np.empty(p * (p + 1) // 2)         # (the packed triangle that the CPU's sum is: D comes in bands of rows)
         product.finish(normal)
     except gpu.GpuError as e:
         gpu.failed(e)
@@ -456,6 +426,7 @@ def normal_sums_gpu(product, p, fo, make_rows, workers, block):
     except BaseException:
         product.abandon()
         raise
+    gpu.made_on_card(product)
     return normal, yo, yc
 
 
@@ -494,26 +465,6 @@ def check_rows(make_rows, n, p, float_rows=None):
         error += np.einsum("ij,ij->j", difference, difference)
         signal += np.einsum("ij,ij->j", rows64, rows64)
     single.require_digits(error, signal, "the rows of a sample of the reflections")
-
-
-def block_product(design, w, fo, c, part):
-    """The part of one block of rows in `part` = [matrix, yo, yc, matrix in double or None]: the upper triangle of the sum of
-    w g g^T into the matrix (all of it is written), and w fo g and w c g added to yo and yc, for the rows g of `design` (their
-    sqrt(w) multiples stay in it).  A float32 `design` gives the float32 product (`ssyrk`) in the float32 matrix; a double
-    `design` into the matrix if that is double, and otherwise (a block of a single-precision run that was made again in
-    double) into a double matrix that is `part[3]`.  The one place where the product of a block of rows is made (a GPU's
-    would take it)."""
-    n, p = design.shape
-    if design.dtype == np.float32:
-        LIB.tk_weigh_float(n, p, _address(w), _address(fo), _address(c), design.ctypes.data, part[1].ctypes.data,
-                           part[2].ctypes.data)
-        blas.ssyrk()(101, 121, 112, p, n, 1.0, design.ctypes.data, p, 0.0, part[0].ctypes.data, p)
-    else:
-        LIB.tk_weigh(n, p, _address(w), _address(fo), _address(c), design.ctypes.data, part[1].ctypes.data,
-                     part[2].ctypes.data)
-        if part[0].dtype == np.float32:
-            part[3] = np.empty((p, p))
-        syrk(design, part[0] if part[3] is None else part[3])
 
 
 def syrk(design, out):
@@ -830,7 +781,8 @@ def build(ls, objective_only):
                 product = gpu.choose(kernel.n_rows, n, block, workers)
                 if product is not None:
                     try:
-                        card = gpu_rows.begin(product, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block, scales, refined)
+                        card = gpu_rows.begin(product, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block, scales,
+                                              refined)
                     except gpu.GpuError as e:
                         gpu.failed(e)
                         product = None
@@ -851,14 +803,24 @@ def build(ls, objective_only):
                     product.abandon()
                     raise
             if made is not None:
-                normal, yo, yc, calculated[:], mixed[:], m[:], weights[:] = made
-                ls.native_sums = normal, yo, yc
+                ls.native_sums = made[:3]
+                calculated[:], mixed[:], m[:], weights[:] = made[3:]
+                made = None
+                gpu.made_on_card(product)
             else:
-                ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), float32,
-                                             gpu.NOT_CHOSEN if product is None else product)
-            if float32 and not all(np.isfinite(part).all() for part in ls.native_sums):
+                ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), float32, product=product)
+            if float32 and gpu.PLAN.on_card and not _finite(ls.native_sums):
+                # sums of the card that are not finite: the CPU's of the same rows say whether the card or the rows are the cause
+                # (the CPU makes every row, and the numbers of every reflection, again)
+                single.LOG.debug("the sums of the GPU are not finite: made again on the CPU in single precision")
+                ls.native_sums = None       # (the card's sums go before the CPU's are made: a triangle less held)
+                cpu_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), True, card=False)
+                gpu.not_finite(_finite(cpu_sums))
+                ls.native_sums = cpu_sums
+            if float32 and not _finite(ls.native_sums):
                 single.LOG.debug("the sums are not finite in single precision: made again in double")
                 float32 = False
+                ls.native_sums = None       # (the sums that are not finite go before the new ones are made: a triangle less held)
                 ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n))
     if not objective_only:
         ls.built_single = float32
@@ -880,13 +842,18 @@ def build(ls, objective_only):
         ls.swat_state = (correction.a, correction.d_g, correction.d_u, np.array(mixed))
 
 
+def _finite(sums):
+    return all(np.isfinite(part).all() for part in sums)
+
+
 def block_size(reflections):
     """The reflections of a block: enough blocks for the threads to share, few enough for dsyrk to run at its speed."""
     return min(2048, max(256, -(-reflections // 16)))
 
 
 def reduced_equations(ls):
-    """(packed matrix, right-hand side) of `ls.native_sums`, as normal_eqns.data_normal_equations gives them."""
+    """(packed matrix, right-hand side) of `ls.native_sums`, as normal_eqns.data_normal_equations gives them.  The sum is a packed
+    triangle (`normal_sums`): it is reduced where it is."""
     normal, yo, yc = ls.native_sums
     ls.native_sums = None
     p = len(yo)
@@ -896,12 +863,12 @@ def reduced_equations(ls):
     ls.scale_cross = (k * yc, yc2)
     grad_k = (yo - 2 * k * yc) / yc2
     rhs = k * (yo - k * yc) + grad_k * (yoyc - k * yc2)
-    packed = np.empty(p * (p + 1) // 2)
-    LIB.tk_reduce(p, normal.ctypes.data, yc.ctypes.data, grad_k.ctypes.data, k, yc2, norm, packed.ctypes.data)
+    rows = np.arange(p)
+    diagonal = rows * p - rows * (rows - 1) // 2
+    before = normal[diagonal]
+    LIB.tk_reduce_packed(p, normal.ctypes.data, yc.ctypes.data, grad_k.ctypes.data, k, yc2, norm)
     if ls.built_single:
         # a column that is (nearly) parallel to the scale factor's (all the occupancies tied to a free variable, ...) is
         # left with the noise of the float product after the elimination, which D-50's floor takes for a value
-        rows = np.arange(p)
-        single.require_identified(packed[rows * p - rows * (rows - 1) // 2], k * k * np.diagonal(normal) / norm,
-                                  "after the scale factor was taken out")
-    return flex.double(packed), flex.double(rhs / norm)
+        single.require_identified(normal[diagonal], k * k * before / norm, "after the scale factor was taken out")
+    return flex.double(normal), flex.double(rhs / norm)

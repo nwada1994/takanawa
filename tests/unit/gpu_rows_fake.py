@@ -174,7 +174,22 @@ def sums(p):
     array(p.yc, f64, n_rows)[:] += part[:, 1].sum(axis=0)
 
 
-def launch(name, params):
-    """The launch of kernel `name` with the arguments at `params` (the pointer of cuLaunchKernel's list)."""
-    p = gpu_rows.Params.from_address(params[0])
+def copy_of(params):
+    """The arguments of a launch (the pointer of cuLaunchKernel's list), copied as the driver copies them when the kernel is launched:
+    `Rows` writes the same Params again for the next launch (the lazy fake driver runs the launch later)."""
+    return gpu_rows.Params.from_buffer_copy(gpu_rows.Params.from_address(params[0]))
+
+
+# the arguments of Params that point into the buffers of the card that a launch reads or writes (a buffer that is freed under queued
+# work is a violation of the lazy fake driver: `FakeDriver.violations`)
+POINTERS = ("hkl", "x", "j_ptr", "grad", "heavy", "rows", "yo", "yc", "y_part", "info", "calc", "flag", "frac", "k1")
+
+
+def touches(p):
+    """The addresses of the card's memory that the launch touches (the lazy fake driver finds memory that is freed under them)."""
+    return tuple(getattr(p, name) for name in POINTERS if getattr(p, name))
+
+
+def launch(name, p):
+    """The launch of kernel `name` with the arguments `p` (a copy: `copy_of`)."""
     {"tk_rows_f": f_and_derivatives, "tk_rows_heavy": lambda p: None, "tk_rows_gather": gather, "tk_rows_sums": sums}[name](p)

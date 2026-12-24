@@ -112,12 +112,26 @@ def _test_points():
     return _POINTS
 
 
+@lru_cache(maxsize=8)
+def _images(group):
+    """The images of the test points under every operator of the group: (operators, points, 3)."""
+    rotations, translations = _operators(group)
+    return np.einsum("oij,pj->opi", rotations, _test_points()) + translations[:, None, :]
+
+
+@lru_cache(maxsize=64)
+def _residue(group, axis, start):
+    """(image - start) modulo 1 along one axis, for every operator and point: (operators, points).  The boxes of one group
+    share a few of them (the starts are 0 and 1/4)."""
+    return (_images(group)[:, :, axis] - start) % 1.0
+
+
 def covers(group, ranges, starts):
     """Whether the box covers the cell: every point has a symmetry image inside
     the box (the box is a union of the ranges from the starts, taken modulo 1)."""
-    rotations, translations = _operators(group)
-    images = np.einsum("oij,pj->opi", rotations, _test_points()) + translations[:, None, :]
-    inside = np.all(((images - np.array(starts)) % 1.0) <= np.array(ranges) + 1e-9, axis=2)
+    inside = _residue(group, 0, float(starts[0])) <= float(ranges[0]) + 1e-9
+    for axis in (1, 2):
+        inside &= _residue(group, axis, float(starts[axis])) <= float(ranges[axis]) + 1e-9
     return bool(np.all(inside.any(axis=0)))
 
 

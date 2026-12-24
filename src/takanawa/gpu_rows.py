@@ -15,11 +15,19 @@ reads the rows where the gather left them and adds their product to D.  The rows
 for each: `ready`, `done`), so the time of the rows is in the shadow of the product's.
 
 The rows are made as the CPU makes them (`tk_rows_single`): in float, the integer turns of the phase taken off in integers
-(fixed-point coordinates of 32 bits, `fixed_point`), the sums over the atoms of a type in double.  What the card does not take (a twin,
-HKLF 5, the Debye-Waller correction, a group of more than 24 operations or with a rotation that is not made of integers) goes the way it
-went (`unsupported`: the rows on the CPU, the product on the card).  Everything is in the order of the blocks and the order of every sum
-is fixed in the kernels (the sums are the same on every card, in every run and with every `-t`).  A block whose values leave float's
-range makes the card raise a flag, on which the sum of the cycle is made again the way it was made before.
+(fixed-point coordinates of 32 bits, `fixed_point`), the sums over the atoms of a type in double.  Plain data, extinction, SWAT, ABIN,
+twins and HKLF 5 are made here.  What the card does not take (the Debye-Waller correction, a measurement of more than 32 lines, more
+than 16 domains, more than 16 operations of the group besides the inversion and the centring, a rotation that is not made of
+integers) goes the way it went (`unsupported`: the rows on the CPU, the product on the card).  Everything is in the order of the blocks
+and the order of every sum is fixed in the kernels (the sums are the same on every card, in every run and with every `-t`).  A block
+whose values leave float's range makes the card raise a flag, on which the sum of the cycle is made again the way it was made before.
+
+What goes to the card goes in the stream of the rows (`cuMemcpyHtoDAsync`), from memory that stays as it is until the stream has been
+waited for: a copy from memory that is not page-locked (`cuMemcpyHtoD`) returns when the bytes are in the driver's staging memory ("the
+DMA to final destination may not have completed": Driver API, "API synchronization behavior"), and it is not ordered with a stream that
+was made with CU_STREAM_NON_BLOCKING.  D comes back to the host in bands of rows through page-locked memory and is packed as it comes
+(the packed upper triangle, as the CPU's route makes it: `Product.finish`): the host holds no p x p matrix, and the page-locked memory is
+`STAGE` bytes twice, whatever p is.
 
 `native_rows.build` calls `begin` (once per cycle, after `gpu.choose`); `Rows.sample` gives the rows of some reflections for
 `check_rows` (the rows that the card made are the ones compared with double ones), `Rows.sums` the sums of the cycle.  Only the thread
@@ -30,6 +38,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import time
 from pathlib import Path
 
@@ -47,6 +56,7 @@ GATHER = 128                    # threads of a block of tk_rows_gather
 WARPS = 8                       # reflections (warps) of a block of tk_rows_f
 ALIGN = 256
 HEADROOM = 64 * 2 ** 20
+STAGE = 2 ** 24                 # bytes of each of the two halves of the page-locked memory that the bands of D go through
 CUDA_ERROR_OUT_OF_MEMORY = 2
 MAX_LINES = 32                  # lines of a measurement (TK_MAX_LINES)
 MAX_SCALES = 16                 # scales: the domains of a twin (TK_MAX_SCALES)
@@ -74,7 +84,8 @@ class Params(ctypes.Structure):
 
 def attach(device):
     """Load rows.ptx onto the card that was just opened (gpu.Device calls it): `device.rows_kernels` is None when that fails,
-    and the rows are then not made on this card (the card does the product of the rows that the CPU makes)."""
+    and the rows are then not made on this card (the card does the product of the rows that the CPU makes).  Whatever fails here
+    (the driver's answer, the file that cannot be read, a log that is not text) leaves the card to the product alone."""
     device.rows_kernels = None
     if not PTX.exists():
         return
@@ -87,16 +98,20 @@ def attach(device):
         values = (_c_void * 4)(ctypes.addressof(info_log), 8192, ctypes.addressof(error_log), 8192)
         code = drv.cuModuleLoadDataEx(ctypes.byref(module), PTX.read_bytes() + b"\0", 4, options, values)
         if code:
-            raise GpuError("%s %s" % (drv.message(code), error_log.value.decode().strip()), code)
+            raise GpuError("%s %s" % (drv.message(code), gpu._one_line(error_log.value.decode(errors="replace"))), code)
         functions = []
         for name in (b"tk_rows_f", b"tk_rows_heavy", b"tk_rows_gather", b"tk_rows_sums"):
             function = _c_void()
             drv.check(drv.cuModuleGetFunction(ctypes.byref(function), module, name), "cuModuleGetFunction")
             functions.append(function)
-    except GpuError as e:
-        LOG.debug("the kernel of the rows (%s) is not loaded: %s", PTX.name, e)
+    except gpu.Cancelled:
         if module:
-            drv.cuModuleUnload(module)
+            device.give_back(drv.cuModuleUnload, module)
+        raise
+    except Exception as e:      # noqa: BLE001 - GpuError, or what is not the driver's answer (an OSError of the file, ...)
+        LOG.debug("the kernel of the rows (%s) is not loaded: %s", PTX.name, gpu._one_line(e))
+        if module:
+            device.give_back(drv.cuModuleUnload, module)
         return
     device.rows_kernels = (module, *functions)
 
@@ -105,7 +120,7 @@ def detach(device):
     """Give the module back (gpu.Device.close)."""
     kernels = getattr(device, "rows_kernels", None)
     if kernels:
-        device.drv.cuModuleUnload(kernels[0])
+        device.give_back(device.drv.cuModuleUnload, kernels[0])
     device.rows_kernels = None
 
 
@@ -156,12 +171,14 @@ def gather_form(kernel):
 
 
 class Packed:
-    """Arrays copied into one buffer of the card (one copy for them all); `at[name]` is the address of each."""
+    """Arrays copied into one buffer of the card (one copy for them all, in a stream); `at[name]` is the address of each.  The
+    bytes that are copied stay in `host` until `done` (the copy is `cuMemcpyHtoDAsync` from memory that is not page-locked: the
+    driver stages it in a worker thread, and the source must not change before the stream has been waited for)."""
 
     def __init__(self, device):
-        self.device, self.pointer, self.capacity, self.at = device, 0, 0, {}
+        self.device, self.pointer, self.capacity, self.at, self.host = device, 0, 0, {}, None
 
-    def put(self, arrays):
+    def put(self, arrays, stream):
         offsets, total = {}, 0
         for name, array in arrays.items():
             total = -(-total // ALIGN) * ALIGN
@@ -169,21 +186,30 @@ class Packed:
             total += array.nbytes
         total = max(-(-total // ALIGN) * ALIGN, ALIGN)
         d = self.device
+        if self.host is not None:           # (a copy that nobody has waited for: its source and its place are not touched before)
+            d.synchronize(stream)
+            self.host = None
         if total > self.capacity:
             d.free(self.pointer)
-            self.pointer = 0
+            self.pointer = self.capacity = 0
             self.pointer = d.alloc(total + total // 8)
             self.capacity = total + total // 8
         host = np.zeros(total, dtype=np.uint8)
         for name, array in arrays.items():
             host[offsets[name]:offsets[name] + array.nbytes] = np.ascontiguousarray(array).view(np.uint8).reshape(-1)
         d.bind()
-        d.drv.check(d.drv.cuMemcpyHtoD_v2(self.pointer, host.ctypes.data, total), "cuMemcpyHtoD")
+        d.drv.check(d.drv.cuMemcpyHtoDAsync_v2(self.pointer, host.ctypes.data, total, stream), "cuMemcpyHtoDAsync")
+        self.host = host
         self.at = {name: self.pointer + offset for name, offset in offsets.items()}
+
+    def done(self):
+        """The stream that the copy was queued in has been waited for: the source is not needed any more."""
+        self.host = None
 
     def free(self):
         self.device.free(self.pointer)
         self.pointer = self.capacity = 0
+        self.host = None
 
 
 def unsupported(ls, lines, kernel, structure, scales=None, refined=()):
@@ -222,13 +248,15 @@ class Rows:
         self.heavy_buffer, self.heavy_capacity = 0, 0
         self.frac_buffer, self.frac_capacity = 0, 0
         self.stream, self.ready, self.done = _c_void(), [], []
-        self.host_pointer = 0       # page-locked memory for D (it comes back at 12 GB/s, and a new array of 50 MB takes page faults)
+        self.stage_pointer = 0      # page-locked memory that the bands of D go through (two halves of STAGE bytes)
         self.pointers = []          # what is on the card besides the packed arrays
         self.timing = {"upload": 0.0, "queue": 0.0, "wait": 0.0, "download": 0.0}
         d.extras.add(self)
         try:
             s, n = structure, self.n
             ns = len(s.rot)
+            self.stream = _c_void()
+            d.drv.check(d.drv.cuStreamCreate(ctypes.byref(self.stream), gpu.CU_STREAM_NON_BLOCKING), "cuStreamCreate")
             self.multi = not lines.single
             self.n_lines = len(s.hkl)
             arrays = {"hkl": np.ascontiguousarray(s.hkl, dtype=np.int32), "d_star_sq": np.ascontiguousarray(s.d_star_sq),
@@ -241,7 +269,7 @@ class Rows:
                       "label_rel": np.ascontiguousarray(lines.label - lines.offsets[:-1], dtype=np.int32),
                       "line_absent": np.zeros(1, np.uint8) if lines.absent is None else lines.absent.astype(np.uint8)}
             self.has_absent = lines.absent is not None
-            self.fixed.put(arrays)
+            self.fixed.put(arrays, self.stream)
             self.has_add = add is not None
             self.t_inv = fixed_point(s.t_inv)
             self.ns = ns
@@ -253,16 +281,12 @@ class Rows:
             # them, so that the card makes the rows of a block while the product of the one before it is made
             self.rows_sets = [self._alloc(4 * blocks_rows * self.p) for _ in range(2)]
             self.rows = self.rows_sets[0]
-            self.stream = _c_void()
-            d.drv.check(d.drv.cuStreamCreate(ctypes.byref(self.stream), gpu.CU_STREAM_NON_BLOCKING), "cuStreamCreate")
             self.ready = [d.event() for _ in range(2)]      # the rows of a set are made
             self.done = [d.event() for _ in range(2)]       # the product has read them
             self.work = self._alloc(ALIGN + 8 * self.p * (2 + 2 * self.segments))
             self.info = self._alloc(48 * n)
             self.out = self._alloc(32 * n)
-            self.host_pointer = d.alloc_host(8 * self.p * self.p)
-            self.normal = np.ctypeslib.as_array((ctypes.c_double * (self.p * self.p)).from_address(self.host_pointer)) \
-                .reshape(self.p, self.p)
+            self.stage_pointer = d.alloc_host(2 * STAGE)
         except BaseException:
             self.close()
             raise
@@ -280,37 +304,42 @@ class Rows:
         return pointer
 
     def close(self):
+        """Give back what the rows hold, after the work that is queued (`Device.close`: an error of the card ends the wait, and each
+        buffer is given back by a call of its own whose answer is ignored; a card that does not answer, and a child that was forked
+        from the process that opened it, are not asked: `forget`)."""
         if self.closed:
             return
-        self.closed = True
         d = self.device
-        try:
-            d.bind()
-            for stream in (d.copy_stream, d.compute_stream, self.stream):
-                if stream and not d.hung:
-                    d.poll(lambda stream=stream: d.drv.cuStreamQuery(stream), "the work that is queued")
-            for event in self.ready + self.done:
-                d.destroy_event(event)
-            self.ready, self.done = [], []
-            if self.stream:
-                d.drv.cuStreamDestroy_v2(self.stream)
-                self.stream = _c_void()
-            self.fixed.free()
-            self.cycle_data.free()
-            for pointer in self.pointers:
-                d.free(pointer)
-            d.free_host(self.host_pointer)
-            self.host_pointer, self.normal = 0, None
-        except Exception:       # noqa: BLE001
-            LOG.debug("closing the rows failed", exc_info=True)
+        if os.getpid() != d.pid or d.hung:
+            self.forget()
+            return
+        self.closed = True
+        d.wait_for_the_queues()
+        if d.hung:
+            self.forget()
+            return
+        for event in self.ready + self.done:
+            d.destroy_event(event)
+        self.ready, self.done = [], []
+        if self.stream:
+            d.give_back(d.drv.cuStreamDestroy_v2, self.stream)
+            self.stream = _c_void()
+        self.fixed.free()
+        self.cycle_data.free()
+        for pointer in self.pointers:
+            d.free(pointer)
+        d.free_host(self.stage_pointer)
+        self.stage_pointer = 0
         self.pointers = []
 
     def forget(self):
-        """The card did not answer: nothing is returned to it."""
+        """The card did not answer, or this is a child that was forked: nothing is returned to the card."""
         self.closed = True
         self.pointers, self.ready, self.done = [], [], []
         self.stream = _c_void()
+        self.stage_pointer = 0
         self.fixed.pointer = self.cycle_data.pointer = 0
+        self.fixed.host = self.cycle_data.host = None
 
     def __del__(self):
         try:
@@ -321,11 +350,12 @@ class Rows:
 
     # ---- one cycle
 
-    def prepare(self, kernel, scale, a, b, correction, scales=None, refined=()):
-        """Copy what changes from cycle to cycle to the card: the atoms, the Jacobian, the correction's arrays, the numbers."""
+    def prepare(self, kernel, scale, a, b, correction, scales=None, refined=(), form=None):
+        """Copy what changes from cycle to cycle to the card (in the stream of the rows): the atoms, the Jacobian (`form`: its
+        `gather_form`), the correction's arrays, the numbers."""
         started = time.perf_counter()
         keep, s, d = kernel.keep, self.structure, self.device
-        j_ptr, j_col, j_val = gather_form(kernel)
+        j_ptr, j_col, j_val = gather_form(kernel) if form is None else form
         entries = np.diff(j_ptr)
         heavy_rows = np.flatnonzero(entries > LIGHT).astype(np.int32)
         j_heavy = np.full(self.p, -1, dtype=np.int32)
@@ -349,7 +379,7 @@ class Rows:
             k1, k2, k3 = (np.ascontiguousarray(v, dtype=float) for v in (correction.a, correction.d_g, correction.d_u))
             column1, column2 = (int(i) for i in correction.swat.grad_indices)
         arrays.update(k1=k1, k2=k2, k3=k3)
-        self.cycle_data.put(arrays)
+        self.cycle_data.put(arrays, self.stream)
         at, fixed = self.cycle_data.at, self.fixed.at
         p = self.params
         for name in ("hkl", "d_star_sq", "f0", "fo", "sigma", "rot", "trans", "line_kind", "label_rel"):
@@ -436,6 +466,7 @@ class Rows:
         self._timed("gather, weigh, yo yc", lambda: d.launch(gather, (-(-self.p // GATHER), p.n_segments, 1), (GATHER, 1, 1),
                                                              [p], self.stream))
 
+    @gpu._driver_calls
     def sample(self, start, end):
         """The rows of the reflections start:end as the card made them, float32 (unweighted: dI/dp of the independent parameters,
         with the correction), or None where a value left float's range."""
@@ -448,6 +479,8 @@ class Rows:
         d.drv.check(d.drv.cuMemsetD32Async(self.flag, 0, 1, self.stream), "cuMemsetD32Async")
         self._launch_block(start, count, False)
         d.synchronize(self.stream)
+        self.fixed.done()
+        self.cycle_data.done()
         out = np.empty((count, self.p), dtype=np.float32)
         flag = ctypes.c_int()
         d.drv.check(d.drv.cuMemcpyDtoH_v2(out.ctypes.data, self.rows_sets[0], 4 * count * self.p), "cuMemcpyDtoH")
@@ -455,12 +488,12 @@ class Rows:
         self.timing["wait"] += time.perf_counter() - started
         return None if flag.value else out
 
+    @gpu._driver_calls
     def sums(self):
-        """(normal, yo, yc, calculated, I, m, weights): the upper triangle of the sum of w g g^T (p x p float64, in memory that the
-        next sum makes again), the sums yo, yc and the numbers of every reflection, or None when a value left float's range (the
-        caller makes the sums the other way)."""
+        """(normal, yo, yc, calculated, I, m, weights): the upper triangle of the sum of w g g^T (the packed triangle by rows, p (p
+        + 1) / 2 float64, a new array), the sums yo, yc and the numbers of every reflection, or None when a value left float's
+        range (the caller makes the sums the other way)."""
         d, drv, product, p = self.device, self.device.drv, self.product, self.params
-        normal = self.normal            # (page-locked: the same array in every cycle; native_rows uses it before the next sum)
         started = time.perf_counter()
         d.bind()
         drv.check(drv.cuMemsetD32Async(self.flag, 0, 1, self.stream), "cuMemsetD32Async")
@@ -485,34 +518,56 @@ class Rows:
         queued = time.perf_counter()
         self.timing["queue"] += queued - started
         d.synchronize(self.stream)
-        product.finish(normal)
+        self.fixed.done()
+        self.cycle_data.done()
+        flag = ctypes.c_int()
+        drv.check(drv.cuMemcpyDtoH_v2(ctypes.addressof(flag), self.flag, 4), "cuMemcpyDtoH")
+        if flag.value:
+            product.abandon()               # (the product of the blocks is waited for: nothing is left under a kernel)
+            return None
+        normal = np.empty(self.p * (self.p + 1) // 2)       # (the packed triangle that the CPU's sum is: D comes in bands of rows)
+        product.finish(normal, (self.stage_pointer, 2 * STAGE))
         if self.profile is not None:
             self._profile_end()
         waited = time.perf_counter()
         self.timing["wait"] += waited - queued
-        flag = ctypes.c_int()
+        gpu.USED["rows sums"] += 1
         out2 = np.empty((4, self.n))
         yoyc = np.empty((2, self.p))
-        drv.check(drv.cuMemcpyDtoH_v2(ctypes.addressof(flag), self.flag, 4), "cuMemcpyDtoH")
-        if flag.value:
-            return None
-        gpu.USED["rows sums"] += 1
         drv.check(drv.cuMemcpyDtoH_v2(out2.ctypes.data, self.out, 32 * self.n), "cuMemcpyDtoH")
         drv.check(drv.cuMemcpyDtoH_v2(yoyc.ctypes.data, self.yo, 16 * self.p), "cuMemcpyDtoH")
         self.timing["download"] += time.perf_counter() - waited
         return normal, yoyc[0], yoyc[1], out2[0], out2[1], out2[2], out2[3]
 
     def abandon(self):
-        """After an exception: wait for what is queued, so that nothing is freed under a kernel that is running."""
+        """After an exception: wait for what is queued, so that nothing is freed under a kernel that is running (not for a card
+        that did not answer: `hung`)."""
+        if self.device.hung:
+            return
         try:
             self.device.synchronize(self.stream)
-        except gpu.GpuError:
-            pass
+        except Exception:       # noqa: BLE001 - GpuError, or what ctypes raises: the card is not asked more
+            LOG.debug("the work of the rows is not waited for", exc_info=True)
 
 
+def memory_needed(p, n, block, atoms, entries, heavy, lines, types):
+    """The bytes that the rows take on the card (docs/findings/gpu.md, "Memory"): the derivatives of the atoms and two sets of the rows of
+    a block, the sums of the segments, the numbers of each reflection, what is the same in every cycle (`Rows.__init__`) and what is
+    copied in every cycle (`Rows.prepare`: `entries` nonzero entries of the Jacobian, `heavy` of its rows with more than LIGHT of
+    them), each packed buffer with an eighth to grow in.  `lines` of the measurements, `types` of atoms."""
+    rows, segments = min(block, n), -(-min(block, n) // SEGMENT)
+    per_block = 4 * rows * (BLOCK * atoms + 2 * p + heavy) + ALIGN + 8 * p * (2 + 2 * segments)
+    per_reflection = 48 + 32 + 8 * 2 * 8        # info, out, the fractions of a twin (at most MAX_FRACTIONS)
+    fixed = lines * (33 + 8 * types) + n * 24 + 4 * ALIGN
+    cycle = 100 * atoms + 8 * entries + 12 * p + 24 * n + 14 * ALIGN
+    return per_block + n * per_reflection + (fixed + cycle) * 9 // 8 + HEADROOM
+
+
+@gpu._driver_calls
 def begin(product, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block, scales=None, refined=()):
     """The Rows to make the rows of this cycle on the card, with the cycle's data copied, or None where they are made the other way
-    (the reason is in the DEBUG log of takanawa.gpu).  GpuError is raised when the card fails."""
+    (the reason is in the DEBUG log of takanawa.gpu: the input is not one that the kernels take, the kernels are not on this card, the
+    card has no memory for the rows).  GpuError is raised when the card fails, and when what is not the driver's answer fails here."""
     device = product.device
     structure = ls.native["structure"]
     reason = unsupported(ls, lines, kernel, structure, scales, refined)
@@ -529,21 +584,28 @@ def begin(product, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, b
                              or kept.has_add != (add is not None) or kept.multi != (not lines.single)):
         kept.close()
         kept = ls.native["gpu_rows"] = None
-    if kept is None:
-        need = 4 * min(block, len(fo)) * (BLOCK * kernel.model.n_atoms + kernel.n_rows) + 100 * len(fo) + HEADROOM
-        free, _total = device.memory()
-        if free < need:
-            ls.native["gpu_rows_refused"] = "%d MiB are free on the card, %d MiB more are needed" % (
-                free // 2 ** 20, need // 2 ** 20)
-            LOG.debug("the rows are not made on the card: %s", ls.native["gpu_rows_refused"])
-            return None
-        try:
-            kept = ls.native["gpu_rows"] = Rows(product, structure, fo, sigma, add, kernel, block, lines)
-        except GpuError as e:
-            if e.code != CUDA_ERROR_OUT_OF_MEMORY:
-                raise
-            ls.native["gpu_rows_refused"] = str(e)           # (what was made of the buffers is given back: Rows.close)
-            LOG.debug("the rows are not made on the card: %s", e)
-            return None
-    kept.prepare(kernel, scale, a, b, correction, scales, refined)
+    form = gather_form(kernel)
+    try:
+        if kept is None:
+            entries = np.diff(form[0])
+            need = memory_needed(kernel.n_rows, len(fo), block, kernel.model.n_atoms, len(form[1]),
+                                 int(np.count_nonzero(entries > LIGHT)), len(structure.hkl), len(structure.fp))
+            free, _total = device.memory()
+            if free < need:
+                raise GpuError("%d MiB are free on the card, %d MiB more are needed" % (free // 2 ** 20, need // 2 ** 20),
+                               CUDA_ERROR_OUT_OF_MEMORY)
+            kept = Rows(product, structure, fo, sigma, add, kernel, block, lines)
+            ls.native["gpu_rows"] = kept
+        kept.prepare(kernel, scale, a, b, correction, scales, refined, form)
+    except GpuError as e:
+        if e.code != CUDA_ERROR_OUT_OF_MEMORY:
+            raise
+        # no memory for the rows (in the buffers that are made once, or in one that grows): the card does the product alone
+        # (what was made of the buffers is given back)
+        if kept is not None:
+            kept.close()
+        ls.native["gpu_rows"] = None
+        ls.native["gpu_rows_refused"] = str(e)
+        LOG.debug("the rows are not made on the card: %s", e)
+        return None
     return kept
