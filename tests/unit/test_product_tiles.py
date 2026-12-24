@@ -50,7 +50,9 @@ def reference(p, fo, make_rows, block, float32):
         (native_rows.LIB.tk_weigh_float if float32 else native_rows.LIB.tk_weigh)(
             end - start, p, w.ctypes.data, fo[start:end].ctypes.data, c.ctypes.data, design.ctypes.data, a.ctypes.data, b.ctypes.data)
         part = np.zeros((p, p), dtype=kind)
-        (blas.ssyrk() if float32 else blas.dsyrk())(101, 121, 112, p, end - start, 1.0, design.ctypes.data, p, 0.0, part.ctypes.data, p)
+        with blas.threads(1):       # (as in `build`: with more threads the BLAS cuts the sums over the rows in another way)
+            (blas.ssyrk() if float32 else blas.dsyrk())(101, 121, 112, p, end - start, 1.0, design.ctypes.data, p, 0.0, part.ctypes.data,
+                                                        p)
         normal += np.triu(part).astype(float)
         yo += a
         yc += b
