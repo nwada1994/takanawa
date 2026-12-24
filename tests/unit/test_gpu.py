@@ -235,7 +235,7 @@ def test_the_next_card_is_taken_when_the_first_has_not_the_memory(fake):
     fake.devices[:] = [gpu_fake.card("Best", sms=40, free=100 * 2 ** 20), gpu_fake.card("Second", sms=20)]
     made = gpu.product(500, 256, 4)
     assert names(made.device) == "Second"
-    assert fake.bytes_held(0) == 0 and fake.bytes_held(1) >= 8 * 500 * 500
+    assert fake.bytes_held(0) == 0 and fake.bytes_held(1) >= 8 * gpu.band_elements(500)
 
 
 def test_the_first_card_is_given_back_when_the_second_is_taken(fake):
@@ -254,12 +254,14 @@ def test_no_card_has_the_memory_and_the_reason_is_in_mib(fake):
 
 
 def test_the_memory_that_a_product_asks_for():
-    """D and the scratch of a block made again in double (8 p^2 each), a slot of float32 rows for each thread and two more,
-    and the headroom: 650 MiB without it at p = 4884 for 6 threads (docs/findings/gpu.md)."""
+    """D (the upper triangle in bands: 4 p^2 bytes and a little more), the scratch of a band for a block made again in double, a slot of
+    float32 rows for each thread and two more, and the headroom: about 400 MiB without it at p = 4884 for 6 threads
+    (docs/findings/gpu.md)."""
     p, rows, workers = 4884, 2048, 6
     without = gpu.memory_needed(p, rows, workers) - gpu.HEADROOM
-    assert without == 16 * p * p + 8 * 4 * 2048 * p
-    assert 600 < without / 2 ** 20 < 700
+    assert without == 8 * gpu.band_elements(p) + 8 * 128 * p + 8 * 4 * 2048 * p
+    assert 4 * p * p < 8 * gpu.band_elements(p) < 4 * p * p + 600 * p
+    assert 380 < without / 2 ** 20 < 430
     assert gpu.memory_needed(p, rows, workers) - without == 256 * 2 ** 20
 
 
@@ -484,10 +486,10 @@ def test_always_is_a_small_structure_on_the_card_too(fake, monkeypatch):
 
 
 def test_the_cycles_say_when_the_card_has_nothing_to_do(fake):
-    """L.S. 0, DAMP below 0.7, TAKANAWA_DOUBLE, a missing C++ kernel: no sum is made in single precision, the card is not
+    """DAMP below 0.7, TAKANAWA_DOUBLE, a missing C++ kernel (also in an L.S. 0): no sum is made in single precision, the card is not
     touched, and the .lst says so (and why)."""
     for cycles, reason, native, text in (
-            (0, None, True, "GPU: not used, there is no least-squares cycle (L.S. 0)"),
+            (0, "TAKANAWA_DOUBLE is set", True, "GPU: not used, the product is made in double precision (TAKANAWA_DOUBLE is set)"),
             (10, "DAMP 0.5 is below 0.7", True, "GPU: not used, the product is made in double precision (DAMP 0.5 is below 0.7)"),
             (10, "TAKANAWA_DOUBLE is set", True, "GPU: not used, the product is made in double precision (TAKANAWA_DOUBLE is set)"),
             (10, None, False, "GPU: not used, the product is made in double precision (no C++ kernel for this input)")):
@@ -498,6 +500,41 @@ def test_the_cycles_say_when_the_card_has_nothing_to_do(fake):
         assert gpu.choose(5000, 10 ** 6, 2048, 6) is None
         gpu.finish()
     assert fake.count("cuInit") == 0 and fake.count("cuModuleLoadDataEx") == 0
+
+
+def test_an_l_s_0_is_the_matrix_of_the_final_su_alone_and_the_line_waits_for_it(fake):
+    """No cycle: the card is for the matrix of the final su (`choose_final`), and is opened for a structure that is big enough
+    for that; the .lst says that it was used when the matrix is made (`final_done`), not when the run ends."""
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(0, None, True, 5000, 10 ** 6, 6)
+    assert gpu._thread is not None and say.informed == [] and gpu.PLAN.state is None
+    made = gpu.choose_final(5000, 10 ** 6, 2048, 6)
+    assert made is not None and gpu.PLAN.name == "NVIDIA Fake 1"
+    gpu.end_cycles(None)
+    assert say.informed == [] and gpu.PLAN.state is None            # (not "not used": the matrix is yet to come)
+    gpu.final_done(True)
+    assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"] and gpu.PLAN.state == "gpu"
+    gpu.final_done(False)
+    assert len(say.informed) == 1
+    say = Say().configure()
+    gpu.plan(0, None, True, 67, 1051, 6)                            # (small: the final su is made by the CPU)
+    assert say.informed == [gpu.SMALL_LINE] and gpu.choose_final(67, 1051, 256, 6) is None
+    say = Say().configure()
+    gpu.plan(0, None, True, 5000, 10 ** 6, 6)
+    gpu.final_done(False)                                           # (the matrix was made in double precision: said so)
+    assert say.informed == ["GPU: not used, the matrix of the final su was made in double precision"]
+
+
+def test_the_final_su_of_a_run_with_cycles_uses_the_card_of_the_cycles_only(fake):
+    say = Say().configure()
+    gpu.plan(10, None, True, 5000, 10 ** 6, 6)
+    assert gpu.choose_final(5000, 10 ** 6, 2048, 6) is None        # (the cycles have not used the card: the final su is double)
+    gpu.PLAN.state = "gpu"
+    made = gpu.choose_final(5000, 10 ** 6, 2048, 6)
+    assert made is not None and gpu.choose_final(5000, 10 ** 6, 2048, 6) is made
+    gpu.final_done(True)
+    assert say.informed == [] and say.warned == []
 
 
 def test_every_cycle_made_again_in_double_is_said_at_the_end(fake):
@@ -692,7 +729,7 @@ def test_a_product_that_cannot_be_used_again_is_closed_before_the_free_memory_is
     assert fake.devices[0]["free"] - fake.bytes_held() < gpu.memory_needed(p2, rows, workers)       # (with the old one kept: not enough)
     second = gpu.product(p2, rows, workers)
     assert second.p == p2 and first.closed and gpu.device().products == [second]
-    assert fake.bytes_held() == 8 * p2 * p2
+    assert fake.bytes_held() == 8 * gpu.band_elements(p2)
 
 
 def test_a_card_that_does_not_answer_when_an_old_product_is_given_back_gets_no_new_one(monkeypatch, fake):
@@ -721,8 +758,9 @@ def test_a_card_that_stops_to_answer_while_it_is_given_back_is_asked_nothing_mor
 def test_the_slots_that_are_counted_are_no_more_than_the_blocks(fake):
     """A block takes one slot at most: a structure of 3 blocks asks for 3 slots, not for the threads and two more."""
     p, rows = 500, 256
-    assert gpu.memory_needed(p, rows, 6, 3) == 16 * p * p + 3 * 4 * rows * p + gpu.HEADROOM
-    assert gpu.memory_needed(p, rows, 6, 100) == gpu.memory_needed(p, rows, 6) == 16 * p * p + 8 * 4 * rows * p + gpu.HEADROOM
+    sum_and_scratch = 8 * gpu.band_elements(p) + 8 * 128 * p
+    assert gpu.memory_needed(p, rows, 6, 3) == sum_and_scratch + 3 * 4 * rows * p + gpu.HEADROOM
+    assert gpu.memory_needed(p, rows, 6, 100) == gpu.memory_needed(p, rows, 6) == sum_and_scratch + 8 * 4 * rows * p + gpu.HEADROOM
     assert gpu.memory_needed(p, rows, 6, 0) == gpu.memory_needed(p, rows, 6, 1)
     # `choose` gives the number of blocks of the structure: 300 measurements in blocks of 256 are 2
     fake.devices[:] = [gpu_fake.card("Tight", free=gpu.memory_needed(p, rows, 6, 2) + 2 ** 20)]
@@ -1083,16 +1121,18 @@ def test_a_block_beyond_floats_range_is_added_in_double_in_its_place(monkeypatch
 
 
 def add_double_before(self, matrix):
-    """`Product.add_double` as it was: the matrix is copied by `cuMemcpyHtoD`, in the legacy stream."""
-    d, drv = self.device, self.device.drv
+    """`Product.add_double` as it was: each band of the matrix is copied by `cuMemcpyHtoD`, in the legacy stream."""
+    d, drv, p = self.device, self.device.drv, self.p
     d.bind()
     if not self.scratch:
-        self.scratch = d.alloc(8 * self.p * self.p)
-    drv.check(drv.cuMemcpyHtoD_v2(self.scratch, gpu._address(matrix), 8 * self.p * self.p), "cuMemcpyHtoD")
-    count = self.p * self.p
-    d.launch(d.add_double, ((count + 255) // 256, 1, 1), (256, 1, 1),
-             [gpu._dev_ptr(self.d_pointer), gpu._dev_ptr(self.scratch), gpu._c_int(self.p)], d.compute_stream)
-    d.synchronize(d.compute_stream)
+        self.scratch = d.alloc(8 * gpu.TILE_ROWS * p)
+    for first in range(0, p, gpu.TILE_ROWS):
+        count = min(gpu.TILE_ROWS, p - first)
+        drv.check(drv.cuMemcpyHtoD_v2(self.scratch, gpu._address(matrix[first:first + count]), 8 * count * p), "cuMemcpyHtoD")
+        d.launch(d.add_band_double, ((count * p + 255) // 256, 1, 1), (256, 1, 1),
+                 [gpu._dev_ptr(self.d_pointer), gpu._dev_ptr(self.scratch), gpu._c_int(first), gpu._c_int(count), gpu._c_int(p)],
+                 d.compute_stream)
+        d.synchronize(d.compute_stream)
 
 
 def sum_of_a_double_block(monkeypatch, method=None):

@@ -45,6 +45,7 @@ LOG = logging.getLogger("takanawa.single")
 
 MIN_DAMP = 0.7      # SHELXL's default; below it the matrix is not damped enough for a float product
 MIN_KEPT = 1e-4     # of the diagonal of a column that the elimination of the scale factor (and the linear constraints) leave
+MAX_FINAL_VIF = 1e3     # the matrix of the final su made on the card is kept up to this A_ii (A^-1)_ii (docs/findings/gpu.md)
 MAX_ROW_ERROR = 1e-3    # relative error (rms over the reflections of a sample) of a column of float rows against the double ones
 
 

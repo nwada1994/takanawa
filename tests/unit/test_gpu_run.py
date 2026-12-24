@@ -244,8 +244,8 @@ def test_the_environment_asks_for_the_card_as_gpu_does_and_a_small_structure_goe
 
 @needs_cpu_kernel
 @pytest.mark.parametrize("edit, reason", [
-    (lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "L.S. 0", text.replace("ACTA\n", "")),
-     "GPU: not used, there is no least-squares cycle (L.S. 0)"),
+    (lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "L.S. 0\nDAMP 0.5 15", text.replace("ACTA\n", "")),
+     "GPU: not used, the product is made in double precision (DAMP 0.5 is below 0.7)"),
     (lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "L.S. 3\nDAMP 0.5 15", text),
      "GPU: not used, the product is made in double precision (DAMP 0.5 is below 0.7)"),
 ])

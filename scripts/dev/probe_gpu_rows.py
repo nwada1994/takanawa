@@ -239,6 +239,11 @@ def command_memory(args):
     print("a cycle: median %.1f ms (min %.1f); the card's own times per cycle: %s" % (
         1000 * sorted(walls)[len(walls) // 2], 1000 * min(walls),
         {k: round(1000 * v / args.repeat, 1) for k, v in rows.profile.items()}))
+    import subprocess
+    smi = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"], capture_output=True,
+                         text=True).stdout.split()
+    print("nvidia-smi, with the context, at the end of the cycles: %s MiB; memory_needed of the product alone (D, a band, 8 slots of rows, "
+          "without the headroom): %.0f MiB" % (smi[0] if smi else "?", (gpu.memory_needed(p, block, 6) - gpu.HEADROOM) / 2 ** 20))
     rows.close()
     gpu.release()
 

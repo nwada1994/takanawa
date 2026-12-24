@@ -489,10 +489,11 @@ class Rows:
         return None if flag.value else out
 
     @gpu._driver_calls
-    def sums(self):
+    def sums(self, exact=False):
         """(normal, yo, yc, calculated, I, m, weights): the upper triangle of the sum of w g g^T (the packed triangle by rows, p (p
         + 1) / 2 float64, a new array), the sums yo, yc and the numbers of every reflection, or None when a value left float's
-        range (the caller makes the sums the other way)."""
+        range (the caller makes the sums the other way).  `exact`: the product of the matrix of the final su (short chains of
+        float additions that keep their rounding errors: product.cu)."""
         d, drv, product, p = self.device, self.device.drv, self.product, self.params
         started = time.perf_counter()
         d.bind()
@@ -510,7 +511,7 @@ class Rows:
                                                                  self.stream))
             drv.check(drv.cuEventRecord(self.ready[which], self.stream), "cuEventRecord")
             drv.check(drv.cuStreamWaitEvent(d.compute_stream, self.ready[which], 0), "cuStreamWaitEvent")
-            self._timed("product", lambda: d.launch(d.product, grid, (d.threads, 1, 1),
+            self._timed("product", lambda: d.launch(d.product_exact if exact else d.product, grid, (d.threads, 1, 1),
                                                     [_dev_ptr(self.rows_sets[which]), _dev_ptr(product.d_pointer), _c_int(count),
                                                      _c_int(self.p)], d.compute_stream), d.compute_stream)
             drv.check(drv.cuEventRecord(self.done[which], d.compute_stream), "cuEventRecord")
