@@ -57,7 +57,11 @@ WAIT_LIMIT = 60.0       # seconds that a wait for the card may take (a block tak
 # fixed cost of 0.15 s (the start, the first copies, the sum back).  Measured on a GTX 1080 Ti and a Ryzen 5 3500: docs/findings/gpu.md
 SMALL = 1.2e11
 ROWS = 1700             # the rows cost as much as the product of a block with p + 1700 columns, per row of the data
-FINAL = 2.3             # the CPU's double matrix of the final su costs as much as this many cycles in single precision (the card makes it)
+# The matrix of the final su that the card makes saves the CPU's double matrix: as much as FINAL cycles of the rows and the product in
+# the measure above (measured with 2333601, 2506278 and 2530724: 4.00 -> 3.88, 9.94 -> 8.50, 68.5 -> 52.9 s), and as much as
+# FINAL_ALONE in an `L.S. 0`, where the start of the card is not hidden by a cycle (5.84 -> 5.00 s for 2506278, 2.33 -> 2.40 s for 2333601).
+FINAL = 1.3
+FINAL_ALONE = 0.7
 THREADS_EXPONENT = 0.6  # the CPU's time that the card saves, against the number of threads (the part that is not threaded does not shrink)
 # The same measurements, for another card and another CPU (docs/findings/gpu.md, "The choice of the machine"): of the time that the CPU
 # takes for the rows and the product that the card makes, the card takes CARD_FRACTION on the machine of the measurements, and this
@@ -1257,7 +1261,7 @@ def plan(n_cycles, double_reason, native, p, n, workers):
     what can be decided: no card (the reason is said), no sum in single precision at all (DAMP below 0.7, TAKANAWA_DOUBLE, no C++
     kernel: the card is left alone and the .lst says why), a structure too small (one line), or the card is wanted and its context and
     kernel are made now, in the background.  The matrix of the final su is made on the card too (`choose_final`), which counts as
-    FINAL cycles of the CPU; so `L.S. 0` is a run of that matrix alone.  `double_reason` is why the run is double or None, `native`
+    FINAL cycles of the CPU (FINAL_ALONE for an `L.S. 0`, which is a run of that matrix alone).  `double_reason` is why the run is double or None, `native`
     that the C++ kernel and the BLAS's ssyrk are there and the kernel takes the input (native_rows.usable)."""
     if not wanted() or PLAN.state is not None:
         return
@@ -1268,7 +1272,7 @@ def plan(n_cycles, double_reason, native, p, n, workers):
         not_used("the product is made in double precision (%s)" % double_reason)
     elif not native:
         not_used("the product is made in double precision (no C++ kernel for this input)")
-    elif not (PLAN.always or environment_always()) and _too_small(n_cycles + FINAL, n, p, workers):
+    elif not (PLAN.always or environment_always()) and _too_small(n_cycles + (FINAL if n_cycles else FINAL_ALONE), n, p, workers):
         PLAN.state = "cpu"
         cancel_start()
         _say(PLAN.inform, SMALL_LINE)
@@ -1317,7 +1321,7 @@ def choose(p, n, rows, workers):
             _give_up(NOT_FOUND % plan.early)
             return None
         if not (plan.always or environment_always()) and not plan.sized and plan.cycles is not None \
-                and is_small(plan.cycles + FINAL, n, p, workers):
+                and is_small(plan.cycles + (FINAL if plan.cycles else FINAL_ALONE), n, p, workers):
             plan.state = "cpu"
             cancel_start()
             _say(plan.inform, SMALL_LINE)
