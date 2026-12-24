@@ -13,7 +13,8 @@ eigenvalue, which is where the error of the product is multiplied) and compares 
 rows: the largest |error| / sqrt(d_i d_j), and the error of the sum a_i - a_j of a pair of columns that differ by 1e-3.  `su` runs each
 case twice in a process of its own, with TAKANAWA_DOUBLE=1 (kept in DIR/double: it does not depend on the kernel) and with
 TAKANAWA_GPU=always (the card makes the cycles and the matrix of the final su), and compares the su (relative, largest over the
-parameters), the values (in su) and the largest A_ii (A^-1)_ii of the matrix, which is the guard of `single.MAX_FINAL_VIF`.
+parameters), the values (in su) and the largest D_i (A^-1)_ii of the matrix (D_i: the larger of A_ii and the diagonal before the scale factor was
+taken out: `Refinement.final_diagonal`), which is the guard of `single.MAX_FINAL_VIF`.
 Nothing of CCDC's data is written out (the tables of a run go to DIR, which is not in git).
 """
 
@@ -138,16 +139,16 @@ def command_cpu(args):
                 print("%6d %5d %-22s %9.1f %9.2f %12.2e" % (p, n, label, t * 1e3, t / t_double, error), flush=True)
 
 
-def inflation_of(refinement):
-    """The largest A_ii (A^-1)_ii of the matrix of the final su (what the guard of `Refinement._final_matrix_is_reliable` looks at):
-    the guard's own where it ran, else made here (before the matrix is factorised: scitbx's factor overwrites it)."""
+def inflation_of(refinement, plain=None):
+    """(the largest D_i (A^-1)_ii of the matrix of the final su, which is what the guard of `Refinement._final_matrix_is_reliable`
+    looks at, and the same with A_ii alone, which is what the guard looked at before the diagonal before the scale factor was taken
+    out was added to it): `plain` is the diagonal of the matrix as the guard saw it, where it ran; else it is made here (before the
+    matrix is factorised: scitbx's factor overwrites it)."""
     from takanawa import refine
     ls = refinement.covariance_ls()
-    if getattr(ls, "final_inflation", None) is not None:
-        return ls.final_inflation
-    direct = ls.normal_matrix_packed_u().matrix_packed_u_diagonal().as_numpy_array().copy()
+    direct = ls.normal_matrix_packed_u().matrix_packed_u_diagonal().as_numpy_array().copy() if plain is None else plain
     inverse = ls.covariance_matrix(normalised_by_goof=False).matrix_packed_u_diagonal().as_numpy_array() * ls.sum_w_yo_sq()
-    return refine._inflation(direct, inverse)
+    return refine._inflation(refinement.final_diagonal(ls, direct), inverse), refine._inflation(direct, inverse)
 
 
 def command_worker(args):
@@ -164,15 +165,21 @@ def command_worker(args):
     from takanawa import refine
     holder = {}
     original = refine.Refinement.build_covariance
+    diagonal = refine.Refinement.final_diagonal
+
+    def watch(self, ls, direct):
+        holder.setdefault("plain", direct.copy())       # (the diagonal as the guard of the card's matrix saw it)
+        return diagonal(self, ls, direct)
 
     def remember(self):
         original(self)
-        holder["vif"] = inflation_of(self)
+        holder["vif"], holder["vif_plain"] = inflation_of(self, holder.get("plain"))
         holder["card"] = bool(getattr(self.covariance_ls(), "final_card", False))
     refine.Refinement.build_covariance = remember
+    refine.Refinement.final_diagonal = watch
     compare_single.worker(Path(args.case_dir), int(args.ls), int(args.threads), args.destination)
     data = json.loads(Path(args.destination).read_text())
-    data["vif"], data["final on card"] = holder.get("vif"), holder.get("card")
+    data["vif"], data["vif plain"], data["final on card"] = holder.get("vif"), holder.get("vif_plain"), holder.get("card")
     Path(args.destination).write_text(json.dumps(data))
 
 
@@ -203,8 +210,8 @@ def command_su(args):
         environment["TK_PROBE_ANY_DAMP"] = "1"
     if args.no_guard:
         environment["TK_PROBE_NO_GUARD"] = "1"
-    print("| case | L.S. | su relative | value / su | A_ii (A^-1)_ii (double) | (card) | on the card | seconds |")
-    print("|---|---:|---:|---:|---:|---:|---|---:|")
+    print("| case | L.S. | su relative | value / su | D_i (A^-1)_ii (double) | (card) | A_ii (A^-1)_ii (double) | (card) | on the card | seconds |")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|---|---:|")
     for case in args.case_dir:
         case_dir = Path(case)
         for ls in args.ls:
@@ -219,8 +226,9 @@ def command_su(args):
             su = max((abs(card["su"][k] / s - 1) for k, s in ref["su"].items() if s and k in card["su"]), default=0.0)
             value = max((abs(card["values"][k] - v) / s for k, v in ref["values"].items()
                          if (s := ref["su"].get(k)) and k in card["values"]), default=0.0)
-            print("| %s | %d | %.2e | %.2e | %.3g | %.3g | %s | %.1f |" % (
+            print("| %s | %d | %.2e | %.2e | %.3g | %.3g | %.3g | %.3g | %s | %.1f |" % (
                 case_dir.name, ls, su, value, ref.get("vif") or float("nan"), card.get("vif") or float("nan"),
+                ref.get("vif plain") or float("nan"), card.get("vif plain") or float("nan"),
                 "yes" if card.get("final on card") else "no", card["seconds"]), flush=True)
 
 

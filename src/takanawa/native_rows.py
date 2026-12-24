@@ -919,8 +919,14 @@ def reduced_equations(ls):
     diagonal = rows * p - rows * (rows - 1) // 2
     before = normal[diagonal]
     LIB.tk_reduce_packed(p, normal.ctypes.data, yc.ctypes.data, grad_k.ctypes.data, k, yc2, norm)
-    if ls.built_single or ls.final_card:
-        # a column that is (nearly) parallel to the scale factor's (all the occupancies tied to a free variable, ...) is
-        # left with the noise of the float product after the elimination, which D-50's floor takes for a value
-        single.require_identified(normal[diagonal], k * k * before / norm, "after the scale factor was taken out")
+    if ls.built_single or ls.final_card or ls.for_final_su:
+        # the diagonal before the elimination, in the units of the matrix after it (the elimination is k^2 N + ..., all over norm): the
+        # noise of a float product is about 1e-7 of it, in every element of its column
+        noise = k * k * before / norm
+        if ls.for_final_su:
+            ls.final_noise = noise      # (the guard of the final su on the card looks at it too: `Refinement.final_diagonal`)
+        if ls.built_single or ls.final_card:
+            # a column that is (nearly) parallel to the scale factor's (all the occupancies tied to a free variable, ...) is
+            # left with the noise of the float product after the elimination, which D-50's floor takes for a value
+            single.require_identified(normal[diagonal], noise, "after the scale factor was taken out")
     return flex.double(normal), flex.double(rhs / norm)

@@ -1,7 +1,8 @@
 """The matrix of the final su on the card (spec D-158, docs/findings/gpu.md, "The matrix of the final su on the card"): with `--gpu` the
 rows of the matrix are the card's (float) and its product is the card's `exact` one; the matrix is kept only where it is good
-enough for its su (`Refinement._final_matrix_is_reliable`: a Cholesky factor, finite sums, and A_ii (A^-1)_ii below
-`single.MAX_FINAL_VIF`), and is made in double on the CPU otherwise.  The fake driver of gpu_fake.py runs the kernels on the CPU (the
+enough for its su (`Refinement._final_matrix_is_reliable`: a Cholesky factor, finite sums, and D_i (A^-1)_ii below
+`single.MAX_FINAL_VIF`, D_i the larger of A_ii and the diagonal before the scale factor was taken out), and is made in double on the CPU
+otherwise.  The fake driver of gpu_fake.py runs the kernels on the CPU (the
 `exact` product in double), which checks everything around them: which matrix is made where, the guard, the way back to the CPU,
 what the card holds and when it gives it back."""
 
@@ -90,10 +91,15 @@ def test_the_matrix_of_the_final_su_is_made_on_the_card_and_is_that_of_the_cpu(f
     before = gpu.USED["rows sums"]
     matrix, ls = the_final_matrix(r)
     assert ls.final_card and gpu.USED["rows sums"] - before == 1 and ls.final_inflation is not None
-    expected = in_double(refinement_of("2243923"))
+    other = refinement_of("2243923")
+    expected = in_double(other)
     # the rows are float, the damping is the same: the matrices are the same to float's digits
     assert np.max(np.abs(matrix - expected)) < 1e-5 * np.max(np.abs(expected))
     assert gpu.PLAN.state == "gpu"
+    # the diagonal before the scale factor was taken out (what the guard looks at too), the card's and the CPU's
+    assert ls.final_noise.shape == other.ls.final_noise.shape == (r.reparametrisation.n_independents,)
+    assert np.max(np.abs(ls.final_noise - other.ls.final_noise)) < 1e-5 * np.max(other.ls.final_noise)
+    assert np.all(ls.final_noise > 0)
 
 
 def test_the_rows_stay_on_the_card_after_the_cycles_for_the_final_su_and_are_given_back_after_it(fake):
@@ -114,6 +120,85 @@ def test_a_matrix_with_a_large_inflation_is_made_again_in_double(fake, monkeypat
     assert not ls.final_card and ls.final_double
     same_in_double(matrix, in_double(refinement_of("2243923")))
     assert ls.final_inflation > 1.0001
+
+
+class PackedMatrix:
+    """The least-squares object of a matrix of the final su that is given (`Refinement._final_matrix_is_reliable` asks it for the packed
+    matrix, the packed covariance matrix (the inverse over `sum_w_yo_sq`) and the diagonal before the scale factor was taken out)."""
+
+    def __init__(self, matrix, noise, norm=2.0):
+        from scitbx.array_family import flex
+        order = len(matrix)
+        self.matrix = flex.double(np.concatenate([matrix[i, i:] for i in range(order)]))
+        inverse = np.linalg.inv(matrix) / norm
+        self.inverse = flex.double(np.concatenate([inverse[i, i:] for i in range(order)]))
+        self.final_noise, self.norm, self.final_inflation = noise, norm, None
+
+    def normal_matrix_packed_u(self):
+        return self.matrix
+
+    def covariance_matrix(self, normalised_by_goof=True):
+        assert not normalised_by_goof
+        return self.inverse
+
+    def sum_w_yo_sq(self):
+        return self.norm
+
+
+def parallel_columns(order, spread, seed=7, reflections=6000):
+    """(the matrix with the scale factor taken out, the diagonal before that) of `order` columns of random numbers, two of which are
+    the column of the scale factor (Fc^2) plus a noise of `spread` of it that they share (the occupancies of all the atoms tied to a
+    free variable, say: the elimination leaves them 1e-3 of their diagonal or less, and a correlation of 0.998 with each other)."""
+    rng = np.random.default_rng(seed)
+    scale = rng.uniform(0.5, 2.0, reflections)
+    columns = rng.standard_normal((reflections, order)) * rng.uniform(0.5, 2.0, (reflections, 1))
+    shared = rng.standard_normal(reflections)
+    for j, sign in ((0, 1), (1, -1)):
+        columns[:, j] = scale + spread * (shared + sign * 0.05 * rng.standard_normal(reflections))
+    sums = columns.T @ columns
+    cross = columns.T @ scale
+    return sums - np.outer(cross, cross) / (scale @ scale), np.diag(sums).copy()
+
+
+@pytest.mark.parametrize("order", [30, 150])       # (below lapack.MIN_ORDER the guard factorises a copy with numpy)
+def test_the_guard_looks_at_the_diagonal_before_the_scale_factor_was_taken_out(order, monkeypatch):
+    """Two columns that are parallel to the scale factor's and correlated with each other: the elimination leaves them 5e-4 of their
+    diagonal, and A_ii (A^-1)_ii of what is left is only about 200 (below the line), but the card's error is that of the diagonal before
+    it (about 8e-9 sqrt(d_i d_j)), 2000 times that of what is left: D_i (A^-1)_ii is 4e5.  The matrix goes back to the CPU; the guard
+    that looked at the matrix alone (`final_noise` None) kept it."""
+    r = refinement_of("2243923")
+    matrix, before = parallel_columns(order, 0.03)
+    inflation = np.max(np.diag(matrix) * np.diag(np.linalg.inv(matrix)))
+    assert inflation < 0.3 * single.MAX_FINAL_VIF
+    assert np.max(before[:2] / np.diag(matrix)[:2]) > 1e3
+    assert r._final_matrix_is_reliable(PackedMatrix(matrix, None))          # (as the guard was: kept)
+    ls = PackedMatrix(matrix, before / (1 + r.damping / 1000))              # (made before DAMP was added to the diagonal)
+    assert not r._final_matrix_is_reliable(ls)
+    assert ls.final_inflation > 100 * single.MAX_FINAL_VIF
+    # a matrix that lost nothing to the elimination has the same value as before: the diagonal before is the one that is looked at where it is larger
+    well = np.diag(np.random.default_rng(3).uniform(1.0, 4.0, order)) + 0.1
+    plain = PackedMatrix(well, None)
+    assert r._final_matrix_is_reliable(plain)
+    kept = PackedMatrix(well, np.diag(well) / (1 + r.damping / 1000))
+    assert r._final_matrix_is_reliable(kept) and kept.final_inflation == pytest.approx(plain.final_inflation, rel=1e-9)
+
+
+def test_a_matrix_whose_diagonal_before_the_scale_factor_is_large_is_made_again_in_double(fake, monkeypatch):
+    """The same through `_build_covariance_of`: the sums of the card say a diagonal before the elimination that is 1e5 times that of
+    the matrix after it for a column, and the matrix is made again in double (bit for bit that of the CPU)."""
+    r = after_a_cycle_on_the_card()
+    real = native_rows.reduced_equations
+
+    def swollen(ls):
+        packed, rhs = real(ls)
+        if ls.final_card:
+            ls.final_noise = ls.final_noise.copy()
+            ls.final_noise[3] *= 1e5 * single.MAX_FINAL_VIF
+        return packed, rhs
+    monkeypatch.setattr(native_rows, "reduced_equations", swollen)
+    matrix, ls = the_final_matrix(r)
+    assert not ls.final_card and ls.final_double
+    same_in_double(matrix, in_double(refinement_of("2243923")))
 
 
 def test_a_matrix_with_no_cholesky_factor_is_made_again_in_double(fake):
