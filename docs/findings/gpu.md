@@ -645,3 +645,10 @@ CUDA 12.9.1 の文書（`docs.nvidia.com/cuda/archive/12.9.1/`。文字にした
 2506278 で、カードに載せられる所（最後の su 2.4 秒、Fc だけ 0.9 秒、コレスキー 0.6 秒、逆行列 0.4 秒）を全部載せると約 4.3 秒の得で、14.4 秒が約 10 秒になる（残りは差フーリエ、.fcf、表、Python の読み込みと立ち上げ）。2530724 は、152 秒のうち **restraint が 63〜66 秒、最後の su が 21 秒、逆行列と共分散が数十秒**で、行のカードはもう効かない（サイクルのカードは 8.5 秒）。この構造で CPU に圧勝するには、restraint の行の足し込みと評価、最後の su の行列、逆行列が先。
 
 D をカードに残す形（次の段のコレスキー）への注意: 今は D（8 p² バイト）を毎サイクル持ち帰る（p = 2441 で 48 MB、約 4 ms。p = 6611 で 350 MB、約 30 ms）。コレスキーまでカードの上にするとこの行き来が無くなり、解（p 個の数）だけが戻る。restraint の行（疎）を D にカードの上で足すには、restraint の行の p 列の数と列の番号をカードへ送る（1 サイクル数 MB）。
+
+### 試験（行をカードで作る作業）
+
+- **新しい単体試験**: `tests/unit/test_gpu_rows.py`（偽のドライバ `gpu_fake.FakeDriver(rows=True)` の上で、カードのカーネルの代わりに `gpu_rows_fake.py`（C++ の倍精度のカーネルとヤコビアンの疎な行）が動く。GPU の無い機械で全部通り、本物のカードがあれば同じ試験が本物のカードでも動く）: ヤコビアンの疎な行と原子の 12 個の並び、プレーン・EXTI・SWAT・ABIN・双晶・EXTI と双晶・HKLF 5 の 3 件で、行をカードで作った和が CPU の単精度の和（`state(r, True)`、各部が最大の値の 1e-5 以内）と合うこと、載せない物（DW）は載らず積だけがカードに行くこと、`-t` と回によらず同じビット、`check_rows` の見本がカードの行であること、その列が雑音のとき倍精度に落ちること、カードの失敗（割り当て、起動、コピー、memset、イベント、持ち帰り）で CPU の結果とバイト単位で同じになり警告 1 行で後始末をすること、旗（float の範囲）で今までの道に戻ること、`KeyboardInterrupt` のあとカードが使えること、行のメモリだけが足りないとき警告なしで積だけをカードで作ること、行のモジュールが読めない（偽のドライバが知らない）ときも同じこと、小さい構造の線。`test_gpu_ptx.py` は 2 つの PTX（源の SHA-256、命令の丸め、`.approx`・`atom`・`.func` が無いこと、パッケージに入ること）。
+- **Mac**（`tests/unit`、`tests/regression`、`tests/test_blas3_product.py`、最後のコミット）: 5492 通過、32 skip（本物のカードの試験）。
+- **Linux（GTX 1080 Ti）**: 本物のカードの単体試験（`test_gpu_rows.py`、`test_gpu_ptx.py`、`test_gpu.py`、`test_gpu_run.py`、`test_native_paths.py`）169 件が通る。**`TAKANAWA_GPU=always`（全部の run がカードを使う。4 並列で 1 枚を分け合う）で、既定の試験 8136 通過・38 skip・2 xfail・失敗 0（24 分）、slow の試験 1971 通過・19 skip・17 xfail・失敗 0（2 時間）**。前の版（行は CPU）の同じ試験は 8081 と 1971。双晶、HKLF 5、EXTI、SWAT、ABIN の単体試験（`test_native_paths.py`、`test_hklf5_*`、`test_twin_*`、`test_exti_*`、`test_swat*`、`test_abin_*`、`test_single_product.py`、`test_fork_blocks.py` の 615 件）は、`always` で本物のカードで通り、行をカードで作った和が 92 回。
+- **`--gpu` 無しは main と 1 バイトも変わらない**: main（50c3ff3）と最後の版で、COD の 18 件と CCDC の 2 件の `.res`、`.lst`、`.fcf`、画面、終了コードを、時刻・時間・メモリの行を除いて比べた（`-t6`、`~/tmp/tk/gpurows/identity3.py`）: **20 件全部で同じ**。
