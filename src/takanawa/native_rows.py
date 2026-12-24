@@ -73,6 +73,10 @@ def _load():
     lib.tk_rows_single.restype = ctypes.c_int
     lib.tk_weigh_tf32.argtypes = [I, I, P, P, P, P, P, P, P, P, I]
     lib.tk_weigh_tf32.restype = None
+    lib.tk_lowprec_exponents.argtypes = [I, I, P, P, P]
+    lib.tk_lowprec_split.argtypes = [I, I, P, P, I, P, P, P, P]
+    lib.tk_widen_upper_scaled.argtypes = [I, P, P, P]
+    lib.tk_lowprec_exponents.restype = lib.tk_lowprec_split.restype = lib.tk_widen_upper_scaled.restype = None
     lib.tk_weigh_float.argtypes = [I, I, P, P, P, P, P, P]
     lib.tk_weigh_float.restype = None
     lib.tk_weigh.argtypes = [I, I, P, P, P, P, P, P]
@@ -339,13 +343,14 @@ def threads_that_fit(threads, p, block, single=False):
     return threads
 
 
-def normal_sums(p, fo, make_rows, workers, block, single=False, rows_float=False, tf32=0):
+def normal_sums(p, fo, make_rows, workers, block, single=False, rows_float=False, tf32=0, lowprec=None):
     """(normal, yo_grad, yc_grad): sum w g g^T, sum w fo g and sum w c g over the measurements, where
     `make_rows(start, end, design)` writes the rows g of start:end into `design` and returns (w, c).  `single`: the
     product of each block is made in single precision (the rows are rounded to float32 for `ssyrk`), the sums stay double
     (TAKANAWA_FP32 `P`); `rows_float`: `make_rows` makes them float32 (`J` with `P`); `tf32` 1 or 3: the rows are rounded to TF32
     (T1), or split in a TF32 part and the TF32 part of what is left, with the product HtH + HtL + LtH (T3), for the study
-    of the tensor cores' rounding (the sums inside the product are float32 here; a tensor core adds in its own way)."""
+    of the tensor cores' rounding (the sums inside the product are float32 here; a tensor core adds in its own way).
+    `lowprec` (F16, F16raw, F16x2, B16, B16x3): the rows are rounded to 16 bits, see `lowprec_product`."""
     n = len(fo)
     normal, yo, yc = np.zeros((p, p)), np.zeros(p), np.zeros(p)
     blocks = (n + block - 1) // block
@@ -376,6 +381,14 @@ def normal_sums(p, fo, make_rows, workers, block, single=False, rows_float=False
                     state["product32"] = np.empty((p, p), dtype=np.float32)
                 syrk32(design, state["product32"])
                 LIB.tk_widen_upper(p, state["product32"].ctypes.data, part[0].ctypes.data)
+            elif lowprec:
+                if "design32" not in state:
+                    state["design32"] = np.empty((block, p), dtype=np.float32)
+                    state["product32"] = np.empty((p, p), dtype=np.float32)
+                rows = state["design32"][:end - start]
+                LIB.tk_weigh32(end - start, p, _address(w), _address(fo[start:end]), _address(c), design.ctypes.data,
+                               part[1].ctypes.data, part[2].ctypes.data, rows.ctypes.data)
+                lowprec_product(lowprec, rows, state, part[0])
             elif tf32:
                 if "design32" not in state:
                     state["design32"] = np.empty((block, p), dtype=np.float32)
@@ -419,24 +432,68 @@ def syrk(design, out):
     function(101, 121, 112, p, n, 1.0, design.ctypes.data, p, 0.0, out.ctypes.data, p)      # row-major, upper, A^T A
 
 
-def syrk32(design, out):
-    """The upper triangle of design^T design into `out`, all float32."""
+def syrk32(design, out, beta=0.0):
+    """The upper triangle of design^T design (plus `beta` out) into `out`, all float32."""
     function = blas.ssyrk()
     if function is None:
-        np.matmul(design.T, design, out=out)
+        if beta == 0.0:
+            np.matmul(design.T, design, out=out)
+        else:
+            out += np.triu(design.T @ design)
         return
     n, p = design.shape
-    function(101, 121, 112, p, n, 1.0, design.ctypes.data, p, 0.0, out.ctypes.data, p)
+    function(101, 121, 112, p, n, 1.0, design.ctypes.data, p, beta, out.ctypes.data, p)
 
 
-def syr2k32(a, b, out):
-    """out += a^T b + b^T a (the upper triangle), all float32."""
+def syr2k32(a, b, out, alpha=1.0):
+    """out += alpha (a^T b + b^T a) (the upper triangle), all float32."""
     function = blas.ssyr2k()
     n, p = a.shape
     if function is None:
-        out += np.triu(a.T @ b + b.T @ a)
+        out += np.triu(alpha * (a.T @ b + b.T @ a))
         return
-    function(101, 121, 112, p, n, 1.0, a.ctypes.data, p, b.ctypes.data, p, 1.0, out.ctypes.data, p)
+    function(101, 121, 112, p, n, alpha, a.ctypes.data, p, b.ctypes.data, p, 1.0, out.ctypes.data, p)
+
+
+LOWPREC_KINDS = {"F16": 1, "F16raw": 1, "F16x2": 2, "B16": 3, "B16x3": 4}
+
+
+def lowprec_product(mode, rows, state, out):
+    """The upper triangle of rows^T rows into `out` (double), for the float32 `rows` rounded to 16 bits, as a tensor core
+    takes them (the study of FP16 and BF16, docs/findings/fp32.md); the products of two 16-bit numbers are exact in float32,
+    the sums over the rows are float32 (here by `ssyrk`), the sum over the blocks stays double.
+      F16     each column is multiplied by a power of two (the largest |value| of the block into [1, 2)), rounded to FP16
+              (subnormals and overflow as they are), and the product is multiplied by the powers back; F16raw: no powers.
+      F16x2   H = FP16 of the scaled row, L = FP16 of the rest times 2^11: H^T H + 2^-11 (H^T L + L^T H) in one float32 sum.
+      B16     the row rounded to BF16 (the range of float32: no powers).
+      B16x3   H, M, L = BF16 of the row, of the rest, of the rest of that: the six products H^T H, H^T M + M^T H, H^T L + L^T H,
+              M^T M (the others are below 2^-24) in one float32 sum, the largest first."""
+    n, p = rows.shape
+    kind = LOWPREC_KINDS[mode]
+    if "high" not in state:
+        state["high"] = np.empty(state["design32"].shape, dtype=np.float32)
+        state["mid"] = state["high"] if kind in (1, 3) else np.empty_like(state["high"])
+        state["low"] = np.empty_like(state["high"]) if kind == 4 else state["high"]
+        state["maxima"], state["exponents"] = np.empty(p, dtype=np.float32), np.empty(p, dtype=np.int32)
+    high, mid, low = state["high"][:n], state["mid"][:n], state["low"][:n]
+    scaled = mode in ("F16", "F16x2")
+    back = None
+    if scaled:
+        LIB.tk_lowprec_exponents(n, p, rows.ctypes.data, state["maxima"].ctypes.data, state["exponents"].ctypes.data)
+        back = np.ldexp(1.0, state["exponents"])
+    counts = np.zeros(4, dtype=np.int64)
+    LIB.tk_lowprec_split(n, p, rows.ctypes.data, state["exponents"].ctypes.data if scaled else None, kind, high.ctypes.data,
+                         mid.ctypes.data, low.ctypes.data, counts.ctypes.data)
+    product = state["product32"]
+    syrk32(high, product)
+    if mode == "F16x2":
+        syr2k32(high, mid, product, alpha=2.0 ** -11)
+    elif mode == "B16x3":
+        syr2k32(high, mid, product)
+        syr2k32(high, low, product)
+        syrk32(mid, product, beta=1.0)
+    LIB.tk_widen_upper_scaled(p, product.ctypes.data, _address(back), out.ctypes.data)
+    fp32.count(mode, counts)
 
 
 class Lines:
@@ -630,7 +687,8 @@ def build(ls, objective_only):
         single_rows = (SINGLE_PHASE64 if "Jp" in names else 0) | (SINGLE_SUM32 if "Ja" in names else 0)
     rounded = fp32.on("Js", final)
     separate_fc = fp32.on("Jd", final) and (single_rows is not None or rounded)
-    product_single = fp32.on("P", final) and not (fp32.on("T1", final) or fp32.on("T3", final))
+    lowprec = next((name for name in fp32.LOWPREC if fp32.on(name, final)), None)
+    product_single = fp32.on("P", final) and not (fp32.on("T1", final) or fp32.on("T3", final) or lowprec)
     lines, fo, sigma = ls.native["lines"], ls.native["fo"], ls.native["sigma"]
     workers = fork_blocks.SETTINGS.workers
     n = lines.n
@@ -699,7 +757,7 @@ def build(ls, objective_only):
         with blas.threads(1):
             tf32 = 1 if fp32.on("T1", final) else (3 if fp32.on("T3", final) else 0)
             ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), product_single,
-                                         product_single and single_rows is not None, tf32)
+                                         product_single and single_rows is not None, tf32, lowprec)
     if lines.hklf5 is not None and not np.all(np.isfinite(calculated)):
         ls.refuse_not_finite(calculated)
     ls.reset()

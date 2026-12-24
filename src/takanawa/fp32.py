@@ -6,6 +6,8 @@ line argument, no instruction) is a comma-separated list of parts:
   P       the product of each block of rows (sum w g g^T, `ssyrk`); the sum over the blocks stays double
   T1      the product of the rows rounded to TF32 (10 bits of mantissa) in float32 `ssyrk` (a study of the tensor cores)
   T3      TF32x3: H = the TF32 rounding of a row, L = that of what is left; HtH + HtL + LtH in float32 (LtL is dropped)
+  F16, F16raw, F16x2, B16, B16x3   the product of rows rounded to 16 bits (a study of FP16 and BF16 tensor cores), see
+          native_rows.lowprec_product
   C       the Cholesky factor and the solution of the step in single precision, on the matrix scaled to a unit diagonal
   Cr      the same, and the solution is improved in double (iterative refinement); a failure goes back to double
   I       the inverse (su and correlations) from the single precision factor (`spotri`)
@@ -31,7 +33,8 @@ import os
 import threading
 import time
 
-NAMES = ("P", "T1", "T3", "C", "Cr", "I", "Ir", "J", "Jp", "Ja", "Js", "Jd", "final64", "time")
+LOWPREC = ("F16", "F16raw", "F16x2", "B16", "B16x3")
+NAMES = ("P", "T1", "T3", *LOWPREC, "C", "Cr", "I", "Ir", "J", "Jp", "Ja", "Js", "Jd", "final64", "time")
 
 
 def settings():
@@ -90,7 +93,20 @@ def timed(name):
             TIMES[name] = TIMES.get(name, 0.0) + time.perf_counter() - started
 
 
+COUNTS = {}
+
+
+def count(mode, counts):
+    """Add the counts of one block of a 16-bit product (elements that became zero, subnormal or infinite, elements) to COUNTS."""
+    with _lock:
+        total = COUNTS.setdefault(mode, [0, 0, 0, 0])
+        for k in range(4):
+            total[k] += int(counts[k])
+
+
 def report():
-    """The seconds of TIMES into the log (once, at the end of a run)."""
+    """The seconds of TIMES and the counts of the 16-bit rounding into the log (once, at the end of a run)."""
     if TIMES:
         log("times", seconds=dict(TIMES))
+    if COUNTS:
+        log("lowprec", counts=dict(COUNTS))        # per mode: [became zero, subnormal, infinite, elements]

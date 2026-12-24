@@ -625,6 +625,132 @@ TK_API void tk_weigh_tf32(int64_t n, int64_t p, const double *w, const double *f
     }
 }
 
+// The study of 16-bit products (docs/findings/fp32.md, "FP16 and BF16"; TAKANAWA_FP32 F16, F16raw, F16x2, B16, B16x3).
+// BF16 (7 bits of mantissa and the hidden one, the range of float), round to nearest even, of a float.
+static inline float bf16(float x) {
+    uint32_t u;
+    memcpy(&u, &x, 4);
+    if ((u & 0x7f800000u) == 0x7f800000u) return x;         // inf, NaN
+    u += 0x7fffu + ((u >> 16) & 1u);
+    u &= 0xffff0000u;
+    memcpy(&x, &u, 4);
+    return x;
+}
+
+// FP16 (10 bits of mantissa and the hidden one, exponent -14 to 15, subnormals as multiples of 2^-24), round to nearest even,
+// of a float: what is too large for it becomes infinity.  counts[0]: a value that is not zero became zero, counts[1]: the
+// result is a subnormal, counts[2]: the result is infinity.
+static inline float fp16(float x, int64_t *counts) {
+    uint32_t u;
+    memcpy(&u, &x, 4);
+    const uint32_t sign = u & 0x80000000u;
+    u &= 0x7fffffffu;
+    if (u >= 0x7f800000u) return x;                         // inf, NaN
+    if (u < 0x38800000u) {                                  // below 2^-14
+        uint32_t q = 0;
+        const int64_t field = u >> 23;
+        if (field != 0) {                                   // (a float subnormal is below 2^-126: zero)
+            const uint64_t m = (1u << 23) | (u & 0x7fffffu);    // |x| = m 2^(field - 150); the result q 2^-24
+            const int64_t s = 126 - field;                  // = -(field - 127) - 1, at least 14
+            if (s < 25) {
+                q = static_cast<uint32_t>(m >> s);
+                const uint64_t rest = m & ((static_cast<uint64_t>(1) << s) - 1), half = static_cast<uint64_t>(1) << (s - 1);
+                if (rest > half || (rest == half && (q & 1u))) q++;
+            }
+        }
+        if (q == 0 && u != 0) counts[0]++;
+        if (q > 0 && q < 1024) counts[1]++;
+        const float r = static_cast<float>(q) * 5.9604644775390625e-8f;     // 2^-24
+        memcpy(&u, &r, 4);
+        u |= sign;
+    } else {
+        u += 0xfffu + ((u >> 13) & 1u);
+        u &= ~0x1fffu;
+        if (u >= 0x47800000u) {                             // 65536 and more
+            u = 0x7f800000u;
+            counts[2]++;
+        }
+        u |= sign;
+    }
+    memcpy(&x, &u, 4);
+    return x;
+}
+
+// e[j]: the exponent that puts the largest |rows[., j]| (n x p floats, row-major) into [1, 2) (0 for a column of zeros);
+// `maxima` (p floats) is the work space.
+TK_API void tk_lowprec_exponents(int64_t n, int64_t p, const float *rows, float *maxima, int32_t *e) {
+    for (int64_t j = 0; j < p; j++) maxima[j] = 0.0f;
+    for (int64_t i = 0; i < n; i++) {
+        const float *RESTRICT row = rows + i * p;
+        for (int64_t j = 0; j < p; j++) {
+            const float v = row[j] < 0.0f ? -row[j] : row[j];
+            if (v > maxima[j]) maxima[j] = v;
+        }
+    }
+    for (int64_t j = 0; j < p; j++) {
+        uint32_t u;
+        memcpy(&u, maxima + j, 4);
+        const int32_t field = static_cast<int32_t>(u >> 23);
+        e[j] = (u == 0 || field >= 255) ? 0 : (field == 0 ? -126 : field - 127);
+    }
+}
+
+static inline float power_of_two(int32_t k) {              // 2^k as a float, k from -126 to 127
+    const uint32_t u = static_cast<uint32_t>(k + 127) << 23;
+    float x;
+    memcpy(&x, &u, 4);
+    return x;
+}
+
+// The rows of 16 bits (as float32 numbers) that a tensor core multiplies, from the float32 rows.  With e (not null) the
+// column j is multiplied by 2^-e[j] first (the range of FP16 is small).
+//   kind 1 (F16, F16raw): a = FP16 of the row.
+//   kind 2 (F16x2): a = H = FP16 of the row, b = L = FP16 of (the row - H) 2^11 (the range again), so that the row is H + L 2^-11.
+//   kind 3 (B16): a = BF16 of the row.
+//   kind 4 (B16x3): a = H, b = M, c = L: BF16 of the row, of what is left, of what is left again (H + M + L is the row up to 2^-24).
+// counts (4 numbers): see fp16 above, and counts[3] the elements.
+TK_API void tk_lowprec_split(int64_t n, int64_t p, const float *rows, const int32_t *e, int64_t kind, float *a, float *b,
+                             float *c, int64_t *counts) {
+    for (int64_t i = 0; i < n; i++) {
+        const float *RESTRICT row = rows + i * p;
+        float *RESTRICT ha = a + i * p;
+        float *hb = b + i * p;
+        float *hc = c + i * p;
+        for (int64_t j = 0; j < p; j++) {
+            float x = row[j];
+            if (e != nullptr) x *= power_of_two(-e[j]);
+            if (kind == 1) {
+                ha[j] = fp16(x, counts);
+            } else if (kind == 2) {
+                const float h = fp16(x, counts);
+                ha[j] = h;
+                hb[j] = fp16((x - h) * 2048.0f, counts);
+            } else if (kind == 3) {
+                ha[j] = bf16(x);
+            } else {
+                const float h = bf16(x), r1 = x - h, m = bf16(r1);
+                ha[j] = h;
+                hb[j] = m;
+                hc[j] = bf16(r1 - m);
+            }
+        }
+        counts[3] += p;
+    }
+}
+
+// part (double) = the upper triangle of part32 (float) times back[i] back[j] (powers of two; null: 1), both row-major n x n.
+TK_API void tk_widen_upper_scaled(int64_t n, const float *part32, const double *back, double *part) {
+    for (int64_t i = 0; i < n; i++) {
+        const float *RESTRICT a = part32 + i * n;
+        double *RESTRICT b = part + i * n;
+        if (back == nullptr) {
+            for (int64_t j = i; j < n; j++) b[j] = static_cast<double>(a[j]);
+        } else {
+            for (int64_t j = i; j < n; j++) b[j] = static_cast<double>(a[j]) * (back[i] * back[j]);
+        }
+    }
+}
+
 // part (double) = the upper triangle of part32 (float), both row-major n x n.
 TK_API void tk_widen_upper(int64_t n, const float *part32, double *part) {
     for (int64_t i = 0; i < n; i++) {
