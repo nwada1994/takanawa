@@ -371,8 +371,10 @@ def test_by_default_nothing_of_the_card_is_started_before_the_structure_is_known
     assert gpu._thread is not None
     made = gpu.choose(2442, 90000, 2048, 6)
     assert made is not None and fake.count("cuInit") == 1 and fake.retained[0] == 1
-    assert say.informed == []                       # (the line that says that the card was used waits for its first sum)
+    assert say.informed == []                       # (the line that says that the card was used waits for its first cycle)
     gpu.made_on_card(made)
+    assert say.informed == []
+    gpu.cycle_made(True)
     assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"]
 
 
@@ -428,11 +430,14 @@ def test_a_big_structure_gets_the_card_and_one_line(fake):
     say = Say().configure()
     gpu.PLAN.cycles = 10
     made = gpu.choose(2442, 200000, 2048, 6)
-    assert made is not None and say.informed == [] and say.warned == []        # (the line waits for the first sum that the card made)
+    assert made is not None and say.informed == [] and say.warned == []        # (the line waits for the first cycle that the card made)
     gpu.made_on_card(made)
+    assert say.informed == []
+    gpu.cycle_made(True)
     assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"] and say.warned == []
     assert gpu.choose(2442, 200000, 2048, 6) is made        # the later sums: the same, and nothing more is said
     gpu.made_on_card(made)
+    gpu.cycle_made(True)
     assert len(say.informed) == 1
 
 
@@ -447,6 +452,26 @@ def test_the_line_is_not_written_for_a_first_sum_that_the_card_did_not_make(fake
     assert gpu.PLAN.state == "cpu" and not any("(product of the normal equations)" in line for line in say.informed)
 
 
+def test_the_line_is_not_written_for_a_sum_of_the_first_cycle_that_was_thrown_away(fake):
+    """The card made the sum of the first cycle, and the cycle went on in double precision all the same (`LostColumn` of
+    `reduced_equations`, no Cholesky factor of the matrix): `cycle_made` is told that the matrix was not kept in single precision, and
+    the .lst never says that the card was used; `end_cycles` says that it was not."""
+    say = Say().configure()
+    gpu.PLAN.cycles = 10
+    made = gpu.choose(2442, 200000, 2048, 6)
+    assert made is not None
+    gpu.made_on_card(made)
+    gpu.cycle_made(False)                           # (the cycle was made again in double precision: `ls.built_single` is False)
+    assert say.informed == [] and gpu.PLAN.state is None
+    gpu.cycle_made(False)                           # (and a stale `on_card` of the thrown-away sum does not count in the cycles after it)
+    assert say.informed == []
+    gpu.end_cycles("cycle 1, column 3 of the float rows has a relative error of 1e-2")
+    assert say.informed == ["GPU: not used, the product was made in double precision (cycle 1, column 3 of the float rows has "
+                            "a relative error of 1e-2)"] and gpu.PLAN.state == "cpu"
+    gpu.cycle_made(True)                            # (nothing is said later)
+    assert len(say.informed) == 1
+
+
 def test_always_is_a_small_structure_on_the_card_too(fake, monkeypatch):
     say = Say().configure(wanted=True)
     monkeypatch.setenv("TAKANAWA_GPU", "always")
@@ -454,6 +479,7 @@ def test_always_is_a_small_structure_on_the_card_too(fake, monkeypatch):
     made = gpu.choose(67, 1051, 256, 6)
     assert made is not None
     gpu.made_on_card(made)
+    gpu.cycle_made(True)
     assert say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"]
 
 
@@ -815,6 +841,7 @@ def test_a_name_that_is_not_utf8_is_shown_with_a_replacement(fake):
     made = gpu.choose(2442, 200000, 2048, 6)
     assert made is not None
     gpu.made_on_card(made)
+    gpu.cycle_made(True)
     assert say.informed == ["GPU: NVIDIA \ufffd\ufffd Card (product of the normal equations)"] and say.warned == []
 
 
@@ -922,11 +949,24 @@ def test_sums_of_the_card_that_are_not_finite_where_those_of_the_cpu_are_finite_
 
 
 def test_sums_that_are_not_finite_on_the_cpu_either_are_the_inputs_and_the_card_is_not_blamed(fake):
+    """In the first cycle the .lst says that the card was not used (it was not said to have been); in a later one, where it was said,
+    nothing more is said."""
     say = Say().configure(always=True)
-    assert gpu.choose(60, 3000, 64, 2) is not None
+    made = gpu.choose(60, 3000, 64, 2)
+    assert made is not None
+    gpu.made_on_card(made)
     gpu.not_finite(False)
     assert say.warned == [] and gpu._device is None and gpu.PLAN.state == "cpu"
-    assert gpu.choose(60, 3000, 64, 2) is None and say.warned == []
+    assert say.informed == ["GPU: not used, the product was made in double precision (the sums in single precision are not finite)"]
+    gpu.cycle_made(False)
+    assert gpu.choose(60, 3000, 64, 2) is None and say.warned == [] and len(say.informed) == 1
+    say = Say().configure(always=True)
+    made = gpu.choose(60, 3000, 64, 2)
+    gpu.made_on_card(made)
+    gpu.cycle_made(True)
+    assert gpu.PLAN.state == "gpu"
+    gpu.not_finite(False)                           # (a later cycle: the line that says that the card was used stays)
+    assert say.warned == [] and say.informed == ["GPU: NVIDIA Fake 1 (product of the normal equations)"] and gpu.PLAN.state == "cpu"
 
 
 @needs_cpu_kernel

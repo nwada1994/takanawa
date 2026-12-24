@@ -2184,6 +2184,7 @@ class Refinement:
             if self._anis_due(len(self.cycles)):
                 self.apply_delayed_anis()
             c = self.cycle()
+            gpu.cycle_made(getattr(self.ls, "built_single", False))     # (`--gpu`: the .lst says it before the cycle's own lines)
             # the last cycle of the plan (a name.fin that stops the run earlier is not known yet)
             c.is_last = number == n_cycles
             if callback is not None:

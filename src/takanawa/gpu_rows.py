@@ -314,7 +314,7 @@ class Rows:
             self.forget()
             return
         self.closed = True
-        d.wait_for_the_queues()
+        d.wait_for_the_queues(self.stream)      # (its own stream: `extras` is a weak set, which a `__del__` of the collector may have left)
         if d.hung:
             self.forget()
             return

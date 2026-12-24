@@ -577,6 +577,7 @@ def test_the_rows_are_given_back_at_the_end_of_the_cycles_and_a_later_run_makes_
     monkeypatch.setenv("TAKANAWA_GPU", "always")
     r = refinement("plain")
     state(r, True)
+    gpu.cycle_made(True)            # (what `Refinement.run` does after the first cycle: the card was used)
     rows = the_rows_of(r)
     held = fake.bytes_held()
     assert not rows.closed and fake.memory and any(device is None for _, device in fake.memory.values())
@@ -588,6 +589,29 @@ def test_the_rows_are_given_back_at_the_end_of_the_cycles_and_a_later_run_makes_
     before = fresh_counts()
     state(r2, True)
     assert fresh_counts()["rows sums"] - before["rows sums"] >= 1
+
+
+def test_rows_that_the_collector_closes_wait_for_their_own_stream(fake, monkeypatch):
+    """`Device.extras` is a weak set: the rows that the garbage collector is closing (a cycle of references, `__del__`) may be gone
+    from it, and `close` must wait for the work in the rows' own stream all the same, before it gives the buffers back."""
+    monkeypatch.setenv("TAKANAWA_GPU", "always")
+    r = refinement("plain")
+    state(r, True)
+    rows = the_rows_of(r)
+    d = gpu.device()
+    stream = rows.stream.value
+    assert stream
+    d.extras.discard(rows)
+    queried, original = [], d.drv.cuStreamQuery
+
+    def query(handle):
+        queried.append(getattr(handle, "value", handle))
+        return original(handle)
+    monkeypatch.setattr(d.drv, "cuStreamQuery", query)
+    d.wait_for_the_queues()
+    assert stream not in queried                    # (not in the set: not waited for without being named)
+    rows.close()
+    assert stream in queried and rows.closed
 
 
 def test_a_product_for_another_p_does_not_leave_the_rows_of_the_old_one_on_the_card(fake, monkeypatch):

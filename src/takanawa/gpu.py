@@ -625,14 +625,17 @@ class Device:
         if _device is self:
             _device = None
 
-    def wait_for_the_queues(self):
+    def wait_for_the_queues(self, *own):
         """Before the memory is freed: wait for the work that is queued, with the limit of `poll`.  An error of the card ends the
-        wait (the card does not run the work, and the calls that give back go on); a card that does not answer is `hung`."""
+        wait (the card does not run the work, and the calls that give back go on); a card that does not answer is `hung`.  `own`
+        are streams that the caller waits for besides those of the card and of the rows in `extras` (a weak set: a `Rows` that the
+        garbage collector is closing, in `__del__`, may no longer be in it, and its stream must be waited for all the same)."""
         try:
             self.bind()
         except GpuError:
             pass
-        for stream in [self.copy_stream, self.compute_stream] + [getattr(extra, "stream", None) for extra in list(self.extras)]:
+        for stream in ([self.copy_stream, self.compute_stream] + list(own)
+                       + [getattr(extra, "stream", None) for extra in list(self.extras)]):
             if stream and not self.hung:
                 try:
                     self.poll(lambda stream=stream: self.drv.cuStreamQuery(stream), "the work that is queued")
@@ -1210,12 +1213,21 @@ def choose(p, n, rows, workers):
 
 
 def made_on_card(made):
-    """The card has made a sum of the normal equations (`made`: its Product): the first one is what the .lst says it was used for
-    (`choose` does not say it before: a first cycle that goes on in double precision, `end_cycles`, did not use the card)."""
+    """The card has made a sum of the normal equations (`made`: its Product).  Only that is kept (`on_card`, the card's name): the
+    sum is not the cycle's before the cycle has gone on in single precision with it (a sum that is thrown away, `LostColumn`, no
+    Cholesky factor, sums that are not finite, leaves the cycle to double precision), and the .lst says that the card was used only
+    when it was: `cycle_made`."""
     PLAN.on_card = True
-    if PLAN.state is None and wanted():
+    PLAN.name = made.device.info.name
+
+
+def cycle_made(single):
+    """A cycle is made (`Refinement.run`, before the cycle is written): `single` says that its normal matrix was made in single
+    precision and kept (`ls.built_single`).  The first one that the card made is what the .lst says the card was used for, as a
+    paragraph of its own above the heading of that cycle; a first cycle that was made again in double precision (the sum of the card
+    thrown away) did not use it, and `end_cycles` says so."""
+    if PLAN.state is None and PLAN.on_card and single and wanted():
         PLAN.state = "gpu"
-        PLAN.name = made.device.info.name
         _say(PLAN.inform, USED_LINE % PLAN.name)
 
 
@@ -1232,10 +1244,14 @@ def not_finite(cpu_is_finite):
     """The sums that the card made are not finite (native_rows.build made them again on the CPU in single precision, to see whose
     doing it is: `cpu_is_finite` says whether the CPU's are).  If they are, it is the card's: it is given up as for any failure in the
     middle (`failed`; the CPU's sums are the cycle's).  If they are not finite either, the rows of the input are the cause (a column
-    of EXTI beyond float's range): the card is not blamed and nothing is said, but its sums would be thrown away in every cycle, so
-    the CPU makes the rest."""
+    of EXTI beyond float's range): the card is not blamed and no warning is written, but its sums would be thrown away in every
+    cycle, so the CPU makes the rest; where the card was not said to have been used yet (the first cycle), the .lst says that it was
+    not."""
     if cpu_is_finite:
         failed(GpuError("the sums of the GPU were not finite, those of the CPU are"))
     else:
+        PLAN.on_card = False
+        if PLAN.state is None:
+            not_used("the product was made in double precision (the sums in single precision are not finite)")
         PLAN.state = "cpu"
         release()
