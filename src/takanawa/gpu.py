@@ -1240,13 +1240,18 @@ def too_small_for_this_machine(cycles, n, p, workers, gflops):
 
 
 def _too_small(cycles, n, p, workers):
-    """Whether the structure is too small for the card of this machine (`too_small_for_this_machine`): for any card and any CPU of the
-    sizes that matter (a card of infinite speed, a CPU 8 times slower than that of the measurements) it is, and the driver is not
-    even looked at; else the best card is asked for its nominal speed (the driver is started, no context is made), and where the
-    machine is not clear the CPU is timed for 10 ms.  A driver that cannot say, a machine without a card, leave the structure to
-    `start_card` and `choose`, which say what is the matter."""
+    """Whether the structure is too small for the card of this machine (`too_small_for_this_machine`).  In the order of what it costs
+    to know: for any card and any CPU of the sizes that matter (a card of infinite speed, a CPU 8 times slower than that of the
+    measurements) the structure is small, and nothing is looked at; where the structure is not much bigger than the line, the CPU is
+    timed (5 to 15 ms) and, if even a card of infinite speed would not pay for itself against it, that is all; else the best card is
+    asked for its nominal speed (the driver is started, no context is made) and the choice is made for it.  A driver that cannot
+    say, a machine without a card, leave the structure to `start_card` and `choose`, which say what is the matter."""
     if is_small(cycles, n, p, workers, float("inf"), REF_RATE / 8):
         return True
+    if is_small(cycles, n, p, workers, float("inf"), REF_RATE * 8):          # (where the CPU is no more than 8 times faster)
+        rate = cpu_rate(max(workers, 1))
+        if rate is not None and is_small(cycles, n, p, workers, float("inf"), rate):
+            return True
     try:
         info = best_device()
     except Exception as e:      # noqa: BLE001 - GpuError, or what is not the driver's answer: `choose` makes the same call and says so

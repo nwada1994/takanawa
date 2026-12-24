@@ -465,6 +465,26 @@ def test_the_cpu_is_timed_only_where_the_choice_depends_on_it(fake, monkeypatch)
     assert gpu.too_small_for_this_machine(10, 4000, 1000, 6, 11340.0) is True and asked == [6, 6]      # (1.08e11)
 
 
+def test_a_structure_that_even_an_infinitely_fast_card_would_not_pay_for_does_not_start_the_driver(fake, monkeypatch):
+    """The driver is started (cuInit) only for a structure that the card might serve: a tiny one asks for nothing (no timing of the CPU
+    either), one near the line has the CPU timed (5 to 15 ms) and, small for it, is left to the CPU with the driver unopened; a big one
+    asks the card for its speed."""
+    asked = []
+    monkeypatch.setattr(gpu, "cpu_rate", lambda workers: asked.append(workers) or gpu.REF_RATE)
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(10, None, True, 67, 1051, 6)                                  # (tiny)
+    assert say.informed == [gpu.SMALL_LINE] and asked == [] and fake.count("cuInit") == 0
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(10, None, True, 400, 8000, 6)                                 # (1.1e11 / 11.3 cycles: small, but not tiny)
+    assert say.informed == [gpu.SMALL_LINE] and asked == [6] and fake.count("cuInit") == 0
+    say = Say().configure()
+    gpu.begin()
+    gpu.plan(10, None, True, 2442, 90000, 6)                               # (big: the card is asked)
+    assert say.informed == [] and fake.count("cuInit") == 1 and gpu._thread is not None
+
+
 def test_the_measured_rate_of_the_cpu_is_on_a_grid(monkeypatch):
     import math
     from takanawa import blas
