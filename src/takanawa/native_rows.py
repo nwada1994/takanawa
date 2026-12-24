@@ -344,21 +344,8 @@ def normal_sums(p, fo, make_rows, workers, block, float32=False):
     (product_tiles.py)."""
     blocks = (len(fo) + block - 1) // block
     threads, designs = product_tiles.plan(p, blocks, workers, block, float32, fork_blocks.memory_limit())
-    sums = product_tiles.Sums(LIB, p, fo, make_rows, block, float32, threads, designs, FloatRange, single.LOG.debug, run_blocks)
-    result = sums.run()
-    del sums                    # (its designs and tiles go back to the system first)
-    give_back_memory()
-    return result
-
-
-def give_back_memory():
-    """What the threads of a sum freed (their tiles, the arrays of their rows) stays in the arenas that the C library of Linux keeps for
-    them, and the memory of a run with many threads is that much more for the rest of it: ask for it (glibc's malloc_trim)."""
-    if sys.platform.startswith("linux"):
-        try:
-            ctypes.CDLL("libc.so.6").malloc_trim(0)
-        except (OSError, AttributeError):
-            pass
+    return product_tiles.Sums(LIB, p, fo, make_rows, block, float32, threads, designs, FloatRange, single.LOG.debug,
+                              run_blocks).run()
 
 
 def sample_ranges(n, size=8, count=12):
