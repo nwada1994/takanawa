@@ -166,11 +166,33 @@ p とスレッドの数で見る、run 全体の山（MiB。前 → 後）:
 - 足した単体試験（`tests/unit/test_product_tiles.py`、18 件）: タイルの配置、入れ物と予備のタイルの数の上限（`plan`、`spare_tiles`）、1 タイルは前の ssyrk の足し合わせとビットまで同じ（単精度と倍精度）、タイルは、スレッドの数 1・2・3・8・8 と、塊の終わる順をばらばらにしても、ビットまで同じ、float の範囲を出た塊を倍精度でやり直す（タイルの経路）、塊の失敗が止める（待っているタイルがあっても）、`tk_add_tile`、`tk_reduce_packed`。`test_native_rows.py`: 三角の写し（一部ずつ）。`test_single_product.py`: `release_factor` の後に共分散を頼むと同じ数が作り直される。`test_single_product.py` の `products`、`break_products` は `product_tiles.product` の見張りに替えた。
 - x86 の関連する単体試験（`test_product_tiles`、`test_native_rows`、`test_single_product`、`test_native_paths`、`test_fork_blocks`、`test_singular_normal_matrix`）: 243 通過（Linux、`-n 3`）。
 
+## レビューの後の直しと main（`--gpu` 入り、df737ec）の取り込み（2026-12-24）
+
+Opus 5.6 のレビューの指摘（番号は指摘の番号）を直し、ローカルの main（`takanawa --gpu`、D-156）を merge した。
+
+- **1（`product_tiles.plan`、速さだけ）**: メモリが小さいとき、1 つのタイルの構造（p ≤ 3072）が、行の入れ物（designs）を 1 まで減らしてから threads を減らす順のため、ほとんど直列になっていた（p = 3000 倍精度 `-t24`、上限 1 GB で `(12, 1)` = 実質 1 本）。**designs は、「同時に動くスレッドの仕事が足りる数」より下げない**（`min(threads, max(ceil(threads / タイル数), MIN_DESIGNS))`。1 タイルなら threads、タイルが多ければ `MIN_DESIGNS` = 3）。そこまで下げて足りなければ threads を 1 減らし、下限も付け直す。`plan` の見積もりには、順番の来たタイル（`acquire` が入れ物の上限を超えて渡す分。タイルごとに 1 枚、スレッド数かタイルの数まで）も足した。「同時に動ける塊の数」（1 タイルでは designs）を、前の `threads_that_fit` のスレッド数と並べる（上限は物理メモリの半分。p = 3000 と 2442 は `-t24`、行は 2048）:
+
+  | p、精度 | 上限 | 前のスレッド数（`threads_that_fit`） | 直す前の `plan`（threads, designs） | 直した `plan` |
+  |---|---:|---:|---|---|
+  | 3000 倍精度 | 1 GiB | 7 | (12, 1) | (7, 7) |
+  | 3000 倍精度 | 2 GiB | 16 | (24, 6) | (16, 16) |
+  | 3000 単精度 | 1 GiB | 15 | (24, 5) | (15, 15) |
+  | 2442 倍精度 | 1 GiB | 11 | (20, 1) | (10, 10) |
+
+  上限が 4 GiB 以上のとき、p ≤ 3072 の例は全部 (24, 24) のまま。タイルが多い p = 6611 単精度 `-t24` の 2 GiB は (24, 9) のまま。単体試験（`test_product_tiles.py`）は、この 4 つの例を含む 7 つで、designs = threads で、前のスレッド数から ±1 以内、を確かめる。
+- **3（試験）**: `tests/unit/test_tiles_in_a_refinement.py`（22 件、全部で 3 秒）。(a) COD 2023249（p = 514）を 5 × 5 のタイル（15 枚）で `build` → サイクル → Cholesky → 最終の su（`values_and_su`）まで: 1 タイルと値が su の 1e-3（倍精度の道は 1e-9）以内、su の比が 1e-4（1e-9）以内。(b) 対角の外のタイルだけが nan・inf のとき、単精度の sum が有限でないので build が倍精度でやり直される。タイルの道で、スケール因子の列が残らない（`LostColumn`、`require_identified` が詰めた三角の対角を読む）ときのサイクルのやり直し。(c) 消衰（EXTI）、双晶（TWIN）、HKLF 5 の行をタイルで: 1 サイクルの法線行列と勾配が、1 タイルのものと float の丸め（倍精度は 1e-12）以内。HKLF 5 は COD 2023298（p = 49、幅 16 のタイルで、最後は幅 1）。(d) タイルの積の中の例外（最初の例外が出て、スレッドが残らない）、幅 1 の端のタイル、BLAS の 4 つの関数のどれかが無いとき（1 タイルに戻り、前とビットまで同じ）、反射の塊が 0 個（0 の和）。
+- **5（ごく小）**: `solve()` の頭で `_lapack_step = None`（LAPACK の因子が作れずに scitbx の道に戻るとき、前の LAPACK の step が残らない）。`native_rows.build` で、有限でない和を倍精度で作り直す前に `ls.native_sums = None`（三角 1 枚分、古い和を持ったまま作り直さない）。カードの和が有限でないとき CPU の和を作る前も同じ。`release_factor` の docstring を実際（あとで共分散を頼むと因子も step も作り直される）に直した。
+- **4（main との merge）**: 衝突は `native_rows.py`（`normal_sums`）だけ。`normal_sums` は、`--gpu` の入り口（`gpu.choose` → `normal_sums_gpu`）のあとの CPU の部分が `product_tiles` になった。**戻り値の形は 1 つ（詰めた上三角、1 次元）にそろえた**: カードの道の `Product.finish(out)` が、`out` が 1 次元のとき、D（カード上の p × p の倍精度）を `BAND_BYTES`（64 MiB）ずつの行の帯でホストに受け、その場で詰めた三角に写す。ホストは p × p の置き場を持たない（帯 1 枚だけ）。`out` が p × p の 2 次元なら前と同じ（全部を 1 回で受ける）。`reduced_equations` は詰めた三角だけを受ける。GPU の試験の比べ（`scaled_error`、`on_gpu[0]` の形）は詰めた形に合わせた。**GPU の道の `normal_sums_gpu` の戻り値が 8 p² → 4 p² バイト**（p = 6611 で 350 MiB → 175 MiB。帯は 64 MiB）。
+- **マージのあと使われなくなった C++ の関数を消した**: `tk_reduce`（密な和の還元。`tk_reduce_packed` だけが残る）、`tk_pack`、`tk_unpack`（全体。一部ずつの `tk_pack_rows`、`tk_unpack_rows` が残る）、`tk_add_upper`、`tk_add_upper_float`（`tk_add_tile` が代わり）。`rows.cpp` の `tk_version` と `native_rows.VERSION` は 10。`feat/gpu-rows` の GPU の道が使う `threads_that_fit`、`InOrder`、`syrk`（`normal_sums_gpu`）は残した。`block_product` は前から無い。`threads_that_fit`、`InOrder`、`syrk` は、CPU の道ではもう使わない。
+- `scripts/dev/probe_gpu_product.py` の `split`、`capture` は、`block_product` ではなく `product_tiles.product`（タイルの積）を見張るようにした。
+
+TODO_MEASURED
+
 ## GPU の道
 
-- 今回は測るだけ（ブランチ `feat/gpu-product`、a44f8d9。`-t6 --gpu`。ホストの最大の常駐メモリ MiB。main の CPU の道と、この版の CPU の道は、同じ run の表と並べる）: 2506278（p = 2442）は GPU 1165（main CPU 1020、この版 965）、2530724（p = 6611）は GPU 4731（main CPU 3619、この版 1568）。GPU の道でも、サイクルの積はカード（`normal_sums_gpu`、ホストの山は 1454 MiB）、最後の su の行列は CPU の倍精度の積（`normal_sums`）なので、山はそこ（main の CPU の道と同じ形、スレッドごとに p² × 8 の部分）。**この版の CPU の道（`product_tiles`）を最後の su の行列に使えば、GPU の道の山も下がる**（merge すれば自動）。
-- 合わせ方: `native_rows.py` の `normal_sums` の CPU の部分（`InOrder` を使う所から最後まで）を、`product_tiles.Sums(...).run()` の 1 行に替えた。GPU の道（`normal_sums_gpu`）は `InOrder`、`run_blocks`、`threads_that_fit`、`syrk` を使うので、**この 4 つは残した**（CPU の道は使わない）。`block_product` は消した（GPU の道は呼ばない）。`reduced_equations` は、和が詰めた三角（1 次元、CPU の道）でも密な p × p（2 次元、GPU の道の `product.finish(normal)`）でも受ける。`tests/unit/test_single_product.py` の `BLOCK_PRODUCT = native_rows.block_product` と、`products`、`break_products` の道具は、`product_tiles.product(design, i0, i1, j0, j1, out)` の見張りに替えた（GPU のブランチの `the_cpu_route` の fixture は、そのまま要る）。C++ は `tk_version` を 9 にし、`tk_add_tile`、`tk_add_tile_float`、`tk_reduce_packed`、`tk_unpack_rows`、`tk_pack_rows` を足した。GPU のブランチは `rows.cpp` を変えていない。
-- GPU の道のホスト側のメモリも、同じ形で p² に比例する（`product.finish` が密な p × p の倍精度の和を作る）。詰めた三角に直して `tk_reduce_packed` に渡せば、CPU の道と同じになる。`--gpu` で行の塊を GPU の入れ物（ピン留めメモリ）に直接書く形は、そのまま（スレッド + 2 個）。
+- merge の前の測り（`feat/gpu-product` の a44f8d9、`-t6 --gpu`。ホストの最大の常駐メモリ MiB。main の CPU の道と、この版の CPU の道は、同じ run の表と並べる）: 2506278（p = 2442）は GPU 1165（main CPU 1020、この版 965）、2530724（p = 6611）は GPU 4731（main CPU 3619、この版 1568）。GPU の道でも、サイクルの積はカード（`normal_sums_gpu`、ホストの山は 1454 MiB）、最後の su の行列は CPU の倍精度の積（`normal_sums`）なので、山はそこ（main の CPU の道と同じ形、スレッドごとに p² × 8 の部分）。
+- merge のあと（上の「4」）: 最後の su の行列は新しい `product_tiles` を通り、サイクルの和（カードの D）は帯ごとに詰めた三角に受けるので、GPU の道のホストの山も下がる。TODO_GPUPEAK
+- 合わせ方の注意（`feat/gpu-rows` へ）: `normal_sums_gpu` の `normal = np.empty((p, p))` と `product.finish(normal)` は、詰めた 1 次元（`np.empty(p * (p + 1) // 2)`）に替える。`reduced_equations` は 2 次元を受けない。`test_single_product.py` の `BLOCK_PRODUCT = native_rows.block_product` と `products`、`break_products` は、`product_tiles.product(design, i0, i1, j0, j1, out)` の見張りに替える（`the_cpu_route` の fixture はそのまま）。`tk_version` は 10（`_rows*.so` を作り直す）。`block_product`、`tk_add_upper`、`tk_pack`、`tk_unpack`、`tk_reduce` は無い。行をカードで作る道が、CPU の `normal_sums` と同じ形の和（詰めた三角）を作ればよい。
 
 ## 残っている物
 

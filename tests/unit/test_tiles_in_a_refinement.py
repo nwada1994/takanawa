@@ -7,11 +7,13 @@ in small tiles here (`small_tiles`), so that the structures of tests/data/cod, w
 import logging
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-from takanawa import blas, native_rows, product_tiles, single
+from takanawa import blas, job, native_rows, product_tiles, single
+from takanawa.dev import cifref, shelxl
 from test_fork_blocks import PATHS, refinement_of, _model_of
 from test_product_tiles import needs, reference, rows_of, small_tiles, sums
 from test_single_product import refinement, tie_occupancies, values_and_su
@@ -84,6 +86,32 @@ def test_the_rows_of_the_extinction_and_of_a_twin_are_summed_in_tiles_as_whole(m
             results.append((np.array(r.ls.normal_matrix_packed_u()), np.array(r.ls.opposite_of_gradient())))
     assert any(i0 != j0 for i0, _, j0, _ in tiles_seen)
     assert len(results[0][0]) == len(results[1][0]) > 1500
+    scale = np.abs(results[0][0]).max()
+    assert np.abs(results[1][0] - results[0][0]).max() <= (3e-6 if not double else 1e-12) * scale
+    assert np.abs(results[1][1] - results[0][1]).max() <= (3e-6 if not double else 1e-12) * np.abs(results[0][1]).max()
+
+
+@needs
+@pytest.mark.parametrize("double", [False, True], ids=["single", "double"])
+def test_the_rows_of_hklf5_data_are_summed_in_tiles_as_whole(monkeypatch, tmp_path, tiles_seen, double):
+    """HKLF 5 (2023298: two domains, 2745 measurements, 49 parameters, tiles of 16: the last one a column wide)."""
+    monkeypatch.setenv("TAKANAWA_DOUBLE", "1") if double else monkeypatch.delenv("TAKANAWA_DOUBLE", raising=False)
+    deposit = cifref.read_deposit(Path(__file__).parents[1] / "data" / "cod" / "hklf5" / "2023298.cif")
+    (tmp_path / "x.ins").write_text(shelxl.edited(deposit.res_text, drop={"ACTA"}, ls_cycles=0), encoding="latin-1")
+    (tmp_path / "x.hkl").write_text(deposit.hkl_text, encoding="latin-1")
+    results = []
+    for tiles in (False, True):
+        with monkeypatch.context() as patch:
+            if tiles:
+                small_tiles(patch, tile=16, whole=20)
+            r = job.refine_files(tmp_path / "x.ins", tmp_path / "x.hkl", tmp_path / "x.res", strict=True).refinement
+            assert r.hklf5 is not None
+            r._setup()
+            r._set_weighting()
+            r.ls.build_up()
+            assert r.ls.built_single is not double
+            results.append((np.array(r.ls.normal_matrix_packed_u()), np.array(r.ls.opposite_of_gradient())))
+    assert any(i0 != j0 for i0, _, j0, _ in tiles_seen) and len({i1 - i0 for i0, i1, _, _ in tiles_seen}) > 1     # tiles, and an edge
     scale = np.abs(results[0][0]).max()
     assert np.abs(results[1][0] - results[0][0]).max() <= (3e-6 if not double else 1e-12) * scale
     assert np.abs(results[1][1] - results[0][1]).max() <= (3e-6 if not double else 1e-12) * np.abs(results[0][1]).max()

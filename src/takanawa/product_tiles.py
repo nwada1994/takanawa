@@ -15,7 +15,8 @@ always was), and
   the sum gets the parts of the blocks in the order of the blocks, as before, and what comes out does not depend on the number of
   threads or on who made what.
 
-The sum is a packed upper triangle by rows (`tk_add_tile`): one triangle where the sum used to be a full p x p matrix.
+The sum is a packed upper triangle by rows (`tk_add_tile`): one triangle where the sum used to be a full p x p matrix.  The sum
+that the GPU makes (`native_rows.normal_sums_gpu`) is the same form (`gpu.Product.finish` packs it from D in bands of rows).
 
 The tile of a matrix of more than ONE_TILE_UP_TO parameters is made by another call of the BLAS than the whole product was (sgemm
 for the tiles above the diagonal, where ssyrk made them), and the BLAS cuts the sum over the rows of the block into panels in another
