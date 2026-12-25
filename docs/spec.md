@@ -188,7 +188,7 @@ Policy (D-13):
 - An instruction that changes the result and is not yet supported stops the run with an **error**. This is so as not to give results that silently differ from SHELXL.
 - An instruction that concerns only the output and is not yet supported gives a **warning**, the run continues, and the instruction is left as it is in the .res.
 - **ACTA gives a warning** that no CIF is written, and the refinement goes on (D-152, `findings/acta.md`). Until version 0.6.0 (D-162) let shelxl make the CIF.
-- An instruction that affects only the CIF (SIZE) is accepted silently and left in the .res. We do not make a CIF, so there is no plan to support it.
+- An instruction that affects only the CIF (SIZE) is accepted silently and left in the .res. It goes into the CIF from version 0.6.0 on (D-162).
 
 | Instruction | Treatment | Status |
 |---|---|---|
