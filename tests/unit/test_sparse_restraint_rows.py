@@ -24,6 +24,7 @@ TRICLINIC = ('90 90 90', '83 97 106')
 FIELDS = (('native_rows', 'evaluate_distances'), ('chiv_rows', 'evaluate_chiv'), ('flat_rows', 'evaluate_flat'),
           ('delu_rows', 'evaluate_delu'), ('rigu_rows', 'evaluate_rigu'), ('similar_adp_rows', 'evaluate_similar_adp'),
           ('sadi_rows', 'evaluate_equivalent_distances'))
+DELTA_ROUNDING = 1e-14
 KEEP = ('kind', 'atoms', 'record', 'group', 'pair_indices', 'zero_target', 'variables', 'flat_index', 'display_group')
 FLOATS = ('target', 'value', 'sigma')
 
@@ -55,7 +56,7 @@ def agree(new, old, what):
     for field in ('delta', 'weights', 'reporting_weights'):
         a, b = np.asarray(getattr(new, field)), np.asarray(getattr(old, field))
         assert a.shape == b.shape
-        rounding = 1e-14 if field == 'delta' else 0
+        rounding = DELTA_ROUNDING if field == 'delta' else 0
         assert np.max(np.abs(a - b), initial=0) <= 1e-12 * max(np.max(np.abs(b), initial=0), 1e-300) + rounding, (what, field)
     design = old.design
     assert new.design.shape == design.shape
@@ -70,14 +71,17 @@ def agree(new, old, what):
 
 
 def agree_in_the_normal_equations(new, old, factor, what):
-    """What the rows add to the matrix and to the right-hand side: the old rows' product, as dense arrays."""
+    """What the rows add to the matrix and to the right-hand side: the old rows' product, as dense arrays.  The rounding that `agree`
+    allows a delta is in the right-hand side times the weight and the derivative (with a sigma of 0.02 the weight is 2500, and the deltas of
+    a refined structure are small, so that it may be more than 1e-12 of the largest value)."""
     n = new.n_columns
     packed, rhs = flex.double(n * (n + 1) // 2), flex.double(n)
     new.add_to(packed, rhs, factor)
     matrix, vector = old.matrix_and_right_hand_side(factor)
     got = np.triu(packed.matrix_packed_u_as_symmetric().as_numpy_array())
     assert np.max(np.abs(got - np.triu(matrix)), initial=0) <= 1e-12 * max(np.max(np.abs(matrix), initial=0), 1e-300), what
-    assert np.max(np.abs(rhs.as_numpy_array() - vector), initial=0) <= 1e-12 * max(np.max(np.abs(vector), initial=0), 1e-300), what
+    rounding = DELTA_ROUNDING * factor * (np.abs(old.design).T @ old.weights)
+    assert np.all(np.abs(rhs.as_numpy_array() - vector) <= 1e-12 * max(np.max(np.abs(vector), initial=0), 1e-300) + rounding), what
 
 
 def compare_all(r, factor=.37):

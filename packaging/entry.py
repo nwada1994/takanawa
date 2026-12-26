@@ -9,6 +9,6 @@ if sys.platform == "win32":
     # (src/takanawa/cli.py), which MKL reads when the user's MKL_NUM_THREADS is not set; a MKL_NUM_THREADS of the user's is read.
     os.environ["MKL_THREADING_LAYER"] = "INTEL"
 
-from takanawa.cli import main  # noqa: E402
+from takanawa.cli import entry  # noqa: E402
 
-sys.exit(main())
+entry()

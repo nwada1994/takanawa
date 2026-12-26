@@ -103,12 +103,24 @@ def _group_key(space_group):
 _POINTS = None
 
 
+# the state of numpy's PCG64 as default_rng(20261012) seeds it, and PCG's multiplier: the test points are the numbers that
+# rng.random((1500, 3)) of it gives, made here because numpy.random takes 20 ms to import on macOS (4 ms on Linux)
+_PCG_STATE = 258420760993870749347750337791301457869
+_PCG_INCREMENT = 272728222272894517524242812836162620421
+_PCG_MULTIPLIER = 0x2360ED051FC65DA44385DF649FCCF645
+
+
 def _test_points():
     """Points of the cell (a fixed pseudo-random set) to check a box against."""
     global _POINTS
     if _POINTS is None:
-        rng = np.random.default_rng(20261012)
-        _POINTS = rng.random((1500, 3))
+        state, m128, m64 = _PCG_STATE, (1 << 128) - 1, (1 << 64) - 1
+        numbers = []
+        for _ in range(4500):
+            state = (state * _PCG_MULTIPLIER + _PCG_INCREMENT) & m128
+            word, turn = (state >> 64) ^ (state & m64), state >> 122     # XSL-RR: the halves, turned
+            numbers.append((((word >> turn) | (word << (64 - turn))) & m64) >> 11)
+        _POINTS = np.array(numbers, dtype=np.float64).reshape(1500, 3) * 2.0 ** -53
     return _POINTS
 
 

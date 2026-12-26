@@ -21,9 +21,12 @@ the folder of an Olex2.
 
 from __future__ import annotations
 
+import atexit
+import gc
 import os
 import re
 import sys
+import threading
 
 from . import __version__
 
@@ -86,6 +89,14 @@ def _know_the_memory():
         libtbx.introspection.get_mac_os_x_memory_total = lambda: total
 
 
+def _skip_the_stack_walk_of_libtbx():
+    """libtbx.load_env, which cctbx imports, names the command it is run from by walking the whole stack with `inspect.stack()`
+    (source lines of every frame read) when LIBTBX_DISPATCHER_NAME is not set: 7 ms of every run, for a name that nothing of
+    takanawa reads.  Set (and kept where the user has it set), the walk is not made."""
+    if not os.environ.get("LIBTBX_DISPATCHER_NAME"):
+        os.environ["LIBTBX_DISPATCHER_NAME"] = "takanawa"
+
+
 OLEX2_COMMANDS = {"--setup-olex2": "setup", "--remove-olex2": "remove"}
 
 
@@ -132,9 +143,74 @@ def main(argv=None):
         for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
             os.environ[var] = str(threads)
     _know_the_memory()
+    _skip_the_stack_walk_of_libtbx()
+    opening = None
+    if _started_by_entry:
+        from . import prefetch
+        opening = prefetch.start()
+    if opening is not None:
+        import numpy            # noqa: F401 - the part of the imports that has nothing of Boost.Python goes on beside the thread
+        opening.join()          # (before the first module of cctbx is imported: prefetch.py)
     from . import job
+    _after_the_imports()
     return job.run(name, threads=threads, flags=flags)
 
 
+_started_by_entry = False
+
+
+def _after_the_imports():
+    """The imports of a run make about 46000 objects that live to its end, and `entry` held the collector back while they were made
+    (a collection of them finds no garbage: 9 ms).  They are put out of its reach (`gc.freeze`), which also keeps its one collection of
+    the oldest objects, in the middle of a run, to what the run makes (10 ms to 2 ms), and the pages of the workers that are forked
+    (fork_blocks) shared.  A process that is not started by `entry` (the tests, which call `main` and go on) is left as it is."""
+    if _started_by_entry:
+        gc.freeze()
+        gc.enable()
+
+
+def _flush_the_c_streams():
+    """What a C or C++ part of a library wrote with printf or std::cout and keeps in the buffer of the C library, which `os._exit` does
+    not write out (the interpreter's own exit does)."""
+    try:
+        import ctypes
+        if sys.platform == "win32":
+            ctypes.CDLL("ucrtbase")._flushall()
+        else:
+            ctypes.CDLL(None).fflush(None)
+    except Exception:       # noqa: BLE001 - nothing to flush, or nothing to flush it with
+        pass
+
+
+def leave(code):
+    """End the process with `code` as `sys.exit(code)` does, without the interpreter taking its modules apart (44 ms of a run, for a
+    structure of a few hundred parameters; 5% of its time): the output is flushed, the functions of `atexit` are called, and the
+    process ends.  What `sys.exit` would do for a `code` that is not a number (a message), and where a thread that the run did not end
+    is still going or a stream cannot be flushed, `sys.exit` does (the functions of `atexit` have been called then, and are not called again)."""
+    if code is None:
+        code = 0
+    if not isinstance(code, int) or any(t.is_alive() and not t.daemon and t is not threading.main_thread() for t in threading.enumerate()):
+        sys.exit(code)
+    atexit._run_exitfuncs()
+    try:
+        for stream in (sys.stdout, sys.stderr):
+            if stream is not None:
+                stream.flush()
+    except Exception:       # noqa: BLE001 - the interpreter reports it as it does
+        sys.exit(code)
+    _flush_the_c_streams()
+    os._exit(code)
+
+
+def entry():
+    """The start of the program as the user runs it: the executable (packaging/entry.py), `python -m takanawa` and the `takanawa` of an
+    environment (pyproject.toml).  The collector is held back while the modules are imported (`_after_the_imports`), and the process
+    ends with `leave`."""
+    global _started_by_entry
+    _started_by_entry = True
+    gc.disable()
+    leave(main())
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    entry()

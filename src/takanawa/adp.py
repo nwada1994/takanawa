@@ -34,6 +34,8 @@ the listing. Nothing here is taken from the shelxl program, only from its output
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from cctbx import adptbx
 
@@ -45,6 +47,9 @@ U11_FREE_BELOW = -0.5           # a U11 at or below this is left alone (shelxl t
                                 # (-5, -0.5) for the code of a riding U, so it does not limit it)
 
 NPD_TOLERANCE = 1e-9            # principal values below this count as not positive
+ABOVE_MARGIN = 1e-6             # `raised` does without the eigenvalues where all are more than this above the floor
+MINOR_MIN = 1e-12               # (all_above)
+ORDINARY_U = 100.0              # a U (A^2) with a larger diagonal element is left to the eigenvalues (all_above)
 
 SHELXL_ORDER = (0, 1, 2, 5, 4, 3)   # U11 U22 U33 U23 U13 U12 as places in u_star (11 22 33 12 13 23)
 
@@ -52,14 +57,31 @@ SPLIT_MIN_LARGEST = 0.2         # an atom may be split when its largest principa
 SPLIT_SECOND_OVER_LARGEST = 0.4     # is at least this and the second is below this fraction of it
 
 
-def _cart_matrix(unit_cell, u_star):
-    c = adptbx.u_star_as_u_cart(unit_cell, u_star)
+def _symmetric(c):
+    """The 3 x 3 matrix of a u_cart (11 22 33 12 13 23)."""
     return np.array([[c[0], c[3], c[4]], [c[3], c[1], c[5]], [c[4], c[5], c[2]]])
+
+
+def _cart_matrix(unit_cell, u_star):
+    return _symmetric(adptbx.u_star_as_u_cart(unit_cell, u_star))
 
 
 def _star_from_cart(unit_cell, m):
     return adptbx.u_cart_as_u_star(
         unit_cell, (m[0, 0], m[1, 1], m[2, 2], m[0, 1], m[0, 2], m[1, 2]))
+
+
+def all_above(c, bound):
+    """Sylvester's criterion for the u_cart c (11 22 33 12 13 23): True only if every principal value of c is above
+    `bound` (the three leading minors of c - bound I are positive).  A minor has to be larger than MINOR_MIN, far above
+    the rounding of the products of a U of up to ORDINARY_U, so that True is never wrong; False says nothing."""
+    if not max(c[0], c[1], c[2]) <= ORDINARY_U:
+        return False
+    a, b, d = c[0] - bound, c[1] - bound, c[2] - bound
+    e, f, g = c[3], c[4], c[5]
+    second = a * b - e * e
+    third = a * (b * d - g * g) - e * (e * d - g * f) + f * (e * g - b * f)
+    return 0.0 < a and MINOR_MIN < second and MINOR_MIN < third < math.inf
 
 
 def principal_values(scatterer, unit_cell):
@@ -81,7 +103,12 @@ def calc_floor(d_min):
 def raised(unit_cell, u_star, floor=U_FLOOR):
     """u_star with its principal values below `floor` raised to it, or None if there
     are none."""
-    w, v = np.linalg.eigh(_cart_matrix(unit_cell, u_star))
+    c = adptbx.u_star_as_u_cart(unit_cell, u_star)
+    # nearly every atom is far above the floor: that is seen without the eigenvalues, which take ten times as long (every
+    # atom, every cycle)
+    if all_above(c, floor + ABOVE_MARGIN):
+        return None
+    w, v = np.linalg.eigh(_symmetric(c))
     if w[0] >= floor:
         return None
     return _star_from_cart(unit_cell, (v * np.maximum(w, floor)) @ v.T)

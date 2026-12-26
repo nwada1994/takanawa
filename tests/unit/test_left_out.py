@@ -239,8 +239,14 @@ def test_a_windows_library_whose_imports_are_all_kept_passes(tmp_path, monkeypat
 # ---- packaging/entry.py ----------------------------------------------------------------------------
 
 def run_entry(monkeypatch, platform, user_value):
+    import gc
+
     import takanawa.cli
     monkeypatch.setattr(takanawa.cli, "main", lambda: 0)
+    # (`entry` ends the process with os._exit and holds the collector back: neither in the process of the tests)
+    monkeypatch.setattr(takanawa.cli, "leave", sys.exit)
+    monkeypatch.setattr(takanawa.cli, "_started_by_entry", False)
+    monkeypatch.setattr(gc, "disable", lambda: None)
     monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setenv("MKL_THREADING_LAYER", "restored at the end of the test")
     if user_value is None:
@@ -275,7 +281,9 @@ def test_the_entry_sets_the_variable_before_takanawa_cli_is_imported(tmp_path):
         "AT_IMPORT = os.environ.get('MKL_THREADING_LAYER')\n"
         "def main():\n"
         "    print('at import', AT_IMPORT, 'in main', os.environ.get('MKL_THREADING_LAYER'))\n"
-        "    return 0\n", encoding="utf-8")
+        "    return 0\n"
+        "def entry():\n"
+        "    raise SystemExit(main())\n", encoding="utf-8")
     driver = "import runpy, sys\nsys.platform = 'win32'\nrunpy.run_path(%r, run_name='__main__')\n" % str(ROOT / "packaging/entry.py")
     env = dict(os.environ, PYTHONPATH=str(tmp_path), MKL_THREADING_LAYER="TBB")
     result = subprocess.run([sys.executable, "-c", driver], env=env, capture_output=True, text=True)

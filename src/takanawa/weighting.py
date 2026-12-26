@@ -57,7 +57,8 @@ GRID_LOW = -3           # the grid runs from 3 steps below the current point
 A_STEP, B_STEP = 0.2, 0.4
 A_STOP, B_STOP = 1e-4, 5e-3
 MAX_ITERATIONS = 1000
-WHOLE_ARRAY_LIMIT = 1_000_000   # (a, b) pairs times reflections: up to this the grid is evaluated as one array
+WHOLE_ARRAY_LIMIT = 100_000   # (a, b) pairs times reflections: up to this the grid is evaluated as one array; beyond it one pair at a time,
+                             # which is 2.4 times faster for the 81 pairs of a grid and 7700 reflections (the arrays stay in the cache) and has the same bits
 A_STEP_MAX, B_STEP_MAX = 1.0, 1000.0   # flat, degenerate data: keep steps finite
 
 

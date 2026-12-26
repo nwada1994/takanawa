@@ -982,7 +982,7 @@ Ryzen 5 3500（6 コア）、Ubuntu 26.04、x86_64 の SHELXL 2025/1（仮想マ
 - 「ほか」のうち、takanawa の Time profile に載っているのは `Fourier summations` だけ（2506278 で 1.57 秒、2333601 で 0.76 秒）。残りの 8.1 秒と 2.7 秒の中身は、まだ測っていない。
 - 小さい入力では `-t6` より `-t1` が速い（2243923 で takanawa 0.46 秒、SHELXL 0.04 秒）。どちらもスレッドの立ち上げの時間がある。
 
-## CPU だけの正規行列の積はどこまで速くできるか（issue #10、2026-12-27、ブランチ `feat/cpu-product`。main には入れていない）
+## CPU だけの正規行列の積はどこまで速くできるか（issue #10、2026-12-27）
 
 main c212a87 を、linux-server（Ryzen 5 3500、6 コア、AVX2/FMA、OpenBLAS 0.3.34 の Zen の核）で、`--gpu` なしの単精度の run について調べた。入力の反射とパラメータは、2506278 が 89240 と 2442、2530724（CCDC）が約 117000 と 6611。
 
@@ -1057,3 +1057,202 @@ main c212a87 を、linux-server（Ryzen 5 3500、6 コア、AVX2/FMA、OpenBLAS 
 - `rows.cpp` は Windows（MinGW の GCC）にもそのまま効くはずだが、この作業では Windows でビルドしていない（push していないので CI も回っていない）。MSVC なら `TK_NO_ALIAS` は空。macOS の clang は微分の繰り返しをもともとベクトル化していて、Jacobian の塊の分だけ効く。
 - ブロックの数の直しは、MKL（Windows）でも float の積の丸めが変わる。MKL の出力は確かめていない。
 - AVX2 の無い機械のための `_rows` も同じ源で作り直す。
+
+## 起動と小さい構造（0.5.0、issue #10、2026-12-25〜26）
+
+### 要約
+
+500 パラメータ以下の構造では、1 サイクルの時間は SHELXL と同じくらいで、負けていたのは起動と、サイクルの前後の決まった時間だった（L.S. 10 で、344 パラメータの COD 2244034 が takanawa 0.76 秒・SHELXL 0.23 秒、515 パラメータの COD 2023249 が 1.05 秒・0.46 秒）。ここでは起動（import、1 個のファイルの起動、プロセスの終わり）と、前後の決まった時間のうち 4 つを縮めた。出力（.res、.lst、.fcf、画面）は変わらない。
+
+- **使う時だけ読み込む**（約 10 ms）: libtbx の `load_env` が、環境変数 `LIBTBX_DISPATCHER_NAME` が無いと、スタックを全部たどって（`inspect.stack()`、各フレームのソースを読む）自分のコマンド名を調べる。7 ms。コマンドラインが cctbx を読む前に名前を入れる。HKLF 5 の `hklf5`、ABIN の `abin`、HFIX 137/147 の `torsion` は、ふつうの run では使わないので、読む所での import にした（3 ms）。
+- **プロセスの終わり**（44 ms）: `run` が返ってから、Python がモジュールを片付けて（最後のごみ集め、cctbx の型の破棄）プロセスが消えるまでが 52〜56 ms かかった。出力を flush し、`atexit` の関数を呼んだあと、`os._exit` で終わる（`cli.leave`）。
+- **ごみ集め**（約 20 ms）: import で 46000 個の物ができ、9 ms の集めと、run の中の 11 ms の世代 2 の集めが、何も見つけない。import の間は止め、終わったら `gc.freeze()` する。
+- **1 個のファイルの起動**（名前なし 0.134 → 0.048 秒、Linux、Python 3.12 でのビルド。macOS は 0.137 → 0.056 秒）: PyInstaller の runtime hook が、setuptools が入っていると、起動のたびに `import setuptools`（76 ms）をする。setuptools は cctbx の build の道具が使うだけなので、spec で除く。archive の中のモジュールは圧縮せずに入れる（run が読む 366 個の展開が 33 ms だった）。1 個のファイルは小さくなる（Linux 99.0 → 98.3 MB、macOS 59.1 → 57.1 MB。配るファイルは自分で deflate するので）。
+- **cctbx の拡張モジュールを別のスレッドで開く**（Mac で 110 ms、Linux では縮まなかったので Linux ではしない）: import のうち、拡張モジュールの dlopen（読み込み、再配置）を、Python のモジュールを読む main スレッドと重ねる。
+- **前後の決まった時間**（15 + 9 ms、515 パラメータ）: WGHT の提案の格子（81 組）を、1200 反射以上では 1 組ずつ評価する（同じ値、2.4 倍速い）。差フーリエの極大 1300 個の洗練を、配列で一度に。
+- **U の下限の確かめ**（515 パラメータで 8 ms、344 で 5 ms）: サイクルごとに全部の原子の U の固有値を取っていた。U − (下限 + 1e-6) I の首座小行列式が 3 つとも正なら固有値は要らないので、下限の近くか下の原子だけで固有値を取る。
+- **差フーリエの格子の点**（macOS で 19 ms、Linux で 2 ms）: 格子の箱を確かめる固定の 1500 点を numpy.random で作っていて、その import が macOS で 20 ms（Linux 4 ms）だった。同じ PCG64 の列を grids.py で作る（bit まで同じ）。
+- 小さい行列でのスレッド: 344 と 515 では `-t6` がどの `-t` よりも速い。変えなかった。
+- 大きいページ（`GLIBC_TUNABLES=glibc.malloc.hugetlb=1`）: 大きい構造の `--gpu` は 4〜8 % 速くなるが、2333601 の `--gpu` で主メモリが 5 % を超えて増えるので、**入れなかった**。
+
+### 測った条件
+
+Linux: Ryzen 5 3500（6 コア）、Ubuntu 26.04、Python 3.12 の env 版（`PYTHONPATH=src`）、`-t6`。同じ錠（`~/tmp/tk/machine.lock`）の下で、ほかの処理が無いときに、交互に回した中央値。入力は COD 2244034（344 パラメータ、4420 反射）と 2023249（515 パラメータ、7726 反射）の `.ins` と `.hkl`（L.S. の数だけ書き換えた）。main は 54defdf。macOS: M 系の Mac、Python 3.14。
+
+### import に掛かる時間
+
+`python -c "import takanawa.job"` は 0.257〜0.261 秒（`python -c pass` が 0.009 秒、`import takanawa.cli` が 0.015 秒）。1 つずつ別に測った、段ごとの時間（ms）:
+
+| 段 | 時間 |
+|---|---:|
+| numpy | 49 |
+| `libtbx.load_env`（`import cctbx` が引く）| 25（環境変数を入れると 18）|
+| `cctbx.miller`（sgtbx、maptbx、crystal ほかを引く）| 50 |
+| `cctbx.xray` | 10 |
+| `smtbx.refinement.least_squares`（restraints、geometry_restraints、constraints を引く）| 27 |
+| `iotbx.shelx.hklf` | 3.6 |
+| takanawa のモジュール全部（上の物を読み込んだあと）| 54 |
+
+takanawa の 54 ms のうち 27 ms は `@dataclass` 59 個（`dataclasses.dataclass` を何もしない物に替えると 201.6 → 174.8 ms）。1 個 0.28 ms（4 つの欄）〜0.5 ms で、docstring があると 0.06 ms 安い。生成する関数は 1 個 0.07 ms。`eq=False`・`repr=False` にすれば半分になるが、`==` が欄ごとから id に変わるので、使い方を 59 個全部調べないと替えられない。**替えていない**。残りの 24 ms は、pyc の読み込み（約 7 ms）、標準ライブラリ（`logging`、`pathlib`、`fractions` と `decimal` など約 8 ms）、クラスの定義。
+
+使わない takanawa のモジュール（ふつうの run が関数を 1 度も呼ばない）は 12 個: `abin`、`hklf5`、`torsion`、`twin`、`swat`、`gpu_rows`、`gpu_solve`、`linear_constraints`、`peaks_listing`、`restraint_summary` ほか。10 個を「読み込まれない」物に替える試し（`sys.modules` に代わりを入れて測った）は、5.0 ms。1 個ずつは 0〜3 ms。このうち `abin`、`hklf5`、`torsion` を、読む所での import にした（`gpu_rows`、`gpu_solve` は `--gpu` の道、`twin` と `swat` は `native_rows` と `refine` の中で使われ、`refine.py` と `native_rows.py` は並んだ作業者の手元で変わっているので、触っていない。`peaks_listing` と `restraint_summary` は PLAN と MORE 2 のある入力で使われ、小さい）。`tests/unit/test_import_light.py` が、`import takanawa.job` と、ふつうの 1 回の run の後で、この 3 つが `sys.modules` に無いことを見る。
+
+**もう一度の調べ（2026-12-26、入れた物は無い）**。`-X importtime`（gc を止め、`LIBTBX_DISPATCHER_NAME` を入れて。self の時間、ms。importtime の分だけ大きめ）の、全体 204 ms の内訳:
+
+| 物 | ms |
+|---|---:|
+| takanawa のモジュール（`@dataclass` を含む）| 39 |
+| numpy | 30 |
+| cctbx、scitbx、libtbx、smtbx の Python | 31 |
+| 拡張モジュール: `scitbx_array_family_flex` 8.7、`cctbx_geometry_restraints` 8.1、`smtbx_refinement_constraints` 4.1、`cctbx_xray` 3.9、`scitbx_math` 3.4、`cctbx_sgtbx` 3.4、`cctbx_crystal` 3.0、`cctbx_miller` 2.6 ほか | 約 55 |
+| 標準ライブラリ（`dataclasses` と `inspect` 7、`pathlib` 3 ほか）と初め | 残り |
+
+ふつうの run が使わないのに読み込む物:
+
+| 物 | ms | どうしたか |
+|---|---:|---|
+| takanawa の 7 モジュール（`gpu_rows`、`gpu_solve`、`linear_constraints`、`peaks_listing`、`restraint_summary`、`swat`、`twin`）| 全部を代わりの物にして 1.9 | 5 ms 未満。そのまま |
+| `logging`（`gpu*.py` だけが使う）| 1.3 | そのまま |
+| `fractions`、`decimal`（`fcf.py`）| 1.6 | そのまま |
+| `libtbx.test_utils`、`optparse`、`difflib`（`cctbx.maptbx` が引く）| 2.9 | cctbx の中 |
+
+全部を合わせても 5 ms ほどで、**残りは使う物ばかり**なので、目標の 0.16 秒には届かない（`import takanawa.job` はいま 0.251 秒、gc を止めて環境変数を入れると 0.227 秒）。
+
+cctbx の読み込みの順を替えた物は無い（`import takanawa.job` が読み込む cctbx の拡張モジュールの順は、`prefetch.py` の一覧と同じで、`tests/unit/test_prefetch.py` が照らす）。
+
+### ごみ集めと終わり方
+
+`gc.callbacks` で数えた（2023249）: import に世代 0 が 89 回で 4.4 ms、世代 1 が 8 回で 4.3 ms、世代 2 は 0 回。run に世代 0 が 72 回で 3.3 ms、世代 1 が 7 回で 3.1 ms、世代 2 が 1 回で 10.5 ms（import の 46000 個を数える）。import の間は `gc.disable()`、終わったら `gc.freeze()` して `gc.enable()` すると、run の集めは 6.1 ms（世代 2 は 0 回）になる。しきい値は替えない（世代 0 と 1 の 6 ms は、しきい値を上げても数える物の数は同じ）。大きい構造のメモリは増えない（`freeze` は import の物を集めの外に出すだけ）。
+
+プロセスの終わりは、`run` が返ってから 52〜56 ms（344 と 515 パラメータ）。`os._exit` にすると 8〜9 ms。`cli.leave(code)` は、`atexit` の関数（`--gpu` のカードを閉じる `gpu.py` のもの、`logging.shutdown`）を呼び、`sys.stdout` と `sys.stderr` を flush し、C のライブラリの buffer も flush（`fflush(NULL)`、Windows は `_flushall`）してから終わる。数でない終了値（`sys.exit("message")`）、daemon でないスレッドがまだ動いている時、flush が失敗した時（管が閉じている）は、`sys.exit` に任せる（Python の言い方のまま）。確かめた物: 終了コード（使い方 0、悪い行 1、`.ins` が無い 0）、管につながった出力、`atexit`、Ctrl-C（`KeyboardInterrupt` は `leave` の前に出るので、これまでと同じ 130 で、作業者のプロセスも残らない）、`--gpu`（`TAKANAWA_GPU=always` で 344 パラメータを GTX 1080 Ti で。終了コード 0、`nvidia-smi` にプロセスが残らない）。`main()` 自身は変えていない（試験が呼んで先へ進む）。始めの入口が `cli.entry` になった（`packaging/entry.py`、`python -m takanawa`、`pyproject.toml` の `takanawa`）。
+
+### 1 個のファイルの起動
+
+名前なしの起動（使い方を出すだけ）を、0.4.0 の CI のビルド（Python 3.14）で 0.146〜0.157 秒、ここで作った main の 3.12 のビルドで 0.134 秒（ONEFILE）／0.126 秒（folder の `takanawa`、起動の道具なし）とした。**起動の道具（`launcher.c`）の分は 1 ms 未満**（ファイルの確かめは 480 個の `open` と `lseek`）。残りは PyInstaller の bootloader（2 回の `exec`、約 3 ms）と、frozen の Python の初め。
+
+| 物 | 時間 | 直し |
+|---|---:|---|
+| runtime hook `pyi_rth_setuptools`（`import setuptools`）| 76 ms | spec の `excludes` に `setuptools`、`pkg_resources`、`_distutils_hack`、`wheel` |
+| archive の展開（run が読む 366 個、9.1 MB を inflate）| 33 ms | `ZlibArchiveWriter._COMPRESSION_LEVEL = 0`（PyInstaller 6.22 の `PYINSTALLER_ZLIB_COMPRESSION_LEVEL` の物。無ければビルドが止まる）|
+| runtime hook `pyi_rth_inspect`、`pyi_rth_pkgutil`、`pyi_rth_multiprocessing`（`inspect`、`zipfile`、`pkgutil`、`multiprocessing`）| 名前なしで 24 ms、run で 4〜7 ms | **そのまま**（run では 5 ms 未満で、`inspect.getsourcefile` と multiprocessing の動きを変える）|
+
+1 個のファイル（Linux）: 名前なしの起動 0.134 → 0.048 秒。run（`-t6`、L.S. 10）: 344 パラメータ 0.881 → 0.729 秒、515 パラメータ 1.195 → 1.025 秒（同じコミットの Python からは 0.686 と 0.967 秒）。まだ Python より 50〜60 ms 遅いのは、PyInstaller の importer（モジュール 366 個ぶんの Python のコード）と、frozen の初め。archive が圧縮されない分、展開した folder は 19 MB 大きい（288 → 307 MB）。macOS: 名前なし 0.137 → 0.056 秒、1 個のファイル 59.1 → 57.1 MB。
+
+**Windows と macOS で同じ形に直せるか**（コードを読んだ）: spec（`excludes`、`ZlibArchiveWriter`）は 4 つの OS で同じ物が動く（Windows の conda の環境にも setuptools があり、`pyi_rth_setuptools` も同じ）。macOS では作って動かした（上）。`launcher.c` の Windows の `is_there` は `GetFileAttributesExW`（ファイルを開かない）で、確かめは軽い。子のプロセスは `CreateProcessW` と `WaitForSingleObject` で、終了コードを渡す（`os._exit` の値がそのまま通る）。`cli.leave` の C の flush は Windows で `ucrtbase` の `_flushall`（`ctypes.CDLL("ucrtbase")`、無ければ飛ばす）。Windows では動かせていない。
+
+### cctbx の拡張モジュールを別のスレッドで開く
+
+import のうち、cctbx・scitbx・smtbx・iotbx の拡張モジュール 42 個（`prefetch.MODULES`）の dlopen（ファイルの mmap、再配置、依存する共有ライブラリ）は、Python のモジュールの読み込みと交互に main スレッドがやっていた。`ctypes.CDLL` は dlopen の間インタプリタの錠を放すので、`cli.entry` から始まった run は、main スレッドが numpy を読み込んでいる間に、スレッドが 42 個を同じ順に開く。あとで main が `import` すると、もう読み込まれていて、初めの関数（`PyInit_...`）だけが走る（型の登録の順は変わらない）。開く時の flag は ctypes の既定（macOS）。スレッドは cctbx の import の前に join する（下。`-t` の worker を fork する時に、ローダの錠を持ったスレッドがいないように）。**Windows ではしない**（DLL の探す場所を import が足すので、試せない）。macOS（Python 3.14）で `takanawa nothing`（import と最小の run）が 0.357 → 0.246 秒、1 個のファイルの run（344 と 515 パラメータ、deposit の L.S.、`-t6`）が 0.914 → 0.802 秒と 1.346 → 1.229 秒。Linux は縮まなかった（スレッドを開く版と開かない版の `python -m takanawa.cli 344 -t6` L.S. 10 が 0.695 秒と 0.678 秒、ほかの処理が混じった測りで、差は誤差の中）ので、macOS だけにした。`tests/unit/test_prefetch.py` が、一覧が `import takanawa.job` の読み込む `_ext` と同じで、環境にあって、run の前にスレッドが無いことを見る。
+
+競合を避ける順（2026-12-27、レビューの指摘）: 拡張モジュールの static な初期化子は、開いた時に Boost.Python の型の表（`converter::registry`）に書く。モジュールの初めの関数（`PyInit_...`）も同じ表に書き、この表に錠は無い。前の版は、スレッドを run の前に join するだけだったので、dlopen が遅い時（再起動の直後など）に 2 つが重なりえた（温まったディスクでは、スレッドは最初の `PyInit` の約 80 ms 前に終わっていて、重なりは見ていない）。いまは、main は numpy だけをスレッドと並べて読み込み、join してから `takanawa.job`（cctbx）を読み込む。`test_prefetch.py` が、スレッドを 1 秒遅らせて、この順を見る。COD 88 件を `-t1` と `-t6` で main と比べ（Linux と Mac、下）、単体試験を既定と slow で回した。
+
+### スレッド（`-t`）
+
+344 と 515 パラメータの `-t1`、`-t2`、`-t3`、`-t6` の、L.S. 4 と 10 の全体の時間（秒、7 回の中央値）。1 サイクル = (L.S. 10 − L.S. 4) / 6。
+
+| | L.S. 4 | L.S. 10 | 1 サイクル (ms) |
+|---|---:|---:|---:|
+| 2244034 `-t1` | 0.610 | 0.746 | 22.7 |
+| `-t2` | 0.578 | 0.720 | 23.7 |
+| `-t3` | 0.568 | 0.700 | 22.0 |
+| `-t6` | 0.552 | 0.667 | 19.2 |
+| 2023249 `-t1` | 0.950 | 1.356 | 67.7 |
+| `-t2` | 0.824 | 1.107 | 47.2 |
+| `-t3` | 0.778 | 1.043 | 44.2 |
+| `-t6` | 0.751 | 0.970 | 36.5 |
+
+どちらの大きさも、`-t6` が最も速い。分けるほうが遅い計算は無かった。結果は D-154 の決まりのとおり、どの `-t` でも同じ。スレッドの立ち上げは 1 回の run に約 150 回（`native_rows.run_blocks` が 17 回に 90 本、`product_tiles.run` が 11 回に 66 本）。立ち上げ 1 本が約 0.1 ms として約 15 ms だが、`run_blocks` と `product_tiles` は並んだ作業者（`feat/use-cores`）が変えている所なので、**触っていない**。
+
+### 前後の決まった時間
+
+515 パラメータ（2023249）の `main()` 0.75 秒の内訳（関数を包んで測った wall、ms）: サイクル 10 回 368（並んだ作業者の物）、`_final` 119（`_geometry_tables` 59 は並んだ作業者の物、`_print_atoms` 34）、`_difference_map` 53、`evaluate` 33（2 回）、`shelx.build.build` 36、`Refinement._setup` 65（13 回）、`_fcf_document` 40、`weighting` 24、`reflections.prepare` 15、`insfile.read` 15（3 回）、`_limit_adps` 14（10 回）、`_input_listing` 8。
+
+| 直した物 | 前 | 後 | どう |
+|---|---:|---:|---|
+| WGHT の提案（`weighting.suggest_for_with_limit`）| 24 | 9 ms | 81 組の格子を、1200 反射以上では 1 組ずつ（`WHOLE_ARRAY_LIMIT` 1000000 → 100000）。同じ算術で、`test_wght.py` が bit で比べる |
+| 差フーリエの `extrema` と `peak_list` | 17.6 | 8.8 ms（`difference_map` 53 → 44 ms）| 極大 1300 個の放物線の頂点を配列で一度に（`_refine_nodes`）。同じ演算を 1 つずつ配列で行うので bit が同じ（`test_fourier_refine_nodes.py`）|
+
+2026-12-26 に足した 2 つ（515 / 344 パラメータ）:
+
+| 直した物 | 前 | 後 | どう |
+|---|---:|---:|---|
+| サイクルごとの U の下限（`_limit_adps`、10 回の和）| 15.4 / 10.2 ms | 7.3 / 4.9 ms | `adp.raised` は、U − (下限 + 1e-6) I の首座小行列式が 3 つとも 1e-12 より大きければ、固有値を取らずに「上げる物は無い」と答える。丸めで誤って「無い」と言わないことは `test_adp_floor.py` が下限の 1e-13 まで寄せた U で確かめる。固有値を取る道の計算は変えていないので、結果は同じ |
+| 格子の試しの点（`grids._test_points`）| macOS 20.6 ms、Linux 4.1 ms | 1.7 ms、2.2 ms | `np.random.default_rng(20261012).random((1500, 3))` の列を、状態と乗数を書き込んだ Python の 4500 回の掛け算で作る。`test_grids.py` が numpy の列と bit で比べる。ふつうの run は numpy.random を読み込まない（`test_import_light.py`）|
+
+調べて**入れなかった**物:
+- `.ins` を 1 回の run で 3 回読む（`_input_listing`、`refine_files`、`build`。1 回 5 ms / 3 ms）: はじめの 2 回を 1 回にする分は 515 で 5 ms、344 で 3 ms で、境目なので入れなかった。`build` は読んだ物を書き換えるので、3 回目は使い回せない。
+- `reflections.prepare`（15 ms）: まとめ（`shelx_merge`）7 ms、ほかは 1 ms ずつで、大きい所が無い。`r1_after_friedel_merging`（7 ms）は別の scale の Fourier の値をもう一度作る。`extrema`（9 ms）は配列にした後の分。
+- 格子の箱の確かめは、対称操作の多い空間群では重い（F d -3 m で 52 ms、P 2(1)/c で 2.5 ms）。はじめの数十点で外れる箱を捨てれば縮むが、344 と 515 には効かない。
+- `insfile.Coded.m`・`.p`・`.kind` の cache と `lexer.split_words` の括弧が無い行の近道（25000 回の呼び出し）: `insfile.read` 4.8 → 4.4 ms、`build.build` 32.4 → 31.0 ms。5 ms 未満なので入れなかった。
+- `Refinement._setup`（5 ms × 13 回）: smtbx の `reparametrisation` を作り直す所（`add_new_*_parameter` が原子ごとに Python で走る）で、cctbx の中。作り直さずに使い回すのは、サイクルの組み立て（並んだ作業者の所）に関わる。
+- `evaluate` の `_scale_fixed_point`（smtbx の `build_up(objective_only=True)` を 2〜3 回）と、`_print_atoms` の `full_covariance`（倍精度の正規行列 25 ms）: 値の決まり（基準）に関わる物で、短くする所が無い。
+- `_limit_adps`（原子ごとの Python、1.4 ms × 10）、`shelx.build.build` の `reparametrisation` の 3 回の作成（結合の表が違う）。
+- `insfile.read` を 3 回（`_input_listing`、`refine_files`、`build`）読んでいるのを 1 回に: `build` が読んだ物を作り替えるので、使い回せない。
+
+### 大きいページ（Linux、入れなかった）
+
+`GLIBC_TUNABLES=glibc.malloc.hugetlb=1` を付けると、glibc の malloc が大きい塊に透過的な大きいページ（THP）を頼む（この機械の THP は `madvise`）。変数はプロセスの始まりにしか効かないので、入れるなら 1 個のファイルの launcher（`packaging/onefile/launcher.c` の `run`、Linux だけ、`setenv(…, 0)` で使う人の値は変えない）が子に付ける。いまの木の Python から、付けない・付けるを交互に測った（`-t6`、3 回、小さい 3 つは 7 回。秒と、最大の常駐メモリの中央値）:
+
+| 入力 | 時間 | 主メモリ (MB) |
+|---|---|---|
+| 2244034 | 0.65 → 0.64 | 139 → 142 (+2 %) |
+| 2023249 | 0.91 → 0.90 | 162 → 163 |
+| 2023249 `--gpu` | 0.93 → 0.92 | 165 → 165 |
+| 2333601 | 5.45 → 5.45 | 535 → 539 (+1 %) |
+| 2333601 `--gpu`（7 回）| 2.89 → 2.82 | 373 → 393 (**+5.4 %**) |
+| 2506278 | 20.50 → 20.30 | 1046 → 1046 |
+| 2506278 `--gpu` | 5.84 → 5.62 | 511 → 529 (+3.5 %) |
+| 2530724 `--gpu`（2 回）| 32.23 → 29.64 (−8 %) | 1536 → 1602 (+4.3 %) |
+
+出力（.res、.fcf）は同じ。**2333601 の `--gpu` で主メモリが 5 % を超える**（決めた条件の外）ので入れなかった。ほかに、THP の `defrag` が `madvise`（この機械の既定）だと、頼んだ領域のページは確保の時に詰め直しを待つことがあり（測ったのは再起動の直後で、断片化した機械では確かめていない）、THP が `always` の機械では何も変わらない。
+
+### 前後の表（Linux、`-t6`、秒）
+
+2026-12-26、最後の木。Python から、7 回の中央値、同じ錠の下で交互に。main = 54defdf、「前」= a73b4db（12-25 まで。U の下限と格子の点の前）、「今」。SHELXL も同じ時に `-t6`。
+
+| 入力 | L.S. | main | 前 | 今 | SHELXL |
+|---|---:|---:|---:|---:|---:|
+| 2244034（344）| 4 | 0.637 | 0.551 | 0.551 | 0.223 |
+| | 10 | 0.763 | 0.665 | 0.664 | 0.223 |
+| | 20 | 0.959 | 0.872 | 0.851 | 0.423 |
+| 2023249（515）| 4 | 0.826 | 0.734 | 0.723 | 0.253 |
+| | 10 | 1.044 | 0.948 | 0.934 | 0.454 |
+| | 20 | 1.392 | 1.293 | 1.277 | 0.854 |
+
+`import takanawa.job` 0.258 → 0.253 秒（`cli.entry` のやり方で 0.233 → 0.230）。大きい構造は遅くならない（L.S. 10、main → 今）: 2333601 は 5.64 → 5.49、`--gpu` 3.11 → 2.96。2506278 は 21.74 → 20.81、`--gpu` 6.15 → 5.92。
+
+1 個のファイル（Linux、Python 3.12 のビルド、L.S. 10）: 344 パラメータ 0.910 → 0.714 秒、515 パラメータ 1.211 → 0.993 秒（Python から 0.664 と 0.933）。名前なしの起動は 0.134 → 0.048 秒（12-25）。大きさは 98.3 MB（macOS 57.1 MB）で、12-25 の版と同じ。
+
+**目標には届いていない**（515 の Python が 0.93 秒で目標 0.80、344 が 0.66 秒で目標 0.50、`import takanawa.job` は 0.25 秒で目標 0.16）。1 個のファイルの名前なし（目標 0.10）は届いた。
+
+### 出力と試験
+
+**出力**: main（54defdf）と、`.res`、`.lst`、`.fcf`、画面（時刻、経過時間、時間の表、メモリを除く）を `scripts/dev/compare_binary.py` で比べた。入力は COD 86 件と CCDC の 2 件（2333601、2506278）。同じでない 7 件は、どちらも同じ理由で止まる入力（takanawa が対応していない入力で、main も同じ文言で止まる）。
+
+| 比べた物（2026-12-26、最後の木）| 場所 | `-t` | 結果 |
+|---|---|---|---|
+| Python から | Linux | 6 と 1 | 81 件が同じ、7 件は同じ止まり方 |
+| 1 個のファイル | Linux | 6 | 同じ（はじめの 1 件に展開の知らせが出るので、その 1 件は回し直して同じ）|
+| Python から | Mac | 1 | 81 件が同じ、7 件は同じ止まり方 |
+| 1 個のファイル | Mac | 6 | 同じ（同上）|
+
+1 個のファイルの最初の起動（展開）と 2 度目の起動は、2023249 の `.res`、`.fcf`、`.lst` が Python からと同じ（時刻とメモリを除く。Linux 6.6 と 2.1 秒（ほかの試験が動いている時）、Mac 6.0 と 0.9 秒）。`--setup-olex2` と `--remove-olex2`（作り物の Olex2 と HOME で）の画面、書いた `customScripts.py` と `takanawa_olex2.py` は、main の 1 個のファイルと同じ（Linux と Mac）。
+
+**試験**: Mac の `tests/unit` 6069 件（43 skip）。Linux の既定 8776 件（44 skip、2 xfail）、失敗 0。`TAKANAWA_GPU=always` の既定は 8774 件が通り、2 件が失敗した。1 件は新しい試験の書き方（always では始めのカードの試しが numpy.random を読み込む。試験の子に `TAKANAWA_GPU=""` を渡して直した）。もう 1 件 `test_gpu_run.py::test_without_gpu_nothing_of_it_is_...` は、同じ pytest のプロセスで先に走った試験がカードを開くスレッドを残すと失敗する物で、main（54defdf）でも `test_job.py` のあとに回すと同じに失敗する（分け方しだいで出る。直していない）。`-m slow` は 1971 件が通り（19 skip、17 xfail）、失敗 0。
+
+新しい試験: `test_import_light.py`（ふつうの run が `hklf5`、`abin`、`torsion`、numpy.random を読み込まない。`LIBTBX_DISPATCHER_NAME`）、`test_cli_leave.py`、`test_prefetch.py`、`test_fourier_refine_nodes.py`、`test_adp_floor.py`、`test_grids.py` の試しの点、`test_left_out.py` の `entry` の試験の直し。
+
+（12-25 の測りの時の 2 つの事故: Linux の `-t1` の比べで 1 回 SIGSEGV が出たのは、使っている `_rows.so` を別の写しで上書きしていたため。`/tmp`（`usrquota` 付きの tmpfs）を使い切って試験が落ちたので、`--basetemp` と `TMPDIR` は `~/tmp` の下にする。）
+
+### 残りの時間が何か
+
+515 パラメータ（2023249、L.S. 10、`-t6`、Python）の内訳（秒）: Python の起動と import が約 0.23（numpy 0.05、cctbx と smtbx の import 0.11、takanawa 0.05）、`main()` が約 0.70（サイクル 10 回 0.36、`_final` 0.12 のうち幾何の表が 0.06 と原子の表の su が 0.03、差フーリエ 0.04、`.fcf` の文字 0.035、`build` 0.035、`evaluate` 0.03、入力の読み取りと反射の準備 0.04）、終わり 0.01。SHELXL の 0.45 秒に対して、**サイクル（0.36）はもう同じくらい**で、残りは前後の決まった時間の 0.34 と import の 0.23。
+
+次に縮まる所（大きい順、数字は見当）:
+- cctbx と smtbx の拡張モジュールと numpy の import（0.15 秒、Linux）。cctbx の中なので替えられない。macOS は拡張モジュールを別のスレッドで開いて 0.11 秒縮んだが、Linux では縮まなかった。
+- 毎サイクルの `Refinement._setup`（smtbx の `reparametrisation` の作り直し、13 回で 64 ms、344 で 41 ms）。smtbx 自身の使い方のように 1 度作って使い回せば、30〜50 ms。サイクルの組み立て（`refine.py`）と一緒に、`feat/use-cores` のあとで。
+- `build` の中の `reparametrisation` の 3 回（`idealise_riding_hydrogens`、`_conflicting_constraints` ほか、20 ms）。
+- `@dataclass` 59 個（27 ms）。`eq=False` と `repr=False` で 8〜12 ms。`==` を使う所を 59 個全部で調べてから。
+- 結合とねじれの表（0.06 秒）、`.fcf`（0.035 秒）、原子の表の su の倍精度の正規行列（0.03 秒）、`evaluate` の 2 回の `build_up`（0.03 秒）。
+- `.ins` を 1 回だけ読む（5 ms）、差フーリエの極大と Q ピーク（15 ms のうち 5 ms くらい）。
+- 67 パラメータのような小さい構造では、`-t6` は `-t1` より 24 ms 遅い（0.358 と 0.334 秒、2243923、L.S. 10）。P が 100 以下ならスレッドを 1 本にする規則が考えられる（結果はどの `-t` でも同じ）。

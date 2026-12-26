@@ -262,6 +262,36 @@ def _refine(v, grid, node, sign):
     return Peak(height=float(sign * total / 3.0), frac=tuple(coordinate), node=tuple(int(i) for i in node))
 
 
+def _refine_nodes(v, grid, nodes, sign):
+    """[_refine(v, grid, node, sign) for node in nodes] (the rows of `nodes`, none of them on the border of the box), made for all the
+    nodes at once: the same operations one by one on arrays, so the same bits (a map has some thousand maxima; this takes the
+    fifth of the time of the loop)."""
+    nodes = np.asarray(nodes, dtype=np.intp).reshape(-1, 3)
+    if len(nodes) == 0:
+        return []
+    f0 = v[nodes[:, 0], nodes[:, 1], nodes[:, 2]]
+    physical = grid.physical_axes()
+    coordinates = np.empty((len(nodes), 3))
+    total = 0.0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for which in range(3):
+            lo, hi = nodes.copy(), nodes.copy()
+            lo[:, which] -= 1
+            hi[:, which] += 1
+            fm = v[lo[:, 0], lo[:, 1], lo[:, 2]]
+            fp = v[hi[:, 0], hi[:, 1], hi[:, 2]]
+            c = 0.5 * (fm + fp) - f0
+            b = 0.5 * (fp - fm)
+            not_a_maximum = c >= 0.0
+            t = np.where(not_a_maximum, 0.0, -b / (2.0 * c))
+            vertex_value = np.where(not_a_maximum, f0, f0 - b * b / (4.0 * c))
+            coordinates[:, physical[which]] = grid.start[which] + (nodes[:, which] + t) * grid.step[which]
+            total = total + vertex_value
+    heights = sign * total / 3.0
+    return [Peak(height=float(height), frac=tuple(frac), node=tuple(node))
+            for height, frac, node in zip(heights.tolist(), coordinates.tolist(), nodes.tolist())]
+
+
 def find_extremum(values, grid, sign=1):
     """The highest (sign = 1) or deepest (sign = -1) peak of `values` (the array
     of density_on_grid): the node, then the vertex of the parabola on each axis
@@ -621,7 +651,7 @@ def extrema(values, grid, xs, density=None):
     refined = {}
     for sign in (1, -1):
         v = sign * values
-        candidates = refined[sign] = [_refine(v, grid, tuple(node), sign) for node in local_maxima(v, NEIGHBOURS)]
+        candidates = refined[sign] = _refine_nodes(v, grid, local_maxima(v, NEIGHBOURS), sign)
         peak = max(candidates, key=lambda p: sign * p.height, default=None)
         # A flat or monotone box may have no local maximum; keep the existing
         # interior-node behaviour rather than suppressing its two output lines.
@@ -780,8 +810,7 @@ def peak_list(values, grid, xs, count, density=None, signed=False, maxima=None):
         if maxima is not None and sign in maxima:
             candidates += maxima[sign]
             continue
-        candidates += [_refine(v, grid, tuple(int(i) for i in node), sign)
-                       for node in local_maxima(v, NEIGHBOURS)]
+        candidates += _refine_nodes(v, grid, local_maxima(v, NEIGHBOURS), sign)
     candidates.sort(key=lambda p: order(p.height))
     moved, done = [], 0
     shortlist = SHORTLIST_FACTOR * count + SHORTLIST_EXTRA
