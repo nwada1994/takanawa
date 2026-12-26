@@ -29,6 +29,13 @@
 #else
 #define RESTRICT __restrict__
 #endif
+// GCC does not vectorise the loops of the derivatives (eleven arrays, some of them of one block of memory: it does not see
+// that they do not overlap) without this; clang does.  The loops are element by element, so the bits are the same.
+#if defined(__GNUC__) && !defined(__clang__)
+#define TK_NO_ALIAS _Pragma("GCC ivdep")
+#else
+#define TK_NO_ALIAS
+#endif
 
 namespace {
 
@@ -167,6 +174,55 @@ struct Model {
     int64_t any_iso;                   // an atom with an isotropic U
 };
 
+namespace {
+
+// The Jacobian as the rows are made with it (docs/findings/speed.md): runs of entries of consecutive columns and rows with
+// the value 1 (the parameters that are refined themselves, most of them; `entry` -1), and the other entries one by one.
+// The runs keep the order of the columns, so every element of a row is summed in the same order as by the columns, and the
+// bits are the same; a loop over the columns and their entries takes a mispredicted branch for most of them.
+struct Run {
+    int32_t row, column, length, entry;
+};
+
+// The runs of the model's Jacobian in a new array (NULL: no memory); their number in `count`.
+inline Run *jacobian_runs(const Model *m, int64_t *count) {
+    Run *runs = static_cast<Run *>(calloc(m->jac_start[m->n_grad] + 1, sizeof(Run)));
+    if (!runs) return 0;
+    int64_t n = 0;
+    for (int64_t c = 0; c < m->n_grad; c++)
+        for (int64_t e = m->jac_start[c]; e < m->jac_start[c + 1]; e++) {
+            const int32_t row = m->jac_row[e];
+            const bool unit = m->jac_value[e] == 1.0;
+            if (unit && n && runs[n - 1].entry < 0 && runs[n - 1].row + runs[n - 1].length == row &&
+                runs[n - 1].column + runs[n - 1].length == c) {
+                runs[n - 1].length++;
+                continue;
+            }
+            Run r = {row, static_cast<int32_t>(c), 1, unit ? -1 : static_cast<int32_t>(e)};
+            runs[n++] = r;
+        }
+    *count = n;
+    return runs;
+}
+
+// row += J (f grad): the chain rule to the independent parameters.
+template <class T>
+inline void add_jacobian(const Run *runs, int64_t count, const double *value, T f, const T *RESTRICT grad, T *RESTRICT row) {
+    for (int64_t s = 0; s < count; s++) {
+        const Run run = runs[s];
+        if (run.entry < 0) {
+            T *RESTRICT to = row + run.row;
+            const T *RESTRICT from = grad + run.column;
+            TK_NO_ALIAS
+            for (int32_t k = 0; k < run.length; k++) to[k] += f * from[k];
+        } else {
+            row[run.row] += static_cast<T>(value[run.entry] * (f * grad[run.column]));
+        }
+    }
+}
+
+}  // namespace
+
 // F (2 doubles per reflection), I = |F|^2 and, when `design` is not null, the rows dI/dp (n_rows columns, row-major)
 // of the n reflections `hkl` (n x 3).  f0: [n][n_types]; d_star_sq: [n]; add: null or the complex numbers added
 // to F (ABIN, the Debye-Waller correction), 2 doubles per reflection.
@@ -180,6 +236,12 @@ TK_API int tk_rows(const Model *m, int64_t n, const int32_t *hkl, const double *
     const int64_t pad = (na + 7) / 8 * 8;
     double *store = static_cast<double *>(calloc(pad * (2 * ns + 12) + 3 * ns + m->n_grad + 1, sizeof(double)));
     if (!store) return 1;
+    Run *runs = 0;
+    int64_t n_runs = 0;
+    if (design && !(runs = jacobian_runs(m, &n_runs))) {
+        free(store);
+        return 1;
+    }
     double *zr = store, *zi = zr + pad * ns;
     double *scale = zi + pad * ns, *g = scale + pad;        // g: [11][pad]: site 3, u* 6, sum, spare
     double *hr = g + 11 * pad, *grad = hr + 3 * ns;
@@ -270,6 +332,7 @@ TK_API int tk_rows(const Model *m, int64_t n, const int32_t *hkl, const double *
                 double *RESTRICT g0 = g, *RESTRICT g1 = g + pad, *RESTRICT g2 = g + 2 * pad,
                        *RESTRICT g3 = g + 3 * pad, *RESTRICT g4 = g + 4 * pad, *RESTRICT g5 = g + 5 * pad,
                        *RESTRICT g6 = g + 6 * pad, *RESTRICT g7 = g + 7 * pad, *RESTRICT g8 = g + 8 * pad;
+                TK_NO_ALIAS
                 for (int64_t j = begin; j < end; j++) {
                     const double re = qr * r[j] - qi * q[j], im = qr * q[j] + qi * r[j];
                     g0[j] += c1 * im; g1[j] += c2 * im; g2[j] += c3 * im;
@@ -297,11 +360,9 @@ TK_API int tk_rows(const Model *m, int64_t n, const int32_t *hkl, const double *
         double *RESTRICT row = design + (target ? target[i] : i) * m->n_rows;
         if (!target) memset(row, 0, m->n_rows * sizeof(double));
         const double f = target ? factor[i] : 1.0;
-        for (int64_t c = 0; c < m->n_grad; c++) {
-            const double v = f * grad[c];
-            for (int64_t e = m->jac_start[c]; e < m->jac_start[c + 1]; e++) row[m->jac_row[e]] += m->jac_value[e] * v;
-        }
+        add_jacobian<double>(runs, n_runs, m->jac_value, f, grad, row);
     }
+    free(runs);
     free(store);
     return 0;
 }
@@ -323,6 +384,12 @@ TK_API int tk_rows_single(const Model *m, int64_t n, const int32_t *hkl, const d
     // u (6), u_iso, occ and weight of the atoms as float, then the work arrays
     R *store = static_cast<R *>(calloc(9 * pad + pad * (2 * ns + 12) + 3 * ns + m->n_grad + 1 + 9 * ns, sizeof(R)));
     if (!store) return 1;
+    Run *runs = 0;
+    int64_t n_runs = 0;
+    if (design && !(runs = jacobian_runs(m, &n_runs))) {
+        free(store);
+        return 1;
+    }
     R *uf = store, *uif = uf + 6 * pad, *occf = uif + pad, *wf = occf + pad;
     for (int64_t j = 0; j < na; j++) {
         for (int d = 0; d < 6; d++) uf[d * pad + j] = static_cast<R>(m->u[d * na + j]);
@@ -429,6 +496,7 @@ TK_API int tk_rows_single(const Model *m, int64_t n, const int32_t *hkl, const d
                 R *RESTRICT g0 = g, *RESTRICT g1 = g + pad, *RESTRICT g2 = g + 2 * pad,
                   *RESTRICT g3 = g + 3 * pad, *RESTRICT g4 = g + 4 * pad, *RESTRICT g5 = g + 5 * pad,
                   *RESTRICT g6 = g + 6 * pad, *RESTRICT g7 = g + 7 * pad, *RESTRICT g8 = g + 8 * pad;
+                TK_NO_ALIAS
                 for (int64_t j = begin; j < end; j++) {
                     const R re = qr * r[j] - qi * q[j], im = qr * q[j] + qi * r[j];
                     g0[j] += c1 * im; g1[j] += c2 * im; g2[j] += c3 * im;
@@ -456,12 +524,9 @@ TK_API int tk_rows_single(const Model *m, int64_t n, const int32_t *hkl, const d
         R *RESTRICT row = design + (target ? target[i] : i) * m->n_rows;
         if (!target) memset(row, 0, m->n_rows * sizeof(R));
         const R f = target ? static_cast<R>(factor[i]) : 1.0f;
-        for (int64_t c = 0; c < m->n_grad; c++) {
-            const R v = f * grad[c];
-            for (int64_t e = m->jac_start[c]; e < m->jac_start[c + 1]; e++)
-                row[m->jac_row[e]] += static_cast<R>(m->jac_value[e] * v);
-        }
+        add_jacobian<R>(runs, n_runs, m->jac_value, f, grad, row);
     }
+    free(runs);
     free(store);
     return bad ? 2 : 0;
 }
