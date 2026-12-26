@@ -75,6 +75,22 @@ def test_the_layout_cuts_the_matrix_in_equal_tiles_or_not_at_all():
         assert (widths[:-1] == widths[0]).all() and 0 < widths[-1] <= widths[0] and widths[0] % product_tiles.ALIGN == 0
 
 
+def test_a_matrix_of_one_tile_has_a_number_of_blocks_that_the_threads_divide():
+    def blocks(p, n):
+        size = product_tiles.shared_block(p, n, native_rows.block_size(n))
+        return -(-n // size), size
+
+    for p in (product_tiles.SHARE_FROM, 2442, product_tiles.ONE_TILE_UP_TO):
+        for n in (9000, 30485, 89240, 250001):
+            count, size = blocks(p, n)
+            assert count % product_tiles.SHARED_BLOCKS == 0 and 256 <= size <= native_rows.block_size(n)
+    # few reflections: the blocks are left as they are where there would be fewer than 256 rows in each
+    assert blocks(2442, 6000)[1] == native_rows.block_size(6000)
+    # small and tiled matrices: as they are
+    for p in (1, 515, product_tiles.SHARE_FROM - 1, product_tiles.ONE_TILE_UP_TO + 1, 6611):
+        assert product_tiles.shared_block(p, 89240, 2048) == 2048
+
+
 def test_the_plan_holds_few_designs_and_fits_the_memory():
     # one tile: the threads are the blocks in flight, as they were
     assert product_tiles.plan(2442, 60, 8, 2048, True, None) == (8, 8)

@@ -456,6 +456,7 @@ def normal_sums(p, fo, make_rows, workers, block, float32=False, card=True, prod
             sums = normal_sums_gpu(made, p, fo, make_rows, workers, block)
             if sums is not None:
                 return sums
+    block = product_tiles.shared_block(p, len(fo), block)
     blocks = (len(fo) + block - 1) // block
     threads, designs = product_tiles.plan(p, blocks, workers, block, float32, fork_blocks.memory_limit())
     return product_tiles.Sums(LIB, p, fo, make_rows, block, float32, threads, designs, FloatRange, single.LOG.debug,
