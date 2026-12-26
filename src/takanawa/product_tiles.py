@@ -22,7 +22,9 @@ The tile of a matrix of more than ONE_TILE_UP_TO parameters is made by another c
 for the tiles above the diagonal, where ssyrk made them), and the BLAS cuts the sum over the rows of the block into panels in another
 way there: an element may differ from what `ssyrk` of the whole block gives by the rounding of float (macOS arm64: by up to 4e-7 of
 sqrt(d_i d_j) in a block of 1969 rows, in none in a block of 2048; x86-64: in some elements of a block of any size), whatever the
-number of threads.  A matrix of ONE_TILE_UP_TO parameters or fewer is what it was, bit for bit.
+number of threads.  A matrix of ONE_TILE_UP_TO parameters or fewer is one tile: the product of a block is one call of the BLAS
+(from SHARE_FROM parameters the blocks have fewer rows than they would, `shared_block`, and the last digits are those of the
+blocks).
 """
 
 from __future__ import annotations
@@ -35,9 +37,11 @@ from . import blas
 
 TILE = 1024                 # the most rows and columns of a tile
 ALIGN = 16                  # the width of a tile is a multiple of this (the rows that the kernels of the BLAS make at a time)
-ONE_TILE_UP_TO = 3072       # up to this order the product of a block is made whole (and what it was, bit for bit)
+ONE_TILE_UP_TO = 3072       # up to this order the product of a block is made whole
 DESIGN_BYTES = 2 ** 29      # the rows of the blocks that wait for their tiles: about this much at most (never fewer than 3 blocks)
 MIN_DESIGNS = 3             # (with fewer the threads wait for the rows of the next block when a block is done)
+SHARED_BLOCKS = 24          # the number of blocks of a matrix of one tile is a multiple of this (2, 3, 4, 6, 8, 12 threads divide it)
+SHARE_FROM = 1000           # ... from this order (below it the product is a small part of a cycle, and the blocks are left as they are)
 SPARE_BYTES = 2 ** 26       # the tiles that may wait for their turn, besides one for each thread: about this much at most
 
 
@@ -50,6 +54,19 @@ def layout(p):
     count = -(-p // TILE)
     width = -(-p // count // ALIGN) * ALIGN
     return [k * width for k in range(-(-p // width))] + [p]
+
+
+def shared_block(p, n, block):
+    """The rows of a block of the CPU's sum over n reflections, where `block` rows were asked for.  A matrix of one tile gives each
+    block to one thread, whose product is a single call of the BLAS: the blocks are the pieces that the threads share, and with a
+    number of blocks that the number of threads does not divide, the last ones run while the others wait (44 blocks and 6 threads:
+    a twelfth of the time).  So the blocks are made a multiple of SHARED_BLOCKS, by taking fewer rows for each, never fewer than
+    256.  The numbers do not depend on the threads (the sum is in the order of the blocks, whose size is the same for all)."""
+    if not SHARE_FROM <= p <= ONE_TILE_UP_TO:
+        return block
+    blocks = -(-n // block)
+    shared = -(-n // (-(-blocks // SHARED_BLOCKS) * SHARED_BLOCKS))
+    return shared if shared >= 256 else block
 
 
 def spare_tiles(p, threads, float32):
