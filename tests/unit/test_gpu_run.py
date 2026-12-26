@@ -20,7 +20,8 @@ needs_cpu_kernel = pytest.mark.skipif(native_rows.LIB is None or blas.ssyrk() is
                                       reason="the C++ kernel or the BLAS's ssyrk is missing")
 GPU_LINE = re.compile(r"^ GPU: ", re.M)
 VARYING = re.compile(r"started at|finished at|elapsed time|Memory required|Maximum memory|created by|^ \+  x  |Running +\d+ threads|"
-                     r"Command line parameters|at \d\d:\d\d:\d\d|CPU|Time|Seconds|time|seconds|Total|^ +\d+\.\d\d: ", re.I)
+                     r"Command line parameters|CPU|Time|Seconds|time|seconds|Total|^ +\d+\.\d\d: ", re.I)
+CLOCK = re.compile(r"at \d\d:\d\d:\d\d")           # (the time of a cycle, on the screen: the rest of its line is compared)
 
 
 @pytest.fixture(autouse=True)
@@ -64,8 +65,9 @@ def same_res(a, b):
 
 
 def steady(text):
-    """The lines of a listing or a screen that are the same from run to run (no time, no memory, no command line)."""
-    return [line for line in text.splitlines() if line.strip() and not VARYING.search(line)]
+    """The lines of a listing or a screen that are the same from run to run (no time, no memory, no command line); a line with the
+    time of a cycle (the screen's 'Mean shift/esd') without the time."""
+    return [CLOCK.sub("at", line) for line in text.splitlines() if line.strip() and not VARYING.search(line)]
 
 
 def test_without_gpu_nothing_of_it_is_in_the_output_and_the_driver_is_not_looked_at(tmp_path, monkeypatch):
@@ -73,6 +75,7 @@ def test_without_gpu_nothing_of_it_is_in_the_output_and_the_driver_is_not_looked
         raise AssertionError("the GPU was looked at")
     for name in ("library", "driver", "device", "product", "begin"):
         monkeypatch.setattr(gpu, name, refuse)
+    monkeypatch.setattr(gpu, "_thread", None)       # (a test before this one in the process may have left its thread, ended)
     code, screen, lst, res = run(tmp_path)
     assert code == 0
     assert "GPU" not in screen and "gpu" not in screen and not GPU_LINE.search(lst) and "--gpu" not in lst

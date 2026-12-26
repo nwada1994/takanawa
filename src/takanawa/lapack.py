@@ -75,6 +75,7 @@ class Factor:
     def __init__(self, dense):
         self.dense, self.n = dense, dense.shape[0]
         self._inverse = None
+        self._taken = False
 
     def solve(self, right_hand_side):
         x = np.array(right_hand_side.as_numpy_array(), dtype=float)
@@ -83,15 +84,26 @@ class Factor:
                        ctypes.byref(n), ctypes.byref(info))
         return flex.double(x)
 
-    def inverse(self):
+    @property
+    def taken(self):
+        """Whether the inverse was handed over (`inverse(take=True)`): this factor has no other."""
+        return self._taken
+
+    def inverse(self, take=False):
         """A new flex.double: the packed upper triangle of A^-1 (made once; the factor is overwritten by it, and given back to
-        the system when the inverse is packed)."""
+        the system when the inverse is packed).  `take` hands over the matrix that is kept, without the copy (a matrix of 6600
+        parameters is 175 MB): for the caller that is the last to ask for it; a call after it raises."""
+        if self._taken:
+            raise RuntimeError("the inverse of the factor was handed over")
         if self._inverse is None:
             n, info = ctypes.c_int(self.n), ctypes.c_int(0)
             with _threads(self.n):
                 functions()[2](b"L", ctypes.byref(n), _pointer(self.dense), ctypes.byref(n), ctypes.byref(info))
             self._inverse = pack_upper(self.dense, self.n)
             self.dense = None
+        if take:
+            self._taken, inverse, self._inverse = True, self._inverse, None
+            return inverse
         return self._inverse.deep_copy()
 
 

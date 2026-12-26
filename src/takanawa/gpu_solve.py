@@ -370,6 +370,7 @@ class CardFactor:
         self.solver, self.host, self.n, self.scale = solver, host, n, scale     # (`host`, the HostMatrix, is dropped by `solve`)
         self.diagonal = diagonal            # A_ii of the matrix as it is solved
         self._inverse = None
+        self._taken = False
         self.residuals = ()
         self.vif = None
 
@@ -423,10 +424,22 @@ class CardFactor:
                 "not finite or not positive" if not (np.all(np.isfinite(factors)) and np.min(factors) > 0.0) else "%.3g, above %.3g" % (worst, MAX_VIF)))
         self._inverse = inverse
 
-    def inverse(self):
-        """A new flex.double: the packed upper triangle of A^-1 (what `fetch_inverse` brought)."""
+    @property
+    def taken(self):
+        """Whether the inverse was handed over (`inverse(take=True)`): this factor has no other."""
+        return self._taken
+
+    def inverse(self, take=False):
+        """A new flex.double: the packed upper triangle of A^-1 (what `fetch_inverse` brought).  `take` hands over the matrix that was
+        brought, without the copy (175 MB for 6600 parameters, which the first touch of the pages costs 0.1 s): for the caller that is the
+        last to ask for it (the cycle makes its covariance matrix once, `refine._OnceInverted`); a call after it raises."""
+        if self._taken:
+            raise RuntimeError("the inverse of the card was handed over")
         if self._inverse is None:
             raise RuntimeError("the inverse of the card was not brought")
+        if take:
+            self._taken, inverse, self._inverse = True, self._inverse, None
+            return inverse
         return self._inverse.deep_copy()
 
 

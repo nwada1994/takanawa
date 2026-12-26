@@ -1180,7 +1180,36 @@ def wanted():
     return PLAN.wanted or environment_always()
 
 
+# The work that waits for the card (docs/findings/gpu.md, "Using all the cores"): `Refinement.run` hands over the tables and the output of the
+# cycle that is made (`set_idle`), `native_rows.build` adds the construction of the least-squares object of the cycle (`add_idle`), and the
+# thread that waits for the sum (`Rows.sums`, after its blocks are queued: the card has about a second of work then and the main thread sleeps)
+# does it before it waits (`run_idle`).  What is written is written in the order of the cycles: whatever else is said before the work has
+# run (`_say`) makes it run first.
+IDLE = []
+
+
+def set_idle(job):
+    """The callable that `run_idle` runs (None: nothing waits)."""
+    global IDLE
+    IDLE = [] if job is None else [job]
+
+
+def add_idle(job):
+    """Another callable for `run_idle`, after those that are there."""
+    IDLE.append(job)
+
+
+def run_idle():
+    """Run the work that waits for the card, once, in the order it was handed over.  The listing of a cycle keeps what it raises
+    (`Refinement.run` raises it where the cycle it belongs to would have raised it)."""
+    global IDLE
+    jobs, IDLE = IDLE, []
+    for job in jobs:
+        job()
+
+
 def _say(callback, text):
+    run_idle()
     LOG.info("%s", text)
     if callback is not None:
         callback(text)

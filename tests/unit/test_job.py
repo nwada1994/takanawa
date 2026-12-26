@@ -372,12 +372,16 @@ def test_a_name_fin_from_before_the_run_is_removed_and_does_not_stop_it(tmp_path
     assert not (tmp_path / "x.fin").exists()
 
 
-def test_a_name_fin_made_during_the_run_stops_it_after_the_cycle(tmp_path):
+def test_a_name_fin_made_during_the_run_stops_it_after_the_cycle(tmp_path, monkeypatch):
     # the run stops after the cycle in progress, removes the file, and then writes what
     # a run of that many cycles writes (docs/findings/stop-fin.md)
+    from takanawa import refine
     true_res = RES.replace("WGHT 0.05 1.2", "WGHT 0")
     write_hkl(build.build(true_res), tmp_path / "x.hkl")
     (tmp_path / "x.ins").write_text(true_res)
+    # (the file is made by the listing of cycle 2: with `--gpu` the listing of a cycle is written while the card makes the sum of the next
+    # one, so the check that comes after the cycle comes before it; a file that the user makes comes at the same place with or without)
+    monkeypatch.setattr(refine, "DEFER_TABLES", False)
 
     def make_fin_after_cycle_two(cycle):
         if cycle.number == 2:
@@ -390,6 +394,24 @@ def test_a_name_fin_made_during_the_run_stops_it_after_the_cycle(tmp_path):
     stopped = _without_created((tmp_path / "x.res").read_text())
     job.refine_files(tmp_path / "x.ins", n_cycles=2)
     assert _without_created((tmp_path / "x.res").read_text()) == stopped
+
+
+def test_a_name_fin_made_in_the_middle_of_a_cycle_stops_the_run_after_that_cycle_with_the_listing_handed_over_or_not(tmp_path, monkeypatch):
+    from takanawa import refine
+    true_res = RES.replace("WGHT 0.05 1.2", "WGHT 0")
+    write_hkl(build.build(true_res), tmp_path / "x.hkl")
+    (tmp_path / "x.ins").write_text(true_res)
+    made = refine.Refinement._cycle
+
+    def cycle(self):
+        if len(self.cycles) == 1:
+            (tmp_path / "x.fin").write_text("")     # (while cycle 2 is made)
+        return made(self)
+    monkeypatch.setattr(refine.Refinement, "_cycle", cycle)
+    for deferred in (False, True):
+        monkeypatch.setattr(refine, "DEFER_TABLES", deferred)
+        result = job.refine_files(tmp_path / "x.ins", n_cycles=10, stop_file=tmp_path / "x.fin")
+        assert len(result.cycles) == 2 and not (tmp_path / "x.fin").exists()
 
 
 def test_statistics_at_the_least_squares_scale_are_the_usual_ones(tmp_path):

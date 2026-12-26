@@ -11,6 +11,7 @@ blocks, and what a block gives does not depend on the thread that makes it.
 
 from __future__ import annotations
 
+import collections
 import ctypes
 import itertools
 import os
@@ -546,28 +547,42 @@ def sample_ranges(n, size=8, count=12):
     return [(start, start + size) for start in starts]
 
 
-def check_rows(make_rows, n, p, float_rows=None):
+def check_rows(make_rows, n, p, float_rows=None, workers=None):
     """single.LostColumn when a column of the rows in float is mostly noise (single.require_digits): the rows of a sample of the
     reflections are made in float and in double, and the sums of squares of the differences and of the double rows are asked
     of.  The sample is a few hundred reflections: its double rows take a thousandth or less of the build.  `float_rows(start, end)`
-    makes the float rows (the card's: gpu_rows.Rows.sample; None where they leave float's range), else `make_rows` does."""
-    error, signal = np.zeros(p), np.zeros(p)
-    for start, end in sample_ranges(n):
-        rows64 = np.empty((end - start, p))
-        if float_rows is not None:
-            rows32 = float_rows(start, end)
-            if rows32 is None:
-                continue
-        else:
+    makes the float rows (the card's: gpu_rows.Rows.sample; None where they leave float's range), else `make_rows` does.  The ranges
+    of the sample are made in `workers` threads (the value of -t without the argument; the card's float rows one after the other, in
+    this thread: they share its stream), and added in the order of the ranges: the numbers do not depend on the threads."""
+    ranges = sample_ranges(n)
+    if workers is None:
+        workers = fork_blocks.SETTINGS.workers
+    floats, doubles = [None] * len(ranges), [None] * len(ranges)
+    if float_rows is not None:
+        for b, (start, end) in enumerate(ranges):
+            floats[b] = float_rows(start, end)
+
+    def make(b, state):
+        start, end = ranges[b]
+        if float_rows is None:
             rows32 = np.empty((end - start, p), dtype=np.float32)
             try:
                 with np.errstate(over="ignore", invalid="ignore"):
                     make_rows(start, end, rows32)
             except FloatRange:
-                continue            # the blocks beyond float's range are made again in double one by one (normal_sums)
-        if not np.isfinite(rows32).all():
-            continue                # and the sums that are not finite (build)
+                return              # the blocks beyond float's range are made again in double one by one (normal_sums)
+            floats[b] = rows32
+        if floats[b] is None or not np.isfinite(floats[b]).all():
+            floats[b] = None
+            return                  # and the sums that are not finite (build)
+        rows64 = np.empty((end - start, p))
         make_rows(start, end, rows64)
+        doubles[b] = rows64
+    run_blocks(make, len(ranges), workers)
+    error, signal = np.zeros(p), np.zeros(p)
+    for rows32, rows64 in zip(floats, doubles):
+        if rows64 is None:
+            continue
         difference = rows32.astype(float) - rows64
         error += np.einsum("ij,ij->j", difference, difference)
         signal += np.einsum("ij,ij->j", rows64, rows64)
@@ -814,7 +829,7 @@ def build(ls, objective_only):
     sums of the residuals, the state of the extinction and of SWAT), and without `objective_only` also the sums of the
     normal equations (ls.native_sums), from one pass over the reflections.  The weights are made with the scale factor of
     the last build, as smtbx makes them."""
-    if not ls.finalised:
+    if not (ls.is_finalised() if hasattr(ls, "is_finalised") else ls.finalised):
         ls.reparametrisation.linearise()
         ls.reparametrisation.store()
         scale = ls.initial_scale_factor
@@ -864,10 +879,11 @@ def build(ls, objective_only):
     def leave(mixed, calculated, m, weights):
         """What the build leaves on `ls`: the sums of the residuals, the objective, Fc^2 and the weights, the state of the extinction and
         of SWAT, from the numbers of the reflections."""
+        if getattr(ls, "base_pending", None) is not None:
+            ls.ensure_base()
         ls.reset()
-        residual = ls.add_residual
-        for c, o, v in zip(calculated.tolist(), fo.tolist(), weights.tolist()):
-            residual(c, o, v)
+        # (one call of the C++ method for each reflection, in the order of the reflections, without the loop of bytecode around it)
+        collections.deque(map(ls.add_residual, calculated.tolist(), fo.tolist(), weights.tolist()), maxlen=0)
         ls.finalise(True)
         ls.fc_sq = ls.observations.fo_sq.array(data=flex.double(calculated), sigmas=None) \
             .set_observation_type_xray_intensity()
@@ -945,6 +961,11 @@ def build(ls, objective_only):
                     product = card = None
                     check_rows(make_rows, n, kernel.n_rows)
             if card is not None:
+                # (the card has its blocks to make: the base of `ls` and the rows of the restraints, which do not need the sums, are made meanwhile)
+                if getattr(ls, "base_pending", None) is not None:
+                    gpu.add_idle(lambda: _try_base(ls))
+                if hasattr(ls, "try_restraints"):
+                    gpu.add_idle(lambda: ls.try_restraints(objective_only))
                 try:
                     made = card.sums()
                 except gpu.GpuError as e:
@@ -1007,6 +1028,14 @@ def build(ls, objective_only):
         # numbers that the .lst goes on with after the su (the reflections that disagree, the analysis of variance, the absolute
         # structure) are those that the CPU's matrix leaves (the same model, the same scale), put on the object when it is done
         ls.native["double_numbers"] = lambda: leave(*numbers_in_double())
+
+
+def _try_base(ls):
+    """`ls.ensure_base()` for the thread that waits for the card; what goes wrong in it goes wrong again, where it is raised, in `leave`."""
+    try:
+        ls.ensure_base()
+    except Exception:       # noqa: BLE001
+        single.LOG.debug("the base of the least-squares object is made later", exc_info=True)
 
 
 def final_sums(ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block, scales, refined, make_rows, n, workers):

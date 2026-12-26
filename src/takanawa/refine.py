@@ -153,6 +153,68 @@ class Cycle:
     sites_at_start: tuple = ()      # the position of every atom the cycle starts from (the riding atoms placed)
 
 
+class _JacobianRows:
+    """The rows of the Jacobian of the independent parameters (`jt`: independents x full parameters, sparse) that `_parameter_names` looks
+    at, from its non-zero entries: the dense matrix of 6600 x 19000 is a gigabyte, and a pass over a row of it for each of 6600 parameters."""
+
+    def __init__(self, jt):
+        self.jt = jt
+        self.n = jt.n_rows
+        entries = {}
+        for j, column in enumerate(jt.cols()):
+            for i, value in native_rows.entries(column):
+                entries[(i, j)] = value             # (as `native_rows.dense_matrix` assigns them: the last of a place)
+        keys = sorted(entries)                      # by row, then column
+        self.columns = np.array([j for _, j in keys], dtype=np.int64)
+        self.values = np.array([entries[key] for key in keys], dtype=float)
+        rows = np.array([i for i, _ in keys], dtype=np.int64)
+        self.start = np.searchsorted(rows, np.arange(self.n + 1))
+        self._entries, self._dense = entries, None
+
+    def row(self, k):
+        """(the columns where the row k is not 0, in order; the values there)."""
+        columns, values = self.columns[self.start[k]:self.start[k + 1]], self.values[self.start[k]:self.start[k + 1]]
+        nonzero = values != 0
+        return columns[nonzero], values[nonzero]
+
+    def largest(self, k):
+        """The column of the largest |value| of the row k (the first, where there are several; 0 for a row of zeros)."""
+        columns, values = self.row(k)
+        return int(columns[int(np.argmax(np.abs(values)))]) if len(values) else 0
+
+    def value(self, k, column):
+        return self._entries.get((k, column), 0.0)
+
+    def dense(self):
+        if self._dense is None:
+            self._dense = native_rows.dense_matrix(self.jt)
+        return self._dense
+
+
+DEFER_TABLES = True        # (a test turns it off to compare)
+
+
+class _Deferred:
+    """The tables of a cycle and what is written of it (`callback(cycle)`), made once by whoever comes first: the thread that waits for the
+    card (`gpu.run_idle`) or `Refinement.run`.  An exception is kept in `error` (the card's wait must not see it); what is not one
+    (Ctrl-C) is raised where it happens."""
+
+    def __init__(self, work, callback, cycle):
+        self.work, self.callback, self.cycle, self.error = work, callback, cycle, None
+
+    def __call__(self):
+        work, callback, cycle = self.work, self.callback, self.cycle
+        self.work = self.callback = self.cycle = None       # (the matrix of the cycle is let go as soon as its tables are made)
+        if work is None:
+            return
+        try:
+            work()
+            if callback is not None:
+                callback(cycle)
+        except Exception as error:      # noqa: BLE001 - `Refinement.run` raises it
+            self.error = error
+
+
 def _inflation(direct, inverse):
     """The largest A_ii (A^-1)_ii = 1 / (1 - R_i^2), from the diagonals of A and of its inverse (R_i: the multiple correlation of the
     parameter i with the others); inf where one is not finite."""
@@ -186,7 +248,9 @@ class _OnceInverted:
 
     def covariance_matrix(self):
         if self._covariance is None:
-            self._covariance = self._ls.covariance_matrix()     # (a matrix of its own: scaled where it is, not in a copy)
+            # (a matrix of its own: scaled where it is, not in a copy; the factor is not asked again: `last`)
+            last = {"last": True} if getattr(self._ls, "hands_over_inverse", False) else {}     # (smtbx's own class has no such argument)
+            self._covariance = self._ls.covariance_matrix(**last)
             self._covariance *= self._scale**2
         return self._covariance
 
@@ -262,11 +326,31 @@ def _undetermined_scalars(target_scalars, rows):
     return tuple(n for n, row in zip(numbers, null) if np.linalg.norm(row) > 1e-8)
 
 
-def _stable_least_squares(*args, **kwargs):
+class _NoOrder:
+    """The reparametrisation of a least-squares object whose C++ base is made later (`_stable_least_squares`): of order 0 for the
+    constructor of the base, which makes two triangles of the normal matrix (350 MB for 6600 parameters, 0.12 s of the first touch of the
+    pages), and the reparametrisation itself for everything else."""
+
+    n_independents = 0
+
+    def __init__(self, reparametrisation):
+        self.__dict__["_real"] = reparametrisation
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def _stable_least_squares(*args, defer_base=False, **kwargs):
+    """The least-squares object of a cycle.  `defer_base`: its C++ base (the normal matrix, which nothing needs before the sums of the cycle
+    are made) is made by `ensure_base`, which `native_rows.build` has the thread that waits for the card do (`gpu.add_idle`) or does itself
+    where the sums are not made on the card (`leave`)."""
     # smtbx evaluates the data objective and scale; numpy assembles data and
     # restraint equations, followed by origin fixing and regularization.
     class StableLeastSquares(least_squares.crystallographic_ls_class()):
         _factor = _lapack_step = None       # LAPACK's, of the last `solve`
+        base_pending = None                 # the order of the C++ base that is not made yet
+        hands_over_inverse = True           # `covariance_matrix(last=True)` hands the inverse of the factor over, without a copy
+        restraints_made = None              # the `objective_only` of the build whose restraint rows are made (`evaluate_restraints`)
         single = None                       # single.Single of the refinement (Refinement._setup)
         built_single = False                # the last normal matrix was made in single precision
         for_final_su = False                # the matrix of the final su (single.py)
@@ -277,8 +361,21 @@ def _stable_least_squares(*args, **kwargs):
         final_noise = None                  # the diagonal of that matrix before the scale factor was taken out (native_rows.reduced_equations)
         card_product = None                 # the gpu.Product that made the sum of this matrix on the card (`--gpu`), which may solve it
 
+        def ensure_base(self):
+            """Make the C++ base of the object if it is not made."""
+            n = self.base_pending
+            if n is not None:
+                self.non_linear_ls_engine.__init__(self, n)
+                self.base_pending = None
+
+        def is_finalised(self):
+            return self.base_pending is None and self.finalised
+
         def build_up(self, objective_only=False):
+            if self.base_pending is not None and (objective_only or not native_rows.usable(self)):
+                self.ensure_base()
             self._factor = self._lapack_step = None
+            self.restraints_made = None
             if not objective_only:
                 self.built_single = False
                 self.final_card = False
@@ -289,7 +386,7 @@ def _stable_least_squares(*args, **kwargs):
                 if (self.f_mask is not None
                         and self.f_mask is not getattr(self, "_dw_f_mask", None)):
                     raise NotImplementedError("f_mask: external mask with DW correction")
-                if not self.finalised:
+                if not self.is_finalised():
                     self.reparametrisation.linearise()
                     self.reparametrisation.store()
                 if self.abin_f is not None:
@@ -307,7 +404,7 @@ def _stable_least_squares(*args, **kwargs):
             if isinstance(exti, xray.shelx_extinction_correction) or self.swat is not None:
                 # the scale factor the parent weighs this build with (None: its first,
                 # sigma-weighted pass finds one)
-                exti_scale = (self.scale_factor() if self.finalised
+                exti_scale = (self.scale_factor() if self.is_finalised()
                               else self.initial_scale_factor)
             native = native_rows.usable(self)
             if native and not objective_only:
@@ -325,6 +422,32 @@ def _stable_least_squares(*args, **kwargs):
                 self._swat_objective(exti_scale)
             diff = self.observations.fo_sq.data() - self.scale_factor() * self.fc_sq.data()
             self.data_Q = flex.sum(self.weights * diff * diff)
+            if self.restraints_made is not objective_only:
+                self.evaluate_restraints(objective_only)        # (the thread that waited for the card may have made them: `native_rows.build`)
+            self.restraint_factor = self.data_Q / self.observations.fo_sq.size() / self.sum_w_yo_sq()
+            self.matrix_built = not objective_only
+            self.covariance_damped = False
+            if not objective_only:
+                packed, rhs = native_rows.reduced_equations(self) if native else data_normal_equations(self)
+                self.normal_matrix_packed_u().__iadd__(packed)
+                self.opposite_of_gradient().__iadd__(rhs)
+                for rows in (self.native_rows, self.chiv_rows, self.flat_rows, self.sump_rows, self.delu_rows, self.rigu_rows, self.similar_adp_rows, self.sadi_rows):
+                    rows.add_to(self.normal_matrix_packed_u(), self.opposite_of_gradient(),
+                                self.restraint_factor)
+                self.origin_fixing_restraint.add_to(
+                    self.step_equations(),
+                    self.reparametrisation.jacobian_transpose_matching_grad_fc(),
+                    self.reparametrisation.asu_scatterer_parameters)
+                if not getattr(self, 'linear_transform', None):
+                    self.regularized_columns = _regularize_unidentifiable_columns(
+                        self.normal_matrix_packed_u(), self.opposite_of_gradient())
+            return result
+
+        def evaluate_restraints(self, objective_only):
+            """The rows of the restraints (`native_rows` ... `sadi_rows`), their number and their sum of squares: they are made from the
+            structure and the parameters of the cycle, not from the sums of the reflections, so the thread that waits for the card can make
+            them (`try_restraints`)."""
+            self.restraints_made = None
             # the rows of the restraints: their derivatives only for a build that goes into the normal equations (and for the
             # FVARs that the rows have to determine, whose check looks at them)
             context = restraints.Context(self.xray_structure, self.reparametrisation)
@@ -363,24 +486,15 @@ def _stable_least_squares(*args, **kwargs):
                 self.sadi_restraints, self.xray_structure, self.reparametrisation, derivatives, context)
             self.n_restraints = self.native_rows.reported_count + self.chiv_rows.reported_count + self.flat_rows.reported_count + self.sump_rows.reported_count + self.delu_rows.reported_count + self.rigu_rows.reported_count + self.similar_adp_rows.reported_count + self.sadi_rows.reported_count
             self.restraint_R = self.native_rows.sum_z2 + self.chiv_rows.sum_z2 + self.flat_rows.sum_z2 + self.sump_rows.sum_z2 + self.delu_rows.sum_z2 + self.rigu_rows.sum_z2 + self.similar_adp_rows.sum_z2 + self.sadi_rows.sum_z2
-            self.restraint_factor = self.data_Q / self.observations.fo_sq.size() / self.sum_w_yo_sq()
-            self.matrix_built = not objective_only
-            self.covariance_damped = False
-            if not objective_only:
-                packed, rhs = native_rows.reduced_equations(self) if native else data_normal_equations(self)
-                self.normal_matrix_packed_u().__iadd__(packed)
-                self.opposite_of_gradient().__iadd__(rhs)
-                for rows in (self.native_rows, self.chiv_rows, self.flat_rows, self.sump_rows, self.delu_rows, self.rigu_rows, self.similar_adp_rows, self.sadi_rows):
-                    rows.add_to(self.normal_matrix_packed_u(), self.opposite_of_gradient(),
-                                self.restraint_factor)
-                self.origin_fixing_restraint.add_to(
-                    self.step_equations(),
-                    self.reparametrisation.jacobian_transpose_matching_grad_fc(),
-                    self.reparametrisation.asu_scatterer_parameters)
-                if not getattr(self, 'linear_transform', None):
-                    self.regularized_columns = _regularize_unidentifiable_columns(
-                        self.normal_matrix_packed_u(), self.opposite_of_gradient())
-            return result
+            self.restraints_made = objective_only
+
+        def try_restraints(self, objective_only):
+            """`evaluate_restraints` for the thread that waits for the card; what goes wrong in it goes wrong again, where it is raised,
+            in `build_up`."""
+            try:
+                self.evaluate_restraints(objective_only)
+            except Exception:       # noqa: BLE001
+                self.restraints_made = None
 
         def refuse_not_finite(self, corrected):
             # a negative mixed intensity (a negative BASF) with an EXTI that makes 1 + 0.001 x I lambda^3 / sin 2 theta
@@ -503,7 +617,7 @@ def _stable_least_squares(*args, **kwargs):
             done)."""
             self._factor = None
 
-        def covariance_matrix(self, jacobian_transpose=None, normalised_by_goof=True):
+        def covariance_matrix(self, jacobian_transpose=None, normalised_by_goof=True, last=False):
             if getattr(self, 'linear_transform', None) is not None:
                 cov = self.linear_covariance(jacobian_transpose)
                 if normalised_by_goof:
@@ -513,10 +627,13 @@ def _stable_least_squares(*args, **kwargs):
             # smtbx's covariance_matrix(normalised_by_goof=False) with the inverse of the normal matrix made
             # by LAPACK from the factor of the solver (inverse.py), and kept for the same factor: the
             # covariance matrix and the su of the final structure invert one matrix once
+            if self._factor is not None and self._factor.taken:
+                self._factor = None             # (its inverse was handed over, to the cycle's covariance matrix: made again from the matrix)
             if self._factor is None and not self.step_equations().solved:
                 self.solve()
             if self._factor is not None:
-                cov = self._factor.inverse()
+                # `last`: nothing else of this cycle asks the factor for its inverse (`_OnceInverted` keeps what it makes of it)
+                cov = self._factor.inverse(take=True) if last else self._factor.inverse()
             else:
                 cov = self._kept_inverse(self.step_equations().cholesky_factor_packed_u())
             cov /= self.sum_w_yo_sq()
@@ -533,7 +650,13 @@ def _stable_least_squares(*args, **kwargs):
             return (self.goof()**2 if not self.n_restraints else
                     self.data_Q / (self.observations.fo_sq.size() - self.n_parameters))
 
-    ls = StableLeastSquares(*args, **kwargs)
+    if defer_base:
+        observations, reparametrisation, *rest = args
+        ls = StableLeastSquares(observations, _NoOrder(reparametrisation), *rest, **kwargs)
+        ls.reparametrisation = reparametrisation
+        ls.base_pending = reparametrisation.n_independents
+    else:
+        ls = StableLeastSquares(*args, **kwargs)
     ls._kept_inverse = inverse.KeptInverse()
     ls.dw_correction = None
     ls.abin_f = None
@@ -774,6 +897,8 @@ class Refinement:
         self._last_cycle_double = None  # `_last_cycle` with the matrix made again in double (`_last_cycle_in_double`)
         self.covariance_of_last_cycle = False   # the esds of the listing are those of the last cycle (full_covariance)
         self._osf_listed = None     # the OSF of the last cycle, as the parameter table lists it (cycle_tables.py)
+        self._defer_tables = False  # `run` with `--gpu`: the tables of a cycle are made while the card makes the next sum
+        self._tables_job = None     # ... and `_cycle` leaves what makes them here
         self._iso_parameter = None  # {atom: its place among the independent parameters}
         self._labels = None         # see _display_labels()
         self.unverified_dist_atoms = frozenset()    # the first H of each AFIX n = 4 group (dist not verified)
@@ -854,6 +979,7 @@ class Refinement:
                              "set (%d)" % (observations.fo_sq.size(), len(self.hklf5.scale_index)))
         self.ls = _stable_least_squares(
             observations, self.reparametrisation,
+            **({"defer_base": True} if self._defer_base() else {}),
             restraints_manager=self.model.restraints_manager,
             weighting_scheme=least_squares.mainstream_shelx_weighting(self.a, self.b),
             initial_scale_factor=self.scale,
@@ -940,6 +1066,12 @@ class Refinement:
                 raise NotImplementedError("a general TWIN with %s is calculated on takanawa's C++ kernel only, which this refinement "
                                           "does not use" % reason)
 
+    def _defer_base(self):
+        """Whether the C++ base of the least-squares object that `_setup` makes is made later, by the thread that waits for the card: in the
+        cycles of a `--gpu` run whose rows the card makes (`run` says so with `_defer_tables`; the first cycle has no rows on the card yet)."""
+        return bool(self._defer_tables and self.single.on and gpu.PLAN.on_card and self._native.get("gpu_rows") is not None
+                    and not (self._has_linear_u or self._has_linear_site))
+
     def _osf_of_input(self):
         """The osf (the first FVAR) of the input, or None where it is not positive or is 1.0 in single precision: SHELXL
         estimates an osf there (docs/findings/ls0-and-sigma0.md, 2.4), which is not reproduced."""
@@ -1021,6 +1153,8 @@ class Refinement:
             return
         if self.weighting_b != "fo-scale":
             raise ValueError(self.weighting_b)
+        if getattr(self.ls, "base_pending", None) is not None:
+            self.ls.ensure_base()
         if not self.ls.finalised:
             # first build: let smtbx find a scale factor first
             self.ls.build_up(objective_only=True)
@@ -1185,9 +1319,24 @@ class Refinement:
             flags.append(np.full(observations.size(), is_free))
         return rfree.sigma_a(*(np.concatenate(part) for part in (fo_sq, fc_sq, d, flags)))
 
+    DISPLAYED = ("native_rows", "sadi_rows", "chiv_rows", "sump_rows", "flat_rows", "delu_rows", "rigu_rows", "similar_adp_rows")
+
     def display_rows(self):
-        return tuple(row for name in ("native_rows", "sadi_rows", "chiv_rows", "sump_rows", "flat_rows", "delu_rows", "rigu_rows", "similar_adp_rows")
-                     for row in getattr(getattr(self.ls, name, None), "display_rows", ()))
+        return self._rows_of(self._display_holders())
+
+    def _display_holders(self):
+        """The objects of the cycle that hold the rows of the restraint tables (what `display_rows` makes the rows from, later if need be)."""
+        return tuple(getattr(self.ls, name, None) for name in self.DISPLAYED)
+
+    @staticmethod
+    def _rows_of(holders):
+        return tuple(row for holder in holders for row in getattr(holder, "display_rows", ()))
+
+    def _tables_deferred(self):
+        """Whether the tables of the cycle that is made are made while the card makes the next sum (`run`; not with linear constraints,
+        nor after the run went on in double precision, where no card is waited for)."""
+        return bool(self._defer_tables and self.single.on and self._linear_transform is None and gpu.PLAN.on_card
+                    and getattr(self.ls, "native", None) and self.ls.native.get("gpu_rows") is not None)
 
     def cycle(self):
         """One cycle.  When the normal matrix of a cycle was made in single precision and has no Cholesky factor, or has a
@@ -1309,9 +1458,13 @@ class Refinement:
         reduced_summary = None
         solve_started = time.perf_counter()
         if self._linear_transform is None:
-            normal_eqns_solving.naive_iterations_with_damping_and_shift_limit(
+            iterations = normal_eqns_solving.naive_iterations_with_damping_and_shift_limit(
                 ls, n_max_iterations=1, damping_value=self.damping / 1000,
                 max_shift_over_esd=self.limse)
+            # (the journal of the iterations and the iterations refer to each other: a cycle that would keep `ls`, with its normal matrix
+            # (175 MB for 6600 parameters), until the cyclic collector comes by)
+            if hasattr(iterations, "non_linear_ls"):
+                iterations.non_linear_ls = None
             full_step = ls.step()
         else:
             full_step, reduced_summary = self._linear_step()
@@ -1372,6 +1525,8 @@ class Refinement:
         basf_row = basf_rows[0] if basf_rows else None
         summary = self._shift_summary(ls) if reduced_summary is None else reduced_summary
         terms = summary.pop("terms", 0)
+        defer = self._tables_deferred()
+        holders = self._display_holders() if defer else ()
         cycle = Cycle(
             number=len(self.cycles) + 1,
             sites_at_start=sites_at_start,
@@ -1379,7 +1534,7 @@ class Refinement:
             seconds=time.perf_counter() - t0,
             restrained_goof=self.listed_restrained_goof(stats),
             n_restraints=self.n_restraints,
-            display_rows=self.display_rows(),
+            display_rows=() if defer else self.display_rows(),
             unverified_dist_atoms=self.unverified_dist_atoms,
             extinction_row=extinction_row,
             basf_row=basf_row,
@@ -1390,7 +1545,24 @@ class Refinement:
         self._limit_adps(u_before, full_step)
         self._verify_parameter_relations(cycle.number)
         # the tables list the values after the bounds of U (what the .res holds), made after `_limit_adps`
-        self._make_cycle_tables(cycle, ls, full_step, terms)
+        self._tables_job = None
+        if defer:
+            # `--gpu`, the card made this cycle's sum and makes the next one's: the tables (and the listing of the cycle, `run`) are made while
+            # the card works on that, from the state of the cycle as it is now
+            try:
+                state, solved, step = cycle_tables.State(self), cycle_tables.Solved(ls), np.array(full_step)
+            except Exception as error:      # noqa: BLE001 - tables of the listing only, as in `_make_cycle_tables`
+                cycle.tables_error = "%s: %s" % (type(error).__name__, error)
+                cycle.display_rows = self._rows_of(holders)
+            else:
+                def work():
+                    cycle.display_rows = self._rows_of(holders)
+                    self._make_cycle_tables(cycle, solved, step, terms, state)
+                self._tables_job = work
+        else:
+            # (the tables of the cycle before first, where this cycle did not wait for the card: the OSF of these is listed from theirs)
+            gpu.run_idle()
+            self._make_cycle_tables(cycle, ls, full_step, terms)
         self.scale = self.ls.scale_factor()
         self.cycles.append(cycle)
         release = getattr(self.ls, "release_factor", None)      # (smtbx's own least-squares class has none)
@@ -1398,14 +1570,20 @@ class Refinement:
             release()
         return cycle
 
-    def _make_cycle_tables(self, cycle, ls, full_step, terms):
+    def _make_cycle_tables(self, cycle, ls, full_step, terms, state=None):
         """The parameter table and the correlations of the cycle just solved (cycle_tables.py), and OSF in the
         mean and the largest of the shifts/su that the listing shows: SHELXL's mean is over the rows of its table
         (OSF, the free variables with those that no parameter carries, BASF, EXTI, SWAT and the atoms'
         parameters) and its largest is the largest |shift/esd| of any of them, OSF too.  `terms` is the number of
         the shifts the mean was made of.  Display only: the shifts that were applied stay as they are."""
         try:
-            if self._linear_transform is None:
+            if state is not None:
+                state._osf_listed = self._osf_listed        # (the tables of the cycle before are made: `run`)
+                try:
+                    parameters, correlation = cycle_tables.cycle_tables(state, ls, np.asarray(full_step))
+                finally:
+                    self._osf_listed = state._osf_listed
+            elif self._linear_transform is None:
                 parameters, correlation = cycle_tables.cycle_tables(self, ls, np.asarray(full_step))
             else:
                 parameters, correlation = cycle_tables.cycle_tables(self, self.ls, None,
@@ -1779,6 +1957,12 @@ class Refinement:
         Jacobian row of independent parameter k, so the shift of k moves full
         parameter j by dense[k, j] times the shift.
         """
+        owner = self._independent_owner()
+        jt = self.reparametrisation.jacobian_transpose_matching_grad_fc()
+        return owner, native_rows.dense_matrix(jt)
+
+    def _independent_owner(self):
+        """{the index of a full parameter: (atom index, its kind: 'x', 'uiso', 'occ', ...)}, from smtbx's parameter map."""
         pm = self.model.xray_structure.parameter_map()
         owner = {}
         for i in range(len(self._display_labels())):
@@ -1792,8 +1976,7 @@ class Refinement:
                     ("u11", "u22", "u33", "u12", "u13", "u23"))})
             if e.occupancy >= 0:
                 owner[e.occupancy] = (i, "occ")
-        jt = self.reparametrisation.jacobian_transpose_matching_grad_fc()
-        return owner, native_rows.dense_matrix(jt)
+        return owner
 
     def _occupancy_jacobian(self):
         """(atoms, jacobian): each scatterer whose occupancy the solver refines (the base
@@ -1811,11 +1994,12 @@ class Refinement:
         columns = sorted(owner.items())
         atoms = [i for _, i in columns]
         jt = self.reparametrisation.jacobian_transpose_matching_grad_fc()
-        jacobian = np.empty((jt.n_rows, len(columns)))
+        jacobian = np.zeros((jt.n_rows, len(columns)))
         for k, (column, _) in enumerate(columns):
-            unit = flex.double(jt.n_cols, 0)
-            unit[column] = 1.0
-            jacobian[:, k] = (jt * unit).as_numpy_array()
+            # (the product of the sparse matrix with a unit vector, which is the column: the non-zero entries, not a pass over all
+            # of the matrix for each of thousands of columns)
+            for row, value in native_rows.entries(jt.col(column)):
+                jacobian[row, k] = value
         return atoms, jacobian
 
     def _parameter_names(self):
@@ -1828,7 +2012,8 @@ class Refinement:
         """
         if self._names is not None:
             return self._names
-        owner, dense = self._independent_jacobian()
+        owner = self._independent_owner()
+        dense = _JacobianRows(self.reparametrisation.jacobian_transpose_matching_grad_fc())
         labels = self._display_labels()
         torsion_of = {}
         first_atom = {}         # an atom of a rotating group -> the first atom of the group
@@ -1872,12 +2057,13 @@ class Refinement:
             first = sites[0]
             if len(site_atoms.get(first, {})) != 3 or not columns:
                 continue
-            support = np.abs(dense).sum(axis=1)
-            inside = np.abs(dense[:, columns]).sum(axis=1)
+            dense_rows = dense.dense()          # (the one use of the whole matrix: a riding group whose distance is refined)
+            support = np.abs(dense_rows).sum(axis=1)
+            inside = np.abs(dense_rows[:, columns]).sum(axis=1)
             bond = np.array(unit_cell.orthogonalize(tuple(a - b for a, b in zip(scatterers[first].site,
                                                                                   scatterers[c.pivot].site))))
             for k in np.flatnonzero((support > 0) & np.isclose(inside, support)):
-                move = np.array(unit_cell.orthogonalize(tuple(float(dense[k, site_atoms[first][a]])
+                move = np.array(unit_cell.orthogonalize(tuple(float(dense_rows[k, site_atoms[first][a]])
                                                               for a in range(3))))
                 length = np.linalg.norm(move) * np.linalg.norm(bond)
                 if length > 0 and abs(move @ bond) / length > 0.7:
@@ -1897,7 +2083,7 @@ class Refinement:
             columns = site_columns.get(atom, {})
             if len(columns) != 3:
                 return 1.0
-            move = unit_cell.orthogonalize(tuple(float(dense[k, columns[a]]) for a in range(3)))
+            move = unit_cell.orthogonalize(tuple(float(dense.value(k, columns[a])) for a in range(3)))
             return math.sqrt(sum(m * m for m in move)) or 1.0
         free_of = {link.scatterer: n for n, link in self.model.free_variable_links.items()}
         for c in self.constraints:
@@ -1911,7 +2097,7 @@ class Refinement:
         owners = []         # (atom index, kind of its parameter), or None, of each independent parameter
         self._iso_parameter = {}
         scalar_names = {s.parameter.index: n for n, s in self.target_scalars.items()}
-        for k in range(dense.shape[0]):
+        for k in range(dense.n):
             twin_number = next((i for i, c in enumerate(self.basf_fractions, 1)
                                 if c.grad and c.grad_index == k), None)
             if twin_number is not None:
@@ -1943,12 +2129,12 @@ class Refinement:
                 if name == "tors":
                     self._lever_arm[k] = lever_arm(k, i)
                 continue
-            j = int(np.argmax(np.abs(dense[k])))
+            j = dense.largest(k)
             i, param = owner[j]
             owners.append((i, param))
-            columns = np.flatnonzero(dense[k])
+            columns, values = dense.row(k)
             if param == "uiso" and all(owner[int(c)][1] == "uiso" for c in columns) \
-                    and np.allclose(dense[k, columns], 1.0):
+                    and np.allclose(values, 1.0):
                 # an isotropic U that only this parameter sets, or the shared U of an EADP
                 # group: every atom of it moves by this parameter's shift (see _limit_adps)
                 for c in columns:
@@ -2264,17 +2450,63 @@ class Refinement:
         should_stop() after each (True ends the run after that cycle, as name.fin
         does for shelxl: docs/findings/stop-fin.md).  With ANIS and `L.S. n nrf` (nrf > 0) the atoms are made anisotropic
         before the cycle number nrf + 1, or before the final calculation if the cycles end first."""
-        for number in range(1, n_cycles + 1):
-            if self._anis_due(len(self.cycles)):
-                self.apply_delayed_anis()
-            c = self.cycle()
-            gpu.cycle_made(getattr(self.ls, "built_single", False))     # (`--gpu`: the .lst says it before the cycle's own lines)
-            # the last cycle of the plan (a name.fin that stops the run earlier is not known yet)
-            c.is_last = number == n_cycles
-            if callback is not None:
-                callback(c)
-            if should_stop is not None and should_stop():
-                break
+        # With `--gpu` the tables of a cycle and what is written of it are made while the card makes the next sum (`gpu.run_idle`): `pending`
+        # is that work.  It is run, in the order of the cycles, before anything else is written (`gpu._say`), where the next cycle does
+        # not wait for the card (before that cycle's own tables are made: `_cycle`), when that cycle stops with an error, and before the
+        # run ends.
+        pending = None
+        self._defer_tables = DEFER_TABLES and gpu.wanted()
+
+        def finish(job):
+            """Make what `job` holds (once); what it raised is raised here, where the cycle it belongs to would have raised it."""
+            gpu.set_idle(None)
+            if job is not None:
+                job()
+                if job.error is not None:
+                    raise job.error
+        try:
+            for number in range(1, n_cycles + 1):
+                if self._anis_due(len(self.cycles)):
+                    finish(pending)
+                    pending = None
+                    self.apply_delayed_anis()
+                gpu.set_idle(pending)
+                try:
+                    c = self.cycle()
+                except BaseException:
+                    # (what the cycle before wrote comes before what stops this one)
+                    try:
+                        finish(pending)
+                    finally:
+                        pending = None
+                    raise
+                job, pending = pending, None
+                finish(job)
+                gpu.cycle_made(getattr(self.ls, "built_single", False))     # (`--gpu`: the .lst says it before the cycle's own lines)
+                # the last cycle of the plan (a name.fin that stops the run earlier is not known yet)
+                c.is_last = number == n_cycles
+                work, self._tables_job = self._tables_job, None
+                if work is not None:
+                    pending = _Deferred(work, callback, c)
+                elif callback is not None:
+                    callback(c)
+                try:
+                    stop = should_stop is not None and should_stop()
+                except BaseException:
+                    try:
+                        job, pending = pending, None
+                        finish(job)             # (the cycle is written before what stops the run is raised, as it was)
+                    finally:
+                        pending = None
+                    raise
+                if pending is not None and (stop or number == n_cycles):
+                    job, pending = pending, None
+                    finish(job)
+                if stop:
+                    break
+        finally:
+            gpu.set_idle(None)
+            self._defer_tables, self._tables_job = False, None
         gpu.end_cycles(self.single.reason)
         if self._anis_due(len(self.cycles)):
             self.apply_delayed_anis()

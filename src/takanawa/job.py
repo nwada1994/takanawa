@@ -486,7 +486,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
         if uncertain_operators:
             restraint_tables.out.early_stars('Warning: symmetry operator numbering not verified: '
                                        + bond_listing.summarize_warnings(uncertain_operators))
-        restraint_tables.configure(ins, model.xray_structure)
+        restraint_tables.configure(ins, model.xray_structure, model.sadi_restraints)
         restraint_tables.write_summary(model)
         restraint_tables.write_floating_origin(model)
     prepare_started = time.perf_counter()
@@ -947,7 +947,9 @@ class _RestraintTables:
             graph = connectivity.build(ins, structure)
         return graph
 
-    def configure(self, ins, structure=None):
+    def configure(self, ins, structure=None, sadi=None):
+        """`sadi`: the groups that `restraints.compile_sadi(ins, structure)` gives, where the caller has them already (the model's
+        `sadi_restraints`: the same input and the same structure, so the compiling is not done twice)."""
         self.ins = ins
         from . import restraints as compiled_restraints
         self.fourfold_sites = ({i for i in range(len(ins.atoms))
@@ -976,7 +978,7 @@ class _RestraintTables:
                                                for ref in (item.ordered_atoms or item.atoms))
             # SADI distances can join a SAME display group, including explicit H.
             from . import restraints as compiled_restraints
-            for group in compiled_restraints.compile_sadi(ins, structure):
+            for group in (compiled_restraints.compile_sadi(ins, structure) if sadi is None else sadi):
                 if group.display_group is not None:
                     same_unverified |= any(insfile._is_hydrogen(ins.atoms[ref.index])
                                            for pair in group.display_pairs for ref in pair)

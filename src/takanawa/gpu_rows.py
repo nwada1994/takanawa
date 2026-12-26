@@ -518,6 +518,7 @@ class Rows:
         gpu.USED["blocks"] += -(-self.n // self.block)
         queued = time.perf_counter()
         self.timing["queue"] += queued - started
+        gpu.run_idle()              # (the card has its blocks to make: what the CPU has to write of the last cycle is made meanwhile)
         d.synchronize(self.stream)
         self.fixed.done()
         self.cycle_data.done()

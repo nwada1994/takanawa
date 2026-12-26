@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import numpy as np
 from cctbx import adptbx
@@ -206,6 +207,62 @@ def _atom_value(kind, scatterer, unit_cell):
     if scatterer.flags.use_u_aniso() and kind in _CIF_INDEX:
         return adptbx.u_star_as_u_cif(unit_cell, scatterer.u_star)[_CIF_INDEX[kind]]
     return scatterer.u_iso
+
+
+class State:
+    """What `cycle_tables` reads of the Refinement, taken at the end of the cycle (the structure as the cycle left it, the free variables
+    and their derivatives, the values of BASF, EXTI and SWAT, the names of the parameters), so that the tables can be made later, while
+    the next cycle is on its way (`Refinement.run`, "Using all the cores" of docs/findings/gpu.md): what the next cycle changes of the
+    Refinement is not what the tables are made of.  It takes the place of `r`; `_osf_listed` is the one thing it writes (the OSF
+    listed: the next cycle's tables start from it, and the caller puts it back on the Refinement)."""
+
+    def __init__(self, r):
+        names = r._parameter_names()
+        self._names, self._parameter_owner, self._lever_arm = names, r._parameter_owner, dict(getattr(r, "_lever_arm", {}))
+        self._su_scale = r.su_scale()
+        structure = r.stored_structure()
+        self._structure = structure.deep_copy_scatterers() if structure is r.model.xray_structure else structure
+        self._free, self._gradients = r.free_variables(), r.free_variable_gradients()
+        self.basf_fractions = tuple(SimpleNamespace(value=c.value) for c in r.basf_fractions)
+        self.extinction = None if r.extinction is None else SimpleNamespace(value=r.extinction.value)
+        self.swat = None if r.swat is None else SimpleNamespace(values=tuple(r.swat.values))
+        free = r.model.free_variables
+        self.model = SimpleNamespace(ins=r.model.ins, free_variables=None if free is None else list(free))
+        self._osf_listed = None
+
+    def _parameter_names(self):
+        return self._names
+
+    def su_scale(self):
+        return self._su_scale
+
+    def stored_structure(self):
+        return self._structure
+
+    def free_variables(self):
+        return self._free
+
+    def free_variable_gradients(self):
+        return self._gradients
+
+
+class Solved:
+    """What `cycle_tables` reads of the least-squares object of a cycle (the covariance matrix and the numbers that go with it), kept
+    for the tables that are made later, so that the object itself (its normal matrix and the rest of its two triangles) is let go of
+    when the next cycle takes its place."""
+
+    def __init__(self, ls):
+        self._covariance, self._covariance_scale = ls.covariance_matrix(), ls.covariance_scale()
+        self._scale, self.scale_cross, self._k = ls._scale, getattr(ls, "scale_cross", None), ls.scale_factor()
+
+    def covariance_matrix(self):
+        return self._covariance
+
+    def covariance_scale(self):
+        return self._covariance_scale
+
+    def scale_factor(self):
+        return self._k
 
 
 def cycle_tables(r, ls, step, linear=None):
