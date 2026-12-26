@@ -86,7 +86,10 @@ a = Analysis(
     excludes=["tkinter", "matplotlib", "IPython", "wx", "PyQt5", "PySide2",
               "mmtbx", "pytest", "readline", "rlcompleter", "annlib_ext",
               "annlib_adaptbx", "cma_es", "cma_es_ext", "iotbx.mtz",
-              "iotbx_mtz_ext", "rstbx", "certifi", "sqlite3"],
+              "iotbx_mtz_ext", "rstbx", "certifi", "sqlite3",
+              # setuptools is in the environment for the tools that build cctbx and is found by the analysis, and PyInstaller's runtime hook for
+              # it then imports it at every start of the executable: 76 ms, more than half of the start of the one file.  A refinement never uses it
+              "setuptools", "pkg_resources", "_distutils_hack", "wheel"],
     noarchive=False,
 )
 # numpy's hook collects every shared library of numpy's conda dependencies,
@@ -120,6 +123,13 @@ a.datas = [e for e in a.datas if not leave_out(e)]
 print("LEFT OUT of the folder (packaging/left_out.py): %d files" % len(left))
 for e in sorted(left):
     print("LEFT OUT %10s  %s" % (os.path.getsize(e[1]) if os.path.isfile(e[1]) else "-", e[0]))
+# The modules of the program (366 of the 1500 in the archive are loaded by a run) are stored in it, not compressed: inflating them took 33 ms of
+# every start.  The one file packs the folder with its own deflate (packaging/onefile), so it is no larger (98.3 MB, not 99.0 MB); the folder it
+# unpacks is 19 MB larger.  `_COMPRESSION_LEVEL` is the setting that PyInstaller's PYINSTALLER_ZLIB_COMPRESSION_LEVEL gives (6.22); a PyInstaller
+# without it stops the build here, to be looked at.
+from PyInstaller.archive import writers
+assert hasattr(writers.ZlibArchiveWriter, "_COMPRESSION_LEVEL"), "PyInstaller has no longer the compression level of its PYZ archive under this name"
+writers.ZlibArchiveWriter._COMPRESSION_LEVEL = 0
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, [],

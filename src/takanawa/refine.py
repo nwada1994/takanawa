@@ -33,7 +33,6 @@ from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
 
 from . import adp, blas, cycle_tables, dwcut, extinction, gpu, gpu_solve, inverse, lapack, listing, native_rows, native_tables, origin, reflections
 from . import restraints, single
-from . import hklf5 as hklf5_module
 from . import swat as swat_module
 from . import fourier_data as fourier
 from . import stats as stats_module
@@ -2836,6 +2835,7 @@ class Refinement:
                 refined = bool(self.twin_fractions and self.twin_fractions[0].grad)
                 component = (reflections.twst_selection(ins, self.hklf5.n_domains if refined else None)
                              if ins is not None else (1 if refined else None))
+                from . import hklf5 as hklf5_module         # (only HKLF 5 data come here: an ordinary run does not load it)
                 self._hklf5_n_f = hklf5_module.n_f(self.hklf5, fo_sq.crystal_symmetry(), component)
             n_f = self._hklf5_n_f
         else:

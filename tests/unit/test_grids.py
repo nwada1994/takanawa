@@ -148,3 +148,9 @@ def test_covers_is_the_test_of_the_points_of_the_cell_images_in_the_box(symbol):
     for ranges in itertools.product((0.25, 0.5, 1.0), repeat=3):
         for starts in ((0.0, 0.0, 0.0), (0.0, 0.25, 0.25), (0.25, 0.0, 0.25)):
             assert grids.covers(key, ranges, starts) == by_images(ranges, starts)
+
+
+def test_points_of_the_boxes_are_those_of_numpy_random():
+    """grids makes them itself (numpy.random is slow to import); they are the ones its boxes were fitted with."""
+    grids._POINTS = None
+    assert np.array_equal(grids._test_points(), np.random.default_rng(20261012).random((1500, 3)))

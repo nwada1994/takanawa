@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import __version__, abin, adp, atom_listing, blas, cellsummary, cycle_tables, fcf, fork_blocks, fourier, geometry_listing, gpu, grids, hklf5, hydrogen_listing, listing, listing_values, native_rows, peaks_listing, reflections, restraint_summary, rfree, rms, torsion, variance, weighting
+from . import __version__, adp, atom_listing, blas, cellsummary, cycle_tables, fcf, fork_blocks, fourier, geometry_listing, gpu, grids, hydrogen_listing, listing, listing_values, native_rows, peaks_listing, reflections, restraint_summary, rfree, rms, variance, weighting
 from . import swat as swat_module
 
 gl = geometry_listing       # the tables of the geometry (CONF, RTAB, MPLA, HTAB)
@@ -33,6 +33,9 @@ from .refine import NegativeOccupancyError
 from .restraints import ADP_COMPONENTS
 from .shelx import insfile, lexer, policy
 from .shelx.restraints import IDENTITY
+
+# abin, hklf5 and torsion are what a run of ordinary data (HKLF 4, no ABIN, no HFIX 137/147) never uses: they are imported where they are
+# used (tests/unit/test_import_light.py says which modules an ordinary run leaves out)
 
 
 @dataclass
@@ -87,6 +90,12 @@ class FabOpenStop(Stop):
 class ReadStop(Stop):
     """An error that SHELXL gives while it reads the instructions and the data: the terminal has `Read instructions
     and data` before it (and the messages of the reading), name.lst the table of the operators."""
+
+
+def _hklf5():
+    """takanawa.hklf5, imported when a run stops with an error of the reading (what is left of an ordinary run is not asked for it)."""
+    from . import hklf5
+    return hklf5
 
 
 class Listing:
@@ -356,6 +365,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     hklf5_error = None          # a line SHELXL stops at: raised after the connectivity table, where SHELXL has it
     raw = None
     if hklf5_mode:
+        from . import hklf5
         basf_values = [word for record in parsed.by_keyword("BASF") if id(record) not in after_parsed
                        for word in record.words]
         has_basf = any(id(record) not in after_parsed for record in parsed.by_keyword("BASF"))
@@ -509,6 +519,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
         if model.torsion_groups:
             raise policy.Refused(["takanawa does not place the hydrogen atoms of CH3 and OH groups without coordinates "
                                   "(HFIX 137, 147, ...) with a difference map from HKLF 5 data yet"])
+        from . import hklf5
         hklf5_set, report = hklf5.prepare(hklf5_lines, model.xray_structure.crystal_symmetry(), model.wavelength,
                                           reflections.options_for(model))
         fo_sq = hklf5_set.fo_sq
@@ -549,6 +560,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     # TWST: the component of `Reflection statistics`, and whether it has no reflection (SHELXL stops after the heading, with
     # name.fcf not yet emptied: it is emptied before the first cycle)
     if hklf5_set is not None:
+        from . import hklf5
         twst_component, twst_stop = listing_values.hklf5_twst(hklf5_set, parsed, has_basf)
         # (a component without a line stops, as SHELXL does, whatever the data are: the counts are not asked for)
         reason = None if twst_stop else hklf5.twst_not_verified(hklf5_set, twst_component)
@@ -559,6 +571,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     if not twst_stop:
         _empty(fcf_file)
     if model.torsion_groups and hklf5_set is None:
+        from . import torsion
         torsion.place(model, fo_sq)         # the torsion angle of the HFIX 137, 147 groups
     for h in report.omit_hkl_not_found:
         # shelxl matches only the representative (spec §7, D-24); of HKLF 5 data only the index of a line as written
@@ -770,6 +783,7 @@ def _partial_factors(fab_path, model):
     (`** CANNOT OPEN FILE name.fab **` there when it is not), and reads it at the first structure-factor calculation."""
     if not fab_path.exists():
         raise FabOpenStop("CANNOT OPEN FILE %s" % fab_path.name)
+    from . import abin
     try:
         indices, values = abin.read(fab_path.read_text(encoding="latin-1"))
         return abin.PartialFactors(indices, values, model.xray_structure.crystal_symmetry(), symm=model.ins.symm)
@@ -2484,14 +2498,14 @@ def run(name, threads=None, stream=None, flags=None):
                 out.lst_only(line)
             finished = True
             return 0
-        except (hklf5.FormatError, ReadStop) as e:
+        except (_hklf5().FormatError, ReadStop) as e:
             # an error of the reading, after `Read instructions and data` and the messages of the reading; the line
             # SHELXL stops at stands between the ruler of the columns and the error (the stars), as it writes it
             out.stdout_only(listing.read_instructions())
             out.flush_early()
             for message in early_warnings:
                 out.stdout_only(listing.stars(message))
-            ruler = list(e.lines) if isinstance(e, hklf5.FormatError) else []
+            ruler = list(e.lines) if isinstance(e, _hklf5().FormatError) else []
             for text in ("", *ruler, *([""] if ruler else []), listing.stars(str(e)), ""):
                 out.stdout_only(text)
                 out.lst_warning(text)
