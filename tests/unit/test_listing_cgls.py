@@ -107,7 +107,8 @@ def test_a_cgls_cycle_has_the_lines_of_the_conjugate_gradients_and_no_mean_shift
         # Weight, blank, the heading, the iterations, the shifts, blank, Max. shift, blank, blank
         assert block[1] == ""
         assert block[2] == " Conjugate gradient solution of sparse normal equations"
-        assert block[3] == "   1 Iterations   Ratio of residuals =  0.00000   Maximum memory (B) =        0"
+        # the figures of takanawa's own conjugate gradients
+        assert re.fullmatch(r" *[1-9]\d* Iterations   Ratio of residuals =  \d\.\d{5}   Maximum memory \(B\) = *[1-9]\d*", block[3])
         assert re.fullmatch(r" Parameter shifts / values:     OSF -?\d\.\d{5}/\d\.\d{5}   FVAR  2  -?\d\.\d{5}/\d\.\d{5} ",
                             block[4])
         assert block[5] == "" and block[6].startswith(" Max. shift = ") and block[7:9] == ["", ""]
@@ -116,6 +117,13 @@ def test_a_cgls_cycle_has_the_lines_of_the_conjugate_gradients_and_no_mean_shift
     assert sum(line.startswith(" Max. shift = ") for line in terminal) == 2
     assert not any("Conjugate" in line or "Parameter shifts" in line for line in terminal)
     assert not any("shift/esd  parameter" in line or "Largest correlation" in line for line in lst)
+
+
+def test_in_double_precision_the_full_matrix_is_solved_and_the_line_says_so(tmp_path, monkeypatch):
+    monkeypatch.setenv("TAKANAWA_DOUBLE", "1")
+    lst, _ = run(tmp_path, "CGLS 2")
+    assert [line for line in lst if "Iterations" in line] == [
+        "   1 Iterations   Ratio of residuals =  0.00000   Maximum memory (B) =        0"] * 2
 
 
 def test_an_ls_cycle_keeps_its_mean_shift_line(tmp_path):
@@ -160,8 +168,8 @@ def test_the_warning_of_the_cgls_instruction_names_the_figures_that_are_not_shel
     ins = insfile.read(probe.ins_text(ls_cycles=2).replace("L.S. 2", "CGLS 2"))
     verdict = policy.check(ins)
     text = " ".join(verdict.warnings)
-    assert "CGLS is solved by full-matrix least squares" in text
-    assert "1 iteration" in text and "0.00000" in text and "maximum memory of 0" in text
+    assert "Warning: CGLS (line" in text and "takanawa's own conjugate gradients, not SHELXL's figures" in text
+    assert "1, 0.00000 and 0 where takanawa solves the full matrix instead" in text
     assert (listing_values.CG_ITERATIONS, listing_values.CG_RATIO_OF_RESIDUALS, listing_values.CG_MEMORY) == (1, 0.0, 0)
 
 

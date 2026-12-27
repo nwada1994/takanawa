@@ -31,7 +31,7 @@ from scitbx.lstbx import normal_eqns_solving
 from smtbx.refinement import constraints, least_squares
 from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
 
-from . import adp, blas, cycle_tables, dwcut, extinction, gpu, gpu_matrix, gpu_solve, inverse, lapack, listing, native_rows, native_tables, origin, reflections
+from . import adp, blas, cg, cycle_tables, dwcut, extinction, gpu, gpu_matrix, gpu_solve, inverse, lapack, listing, native_rows, native_tables, origin, reflections
 from . import restraints, single
 from . import swat as swat_module
 from . import fourier_data as fourier
@@ -150,6 +150,12 @@ class Cycle:
     is_last: bool = False           # the cycle that ends the run (set by `run`)
     tables_error: str | None = None     # why the parameter table and the correlations are missing
     sites_at_start: tuple = ()      # the position of every atom the cycle starts from (the riding atoms placed)
+    # a cycle of CGLS solved by conjugate gradients (cg.py): its iterations, ratio of residuals and bytes (None: the full matrix)
+    cg_iterations: int | None = None
+    cg_ratio: float | None = None
+    cg_memory: int | None = None
+    # why CGLS went over to the full matrix in this cycle, or None (once a run: cg.Solver)
+    cg_given_up: str | None = None
 
 
 class _JacobianRows:
@@ -252,6 +258,9 @@ class _OnceInverted:
             self._covariance = self._ls.covariance_matrix(**last)
             self._covariance *= self._scale**2
         return self._covariance
+
+    def approximate_variances(self):
+        return self._ls.approximate_variances(self._scale)
 
     def __getattr__(self, name):
         return getattr(self._ls, name)
@@ -360,6 +369,31 @@ class _NoOrder:
         return getattr(self._real, name)
 
 
+class _ConjugateGradients:
+    """What a CGLS cycle changes of scitbx's solver (put before it in the bases): the damping goes into the system of the conjugate
+    gradients, and the limit of the shifts (DAMP's second number) takes the estimate of the su that they allow.  A build that made
+    the matrix is solved as usual."""
+
+    def do_damping(self, value):
+        if self.non_linear_ls.cg_system is None:
+            return super().do_damping(value)
+        self.non_linear_ls.cg_system.damp(value)
+
+    def do_scale_shifts(self, limit_shift_over_su):
+        if self.non_linear_ls.cg_system is None:
+            return super().do_scale_shifts(limit_shift_over_su)
+        x = self.non_linear_ls.step()
+        ratio = flex.abs(x / flex.sqrt(self.non_linear_ls.approximate_variances()))
+        largest = flex.max(ratio)
+        if largest > limit_shift_over_su:
+            x *= limit_shift_over_su / largest
+        return False
+
+
+class _ConjugateGradientIterations(_ConjugateGradients, normal_eqns_solving.naive_iterations_with_damping_and_shift_limit):
+    """scitbx's solver for a CGLS cycle."""
+
+
 class _ShiftLimitWithoutAtoms(normal_eqns_solving.naive_iterations_with_damping_and_shift_limit):
     """scitbx's solver where no parameter of an atom is refined (OSF with EXTI, BASF or SWAT only): scitbx takes the largest
     shift/su of the atoms' parameters for its test of convergence, and stops with an error on none of them."""
@@ -371,6 +405,10 @@ class _ShiftLimitWithoutAtoms(normal_eqns_solving.naive_iterations_with_damping_
         if largest > limit_shift_over_su:
             x *= limit_shift_over_su / largest
         return False
+
+
+class _ConjugateGradientWithoutAtoms(_ConjugateGradients, _ShiftLimitWithoutAtoms):
+    """`_ShiftLimitWithoutAtoms` for a CGLS cycle (the atoms all fixed, EXTI or BASF refined)."""
 
 
 def _stable_least_squares(*args, defer_base=False, **kwargs):
@@ -395,17 +433,38 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
         card_product = None                 # the gpu.Product that made the sum of this matrix on the card (`--gpu`), which may solve it
         card_matrix = None                  # gpu_matrix.CardMatrix: the matrix itself stayed on the card (`--gpu`)
 
+        cg = None                           # cg.Solver of a CGLS refinement (Refinement._setup)
+        cg_system = None                    # cg.System of the last build, where conjugate gradients solve it
+        cg_rhs = None                       # its right-hand side
+        base_order0 = False                 # the base was made of order 0: there is no normal matrix (CGLS, cg.py)
+
         def ensure_base(self):
             """Make the C++ base of the object if it is not made."""
             n = self.base_pending
             if n is not None:
                 self.non_linear_ls_engine.__init__(self, n)
                 self.base_pending = None
+                self.base_order0 = not n
+
+        def chi_sq(self):
+            if self.base_order0:            # (the degrees of freedom of the refinement, not those of the base of order 0)
+                degrees = self.n_equations - self.reparametrisation.n_independents
+                return 2 * self.objective() * self.sum_w_yo_sq() / degrees
+            return super().chi_sq()
+
+        def opposite_of_gradient(self):
+            return self.cg_rhs if self.cg_system is not None else super().opposite_of_gradient()
 
         def is_finalised(self):
             return self.base_pending is None and self.finalised
 
         def build_up(self, objective_only=False):
+            if self.base_pending is not None:
+                # CGLS (cg.py) has no normal matrix: the base is of order 0, which holds the sums of the residuals
+                order0 = self.cg is not None and not self.for_final_su and self.cg.usable(self)
+                self.base_pending = 0 if order0 else self.reparametrisation.n_independents
+            if not objective_only:
+                self.cg_system = self.cg_rhs = None
             if self.base_pending is not None and (objective_only or not native_rows.usable(self)):
                 self.ensure_base()
             self._factor = self._lapack_step = None
@@ -466,6 +525,12 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
                 packed, rhs = native_rows.reduced_equations(self) if native else data_normal_equations(self)
                 restraint_rows = (self.native_rows, self.chiv_rows, self.flat_rows, self.sump_rows, self.delu_rows,
                                   self.rigu_rows, self.similar_adp_rows, self.sadi_rows)
+                if isinstance(packed, cg.System):
+                    values = rhs.as_numpy_array()
+                    packed.finish(self, values, restraint_rows, _columns_small_by_units(self))
+                    self.cg_system, self.cg_rhs = packed, flex.double(values)
+                    self.regularized_columns = packed.regularized
+                    return result
                 if isinstance(packed, gpu_matrix.CardMatrix):
                     if self._build_on_card(packed, rhs, restraint_rows):
                         return result                   # (else the matrix came back: the host's triangle has the sums)
@@ -651,8 +716,12 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
 
         def solve(self):
             """The step, from LAPACK's Cholesky factor; scitbx's where LAPACK is not used or the matrix is not
-            positive definite (it raises the failure)."""
+            positive definite (it raises the failure).  CGLS: the conjugate gradients' (cg.py)."""
             self._lapack_step = None            # (scitbx's step, if LAPACK's factor is not made: not an earlier one of LAPACK's)
+            if self.cg_system is not None:
+                self._lapack_step = flex.double(
+                    self.cg_system.solve(self.cg_rhs.as_numpy_array(), math.sqrt(self.sum_w_yo_sq()) / self.goof()))
+                return
             n = self.reparametrisation.n_independents
             solved = None
             matrix = self.card_matrix
@@ -716,8 +785,14 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
             """The factor that takes the inverse of the normal matrix to a covariance matrix (before the
             scale of the su, `Refinement.su_scale`).  With no active rows preserve the original
             engine's evaluation, including its handling of underdetermined test data."""
+            parameters = self.reparametrisation.n_independents if self.base_order0 else self.n_parameters
             return (self.goof()**2 if not self.n_restraints else
-                    self.data_Q / (self.observations.fo_sq.size() - self.n_parameters))
+                    self.data_Q / (self.observations.fo_sq.size() - parameters))
+
+        def approximate_variances(self, scale):
+            """An estimate of the diagonal of the covariance matrix of a CGLS cycle (times `scale`^2), from the blocks of its
+            preconditioner: conjugate gradients give none."""
+            return flex.double(self.cg_system.variance() / self.sum_w_yo_sq() * (self.covariance_scale() * scale**2))
 
     if defer_base:
         observations, reparametrisation, *rest = args
@@ -743,6 +818,9 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
     ls.rigu_restraints = ()
     ls.similar_adp_restraints = ()
     ls.matrix_built = False
+    ls.cg = None
+    ls.cg_system = ls.cg_rhs = None
+    ls.base_order0 = False
     ls.native = None
     ls.scale_cross = None
     ls.target_scalars = {}
@@ -953,6 +1031,12 @@ class Refinement:
         self.cycle_scale = None
         self._covariance_ls = None
         self.cycles = []
+        # CGLS is solved by conjugate gradients without the normal matrix (cg.py); with linearly constrained parameters it is
+        # solved with the matrix, as L.S. is
+        from . import listing_values
+        self._cg = (cg.Solver(damping, self._bonded_pairs)
+                    if model.ins is not None and listing_values.conjugate_gradient(model.ins)
+                    and not (self._has_linear_u or self._has_linear_site) else None)
         # (what the parameters are, the shift of the last cycle before damped_shift) of this
         # refinement, see _damp_oscillation()
         self._shift_history = None
@@ -1048,7 +1132,7 @@ class Refinement:
                              "set (%d)" % (observations.fo_sq.size(), len(self.hklf5.scale_index)))
         self.ls = _stable_least_squares(
             observations, self.reparametrisation,
-            **({"defer_base": True} if self._defer_base() else {}),
+            **({"defer_base": True} if self._cg is not None or self._defer_base() else {}),
             restraints_manager=self.model.restraints_manager,
             weighting_scheme=least_squares.mainstream_shelx_weighting(self.a, self.b),
             initial_scale_factor=self.scale,
@@ -1058,6 +1142,8 @@ class Refinement:
         self.ls.wavelength = self.model.wavelength
         self.ls.native = self._native
         self.ls.single = self.single
+        self.ls.cg = self._cg
+        self.ls.cg_system = None            # (also of an object that is not the StableLeastSquares)
         if self.abin_f is not None:
             self.ls.abin_f = self.abin_f
             self.ls.abin = self.abin
@@ -1134,6 +1220,11 @@ class Refinement:
             if reason:
                 raise NotImplementedError("a general TWIN with %s is calculated on takanawa's C++ kernel only, which this refinement "
                                           "does not use" % reason)
+
+    def _bonded_pairs(self):
+        """The pairs of atoms (i, j) of the bond table, for the clusters of the conjugate gradients."""
+        table = self.connectivity.pair_asu_table.table()
+        return [(i, j) for i in range(len(table)) for j in table[i]]
 
     def _defer_base(self):
         """Whether the C++ base of the least-squares object that `_setup` makes is made later, by the thread that waits for the card: in the
@@ -1405,12 +1496,20 @@ class Refinement:
         """Whether the tables of the cycle that is made are made while the card makes the next sum (`run`; not with linear constraints,
         nor after the run went on in double precision, where no card is waited for)."""
         return bool(self._defer_tables and self.single.on and self._linear_transform is None and gpu.PLAN.on_card
+                    and getattr(self.ls, "cg_system", None) is None
                     and getattr(self.ls, "native", None) and self.ls.native.get("gpu_rows") is not None)
 
     def cycle(self):
         """One cycle.  When the normal matrix of a cycle was made in single precision and has no Cholesky factor, or has a
         column that kept too little of its diagonal (single.LostColumn), the cycle is made again in double, and so are the
-        cycles after it (single.py); when double fails too, the run stops as it always did."""
+        cycles after it (single.py); when double fails too, the run stops as it always did.  A cycle of CGLS whose conjugate
+        gradients do not come to a solution is made again in the same way, with the full matrix."""
+        made = self._cycle_or_again()
+        if self._cg is not None and self._cg.reason is not None:
+            made.cg_given_up, self._cg.reason = self._cg.reason, None
+        return made
+
+    def _cycle_or_again(self):
         # the state that the matrix of the last cycle can be made again from, in double, if the su have to come from it
         # (and what was made from the one of the cycle before is not the last cycle's any more)
         self._last_cycle_double = None
@@ -1426,13 +1525,25 @@ class Refinement:
         except (RuntimeError, np.linalg.LinAlgError, single.LostColumn) as error:
             if not (self.single.on and getattr(self.ls, "built_single", False)):
                 raise
+            why = "no solution by conjugate gradients: %s" % (error if isinstance(error, (cg.Breakdown, single.LostColumn))
+                                                              else "no Cholesky factor")
             if isinstance(error, single.LostColumn):
                 reason = "cycle %d, %s" % (len(self.cycles) + 1, error)
+            elif isinstance(error, cg.Breakdown):
+                reason = "conjugate gradients of cycle %d: %s" % (len(self.cycles) + 1, error)
             elif _cholesky_failure(error) or isinstance(error, np.linalg.LinAlgError):
                 reason = "no Cholesky factor of the normal matrix of cycle %d" % (len(self.cycles) + 1)
             else:
                 raise
+        by_cg = self._cg is not None and self._cg.usable(self.ls)       # (before `single.give_up`, which ends it)
         self.single.give_up(reason)
+        if by_cg:
+            self._cg.give_up(why)
+        elif self._cg is not None:
+            self._cg.off, self._cg.blocks = True, None
+        system = getattr(self.ls, "cg_system", None)
+        if system is not None:
+            system.release()        # (the rows go before the full matrix is made)
         self._start_of_cycle = None
         return self._cycle()
 
@@ -1538,8 +1649,11 @@ class Refinement:
             ls.solve()
             full_step = ls.step()
         elif self._linear_transform is None:
-            solver = (normal_eqns_solving.naive_iterations_with_damping_and_shift_limit
-                      if self._last_cycle[1].n_cols else _ShiftLimitWithoutAtoms)
+            if self.ls.cg is None:
+                solver = (normal_eqns_solving.naive_iterations_with_damping_and_shift_limit
+                          if self._last_cycle[1].n_cols else _ShiftLimitWithoutAtoms)
+            else:
+                solver = _ConjugateGradientIterations if self._last_cycle[1].n_cols else _ConjugateGradientWithoutAtoms
             iterations = solver(ls, n_max_iterations=1, damping_value=self.damping / 1000, max_shift_over_esd=self.limse)
             # (the journal of the iterations and the iterations refer to each other: a cycle that would keep `ls`, with its normal matrix
             # (175 MB for 6600 parameters), until the cyclic collector comes by)
@@ -1576,15 +1690,17 @@ class Refinement:
             # SHELXL's statistics of the first cycle are those of its start, with the weights and Fc at the osf of the input
             # (the one pass of statistics_at_osf, as at L.S. 0: docs/findings/ls0-and-sigma0.md)
             stats = self.statistics_at_osf(self.osf_start ** 2)
+        # the conjugate gradients of CGLS give no covariance matrix (the rows of EXTI, SWAT and BASF with su are L.S.'s only)
+        system = self.ls.cg_system
         extinction_row = None
-        if self.extinction is not None and self._linear_transform is None:
+        if self.extinction is not None and self._linear_transform is None and system is None:
             index = self.extinction.grad_index
             variance = ls.covariance_matrix().matrix_packed_u_diagonal()[index]
             su = math.sqrt(max(variance, 0)) * self.su_scale() / ls._scale
             extinction_row = (self._first_extra_number + sum(c.grad for c in self.basf_fractions), self.extinction.value,
                               su, full_step[index] / su if su else 0.0)
         swat_rows = None
-        if self.swat is not None and self._linear_transform is None:
+        if self.swat is not None and self._linear_transform is None and system is None:
             swat_rows = []
             covariance = ls.covariance_matrix().matrix_packed_u_diagonal()
             for k, (index, value) in enumerate(zip(self.swat.grad_indices, self.swat.values)):
@@ -1593,7 +1709,7 @@ class Refinement:
                                   full_step[index] / su if su else 0.0, k + 1))
             swat_rows = tuple(swat_rows)
         basf_rows = []
-        if self._linear_transform is None:
+        if self._linear_transform is None and system is None:
             for offset, component in enumerate(self.basf_fractions):
                 if not component.grad:
                     continue
@@ -1620,6 +1736,9 @@ class Refinement:
             basf_row=basf_row,
             basf_rows=tuple(basf_rows),
             swat_rows=swat_rows,
+            cg_iterations=None if system is None else system.iterations,
+            cg_ratio=None if system is None else system.ratio,
+            cg_memory=None if system is None else system.bytes,
             **summary,
             **self._moves(before))
         self._limit_adps(u_before, full_step)
@@ -1648,6 +1767,9 @@ class Refinement:
         release = getattr(self.ls, "release_factor", None)      # (smtbx's own least-squares class has none)
         if release is not None:
             release()
+        if system is not None:
+            self._cg.last = system
+            system.release()        # (the rows of the reflections: the next cycle makes its own)
         return cycle
 
     def _make_cycle_tables(self, cycle, ls, full_step, terms, state=None):
@@ -1657,6 +1779,9 @@ class Refinement:
         parameters) and its largest is the largest |shift/esd| of any of them, OSF too.  `terms` is the number of
         the shifts the mean was made of.  Display only: the shifts that were applied stay as they are."""
         try:
+            if getattr(self.ls, "cg_system", None) is not None:
+                cycle.parameters = cycle_tables.cgls_parameters(self, ls, np.asarray(full_step))
+                return
             if state is not None:
                 state._osf_listed = self._osf_listed        # (the tables of the cycle before are made: `run`)
                 try:
@@ -2020,7 +2145,8 @@ class Refinement:
         if x.size() == 0:
             return {"terms": self.n_unused_free_variables, "mean_shift_over_su": None, "max_shift_over_su": None,
                     "max_shift_signed": None, "max_shift_parameter": ("", "")}
-        esd = ls.covariance_matrix().matrix_packed_u_diagonal()
+        esd = (ls.approximate_variances() if self.ls.cg_system is not None      # (no listing line of CGLS has it)
+               else ls.covariance_matrix().matrix_packed_u_diagonal())
         ratio = x / (flex.sqrt(esd) * self.su_scale() / ls._scale)
         absolute = flex.abs(ratio)
         i = flex.max_index(absolute)
@@ -2646,6 +2772,10 @@ class Refinement:
         calculation after them, swat.py); it is built on an object of its own (covariance_ls),
         so that self.ls keeps the state of that calculation.
         """
+        if getattr(self.ls, "base_order0", False):
+            # the last object has no normal matrix (CGLS, cg.py): a new one for the same structure
+            self._setup()
+            self._set_weighting()
         if self.swat is not None:
             # Fragile by design (review O3 of step 27b): `_setup()` below replaces
             # `self.reparametrisation` and `self.ls` by the objects of the cycles' form, and the

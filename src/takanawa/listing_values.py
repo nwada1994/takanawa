@@ -91,15 +91,16 @@ def restraint_table_level(more):
 def conjugate_gradient(ins):
     """True when the last of the L.S. and CGLS instructions before HKLF is CGLS: SHELXL solves by conjugate
     gradients then, and its listing has no parameter table, no correlations and no esds under the atoms
-    (docs/findings/listing-atoms.md); takanawa solves the full matrix (spec §5) and writes its cycles as for L.S."""
+    (docs/findings/listing-atoms.md); takanawa solves by conjugate gradients too (cg.py, spec §5)."""
     after = {id(r) for r in ins.after_hklf}
     last = [r.keyword for r in ins.records if r.keyword in ("L.S.", "CGLS") and id(r) not in after]
     return bool(last) and last[-1] == "CGLS"
 
 
-# the figures of the conjugate gradient line of a CGLS cycle that takanawa has no equivalent of (it solves the full normal
-# matrix once): SHELXL writes the iterations of its conjugate gradients (1 to 55 in the listings seen), the ratio of
-# residuals that they reach (0.00000 or 0.00001) and the memory of its sparse matrix; takanawa writes 1, 0.00000 and 0
+# the figures of the conjugate gradient line of a CGLS cycle that takanawa solves with the full matrix (linear constraints,
+# double precision, no C++ kernel): SHELXL writes the iterations of its conjugate gradients (1 to 55 in the listings seen),
+# the ratio of residuals that they reach (0.00000 or 0.00001) and the memory of its sparse matrix; takanawa writes 1,
+# 0.00000 and 0 there
 CG_ITERATIONS = 1
 CG_RATIO_OF_RESIDUALS = 0.0
 CG_MEMORY = 0
@@ -122,9 +123,9 @@ def su_written(ins, cycles):
 
 FLOATING_ORIGIN_CGLS_WARNING = (
     "Warning: Floating origin restraints: with CGLS SHELXL generates no origin-fixing restraint (no line 'Floating "
-    "origin restraints generated', none in its number of restraints); takanawa solves the full matrix, which is "
-    "singular along the polar axes without them, so it keeps the origin-fixing rows in its normal equations and "
-    "does not count them: the structure can sit shifted along the polar axes against SHELXL's")
+    "origin restraints generated', none in its number of restraints); takanawa's normal equations are singular "
+    "along the polar axes without them, so it keeps the origin-fixing rows in them and does not count them: the "
+    "structure can sit shifted along the polar axes against SHELXL's")
 FLOATING_ORIGIN_MORE0_WARNING = (
     "Warning: Floating origin restraints: with MORE 0 the blank lines between the line 'Floating origin restraints "
     "generated' and the counts of the rejected reflections are not verified (SHELXL's form was seen with the "

@@ -1,4 +1,4 @@
-"""The PTX of the CUDA kernels (src/takanawa/product.ptx, rows.ptx, solve.ptx and matrix.ptx, made from native/product.cu, rows.cu,
+"""The PTX of the CUDA kernels (src/takanawa/product.ptx, rows.ptx, solve.ptx, matrix.ptx and cg.ptx, made from native/product.cu, rows.cu,
 solve.cu and matrix.cu by scripts/build_ptx.sh) is in git, so that nobody needs an NVIDIA tool to run takanawa, build the executable or run the tests.
 What these tests keep: the PTX is that of the source (a change of a .cu without `scripts/build_ptx.sh` fails here), it is the
 `.version` that the driver table says and the instructions that fix the order of the additions, and nothing of NVIDIA's
@@ -10,12 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from takanawa import gpu, gpu_matrix, gpu_rows, gpu_solve
+from takanawa import gpu, gpu_cg, gpu_matrix, gpu_rows, gpu_solve
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "src/takanawa/native/product.cu"
 PTX = ROOT / "src/takanawa/product.ptx"
-KERNELS = ["product", "rows", "solve", "matrix"]
+KERNELS = ["product", "rows", "solve", "matrix", "cg"]
 
 
 def paths(name):
@@ -155,7 +155,7 @@ def test_the_ptx_is_in_git_and_taken_into_the_executable():
         assert "%s.ptx" % kernel in spec and "%s.ptx" % kernel in (ROOT / "pyproject.toml").read_text()
     assert '"takanawa"' in spec
     assert gpu.PTX == PTX and gpu_rows.PTX == paths("rows")[1] and gpu_solve.PTX == paths("solve")[1]
-    assert gpu_matrix.PTX == paths("matrix")[1]
+    assert gpu_matrix.PTX == paths("matrix")[1] and gpu_cg.PTX == paths("cg")[1]
 
 
 def test_no_nvidia_package_or_library_is_imported_or_named_by_takanawa():

@@ -77,6 +77,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 
 ## Refinement, weights and convergence
 
+- [`cgls.md`](cgls.md): CGLS solved by conjugate gradients on the rows of the Jacobian, without the normal matrix, on the CPU and the card: what SHELXL's listing shows of its own method, how the rows are kept (8-bit integers, memory), the preconditioner and the stopping rule, the agreement with the full matrix and with SHELXL (twins and HKLF 5 included), perturbed starting models, the times with their breakdown and why they stop where they do. (D-171, issue #11)
 - [`convergence-29.md`](convergence-29.md): Two real structures where takanawa alone fails to converge: the hypotheses tested and the diagnosis. (step 29)
 - [`damp.md`](damp.md): DAMP: how SHELXL scales the diagonal of the normal matrix by (1 + damp/1000), its defaults, and the checks. (D-55, I-28, step 12d)
 - [`i28-shift-scale.md`](i28-shift-scale.md): SHELXL's shift scale in each cycle: the first-cycle rule and the later limit, fitted to SHELXL output. (I-28, step 12b)

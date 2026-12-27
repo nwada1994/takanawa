@@ -8,6 +8,8 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 
 **f' and f'' without `DISP` are SHELXL's for Cu, Mo and Ag.** For these radiations (a wavelength within 0.01 Å of K-alpha), an element without `DISP` now takes f' and f'' from International Tables Vol. C, Table 4.2.6.8, as the IUCr publishes it; 0.5.0 took those of Sasaki. The R values, the refined values and the CIF come closer to SHELXL's (on 102 structures of the COD, R1 agreed to 4 places in 101, before in 59), so such inputs give slightly other results than in 0.5.0. Other wavelengths, and inputs with `DISP`, are as before, but for wavelengths outside Sasaki's table (below 0.1 Å, as with electrons, or above 2.9 Å): 0.5.0 took the meaningless value -9999 for an element without `DISP` there, and now it is the value of Mo K-alpha, as in SHELXL.
 
+**`CGLS`** is solved by conjugate gradients on the rows of the Jacobian, without the normal matrix: two to three times as fast as before on large structures, and up to four times with `--gpu`, and where both converge it ends where `L.S.` ends. It is now taken with EXTI, TWIN and HKLF 5. The `Conjugate gradient solution` lines of the .lst give takanawa's own iterations, ratio of residuals and bytes.
+
 **Corrected: 0.5.0 gave another result than SHELXL without a message.** Run a structure again if it has one of these:
 
 - `SIMU` that names H or D atoms (by name, `$H`, or at the start of a range): they were left out, and are restrained now. An H atom at the end of a range is not restrained, as in SHELXL.

@@ -702,7 +702,6 @@ def test_policy_still_refuses_merg_0_with_hklf4_and_a_basf_without_a_twin(synth)
     (("AFIX 6",), "takanawa does not support AFIX 6 with HKLF 5 yet"),
     (("AFIX 9",), "takanawa does not support AFIX 9 with HKLF 5 yet"),
     (("AFIX 93", "AFIX 0"), "takanawa does not support AFIX 93 with HKLF 5 yet"),
-    (("CGLS 3",), "takanawa does not support CGLS with HKLF 5"),
 ])
 def test_policy_does_not_combine_hklf5_with_what_was_not_compared(synth, extra, message):
     text = ins_with(synth, *extra, ls=15).replace("SFAC C N O S", "SFAC C N O S H").replace("UNIT 4 4 4 4", "UNIT 4 4 4 4 4")
@@ -757,10 +756,11 @@ def test_policy_does_not_take_exti_at_l_s_0_with_an_osf_of_one_for_hklf5_data(sy
     assert any("EXTI with L.S. 0 and an overall scale factor" in error for error in errors), errors
 
 
-def test_policy_takes_hklf5_at_l_s_15_and_refuses_cgls(synth):
+def test_policy_takes_hklf5_at_l_s_15_and_cgls(synth):
+    # (CGLS with HKLF 5: conjugate gradients, compared with SHELXL, docs/findings/cgls.md)
     assert check(ins_with(synth, ls=15)).errors == []
-    assert check(ins_with(synth, "CGLS 3", ls=0)).errors == ["takanawa does not support CGLS with HKLF 5 (line %d)" % next(
-        i for i, l in enumerate(ins_with(synth, "CGLS 3", ls=0).splitlines(), 1) if l.startswith("CGLS"))]
+    assert check(ins_with(synth, "CGLS 3", ls=0)).errors == []
+    assert check(ins_with(synth, "CGLS 3", "EXTI 0.01", ls=0).replace("FVAR 1.0", "FVAR 0.8")).errors == []
 
 
 @pytest.mark.parametrize("basf,ok", [([-0.2], True), ([0.0], True), ([0.8], True), ([1.1], True), ([-0.3], False), ([1.2], False),

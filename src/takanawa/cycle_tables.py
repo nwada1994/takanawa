@@ -382,6 +382,54 @@ def cycle_tables(r, ls, step, linear=None):
     return parameters, correlation
 
 
+def cgls_parameters(r, ls, step):
+    """The rows of OSF, the free variables, BASF, EXTI and SWAT of a cycle that conjugate gradients solved (cg.py), with their
+    values after the cycle and their shifts, which is what SHELXL's `Parameter shifts / values` lines list (no su: conjugate
+    gradients give none).  The values are made as in `cycle_tables`."""
+    names = r._parameter_names()
+    step = np.asarray(step)
+    free = r.free_variables()
+    gradients = r.free_variable_gradients()
+    rows = []       # (sort key, label, atom, value, change)
+    for k, (label, atom) in enumerate(names):
+        if label == "BASF":
+            rows.append(((2, int(atom)), "BASF", atom, r.basf_fractions[int(atom) - 1].value, step[k]))
+        elif label == "EXTI":
+            rows.append(((3, 0), "EXTI", "", r.extinction.value, step[k]))
+        elif label == "SWAT":
+            rows.append(((4, int(atom)), "SWAT", atom, r.swat.values[int(atom) - 1], step[k]))
+        elif label == "FVAR":
+            number = int(atom)
+            rows.append(((1, number), "FVAR", atom, free[number], gradients[number] @ step))
+    carried = {int(atom) for label, atom in names if label == "FVAR"}
+    fvar = list(r.model.free_variables or ())
+    for number in range(2, len(fvar) + 1):
+        if number not in carried:
+            rows.append(((1, number), "FVAR", str(number), fvar[number - 1], 0.0))
+    k_now = ls.scale_factor()
+    before = _osf_before(r, k_now)
+    cross = getattr(ls, "scale_cross", None)
+    osf = before if cross is None else math.sqrt(max(k_now - float(cross[0] @ step) / cross[1], 0.0))
+    rows.append(((0, 0), "OSF", "", osf, osf - before))
+    rows.sort(key=lambda row: row[0])
+    r._osf_listed = osf
+    return tuple(ListedParameter(number, row[1], row[2], float(row[3]), 0.0, 0.0, float(row[4]))
+                 for number, row in enumerate(rows, 1))
+
+
+def _osf_before(r, k_now):
+    """The OSF before the cycle: the one listed after the last one, or at the first cycle that of the input, which SHELXL
+    estimates from the data when it is 1.0 (docs/findings/ls0-and-sigma0.md), and takes as the scale of the structure factors
+    then."""
+    before = r._osf_listed
+    if before is None:
+        from .shelx import policy
+        free = r.model.free_variables
+        osf_input = abs(free[0]) if free else 1.0
+        before = math.sqrt(max(k_now, 0.0)) if policy.is_osf_one(osf_input) else osf_input
+    return before
+
+
 def _osf(r, ls, covariance, step, matrix, scale, signs):
     """((OSF after the cycle, its esd, its shift/esd), the covariance of the scale factor k with the
     parameters of the table or None, the variance of k or None).  `matrix` takes the reduced parameters of a
@@ -389,14 +437,7 @@ def _osf(r, ls, covariance, step, matrix, scale, signs):
     of the covariance matrix."""
     cross = getattr(ls, "scale_cross", None)
     k_now = ls.scale_factor()
-    before = r._osf_listed
-    if before is None:
-        # the OSF the first cycle starts from: the one of the input, which SHELXL estimates from the data when
-        # it is 1.0 (docs/findings/ls0-and-sigma0.md), and takes as the scale of the structure factors then
-        from .shelx import policy
-        free = r.model.free_variables
-        osf_input = abs(free[0]) if free else 1.0
-        before = math.sqrt(max(k_now, 0.0)) if policy.is_osf_one(osf_input) else osf_input
+    before = _osf_before(r, k_now)
     if cross is None:
         return (before, 0.0, 0.0, 0.0), None, None
     ka, yc2 = cross

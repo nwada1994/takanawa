@@ -57,6 +57,7 @@ WAIT_LIMIT = 60.0       # seconds that a wait for the card may take (a block tak
 # fixed cost of 0.15 s (the start, the first copies, the sum back).  Measured on a GTX 1080 Ti and a Ryzen 5 3500: docs/findings/gpu.md
 SMALL = 1.2e11
 ROWS = 1700             # the rows cost as much as the product of a block with p + 1700 columns, per row of the data
+SMALL_CG = 3e8          # CGLS (gpu_cg.py) with cycles x n x p below this is left to the CPU: the card's fixed cost does not pay
 # The matrix of the final su that the card makes saves the CPU's double matrix: as much as FINAL cycles of the rows and the product in
 # the measure above (measured with 2333601, 2506278 and 2530724, -t6, L.S. 10: 4.01 -> 3.67, 9.95 -> 7.71, 68.4 -> 48.5 s), and as much
 # as FINAL_ALONE in an `L.S. 0`, where the start of the card is not hidden by a cycle (2333601 2.35 -> 2.22 s, 2506278 5.87 -> 4.17 s).
@@ -457,6 +458,9 @@ class Device:
             from . import gpu_matrix
             gpu_matrix.attach(self)         # the kernels of the matrix that stays on the card (else it comes back to the host)
             _stop_if_cancelled()
+            from . import gpu_cg
+            gpu_cg.attach(self)             # the kernels of the conjugate gradients of CGLS (else the CPU solves CGLS)
+            _stop_if_cancelled()
             self.copy_stream, self.compute_stream = _c_void(), _c_void()
             for stream in (self.copy_stream, self.compute_stream):
                 drv.check(drv.cuStreamCreate(ctypes.byref(stream), CU_STREAM_NON_BLOCKING), "cuStreamCreate")
@@ -681,10 +685,11 @@ class Device:
                 for stream in (self.copy_stream, self.compute_stream):
                     if stream:
                         self.give_back(drv.cuStreamDestroy_v2, stream)
-                from . import gpu_matrix, gpu_rows, gpu_solve
+                from . import gpu_cg, gpu_matrix, gpu_rows, gpu_solve
                 gpu_rows.detach(self)
                 gpu_solve.detach(self)
                 gpu_matrix.detach(self)
+                gpu_cg.detach(self)
                 if self.module:
                     self.give_back(drv.cuModuleUnload, self.module)
                 if getattr(self, "_retained", False):
@@ -1187,6 +1192,7 @@ FAILED_FINAL = "--gpu: the GPU failed in the product of the final su (%s); the C
 FAILED_SOLVE = "--gpu: the GPU failed in the solution of cycle %d (%s); the CPU does the rest of the work"
 FAILED_IN = "--gpu: the GPU failed in %s (%s); the CPU does the rest of the work"
 USED_LINE = "GPU: %s (product of the normal equations)"
+USED_CG_LINE = "GPU: %s (conjugate gradients of CGLS)"
 SMALL_LINE = "GPU: not used, the CPU is faster for a structure of this size"
 NOT_USED_LINE = "GPU: not used, %s"
 
@@ -1211,6 +1217,7 @@ class Plan:
         self.sums = 0               # sums of the normal equations that were asked for (the cycle in which a failure happened)
         self.on_card = False        # the last sum was made by the card (`choose`, native_rows.normal_sums_gpu)
         self.name = None
+        self.used_line = USED_LINE
 
 
 PLAN = Plan()
@@ -1373,7 +1380,7 @@ def _too_small(cycles, n, p, workers):
     return info is not None and too_small_for_this_machine(cycles, n, p, workers, info.gflops)
 
 
-def plan(n_cycles, double_reason, native, p, n, workers, final_su=True):
+def plan(n_cycles, double_reason, native, p, n, workers, final_su=True, conjugate_gradients=False):
     """The structure is known (job.refine_files, before the first evaluation, 0.4 s ahead of the first sum for the largest
     structures): n_cycles, the number p of parameters, the number n of measurements and the threads of the CPU.  Decides at once
     what can be decided: no card (the reason is said), no sum in single precision at all (DAMP below 0.7, TAKANAWA_DOUBLE, no C++
@@ -1394,7 +1401,9 @@ def plan(n_cycles, double_reason, native, p, n, workers, final_su=True):
         not_used("the product is made in double precision (%s)" % double_reason)
     elif not native:
         not_used("the product is made in double precision (no C++ kernel for this input)")
-    elif not (PLAN.always or environment_always()) and _too_small(n_cycles + (FINAL if n_cycles else FINAL_ALONE), n, p, workers):
+    elif not (PLAN.always or environment_always()) and (
+            is_small_cg(n_cycles, n, p) if conjugate_gradients and n_cycles else
+            _too_small(n_cycles + (FINAL if n_cycles else FINAL_ALONE), n, p, workers)):
         PLAN.state = "cpu"
         cancel_start()
         _say(PLAN.inform, SMALL_LINE)
@@ -1461,6 +1470,42 @@ def choose(p, n, rows, workers):
     return made
 
 
+def choose_cg(p, n):
+    """The Device that solves this cycle of CGLS (p parameters, n measurements) with conjugate gradients (gpu_cg.py), or None for
+    the CPU: as `choose`, but no Product of the full matrix is made."""
+    plan = PLAN
+    plan.on_card = False
+    if plan.state == "cpu" or not wanted() or not p:
+        return None
+    plan.sums += 1
+    if plan.state is None:
+        if plan.early:
+            _give_up(NOT_FOUND % plan.early)
+            return None
+        if not (plan.always or environment_always()) and not plan.sized and plan.cycles is not None \
+                and is_small_cg(plan.cycles, n, p):
+            plan.state = "cpu"
+            cancel_start()
+            _say(plan.inform, SMALL_LINE)
+            return None
+    try:
+        _go.set()
+        made = device()
+    except Exception as e:      # noqa: BLE001 - GpuError, or what is not the driver's answer (`_as_error`): the CPU either way
+        error = _as_error(e)
+        if plan.state is None:
+            _give_up(NOT_FOUND % error)
+            return None
+        failed(error)
+        return None
+    return made
+
+
+def is_small_cg(cycles, n, p):
+    """Whether the card would be slower than the CPU for `cycles` cycles of CGLS by conjugate gradients."""
+    return cycles * n * p < SMALL_CG
+
+
 def choose_final(p, n, rows, workers):
     """The Product to make the matrix of the final su on (p parameters, n measurements, blocks of `rows` rows), or None for the CPU
     (it makes the matrix in double): the cycles were made on the card (the same Product, and the rows that it holds), or the run has
@@ -1493,7 +1538,7 @@ def final_done(on_card):
     if PLAN.state is None and wanted() and PLAN.cycles == 0:
         if on_card:
             PLAN.state = "gpu"
-            _say(PLAN.inform, USED_LINE % PLAN.name)
+            _say(PLAN.inform, PLAN.used_line % PLAN.name)
         else:
             not_used("the matrix of the final su was made in double precision")
 
@@ -1505,6 +1550,14 @@ def made_on_card(made):
     when it was: `cycle_made`."""
     PLAN.on_card = True
     PLAN.name = made.device.info.name
+    PLAN.used_line = USED_LINE
+
+
+def made_on_card_cg(device):
+    """`made_on_card` for the rows and the products of CGLS (gpu_cg.py)."""
+    PLAN.on_card = True
+    PLAN.name = device.info.name
+    PLAN.used_line = USED_CG_LINE
 
 
 def cycle_made(single):
@@ -1514,7 +1567,7 @@ def cycle_made(single):
     thrown away) did not use it, and `end_cycles` says so."""
     if PLAN.state is None and PLAN.on_card and single and wanted():
         PLAN.state = "gpu"
-        _say(PLAN.inform, USED_LINE % PLAN.name)
+        _say(PLAN.inform, PLAN.used_line % PLAN.name)
 
 
 def failed(error, final=False, solving=False, what=None):

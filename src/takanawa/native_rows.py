@@ -33,7 +33,7 @@ try:
 except ImportError:
     CPU_FEATURES = {}
 
-VERSION = 11                # of the interface (tk_version): a library of another version is not used
+VERSION = 13                # of the interface (tk_version): a library of another version is not used
 SUFFIXES = {"darwin": ".dylib", "win32": ".dll"}
 P = ctypes.c_void_p
 I = ctypes.c_int64
@@ -81,6 +81,10 @@ def _load():
     lib.tk_source.restype = ctypes.c_char_p
     lib.tk_restraint_pairs.argtypes = [I, I, I, P, P, P, P, P, P]       # restraints.py
     lib.tk_restraint_pairs.restype = I
+    lib.tk_cg_order.argtypes = [I, I, P, P, P]                                  # cg.py
+    lib.tk_cg_rows.argtypes = [I, I, P, P, I, P, P, P, P, P, P, P, P, P, P, P, P]
+    lib.tk_cg_apply8.argtypes = [I, I, I, P, P, P, P]
+    lib.tk_cg_order.restype = None
     return lib
 
 
@@ -719,6 +723,20 @@ class Correction:
             return self.a[start:end] ** 2 * i, 1.0
         return i, 1.0
 
+    def parts(self, start, end, i, m):
+        """What `chain` does to the rows of start:end, as numbers: (the factor of each row or None, [(column, the values that are
+        added to it)]), for the pass of the conjugate gradients (tk_cg_rows)."""
+        if self.extinction is not None:
+            added = []
+            if self.extinction.grad:
+                added.append((self.extinction.grad_index, -(0.5 * self.q[start:end] * i * i * m ** 3)))
+            return (m + m ** 3) / 2, added
+        if self.swat is not None:
+            a = self.a[start:end]
+            g, u = self.swat.grad_indices
+            return a * a, [(g, 2 * a * self.d_g[start:end] * i), (u, 2 * a * self.d_u[start:end] * i)]
+        return None, []
+
     def chain(self, start, end, i, m, design):
         """The chain rule of the correction on the rows dI/dp, and its own columns."""
         if self.extinction is not None:
@@ -839,9 +857,13 @@ def build(ls, objective_only):
     if ls.final_scale is not None:
         scale = ls.final_scale          # (the second build of the matrix of the final su: that of the first)
     kernel = _kernel(ls, not objective_only)
+    # CGLS: conjugate gradients on the rows, without the matrix (cg.py); the matrix of the final su is made whole
+    cg_solver = None
+    if not objective_only and not ls.for_final_su and ls.cg is not None and ls.cg.usable(ls):
+        cg_solver = ls.cg
     # the rows and the product in single precision (single.py), except for the matrix of the final su
-    float32 = (not objective_only and ls.single is not None and ls.single.on and not ls.for_final_su
-               and blas.ssyrk() is not None)
+    float32 = cg_solver is not None or (not objective_only and ls.single is not None and ls.single.on
+                                        and not ls.for_final_su and blas.ssyrk() is not None)
     # the matrix of the final su: with `--gpu`, where the cycles were made on the card, the rows are the card's (float) and the product
     # is its `exact` one (short float chains whose errors are kept); the CPU's double otherwise (single.py)
     final = (not objective_only and ls.for_final_su and not ls.final_double and ls.single is not None and ls.single.on
@@ -911,7 +933,9 @@ def build(ls, objective_only):
     else:
         mixed, calculated, weights, m = np.empty(n), np.empty(n), np.empty(n), np.ones(n)
 
-        def make_rows(start, end, design):
+        def make_rows(start, end, design, deferred=False):
+            """The rows dI/dp of the reflections start:end in `design`, and (w, c); `deferred`: the correction of the calculated
+            intensity is not applied to them, and (w, c, factor, extras) say what it does (Correction.parts; cg.py)."""
             l0, l1 = int(lines.offsets[start]), int(lines.offsets[end])
             extra = None
             if ls.dw_correction is not None:
@@ -936,14 +960,19 @@ def build(ls, objective_only):
             for column, values in lines.fraction_columns(start, end, i, sums, refined):
                 design[:, column] += values
             calculated[start:end], m[start:end] = correction.apply(start, end, mixed[start:end])
-            correction.chain(start, end, mixed[start:end], m[start:end], design)
             weights[start:end] = weigh(start, end, calculated[start:end], m[start:end])
+            if deferred:
+                return (weights[start:end], calculated[start:end]) + correction.parts(start, end, mixed[start:end], m[start:end])
+            correction.chain(start, end, mixed[start:end], m[start:end], design)
             return weights[start:end], calculated[start:end]
         if float32:
             ls.built_single = True      # for `Refinement.cycle`, where the check below can make the cycle double
         with blas.threads(1):
             product = card = made = None
-            if float32:
+            if cg_solver is not None:
+                card = _cg_card(ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block_size(n), scales, refined,
+                                make_rows, n)
+            elif float32:
                 # with `--gpu` the card makes the rows too where it can (gpu_rows.py); the sample of reflections that `check_rows`
                 # compares with double rows is then the card's
                 block = block_size(n)
@@ -961,7 +990,7 @@ def build(ls, objective_only):
                     gpu.failed(e)
                     product = card = None
                     check_rows(make_rows, n, kernel.n_rows)
-            if card is not None:
+            if card is not None and cg_solver is None:
                 # (the card has its blocks to make: the base of `ls` and the rows of the restraints, which do not need the sums, are made meanwhile)
                 if getattr(ls, "base_pending", None) is not None:
                     gpu.add_idle(lambda: _try_base(ls))
@@ -997,9 +1026,14 @@ def build(ls, objective_only):
                 made = None
                 gpu.made_on_card(product)
                 ls.card_product = product       # (the card that made the sum may solve the matrix: refine.py, `solve`)
+            elif cg_solver is not None:
+                ls.native_sums = _cg_sums(ls, cg_solver, kernel, fo, make_rows, workers, n, card, (calculated, mixed, m, weights))
+                if ls.native_sums is None:          # (the rows left float's range: the full matrix, with that block in double)
+                    cg_solver = None
+                    ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), float32, card=False)
             else:
                 ls.native_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), float32, product=product)
-            if float32 and gpu.PLAN.on_card and not _finite(ls.native_sums):
+            if cg_solver is None and float32 and gpu.PLAN.on_card and not _finite(ls.native_sums):
                 # sums of the card that are not finite: the CPU's of the same rows say whether the card or the rows are the cause
                 # (the CPU makes every row, and the numbers of every reflection, again)
                 single.LOG.debug("the sums of the GPU are not finite: made again on the CPU in single precision")
@@ -1008,7 +1042,7 @@ def build(ls, objective_only):
                 cpu_sums = normal_sums(kernel.n_rows, fo, make_rows, workers, block_size(n), True, card=False)
                 gpu.not_finite(_finite(cpu_sums))
                 ls.native_sums = cpu_sums
-            if float32 and not _finite(ls.native_sums):
+            if cg_solver is None and float32 and not _finite(ls.native_sums):
                 single.LOG.debug("the sums are not finite in single precision: made again in double")
                 float32 = False
                 ls.card_product = None
@@ -1030,6 +1064,65 @@ def build(ls, objective_only):
         # numbers that the .lst goes on with after the su (the reflections that disagree, the analysis of variance, the absolute
         # structure) are those that the CPU's matrix leaves (the same model, the same scale), put on the object when it is done
         ls.native["double_numbers"] = lambda: leave(*numbers_in_double())
+
+
+def _cg_card(ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block, scales, refined, make_rows, n):
+    """The rows of this cycle of CGLS on the card (gpu_rows.Rows), or None where the CPU makes them; either way the sample of
+    `check_rows` is compared."""
+    from . import gpu_cg
+    card = None
+    device = gpu.choose_cg(kernel.n_rows, n)
+    if device is not None:
+        try:
+            card = gpu_cg.begin(device, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block, scales, refined)
+        except gpu.GpuError as e:
+            gpu.failed(e, what="the conjugate gradients")
+    if card is not None:
+        try:
+            check_rows(make_rows, n, kernel.n_rows, card.sample)
+            return card
+        except gpu.GpuError as e:
+            gpu.failed(e, what="the conjugate gradients")
+        except BaseException:
+            card.abandon()
+            raise
+    if device is not None and card is None:
+        gpu.not_used("CGLS is solved on the CPU here")
+    check_rows(make_rows, n, kernel.n_rows)
+    return None
+
+
+def _cg_sums(ls, solver, kernel, fo, make_rows, workers, n, card, numbers):
+    """The sums and rows of the cycle for the conjugate gradients (cg.System), or None where the full matrix has to be made after
+    all (a row or a sum that float does not hold): the cycles after it are solved with the full matrix too, and the base, which was
+    to be of order 0 (refine.py), is of the order of the refinement.  `card` (gpu_rows.Rows) makes the rows where it is not None;
+    `numbers` are the arrays (calculated, I, m, weights) of the reflections that it fills then."""
+    from . import cg, gpu_cg
+    system = made = None
+    layout = solver.layout(kernel)
+    if card is not None:
+        try:
+            made = gpu_cg.collect(card, solver, layout, kernel.n_rows, fo, make_rows, workers, ls)
+        except gpu.GpuError as e:
+            gpu.failed(e, what="the conjugate gradients")
+            card = None
+        except BaseException:
+            card.abandon()
+            raise
+    if card is None:
+        system = cg.collect(solver, layout, kernel.n_rows, fo, make_rows, workers)
+    elif made is not None:
+        system = made[0]
+    if system is not None and system.finite():
+        if card is not None:
+            for target, values in zip(numbers, made[1:]):
+                target[:] = values
+            gpu.made_on_card_cg(card.device)
+        return system
+    solver.give_up("the sums of the rows are not finite in single precision")
+    if getattr(ls, "base_pending", None) is not None:
+        ls.base_pending = ls.reparametrisation.n_independents
+    return None
 
 
 def _try_base(ls):
@@ -1083,6 +1176,10 @@ def block_size(reflections):
 def reduced_equations(ls):
     """(packed matrix, right-hand side) of `ls.native_sums`, as normal_eqns.data_normal_equations gives them.  The sum is a packed
     triangle (`normal_sums`): it is reduced where it is."""
+    from . import cg
+    if isinstance(ls.native_sums, cg.System):       # CGLS: there is no matrix
+        system, ls.native_sums = ls.native_sums, None
+        return system, flex.double(system.reduce(ls))
     normal, yo, yc = ls.native_sums
     ls.native_sums = None
     p = len(yo)

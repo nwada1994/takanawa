@@ -728,7 +728,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
         gpu.plan(n_cycles, refinement.single.reason,
                  native_rows.LIB is not None and blas.ssyrk() is not None and native_rows.usable(refinement.ls),
                  refinement.n_parameters, refinement.ls.observations.fo_sq.size(), fork_blocks.SETTINGS.workers,
-                 final_su=_final_su_is_asked(refinement))
+                 final_su=_final_su_is_asked(refinement), conjugate_gradients=refinement.ls.cg is not None)
     initial = refinement.evaluate()
     cycles = refinement.run(n_cycles, callback=log,
                             should_stop=_name_fin_requests_stop(stop_file))
@@ -1511,6 +1511,8 @@ def _print_cycle(out, tables=None):
 
     def show(c):
         s = c.stats
+        if c.cg_given_up is not None:
+            out.stars("Warning: CGLS: the full matrix is solved from cycle %d on (%s)" % (c.number, c.cg_given_up))
         # shelxl writes no cycle header under MORE 0 (docs/findings/listing-basics.md)
         more0 = tables is not None and _level_of(tables) == 0
         if tables is not None and _hydrogens_every_cycle(tables):
@@ -1552,14 +1554,15 @@ def _print_cycle(out, tables=None):
 
 
 def _print_conjugate_gradient(out, c, tables=None):
-    """The lines of a cycle that CGLS solves (name.lst only): the heading, the iterations of SHELXL's conjugate
-    gradients and the shifts of OSF, the free variables, BASF, EXTI and SWAT with their values after the cycle.
-    takanawa solves the full matrix once, so the iterations are written as 1, the ratio of residuals as 0 and the
-    memory as 0 (SHELXL's own figures; the warning of the CGLS instruction names them)."""
+    """The lines of a cycle that CGLS solves (name.lst only): the heading, the iterations of the conjugate
+    gradients, the ratio of residuals and the memory, and the shifts of OSF, the free variables, BASF, EXTI and SWAT with
+    their values after the cycle.  The iterations, the ratio and the bytes are takanawa's (cg.py: not SHELXL's); where
+    the full matrix was solved instead they are 1, 0 and 0 (the warning of the CGLS instruction names both)."""
     out.gap(1)
     out.lst_only(listing.CONJUGATE_GRADIENT_HEADING)
-    out.lst_only(listing.conjugate_gradient_iterations(
-        listing_values.CG_ITERATIONS, listing_values.CG_RATIO_OF_RESIDUALS, listing_values.CG_MEMORY))
+    figures = ((c.cg_iterations, c.cg_ratio, c.cg_memory) if c.cg_iterations is not None
+               else (listing_values.CG_ITERATIONS, listing_values.CG_RATIO_OF_RESIDUALS, listing_values.CG_MEMORY))
+    out.lst_only(listing.conjugate_gradient_iterations(*figures))
     rows = [p for p in c.parameters if p.label in ("OSF", "FVAR", "BASF", "EXTI", "SWAT")]
     if not rows:
         if tables is not None and not getattr(tables, "tables_warned", False):

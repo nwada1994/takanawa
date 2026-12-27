@@ -70,8 +70,8 @@ def with_cycles(ins, cycles):
 
 @pytest.mark.parametrize("nextra", ["0", "100"])
 def test_nextra_with_cgls_agrees_with_shelxl(tmp_path, nextra):
-    """CGLS 300: takanawa solves the full matrix and shelxl's conjugate gradients are not quite at the minimum after 300 cycles (30 leave
-    50 parameters apart); eight U differ by one unit of their last digit, with nextra 0 as with nextra 100, which are known here."""
+    """CGLS 300: shelxl's conjugate gradients are not quite at the minimum after 300 cycles (30 leave 50 parameters apart; takanawa's end
+    where its full matrix ends); eight U differ by one unit of their last digit, with nextra 0 as with nextra 100, which are known here."""
     ins, lines = synthetic("micro")
     text = probe.with_extra(with_cycles(ins, 300), nextra, keyword="CGLS")
     ab.agree(tmp_path, text, lines, None, name="x", known={r"^(C2 U1[12]|C3 U(22|23|12)|C4 U1[12]|C5 U22)$": 1.1e-5})

@@ -47,7 +47,6 @@ def test_adjustment_checked_general_shapes_are_accepted(variant):
     ('BASF 0.15 0.2', 'BASF 1.4 0.4'),                 # the sum is above the range that was compared
     ('BASF 0.15 0.2', 'BASF -0.3 0.2'),                # a value below it
     ('TWIN ', 'XNPD\nTWIN '),
-    ('TWIN ', 'CGLS 5\nTWIN '),
     ('TWIN ', 'SWAT\nTWIN '),
 ])
 def test_unverified_general_twin_forms_are_refused(old, new):
@@ -182,6 +181,12 @@ def test_twin_refuses_the_linear_transform_forms(atom, message):
     assert not any('partly fixed' in e for e in errors('TWIN\nBASF 0.2', **{ATOM: free}))
 
 
+@pytest.mark.parametrize('instructions', ['TWIN\nCGLS 5', 'TWIN\nBASF 0.3\nCGLS 5', 'TWIN\nBASF 0.3\nEXTI 0.01\nCGLS 5'])
+def test_twin_takes_cgls(instructions):
+    # (conjugate gradients, compared with SHELXL: docs/findings/cgls.md)
+    assert errors(instructions) == []
+
+
 @pytest.mark.parametrize('value', ['0', '0.0', '0.3', '1', '1.0'])
 def test_basf_starting_values_inside_zero_to_one_pass(value):
     assert errors('TWIN\nBASF %s' % value) == []
@@ -196,7 +201,6 @@ def test_basf_starting_values_outside_zero_to_one_are_refused(value):
 
 
 @pytest.mark.parametrize('instructions, message', [
-    ('TWIN\nCGLS 5', 'TWIN with CGLS'),
     ('TWIN\nBASF 0.2\nSUMP 0.3 0.05 -1 2', 'TWIN with this SUMP'),
     ('TWIN\nBASF 0.2\nSUMP 0.6 0.05 2 2', 'TWIN with this SUMP'),
     ('TWIN\nBASF 0.2\nSUMP 0.3 0.05 0.5 2', 'TWIN with this SUMP'),

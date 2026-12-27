@@ -786,11 +786,11 @@ def test_partly_fixed_coordinate_branches_that_were_not_compared_are_refused():
 
 def test_extinction_rejects_unverified_combinations():
     base = RES.replace("L.S. 0", "L.S. 5")
-    for extra in ("FMAP 3", "CGLS 5"):
+    for extra in ("FMAP 3",):
         errors = verdict(base.replace("FVAR 1.0", "EXTI .1\n" + extra + "\nFVAR 1.0")).errors
         assert any("EXTI with" in error and extra.split()[0] in error for error in errors)
-    # (SUMP, SAME and EXYZ with HKLF 4 data were compared: tests/shelxl/test_sponge_combinations.py, C)
-    for extra in ("SUMP 1 .01 1 2", "EXYZ CO1 O1", "SAME CO1 O1"):
+    # (SUMP, SAME and EXYZ with HKLF 4 data were compared: tests/shelxl/test_sponge_combinations.py, C; CGLS: docs/findings/cgls.md)
+    for extra in ("SUMP 1 .01 1 2", "EXYZ CO1 O1", "SAME CO1 O1", "CGLS 5"):
         errors = verdict(base.replace("FVAR 1.0", "EXTI .1\n" + extra + "\nFVAR 1.0")).errors
         assert not any("EXTI with" in error and extra.split()[0] in error for error in errors), extra
 

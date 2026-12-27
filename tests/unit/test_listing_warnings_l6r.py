@@ -127,9 +127,9 @@ def test_the_warnings_of_the_reading_stand_after_read_instructions_and_data_on_t
     base = probe.ins_text(ls_cycles=2)
     lst, terminal = run(tmp_path, base.replace("L.S. 2", "CGLS 2"), base)
     k = terminal.index(" Read instructions and data")
-    warning = next(i for i, line in enumerate(terminal) if "CGLS is solved by full-matrix" in line)
+    warning = next(i for i, line in enumerate(terminal) if "Warning: CGLS (line" in line)
     assert k < warning < next(i for i, line in enumerate(terminal) if line.startswith(" Data: "))
-    assert sum("CGLS is solved by full-matrix" in line for line in lst) == 1
+    assert sum("Warning: CGLS (line" in line for line in lst) == 1
 
 
 def test_every_warning_of_the_reading_is_after_read_instructions_and_data_on_the_terminal_in_name_lst_order(tmp_path):
@@ -143,7 +143,7 @@ def test_every_warning_of_the_reading_is_after_read_instructions_and_data_on_the
     data = next(i for i, line in enumerate(terminal) if line.startswith(" Data: "))
     reading = [line for line in terminal[k:data] if line.startswith(" **")]
     assert len(reading) == 4
-    assert "CGLS is solved by full-matrix" in reading[0]
+    assert "Warning: CGLS (line" in reading[0]
     assert "DELU: restrains nothing" in reading[1]          # (the DELU of C3 alone)
     assert "DELU/RIGU restraint table order may differ" in reading[2]
     assert "OMIT 9 9 9 removed no reflection" in reading[3]
@@ -167,7 +167,7 @@ def test_the_cgls_warning_is_for_a_cgls_that_solves_and_names_the_first_one(cycl
     # the last of the L.S. and CGLS before HKLF solves (step L-6r, review 5): a CGLS followed by an L.S. is not named
     from takanawa.shelx import insfile, policy
     text = probe.ins_text(ls_cycles=2).replace("L.S. 2", cycles)
-    warnings = [w for w in policy.check(insfile.read(text)).warnings if "CGLS is solved" in w]
+    warnings = [w for w in policy.check(insfile.read(text)).warnings if "Warning: CGLS (line" in w]
     assert len(warnings) == (1 if solver else 0), warnings
     if solver:
         assert "(line %d)" % (text.split("\n").index("CGLS 2") + 1) in warnings[0], warnings[0]
@@ -175,10 +175,10 @@ def test_the_cgls_warning_is_for_a_cgls_that_solves_and_names_the_first_one(cycl
 
 def test_a_refused_input_still_has_its_warnings_before_the_errors_on_the_terminal(tmp_path):
     base = probe.ins_text(ls_cycles=2)
-    ins = base.replace("L.S. 2", "CGLS 2").replace("FVAR", "EXTI 0.01\nFVAR", 1)
+    ins = base.replace("L.S. 2", "CGLS 2").replace("FVAR", "SWAT 0.01\nFVAR", 1)
     lst, terminal = run(tmp_path, ins, base)
-    warning = next(i for i, line in enumerate(terminal) if "CGLS is solved by full-matrix" in line)
-    error = next(i for i, line in enumerate(terminal) if "EXTI with CGLS is not verified yet" in line)
+    warning = next(i for i, line in enumerate(terminal) if "Warning: CGLS (line" in line)
+    error = next(i for i, line in enumerate(terminal) if "SWAT with CGLS is not verified yet" in line)
     assert warning < error
     assert not any(line.startswith(" Data: ") for line in terminal)
 

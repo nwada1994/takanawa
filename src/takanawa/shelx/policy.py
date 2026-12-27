@@ -153,10 +153,9 @@ def check(ins):
             v.warnings.append("Warning: takanawa ignores %s (first at %s)" % (kw, _at(r)))
             seen_warn.add(kw)
         elif kw == "CGLS" and cgls_solves and r is first_cgls:
-            v.warnings.append("Warning: CGLS is solved by full-matrix least squares (%s): the lines of "
-                              "each cycle that SHELXL's conjugate gradients write give 1 iteration, a ratio of "
-                              "residuals of 0.00000 and a maximum memory of 0, which are not SHELXL's figures"
-                              % _at(r))
+            v.warnings.append("Warning: CGLS (%s): the iterations, the ratio of residuals and the maximum memory in the "
+                              "lines of each cycle are those of takanawa's own conjugate gradients, not SHELXL's figures "
+                              "(1, 0.00000 and 0 where takanawa solves the full matrix instead)" % _at(r))
         elif kw == "OMIT" and r.words and not all(insfile.is_number(w) for w in r.words):
             v.errors.append("takanawa does not support OMIT of atoms yet (%s)" % _at(r))
         elif kw == "OMIT" and len(r.words) == 3 and not all(float(w).is_integer() for w in r.words):
@@ -306,7 +305,7 @@ HKLF5_RESTRAINTS = ("DFIX", "DANG", "SADI", "SIMU", "ISOR", "DELU", "RIGU", "FLA
 HKLF5_AFIX = ("0", "13", "23", "33", "43", "137", "138", "147")
 #   - the instructions about the data, the cycles, the output and the atoms that every compared input has
 HKLF5_ACCEPTED = frozenset({
-    "TITL", "CELL", "ZERR", "LATT", "SYMM", "SFAC", "UNIT", "DISP", "FVAR", "WGHT", "L.S.", "SHEL", "OMIT", "MERG",
+    "TITL", "CELL", "ZERR", "LATT", "SYMM", "SFAC", "UNIT", "DISP", "FVAR", "WGHT", "L.S.", "CGLS", "SHEL", "OMIT", "MERG",
     "BASF", "HKLF", "END", "REM", "TEMP", "SIZE", "LIST", "FMAP", "PLAN", "GRID", "MORE", "BOND", "CONF", "HTAB", "MPLA", "RTAB",
     "TIME", "HOPE", "MOLE", "WPDB", "ACTA", "PART", "AFIX", "ANIS", "TWIN", "EQIV", "DAMP", "EXTI", "TWST", "ABIN",
     *HKLF5_RESTRAINTS})
@@ -324,9 +323,7 @@ def _check_hklf5(ins, verdict, after_hklf):
     # (a TWIN with HKLF 5 is `** ILLEGAL TWIN/HKLF COMBINATION **` whatever the TWIN is: job.refine_files stops with
     # it after the connectivity table, where SHELXL does)
     for r in before:
-        if r.keyword == "CGLS":
-            verdict.errors.append("takanawa does not support CGLS with HKLF 5 (%s)" % _at(r))
-        elif r.keyword in HKLF5_NOT_YET or (r.keyword not in HKLF5_ACCEPTED and r.keyword not in NOT_YET
+        if r.keyword in HKLF5_NOT_YET or (r.keyword not in HKLF5_ACCEPTED and r.keyword not in NOT_YET
                                             and r.keyword not in OUT_OF_SCOPE):
             verdict.errors.append("takanawa does not support %s with HKLF 5 yet (%s)" % (r.keyword, _at(r)))
         elif r.keyword == "AFIX" and (len(r.words) != 1 or r.words[0] not in HKLF5_AFIX):
@@ -439,7 +436,7 @@ def _check_twin(ins, verdict, after_hklf):
         if not osf > 0 or is_osf_one(osf):
             verdict.errors.append("TWIN with L.S. 0 and an overall scale factor (first FVAR) of 1.0 in single precision or not "
                                   "positive: shelxl estimates it, not verified yet")
-    blocked = {"EXTI", "SWAT", "XNPD", "CGLS"}
+    blocked = {"EXTI", "SWAT", "XNPD"}
     has_exti = any(id(r) not in after_hklf for r in ins.by_keyword("EXTI"))
     if has_exti:
         blocked.discard("EXTI")
@@ -580,7 +577,7 @@ def _check_abin(ins, verdict, after_hklf):
 
 # the instructions that change F or the way it is turned into Fc^2 that were not compared with ABIN (EXTI was: tests/shelxl/test_abin.py;
 # SWAT agreed at L.S. 0, but a refinement of its g and U with the data made for it was not compared; BASF goes with TWIN (the inversion twin)
-# and with HKLF 5, which are compared; CGLS is refused with HKLF 5 whatever it goes with)
+# and with HKLF 5, which are compared; CGLS with ABIN was not compared)
 ABIN_NOT_YET = ("SWAT", "BASF", "CGLS")
 
 
@@ -660,7 +657,9 @@ def _check_correction(ins, verdict, after_hklf, name, n_numbers, afix_codes, hfi
                                   "1.0 in single precision or not positive: shelxl estimates "
                                   "it, not verified yet" % name)
     codes = not plain_path or "codes" in not_plain
-    blocked = {"XNPD", "CGLS"} if plain_path else {"SUMP", "SAME", "XNPD", "EXYZ", "CGLS"}
+    blocked = {"XNPD"} if plain_path else {"SUMP", "SAME", "XNPD", "EXYZ"}
+    if name != "EXTI":
+        blocked.add("CGLS")
     blocked |= {word for word in not_plain if word in ("SUMP", "EXYZ")}
     for r in ins.records:
         if r.kind == lexer.INSTRUCTION and r.keyword in blocked and id(r) not in after_hklf:

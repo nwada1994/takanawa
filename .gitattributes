@@ -3,6 +3,7 @@ packaging/readme/*.txt text eol=lf
 packaging/licenses/** text eol=lf
 # the CUDA kernel and its PTX: the hash of product.cu in the header of the PTX is that of the file with LF line ends
 *.cu text eol=lf
+src/takanawa/cg.ptx text eol=lf
 src/takanawa/matrix.ptx text eol=lf
 src/takanawa/product.ptx text eol=lf
 src/takanawa/rows.ptx text eol=lf

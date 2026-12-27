@@ -845,7 +845,191 @@ TK_API void tk_add_tile_float(int64_t p, int64_t i0, int64_t i1, int64_t j0, int
     }
 }
 
-TK_API int64_t tk_version() { return 11; }
+// ---- conjugate gradients on the rows, without the normal matrix (cg.py, spec D-171) ----
+
+// The rows of a chunk in the order of the preconditioner's clusters: out[i][j] = design[i][order[j]].
+TK_API void tk_cg_order(int64_t n, int64_t p, const float *design, const int32_t *order, float *out) {
+    for (int64_t i = 0; i < n; i++) {
+        const float *RESTRICT from = design + i * p;
+        float *RESTRICT to = out + i * p;
+        for (int64_t j = 0; j < p; j++) to[j] = from[order[j]];
+    }
+}
+
+// The rows of a chunk of the conjugate gradients (n x p, float32, dI/dp; cg.py, spec D-171), in two passes over them.  In the
+// first, row i gets the correction of the calculated intensity, g[j] = design[j] factor[i] (a float times a double, rounded once,
+// as numpy's `design *= factor` of the full matrix does) plus values[k * n + i] in column columns[k]; yo += w fo g and
+// yc += w fc g; and the row is left as sqrt(w) g.  In the second the row r = sqrt(w) g - (sqrt(w) fc) beta, what the scale
+// factor's column does not take up of it where beta is near yc / sum w fc^2 (cg.py), is kept in `out` as 8-bit integers with a
+// scale for each column (to 1 part in 254 of the column's largest element in these n rows), a quarter of the bytes that every
+// product with the rows would read in float.  `squares` (p) gets the squares of the columns of sqrt(w) g added (float sums in the
+// chunk, as the product of a block of rows of the full matrix makes them).  `cross` (p) gets G^T (sqrt(w) fc) added, G the rows
+// as `out` and `scale` keep them: the sum of the cross term with the scale factor's column that the products with these rows need
+// (cg.py).  A column whose largest element is 1e-30 or less (its reciprocal is beyond float's range) is kept as zeros.  Returns 1
+// when there is no memory.
+TK_API int tk_cg_rows(int64_t n, int64_t p, float *design, const double *factor, int64_t n_extra, const int64_t *columns,
+                      const double *values, const double *w, const double *fo, const double *fc, double *yo, double *yc,
+                      int8_t *out, float *scale, double *squares, const double *beta, double *cross) {
+    float *largest = static_cast<float *>(malloc(static_cast<size_t>(p) * 4 * sizeof(float)));
+    if (!largest) return 1;
+    float *total = largest + p, *inverse = total + p, *along = inverse + p;
+    for (int64_t j = 0; j < p; j++) {
+        largest[j] = 0.0f;
+        total[j] = 0.0f;
+        along[j] = static_cast<float>(beta[j]);
+    }
+    for (int64_t i = 0; i < n; i++) {
+        float *RESTRICT row = design + i * p;
+        if (factor) {
+            const double c = factor[i];
+            TK_NO_ALIAS
+            for (int64_t j = 0; j < p; j++) row[j] = static_cast<float>(static_cast<double>(row[j]) * c);
+        }
+        for (int64_t k = 0; k < n_extra; k++)
+            row[columns[k]] = static_cast<float>(static_cast<double>(row[columns[k]]) + values[k * n + i]);
+        const double wo = w[i] * fo[i], wc = w[i] * fc[i];
+        const float root = static_cast<float>(sqrt(w[i]));
+        double *RESTRICT a = yo, *RESTRICT b = yc;
+        TK_NO_ALIAS
+        for (int64_t j = 0; j < p; j++) {
+            const double v = row[j];
+            a[j] += v * wo;
+            b[j] += v * wc;
+        }
+        float *RESTRICT top = largest, *RESTRICT sum = total;
+        const float *RESTRICT b1 = along;
+        const float s = static_cast<float>(sqrt(w[i]) * fc[i]);
+        TK_NO_ALIAS
+        for (int64_t j = 0; j < p; j++) {
+            const float u = row[j] * root, r = u - s * b1[j], size = r < 0 ? -r : r;
+            row[j] = u;
+            top[j] = size > top[j] ? size : top[j];
+            sum[j] += u * u;
+        }
+    }
+    for (int64_t j = 0; j < p; j++) {
+        const float top = largest[j];
+        inverse[j] = top > 1e-30f ? 127.0f / top : 0.0f;
+        scale[j] = top > 1e-30f ? top / 127.0f : 0.0f;
+        squares[j] += total[j];
+        total[j] = 0.0f;                    // (from here on: the sum of q sqrt(w) fc)
+    }
+    for (int64_t i = 0; i < n; i++) {
+        const float *RESTRICT row = design + i * p, *RESTRICT up = inverse;
+        int8_t *RESTRICT q = out + i * p;
+        float *RESTRICT sum = total;
+        const float *RESTRICT b1 = along;
+        const float s = static_cast<float>(sqrt(w[i]) * fc[i]);
+        TK_NO_ALIAS
+        for (int64_t j = 0; j < p; j++) {
+            const float x = (row[j] - s * b1[j]) * up[j];
+            const int32_t v = static_cast<int32_t>(x + (x < 0 ? -0.5f : 0.5f));
+            q[j] = static_cast<int8_t>(v);
+            sum[j] += static_cast<float>(v) * s;
+        }
+    }
+    for (int64_t j = 0; j < p; j++) cross[j] += static_cast<double>(total[j]) * static_cast<double>(scale[j]);
+    free(largest);
+    return 0;
+}
+
+// Vectors of 8 floats (two registers where the processor's are half as wide, with the same results): the accumulators of the
+// product below stay in registers, which the compiler does not make of arrays of lanes.
+typedef float tk_f8 __attribute__((vector_size(32)));
+typedef int32_t tk_i8 __attribute__((vector_size(32)));
+typedef int8_t tk_b8 __attribute__((vector_size(8)));
+
+// (the vectors go through references: a vector returned by value has another ABI without AVX, which GCC warns of)
+static inline __attribute__((always_inline)) void load8(tk_f8 &out, const float *p) {
+    __builtin_memcpy(&out, p, sizeof(out));
+}
+
+static inline __attribute__((always_inline)) void load8(tk_f8 &out, const int8_t *p) {
+    tk_b8 small;
+    __builtin_memcpy(&small, p, sizeof(small));
+    out = __builtin_convertvector(__builtin_convertvector(small, tk_i8), tk_f8);
+}
+
+static inline __attribute__((always_inline)) float lanes(const tk_f8 &low, const tk_f8 &high) {
+    float total = 0;
+    for (int l = 0; l < 8; l++) total += low[l];
+    for (int l = 0; l < 8; l++) total += high[l];
+    return total;
+}
+
+// y += sum_i g_i (g_i . v) over the rows g_i (n x p).  The dot products are in 16 lanes (the compiler may not add them in
+// another order), and four rows update y in one pass over it.
+template <class Element>
+static void gram_product(int64_t n, int64_t p, const Element *rows, const float *v, float *y) {
+    const int64_t q = p - p % 16;
+    int64_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        const Element *a = rows + i * p, *b = a + p, *c = b + p, *d = c + p;
+        tk_f8 a0 = {0}, a1 = {0}, b0 = {0}, b1 = {0}, c0 = {0}, c1 = {0}, d0 = {0}, d1 = {0};
+        for (int64_t j = 0; j < q; j += 16) {
+            tk_f8 x0, x1, g;
+            load8(x0, v + j);
+            load8(x1, v + j + 8);
+            load8(g, a + j); a0 += g * x0;
+            load8(g, a + j + 8); a1 += g * x1;
+            load8(g, b + j); b0 += g * x0;
+            load8(g, b + j + 8); b1 += g * x1;
+            load8(g, c + j); c0 += g * x0;
+            load8(g, c + j + 8); c1 += g * x1;
+            load8(g, d + j); d0 += g * x0;
+            load8(g, d + j + 8); d1 += g * x1;
+        }
+        float ta = lanes(a0, a1), tb = lanes(b0, b1), tc = lanes(c0, c1), td = lanes(d0, d1);
+        for (int64_t j = q; j < p; j++) {
+            ta += (float)a[j] * v[j]; tb += (float)b[j] * v[j]; tc += (float)c[j] * v[j]; td += (float)d[j] * v[j];
+        }
+        for (int64_t j = 0; j < q; j += 8) {
+            tk_f8 o, ga, gb, gc, gd;
+            load8(o, y + j);
+            load8(ga, a + j);
+            load8(gb, b + j);
+            load8(gc, c + j);
+            load8(gd, d + j);
+            o += (ta * ga + tb * gb) + (tc * gc + td * gd);
+            __builtin_memcpy(y + j, &o, sizeof(o));
+        }
+        for (int64_t j = q; j < p; j++)
+            y[j] += (ta * (float)a[j] + tb * (float)b[j]) + (tc * (float)c[j] + td * (float)d[j]);
+    }
+    for (; i < n; i++) {
+        const Element *a = rows + i * p;
+        tk_f8 a0 = {0}, a1 = {0};
+        for (int64_t j = 0; j < q; j += 16) {
+            tk_f8 g, x;
+            load8(g, a + j); load8(x, v + j); a0 += g * x;
+            load8(g, a + j + 8); load8(x, v + j + 8); a1 += g * x;
+        }
+        float t = lanes(a0, a1);
+        for (int64_t j = q; j < p; j++) t += (float)a[j] * v[j];
+        for (int64_t j = 0; j < p; j++) y[j] += t * (float)a[j];
+    }
+}
+
+// The product of the data's normal matrix, which is not formed, with v, over the rows of a chunk that tk_cg_rows made in blocks
+// of `block` rows (rows[i][j] = scales[i / block][j] * packed[i][j]): y += G^T (G v).  The bits do not depend on the threads: each
+// chunk of rows has its own y.  Returns 1 when there is no memory.
+TK_API int tk_cg_apply8(int64_t n, int64_t p, int64_t block, const int8_t *packed, const float *scales, const float *v, float *y) {
+    float *in = static_cast<float *>(malloc(static_cast<size_t>(p) * 2 * sizeof(float))), *out = in + p;
+    if (!in) return 1;
+    for (int64_t first = 0, k = 0; first < n; first += block, k++) {
+        const float *scale = scales + k * p;
+        for (int64_t j = 0; j < p; j++) {
+            in[j] = scale[j] * v[j];
+            out[j] = 0.0f;
+        }
+        gram_product(n - first < block ? n - first : block, p, packed + first * p, in, out);
+        for (int64_t j = 0; j < p; j++) y[j] += scale[j] * out[j];
+    }
+    free(in);
+    return 0;
+}
+
+TK_API int64_t tk_version() { return 13; }
 
 // The first 16 digits of the SHA-256 of this file when the library was built (scripts/build_native.sh).
 #ifndef TK_SOURCE

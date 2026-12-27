@@ -119,6 +119,12 @@ class OriginRows:
         if not self.has_floating_directions():
             return
         diagonal = np.asarray(normal_eqns.normal_matrix_packed_u().matrix_packed_u_diagonal(), dtype=float)
+        for row, strength in self.rows(diagonal, jacobian_transpose):
+            normal_eqns.add_equation(0, flex.double(row.tolist()), 1.0 / strength)
+
+    def rows(self, diagonal, jacobian_transpose):
+        """(row, strength) of every polar direction, one after the other, for the `diagonal` of the normal matrix before any of
+        them: the matrix gets row row^T / strength."""
         for direction in self.directions:
             t = translation(self.structure, jacobian_transpose, direction)
             if not t.any():
@@ -130,7 +136,7 @@ class OriginRows:
                     "the origin-fixing row of the direction (%s) has no strength: the data and the restraints do not "
                     "depend on any coordinate that moves along it; not verified"
                     % ", ".join("%g" % c for c in direction))
-            normal_eqns.add_equation(0, flex.double(row.tolist()), 1.0 / strength)
+            yield row, strength
 
 
 def rows_for(structure):

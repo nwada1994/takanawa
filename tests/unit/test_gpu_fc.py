@@ -22,6 +22,7 @@ def fake(monkeypatch):
     driver = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver(rows=True, solve=True))
     monkeypatch.setenv("TAKANAWA_GPU", "always")
     monkeypatch.setattr(gpu_fc, "FORCE", True)
+    monkeypatch.setattr(gpu_fc, "USED", dict.fromkeys(gpu_fc.USED, 0))      # (other tests of the process count in it too)
     yield driver
     gpu_fake.close(driver)
     assert not driver.violations

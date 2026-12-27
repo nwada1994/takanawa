@@ -48,15 +48,16 @@ def run(tmp_path, name="x", cycles=3, damp0=False, **kwargs):
 
 @pytest.fixture
 def spy(monkeypatch):
-    """The calls of the origin-fixing restraint that goes into the normal equations of a cycle."""
+    """The calls of the origin-fixing restraint that goes into the normal equations of a cycle (CGLS takes its rows without
+    adding them to a matrix, cg.py)."""
     calls = []
-    add_to = origin.OriginRows.add_to
+    rows = origin.OriginRows.rows
 
-    def spy_add_to(self, *args):
+    def spy_rows(self, *args):
         calls.append(1)
-        return add_to(self, *args)
+        return rows(self, *args)
 
-    monkeypatch.setattr(origin.OriginRows, "add_to", spy_add_to)
+    monkeypatch.setattr(origin.OriginRows, "rows", spy_rows)
     return calls
 
 

@@ -351,15 +351,17 @@ def test_a_run_that_makes_no_single_precision_product_does_not_touch_the_card(tm
 
 
 @needs_cpu_kernel
-def test_cgls_cycles_make_the_same_single_precision_product_and_go_to_the_card(tmp_path, monkeypatch):
-    """A CGLS cycle is solved by the full matrix as an L.S. cycle is (spec §8.1), so the product is made in single precision and
-    the card makes it too: CGLS is not one of the runs that leave the card alone."""
+def test_cgls_on_a_card_without_its_kernels_is_the_cpus_and_the_lst_says_so(tmp_path, monkeypatch):
+    """CGLS is solved by conjugate gradients without the normal matrix (cg.py): the product of the full matrix is not made, and a
+    card that does not take the kernels of the conjugate gradients (the fake) leaves the run to the CPU."""
     fake = gpu_fake.install(monkeypatch, gpu_fake.FakeDriver())
     monkeypatch.setattr(gpu, "SMALL", 1.0)
-    code, screen, lst, res = run(tmp_path, flags={"gpu": True},
-                                 edit=lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "CGLS 4", text.replace("ACTA\n", "")))
-    assert code == 0 and fake.launched >= 4
-    assert lst.count(" GPU: NVIDIA Fake 1 (product of the normal equations)") == 1 and "GPU: not used" not in lst
+    monkeypatch.setattr(gpu, "SMALL_CG", 1.0)
+    edit = lambda text: re.sub(r"(?m)^L\.S\. +\d+.*$", "CGLS 4", text.replace("ACTA\n", ""))      # noqa: E731
+    base = run(tmp_path / "plain", edit=edit)
+    code, screen, lst, res = run(tmp_path / "gpu", flags={"gpu": True}, edit=edit)
+    assert code == 0 and same_res(res, base[3]) and fake.launched == 0
+    assert lst.count(" GPU: not used, CGLS is solved on the CPU here") == 1
     gpu_fake.close(fake)
 
 
