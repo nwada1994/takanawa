@@ -222,7 +222,7 @@ def _reject_exponents(records):
         words = record.words
         if record.keyword == "SFAC":
             # The first field is an element label; the short form contains labels only.
-            words = words[1:] if len(words) > 1 and is_number(words[1]) else []
+            words = words[1:] if any(is_number(w) for w in words) else []
         for word in words:
             if _EXPONENT.fullmatch(word):
                 raise InsError(record, "D/E exponent %r is not allowed" % word)
@@ -247,6 +247,51 @@ def _floats(record, words):
 
 
 @dataclass
+class SfacLong:
+    """An SFAC line that writes the scattering factor of one element: `SFAC E a1 b1 a2 b2 a3 b3 a4 b4 c f' f" mu r wt`
+    (docs/findings/sfac-long.md).  The factor at theta is sum a_i exp(-b_i (sin theta / lambda)^2) + c; f', f'' are the
+    dispersion, mu the absorption cross section per atom in barn, r the covalent radius in Angstrom and wt the atomic
+    weight."""
+    label: str
+    a: tuple[float, float, float, float]
+    b: tuple[float, float, float, float]
+    c: float
+    fp: float
+    fdp: float
+    mu: float
+    radius: float
+    weight: float
+
+    @property
+    def f000(self):
+        """The factor at theta = 0: what SHELXL takes as the number of electrons of the element (F(000), RIGU)."""
+        return sum(self.a) + self.c
+
+
+def _sfac_long(ins, record):
+    """The entry of an SFAC line that has numbers: a name and 14 numbers.  SHELXL reads the name at any place; takanawa
+    reads it at the start (`ins.unsupported` otherwise)."""
+    names = [w for w in record.words if not is_number(w)]
+    if not names or not (names[0].lstrip("$")[:1].isalpha()):
+        raise ShelxError(record, "NO ELEMENT NAME FOR SFAC")
+    if len(names) != 1 or len(record.words) != 15:
+        raise ShelxError(record, "WRONG NUMBER OF NUMERICAL PARAMETERS")
+    name = names[0]
+    if name.startswith("$"):
+        raise ShelxError(record, "UNKNOWN ELEMENT %s IN SFAC INSTRUCTION" % name.lstrip("$").upper())
+    if record.words[0] != name:
+        message = "takanawa does not support SFAC with scattering factor coefficients after the first number yet"
+        if message not in ins.unsupported:
+            ins.unsupported.append(message)
+    values = _floats(record, [w for w in record.words if is_number(w)])
+    weight = values[13]
+    if weight <= 0:
+        raise ShelxError(record, "PARAMETER OUT OF RANGE")
+    return SfacLong(name, tuple(values[0:8:2]), tuple(values[1:8:2]), values[8], values[9], values[10], values[11],
+                    values[12], weight)
+
+
+@dataclass
 class Acta:
     """The ACTA instruction in force (the last one before HKLF; docs/findings/acta.md).  `two_theta_full` is its number, the
     2 theta of the CIF's full data in degrees (None: SHELXL's default); `nohkl` is the word that SHELXL 2025/1 reads and, as
@@ -268,6 +313,8 @@ class InsFile:
     symm: list[str] = field(default_factory=list)
     sfac: list[str] = field(default_factory=list)
     sfac_records: list[lexer.Record] = field(default_factory=list)
+    # the SFAC entries that have coefficients, by their position in `sfac` (from 0)
+    sfac_long: dict[int, SfacLong] = field(default_factory=dict)
     disp: dict[str, tuple[float, float]] = field(default_factory=dict)
     # the third number of each DISP line (mu, per atom), by the label as written
     disp_mu: dict[str, float] = field(default_factory=dict)
@@ -798,8 +845,10 @@ def resolve(records, apply_shared=True):
         elif kw == "SYMM":
             ins.symm.append(record.rest)
         elif kw == "SFAC":
-            if len(words) > 1 and is_number(words[1]):
-                ins.sfac.append(words[0].lstrip("$"))  # long form: label + coefficients
+            if any(is_number(w) for w in words):
+                entry = _sfac_long(ins, record)     # long form: name + coefficients
+                ins.sfac_long[len(ins.sfac)] = entry
+                ins.sfac.append(entry.label)
             else:
                 ins.sfac.extend(w.lstrip("$") for w in words)
             ins.sfac_records.append(record)

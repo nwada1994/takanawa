@@ -15,6 +15,7 @@ ACTA のある .ins では、精密化のあとに `name.cif` を書く。ACTA �
 ### 見出し、化学、空間群
 
 - データブロックは `data_` + 名前（空白は `_`）。
+- `_atom_type_scat_source`: 係数を書いた SFAC の元素では、SHELXL は（2018/3 の公開された CIF で）International Tables と書く。takanawa は入力の SFAC と書く（わざと違える所）。
 - `_chemical_formula_sum` は UNIT / Z。C、H、ほかはアルファベット順（C が無ければ全部アルファベット順）。整数は `I2`、端数は 2 桁（`C20.50`）。1 は数を書かない。
 - `_chemical_formula_weight` は `.lst` の cell weight / Z。`_chemical_formula_moiety` は `?`。
 - 空間群の 4 項目は、各番号の標準の設定（230 全部を SHELXL で確かめた）と、SHELXL が名前を出すその他の設定（P 1 n 1、P 1 21/n 1、I 1 a 1、P 21 21 2 の並べ替え、R の菱面体の軸など）。それ以外の設定と、原点の違う群は 4 つとも `?`。H-M は単斜晶の `1` を省き、origin choice の `:2` を省く。Hall は、cctbx と SHELXL が違う記号を使う 13 の群を表にした。番号が `?` のときは 1 桁右に書く。

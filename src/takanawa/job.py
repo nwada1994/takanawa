@@ -1057,9 +1057,9 @@ class _RestraintTables:
                         unverified_order = True
                 order = _adp_pair_order(sorted(selected), neighbours)
                 if kind == 'RIGU':
-                    from .fcf import atomic_number
-                    if any(abs(atomic_number(ins.atoms[a].element)
-                               - atomic_number(ins.atoms[b].element)) >= 8 for a, b in order):
+                    from .shelx import sfac
+                    if any(sfac.rigu_skips_zz(sfac.electrons(ins, ins.atoms[a].sfac - 1),
+                                              sfac.electrons(ins, ins.atoms[b].sfac - 1)) for a, b in order):
                         unverified_order = True
                 self.pair_order[kind] = {pair: n for n, pair in enumerate(order)}
         if unverified_order:

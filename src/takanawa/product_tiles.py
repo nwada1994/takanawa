@@ -298,6 +298,8 @@ class _Pool:
 def product(design, i0, i1, j0, j1, out):
     """`out` (i1 - i0 by j1 - j0, row-major) = the rows i0:i1 of design^T design, in the columns j0:j1: ssyrk/dsyrk (the upper
     triangle only is written) where the tile is on the diagonal, sgemm/dgemm above it.  A design of one tile is the whole product."""
+    if not out.size:            # (no parameter but OSF: the BLAS refuses a product of order 0 with a line of its own)
+        return
     n, p = design.shape
     size = design.itemsize
     single = design.dtype == np.float32

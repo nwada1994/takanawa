@@ -320,8 +320,7 @@ def adp_cell_scale(cell, record=None):
 
 def compile_rigu(ins, xs):
     """Compile verified RIGU pairs; the middle atom must be selected and anisotropic."""
-    from .shelx import connectivity
-    from .fcf import atomic_number
+    from .shelx import connectivity, sfac
     instructions = [i for i in source.read_instructions(ins) if i.keyword == 'RIGU']
     if not instructions:
         return ()
@@ -360,9 +359,9 @@ def compile_rigu(ins, xs):
                                         for_adp=True, include_shorter=True):
                     key = connectivity.pair_key(*pair)
                     if key not in pairs or sigma < pairs[key].sigma:
-                        z_a, z_b = (atomic_number(ins.atoms[ref.index].element) for ref in pair)
+                        z_a, z_b = (sfac.electrons(ins, ins.atoms[ref.index].sfac - 1) for ref in pair)
                         pairs[key] = AdpPair(pair, sigma, instruction.record, order,
-                                             skip_zz=abs(z_a - z_b) >= 8)
+                                             skip_zz=sfac.rigu_skips_zz(z_a, z_b))
     return tuple(pairs.values())
 
 

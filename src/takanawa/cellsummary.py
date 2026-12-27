@@ -74,11 +74,14 @@ def summary(ins):
         disp = {label.upper(): mu for label, mu in ins.disp_mu.items()}
         total = 0.0
         cell_wt = 0.0
-        for label, n in zip(ins.sfac, ins.unit):
-            symbol, mass = _element_and_mass(label)
+        for k, (label, n) in enumerate(zip(ins.sfac, ins.unit)):
+            entry = ins.sfac_long.get(k)        # a long SFAC line gives its own weight and mu (a DISP mu goes over it)
+            symbol, mass = _element_and_mass(label) if entry is None else (None, entry.weight)
             cell_wt += n * mass
             if label.upper() in disp:
                 total += n * disp[label.upper()]
+            elif entry is not None:
+                total += n * entry.mu
             else:
                 mu_rho = attenuation_coefficient.get_table(symbol).mu_rho_at_angstrom(ins.wavelength)
                 total += n * mu_rho * weight(symbol) / AVOGADRO * 1e24

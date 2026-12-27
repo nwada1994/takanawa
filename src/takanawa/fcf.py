@@ -34,6 +34,7 @@ import numpy as np
 from cctbx import miller
 
 from . import swat as swat_module
+from .shelx import sfac
 from .reflections import representative, representative_rows, representative_tuples
 
 # the centring vectors of LATT |n| in shelxl's order (the first is none)
@@ -241,11 +242,12 @@ def phase_degrees(z):
 def f000_from_unit(ins):
     """F(000) without the anomalous part, as shelxl takes it: the contents of the
     cell from the UNIT instruction (one number per SFAC entry, in SFAC order)
-    times the electrons of each element.  None when UNIT does not give one
-    number per SFAC entry: shelxl stops there (docs/findings/unit.md)."""
+    times the electrons of each element (of a long SFAC line, its factor at
+    theta = 0).  None when UNIT does not give one number per SFAC entry: shelxl
+    stops there (docs/findings/unit.md)."""
     if not ins.unit or len(ins.unit) != len(ins.sfac):
         return None
-    return sum(number * atomic_number(label) for label, number in zip(ins.sfac, ins.unit))
+    return sum(number * sfac.electrons(ins, k) for k, number in enumerate(ins.unit))
 
 
 def atomic_number(sfac_label):
@@ -284,8 +286,7 @@ def atom_contents(ins, xs, fvar=None):
 def f000_from_atoms(ins, xs):
     """F(000) from the atoms: the electrons of the atoms in the cell (atom_contents).
     Used when UNIT does not give the contents (see f000_from_unit)."""
-    total = sum(count * atomic_number(label)
-                for label, count in zip(ins.sfac, atom_contents(ins, xs)))
+    total = sum(count * sfac.electrons(ins, k) for k, count in enumerate(atom_contents(ins, xs)))
     return float(round(total))
 
 

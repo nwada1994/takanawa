@@ -369,7 +369,7 @@ class Writer:
         lines = ["loop_", " _atom_type_symbol", " _atom_type_description", " _atom_type_scat_dispersion_real",
                  " _atom_type_scat_dispersion_imag", " _atom_type_scat_source"]
         written = {label.upper() for label in self.ins.disp}
-        for label in self.ins.sfac:
+        for index, label in enumerate(self.ins.sfac):
             symbol = label[:1].upper() + label[1:].lower()
             values = None
             for scatterer in self.xs.scatterers():
@@ -387,12 +387,16 @@ class Writer:
             else:
                 texts = ["%9.4f" % value for value in values]
             lines.append(" '%s'  '%s'%s%s" % (symbol, symbol, *texts))
-            lines.append(" '%s'" % self.scattering_source(label, label.upper() in written))
+            lines.append(" '%s'" % self.scattering_source(index in self.ins.sfac_long, label.upper() in written))
         lines.append(" ")
         return lines
 
-    def scattering_source(self, label, from_disp):
-        """Where the scattering factor and f', f'' of an element came from (no ' or " in it: it stands between quotes)."""
+    def scattering_source(self, coefficients, from_disp):
+        """Where the scattering factor and f', f'' of an element came from (no ' or " in it: it stands between quotes).  With
+        `coefficients` (a long SFAC line) SHELXL names the International Tables all the same; takanawa names the input."""
+        if coefficients:
+            return "SFAC (f) and DISP (f-prime, f-double-prime) of the input" if from_disp else (
+                "SFAC of the input (f, f-prime, f-double-prime)")
         if from_disp:
             return "International Tables Vol C 6.1.1.4 (f), DISP (f-prime, f-double-prime)"
         return "International Tables Vol C 6.1.1.4 (f), Sasaki (f-prime, f-double-prime)"

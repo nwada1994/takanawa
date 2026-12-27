@@ -1434,7 +1434,7 @@ def choose(p, n, rows, workers):
     the rest of the run (`failed`)."""
     plan = PLAN
     plan.on_card = False
-    if plan.state == "cpu" or not wanted():
+    if plan.state == "cpu" or not wanted() or not p:        # (no parameter but OSF: no matrix to make)
         return None
     plan.sums += 1
     first = plan.state is None
@@ -1467,7 +1467,7 @@ def choose_final(p, n, rows, workers):
     no cycle (`L.S. 0`) and the card is for this matrix alone; and the card has not failed.  A failure of the card now (the Product
     cannot be made again, the memory) is `failed` (`_give_up` where nothing is known of the card yet), with its words."""
     first = PLAN.state is None
-    if not wanted() or PLAN.state == "cpu" or (first and PLAN.cycles != 0):
+    if not wanted() or not p or PLAN.state == "cpu" or (first and PLAN.cycles != 0):
         return None
     if first and PLAN.early:
         _give_up(NOT_FOUND % PLAN.early)

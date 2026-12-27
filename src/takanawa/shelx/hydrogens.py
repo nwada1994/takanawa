@@ -21,7 +21,7 @@ from cctbx.array_family import flex
 from scitbx.matrix import col
 
 from .. import listing
-from . import bonds, connectivity, hfix, hgeom, orientation
+from . import bonds, connectivity, hfix, hgeom, orientation, sfac
 from .insfile import OpenStars, ShelxMessages, display_name
 from .pairs import operations
 from .constraints import riding_hydrogen_type
@@ -63,7 +63,7 @@ class HeavyAtoms:
         conformers, exclusions = bonds.indices_for_riding(model)
         connectivity = smtbx.utils.connectivity_table(
             self.structure, conformer_indices=conformers.select(keep),
-            sym_excl_indices=exclusions.select(keep))
+            sym_excl_indices=exclusions.select(keep), radii=sfac.radii_by_type(model.ins))
         bonds.exclude_negative_symmetry(connectivity, [a.part for a in model.ins.atoms if keep[a.index]])
         self.table = connectivity.pair_asu_table.extract_pair_sym_table(
             skip_j_seq_less_than_i_seq=False, all_interactions_from_inside_asu=True)
@@ -584,7 +584,7 @@ def idealise_riding_hydrogens(model, heavy=None):
     trial = xs.deep_copy_scatterers()
     conformers, exclusions = bonds.indices_for_riding(model)
     connectivity = smtbx.utils.connectivity_table(
-        trial, conformer_indices=conformers, sym_excl_indices=exclusions)
+        trial, conformer_indices=conformers, sym_excl_indices=exclusions, radii=sfac.radii_by_type(model.ins))
     bonds.exclude_negative_symmetry(connectivity, [a.part for a in model.ins.atoms])
     bonds.prune(model.afix_groups, connectivity, [a.part for a in model.ins.atoms], heavy.pairs)
     reparametrisation = smtbx_constraints.reparametrisation(

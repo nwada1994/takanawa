@@ -25,7 +25,7 @@ from smtbx.refinement.constraints.occupancy import occupancy_pair_affine_constra
 from smtbx.refinement.constraints.rigid import rigid_rotatable_expandable_group
 from smtbx.refinement.constraints.site import shared_site
 
-from . import afix_shapes, bonds, connectivity, hfix, hydrogens, insfile, lexer, restraints
+from . import afix_shapes, bonds, connectivity, hfix, hydrogens, insfile, lexer, restraints, sfac
 from .constraints import riding_hydrogen_type
 from .model import (
     MIN_DISTANCE_SYM_EQUIV, RIDING_H_CONSTRAINTS, AfixGroup, FreeVariableLink,
@@ -375,9 +375,9 @@ def build(res_text, disp_defaults=None):
                          % (r.keyword, r.first_line))
         elif r.kind == lexer.INCLUDE:
             notes.append("include file at line %d is not read" % r.first_line)
-    if any(len(r.words) > 1 and insfile.is_number(r.words[1])
-           for r in ins.sfac_records):
-        raise NotImplementedError("SFAC with explicit scattering factors")
+    refused = sfac.problems(ins)
+    if refused:
+        raise NotImplementedError("; ".join(refused))
     for r in ins.by_keyword("OMIT"):
         if r.words and not all(insfile.is_number(w) for w in r.words):
             notes.append("OMIT of atoms at line %d is not applied" % r.first_line)
@@ -567,14 +567,20 @@ def build(res_text, disp_defaults=None):
                 c.kind in ('fv', 'fv_minus_1', 'fixed', 'zero') for c in atom.u):
             unsupported.append('takanawa does not support coded U on special positions yet '
                                '(%s)' % atom.label)
-    xs.scattering_type_registry(table="it1992")
+    if ins.sfac_long:
+        xs.scattering_type_registry(table="it1992", custom_dict=sfac.gaussians(ins))
+        # with every type written by the SFAC lines, no table would be recorded, and the registry would be made again
+        xs.set_scattering_table("it1992")
+    else:
+        xs.scattering_type_registry(table="it1992")
     links, occupancy_constraints = _free_variable_constraints(ins, xs)
     constraints.extend(occupancy_constraints)
     # the shared sites and U go first: smtbx wants them registered before the constraints that
     # use the atoms' parameters (riding hydrogens on a pivot whose site is shared)
     constraints[:0] = _shared_constraints(ins, xs)
-    disp = {xray_scattering.get_standard_label(label, exact=True): values
-            for label, values in ins.disp.items()}
+    disp = sfac.dispersion(ins)
+    disp.update({xray_scattering.get_standard_label(label, exact=True): values
+                 for label, values in ins.disp.items()})
     disp = apply_dispersion(xs, disp, disp_defaults, ins.wavelength, notes)
 
     a, b, c, d, e, f = ins.wght

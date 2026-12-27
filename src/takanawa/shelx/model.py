@@ -11,7 +11,7 @@ import smtbx.refinement.constraints.geometrical.hydrogens as smtbx_hydrogens
 import smtbx.utils
 from smtbx.refinement.constraints.rigid import rigid_riding_expandable_group
 
-from . import bonds
+from . import bonds, sfac
 from .constraints import (
     bonded_atoms, rigid_pivoted_rotatable_group_with_symmetry, rigid_rotatable_expandable_group_listed)
 
@@ -97,7 +97,8 @@ class ShelxModel:
         table = smtbx.utils.connectivity_table(
             self.xray_structure,
             conformer_indices=conformers,
-            sym_excl_indices=exclusions)
+            sym_excl_indices=exclusions,
+            radii=sfac.radii_by_type(self.ins))
         if self.ins is not None:
             bonds.exclude_negative_symmetry(table, [a.part for a in self.ins.atoms])
         bonds.prune(self.afix_groups, table, None if self.ins is None else [a.part for a in self.ins.atoms],
@@ -246,7 +247,7 @@ def align_riding_hydrogen_order(model):
     trial = xs.deep_copy_scatterers()
     conformers, exclusions = bonds.indices_for_riding(model)
     connectivity = smtbx.utils.connectivity_table(
-        trial, conformer_indices=conformers, sym_excl_indices=exclusions)
+        trial, conformer_indices=conformers, sym_excl_indices=exclusions, radii=sfac.radii_by_type(model.ins))
     if model.ins is not None:
         bonds.exclude_negative_symmetry(connectivity, [a.part for a in model.ins.atoms])
     reparametrisation = smtbx_constraints.reparametrisation(

@@ -13,7 +13,7 @@ import re
 from cctbx import sgtbx
 from cctbx.eltbx import covalent_radii
 
-from . import insfile, lexer, restraints
+from . import insfile, lexer, restraints, sfac
 from .pairs import operations
 from .restraints import AtomRef, IDENTITY
 
@@ -146,7 +146,8 @@ class Connectivity:
         self._site_ops = [tuple(symmetry.get(i).matrices()) for i in range(len(ins.atoms))]
         self._nodes = {}
         self.controls = read_controls(ins) if controls is None else controls
-        self.radii = [covalent_radii.table(a.element).radius() for a in ins.atoms]
+        # the radius of a long SFAC line is the line's own, else cctbx's for the element
+        self.radii = [sfac.radius(ins, a.sfac - 1) or covalent_radii.table(a.element).radius() for a in ins.atoms]
         self.bmax = [12] * len(ins.atoms)
         self.notes = [note for control in self.controls for note in control.notes]
         links = set()

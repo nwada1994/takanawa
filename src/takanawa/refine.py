@@ -287,7 +287,22 @@ def _unidentifiable(diagonal):
     return np.flatnonzero(diagonal < floor), floor
 
 
-def _regularize_unidentifiable_columns(packed, right_hand_side):
+def _small_by_units(affected, diagonal, keep):
+    """`affected` without the columns of `keep` that have a diagonal above 0.  EXTI's column is small by its units only: at
+    the wavelength of electrons (0.02 A) its derivative, which has lambda^3, leaves a diagonal 1e-15 of the largest one,
+    and SHELXL refines it (docs/findings/sfac-long.md)."""
+    return [j for j in affected if not (j in keep and diagonal[j] > 0)]
+
+
+def _columns_small_by_units(ls):
+    """The columns of the normal matrix of `ls` that `_small_by_units` is to leave (EXTI's)."""
+    extinction = ls.reparametrisation.extinction
+    if isinstance(extinction, xray.shelx_extinction_correction) and extinction.grad:
+        return (int(extinction.grad_index),)
+    return ()
+
+
+def _regularize_unidentifiable_columns(packed, right_hand_side, keep=()):
     """Project numerically zero columns out of the step, keeping finite covariance.
 
     Only N[j,j] < eps64 * n * max(diag(N)) is affected.  The retained block and
@@ -298,6 +313,7 @@ def _regularize_unidentifiable_columns(packed, right_hand_side):
     """
     diagonal = np.asarray(packed.matrix_packed_u_diagonal(), dtype=float)
     affected, floor = _unidentifiable(diagonal)
+    affected = _small_by_units(affected, diagonal, keep)
     size = diagonal.size
     for column in affected:
         for other in range(size):
@@ -342,6 +358,19 @@ class _NoOrder:
 
     def __getattr__(self, name):
         return getattr(self._real, name)
+
+
+class _ShiftLimitWithoutAtoms(normal_eqns_solving.naive_iterations_with_damping_and_shift_limit):
+    """scitbx's solver where no parameter of an atom is refined (OSF with EXTI, BASF or SWAT only): scitbx takes the largest
+    shift/su of the atoms' parameters for its test of convergence, and stops with an error on none of them."""
+
+    def do_scale_shifts(self, limit_shift_over_su):
+        x = self.non_linear_ls.step()
+        esd = self.non_linear_ls.covariance_matrix().matrix_packed_u_diagonal()
+        largest = flex.max(flex.abs(x / flex.sqrt(esd)))
+        if largest > limit_shift_over_su:
+            x *= limit_shift_over_su / largest
+        return False
 
 
 def _stable_least_squares(*args, defer_base=False, **kwargs):
@@ -452,7 +481,7 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
                     self.reparametrisation.asu_scatterer_parameters)
                 if not getattr(self, 'linear_transform', None):
                     self.regularized_columns = _regularize_unidentifiable_columns(
-                        self.normal_matrix_packed_u(), self.opposite_of_gradient())
+                        self.normal_matrix_packed_u(), self.opposite_of_gradient(), _columns_small_by_units(self))
             return result
 
         def _build_on_card(self, matrix, rhs, restraint_rows):
@@ -462,13 +491,15 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
             if not matrix.place(restraint_rows):
                 matrix.bring_back(self)
                 return False
-            affected, floor = _unidentifiable(matrix.assemble(self, rhs, restraint_rows))
+            diagonal = matrix.assemble(self, rhs, restraint_rows)
+            affected, floor = _unidentifiable(diagonal)
+            affected = _small_by_units(affected, diagonal, _columns_small_by_units(self))
             if matrix.project(self, affected, floor):
                 self.card_matrix = matrix
             else:                                       # (no memory for the projection: the host's, on the matrix as it is)
                 matrix.bring_back(self)
                 self.regularized_columns = _regularize_unidentifiable_columns(
-                    self.normal_matrix_packed_u(), self.opposite_of_gradient())
+                    self.normal_matrix_packed_u(), self.opposite_of_gradient(), _columns_small_by_units(self))
             return True
 
         def evaluate_restraints(self, objective_only):
@@ -1501,10 +1532,15 @@ class Refinement:
         # (1 + damp/1000) times itself, as SHELXL does it (docs/findings/damp.md)
         reduced_summary = None
         solve_started = time.perf_counter()
-        if self._linear_transform is None:
-            iterations = normal_eqns_solving.naive_iterations_with_damping_and_shift_limit(
-                ls, n_max_iterations=1, damping_value=self.damping / 1000,
-                max_shift_over_esd=self.limse)
+        if self._linear_transform is None and not self.reparametrisation.n_independents:
+            # OSF alone: nothing to solve for (the scale factor is found in the build), and scitbx's solver cannot do it
+            ls.build_up()
+            ls.solve()
+            full_step = ls.step()
+        elif self._linear_transform is None:
+            solver = (normal_eqns_solving.naive_iterations_with_damping_and_shift_limit
+                      if self._last_cycle[1].n_cols else _ShiftLimitWithoutAtoms)
+            iterations = solver(ls, n_max_iterations=1, damping_value=self.damping / 1000, max_shift_over_esd=self.limse)
             # (the journal of the iterations and the iterations refer to each other: a cycle that would keep `ls`, with its normal matrix
             # (175 MB for 6600 parameters), until the cyclic collector comes by)
             if hasattr(iterations, "non_linear_ls"):
@@ -1637,10 +1673,11 @@ class Refinement:
             return
         cycle.parameters, cycle.correlation = parameters, correlation
         osf = next((p for p in parameters if p.label == "OSF"), None)
-        if osf is None or cycle.mean_shift_over_su is None:
+        if osf is None:
             return
-        cycle.mean_shift_over_su = (cycle.mean_shift_over_su * terms + abs(osf.shift)) / (terms + 1)
-        if abs(osf.shift) > cycle.max_shift_over_su:
+        # (no mean and no largest shift where OSF is the only parameter: they are OSF's)
+        cycle.mean_shift_over_su = ((cycle.mean_shift_over_su or 0) * terms + abs(osf.shift)) / (terms + 1)
+        if cycle.max_shift_over_su is None or abs(osf.shift) > cycle.max_shift_over_su:
             cycle.max_shift_over_su = abs(osf.shift)
             cycle.max_shift_signed = osf.shift
             cycle.max_shift_parameter = ("OSF", "")
@@ -1970,6 +2007,8 @@ class Refinement:
             change = s.u_iso_or_equiv(uc) - ueq0
             if abs(change) > abs(du):
                 du, du_atom = change, labels[i]
+        if not self._last_cycle[1].n_cols:
+            du = None           # (nothing of an atom is refined: SHELXL writes no 'Max. dU')
         return {"max_displacement": move, "max_displacement_atom": move_atom,
                 "max_du": du, "max_du_atom": du_atom}
 
@@ -1979,7 +2018,7 @@ class Refinement:
         not among them: smtbx solves the scale apart; `_make_cycle_tables` adds it for the listing."""
         x = ls.step()
         if x.size() == 0:
-            return {"terms": 0, "mean_shift_over_su": None, "max_shift_over_su": None,
+            return {"terms": self.n_unused_free_variables, "mean_shift_over_su": None, "max_shift_over_su": None,
                     "max_shift_signed": None, "max_shift_parameter": ("", "")}
         esd = ls.covariance_matrix().matrix_packed_u_diagonal()
         ratio = x / (flex.sqrt(esd) * self.su_scale() / ls._scale)

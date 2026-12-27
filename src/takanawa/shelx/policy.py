@@ -20,7 +20,7 @@ import re
 import numpy as np
 
 from .. import swat as swat_module
-from . import hfix, insfile, lexer
+from . import hfix, insfile, lexer, sfac
 from .insfile import _WGHT_DEFAULTS
 from .write_res import WGHT_F_TOLERANCE
 
@@ -861,9 +861,7 @@ def _check_nrf(ins, v):
 
 
 def _check_settings(ins, v):
-    if any(len(r.words) > 1 and insfile.is_number(r.words[1]) for r in ins.sfac_records):
-        v.errors.append("takanawa does not support SFAC with scattering factor "
-                        "coefficients yet")
+    v.errors.extend(sfac.problems(ins))
     if is_hklf5(ins):
         # MERG is read and changed to 0 for HKLF 5, as SHELXL does (reflections are never merged)
         if ins.merg not in (0, 1, 2, 3, 4):

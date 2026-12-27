@@ -5,7 +5,7 @@ from cctbx import sgtbx
 from cctbx.eltbx import covalent_radii
 
 from . import listing
-from .shelx import insfile
+from .shelx import insfile, sfac
 from .shelx.pairs import operations
 from .shelx.restraints import IDENTITY
 
@@ -275,8 +275,9 @@ def connectivity_lines(graph, operators=None, notes=None):
     name = operators.name
     # SHELXL fills the heading with spaces to 119 characters
     lines = [(' Covalent radii and connectivity table for  ' + ins.title).ljust(119)]
-    for element in ins.sfac:
-        radius, known = covalent_radius(element)
+    for k, element in enumerate(ins.sfac):
+        own = sfac.radius(ins, k)
+        radius, known = covalent_radius(element) if own is None else (own, True)
         if not known and notes is not None:
             add_note(notes, 'has no radius for the SFAC label (0.000 written)', element)
         lines.append(' %-4s %7.3f' % (element, radius))

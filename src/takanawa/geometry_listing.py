@@ -14,7 +14,7 @@ import numpy as np
 from cctbx import geometry, sgtbx
 
 from . import bond_listing, listing
-from .shelx import insfile, restraints
+from .shelx import insfile, restraints, sfac
 from .shelx.pairs import operations
 from .shelx.restraints import AtomRef, IDENTITY
 
@@ -688,7 +688,8 @@ def find_hydrogen_bonds(graph, donors=None, unverified=None):
     ins = graph.ins
     uc = graph.structure.unit_cell()
     donors = hydrogen_donors(graph) if donors is None else donors
-    reach = max(HTAB_RADII.values()) + HTAB_REACH + HTAB_BAND
+    own = sfac.radii_by_type(ins)      # a long SFAC line gives the acceptor's radius
+    reach = max([*HTAB_RADII.values(), *own.values()]) + HTAB_REACH + HTAB_BAND
     contacts = contacts_of_hydrogens(graph, donors, reach)
     bonds, near = [], []
     for h, row in contacts.items():
@@ -700,7 +701,7 @@ def find_hydrogen_bonds(graph, donors=None, unverified=None):
                 continue
             if j == d and op.is_unit_mx():
                 continue
-            limit = HTAB_RADII.get(element, graph.radii[j]) + HTAB_REACH
+            limit = (sfac.radius(ins, acceptor.sfac - 1) or HTAB_RADII.get(element, graph.radii[j])) + HTAB_REACH
             if d_ha >= limit + HTAB_BAND:
                 continue
             ref = AtomRef(j, op.as_xyz(), acceptor.part)

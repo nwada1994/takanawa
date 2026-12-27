@@ -11,6 +11,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 - [`command-line.md`](command-line.md): SHELXL's command-line behaviour and what it writes on errors, including file names and exit codes. (I-15)
 - [`acta.md`](acta.md): What SHELXL does with an ACTA (it works as if BOND, FMAP 2 and LIST 4 were given, counts the second column of the reflection statistics at the d of the CIF's full data, and stops for CGLS, L.S. 0 and an FMAP other than 2), the reading of its numbers, how takanawa follows it, and what is left out with a general twin (the FMAP 2) and why. (issue #9, D-148)
 - [`frag-lines.md`](frag-lines.md): Which instructions SHELXL rejects inside a FRAG ... FEND block, and how the block is kept in .res. (step 13)
+- [`sfac-long.md`](sfac-long.md): The long form of SFAC (coefficients of the scattering factor): how SHELXL reads it and where each number acts, what takanawa accepts, and EXTI at the wavelength of electrons (a column that D-50 had dropped; SHELXL's smaller steps and su); also lines with a = 0 or f(0) = 0, and a refinement with no atom parameter. (issue #11, D-167, D-170)
 - [`syntax.md`](syntax.md): How SHELXL reads instruction names, bracketed standard uncertainties and the number of values each instruction takes. (D-23)
 - [`unit.md`](unit.md): The UNIT instruction: SHELXL's warnings for cell contents, the F(000) value, and the errors for missing or repeated UNIT.
 

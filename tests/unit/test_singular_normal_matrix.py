@@ -29,6 +29,17 @@ def test_zero_column_gets_a_scale_invariant_machine_precision_floor(scale):
                            rhs) == pytest.approx([.25, .5, 0])
 
 
+def test_a_column_that_is_small_by_its_units_is_kept():
+    # EXTI at the wavelength of electrons (lambda^3): below the floor, but not a direction that cannot be told apart
+    matrix = flex.double([4, 0, 0, 2, 0, 1e-20])
+    rhs = flex.double([1, 1, 1e-21])
+    assert _regularize_unidentifiable_columns(matrix, rhs, keep=(2,)) == ()
+    assert list(matrix) == [4, 0, 0, 2, 0, 1e-20] and list(rhs) == [1, 1, 1e-21]
+    # a column with no derivative at all is projected out all the same
+    matrix = flex.double([4, 0, 0, 2, 0, 0])
+    assert _regularize_unidentifiable_columns(matrix, flex.double([1, 1, 0]), keep=(2,)) == (2,)
+
+
 def test_an_identifiable_normal_matrix_is_unchanged_exactly():
     matrix = flex.double([4, .2, .1, 2, .3, 1])
     rhs = flex.double([1, 2, 3])
@@ -100,7 +111,7 @@ def test_an_ordinary_refinement_is_identical_without_regularization(tmp_path, mo
     assert stable.refinement.ls.regularized_columns == ()
     # Change only regularization, keeping the same BLAS-3 accumulation. The
     # independent BLAS-2 reference is covered in test_blas3_product.py.
-    monkeypatch.setattr(refine, "_regularize_unidentifiable_columns", lambda packed, rhs: ())
+    monkeypatch.setattr(refine, "_regularize_unidentifiable_columns", lambda packed, rhs, keep=(): ())
     original = job.refine_files(tmp_path / "x.ins", n_cycles=3)
     assert stable.final == original.final
     for before, after in zip(stable.cycles, original.cycles):

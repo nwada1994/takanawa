@@ -262,9 +262,10 @@ def dispersion_from_cif(text):
 
 def with_disp(ins_text, disp):
     """The .ins with DISP $El f' f'' 0 for every SFAC element without one,
-    inserted before UNIT."""
+    inserted before UNIT.  An element of a long SFAC line has its own f', f''
+    and mu (a DISP line would go over them)."""
     ins = insfile.read(ins_text)
-    have = {k.upper() for k in ins.disp}
+    have = {k.upper() for k in ins.disp} | {e.label.upper() for e in ins.sfac_long.values()}
     by_upper = {k.upper(): v for k, v in disp.items()}
     lines = ["DISP $%s %.4f %.4f 0" % (el, *by_upper[el.upper()]) for el in ins.sfac
              if el.upper() not in have and el.upper() in by_upper]

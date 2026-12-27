@@ -356,7 +356,7 @@ def compare(ins_text, hkl_text, workdir, name="cmp", mem=None, experimental_twin
     workdir = Path(workdir)
     result = Comparison(name)
     ins = insfile.read(ins_text)
-    have = {k.upper() for k in ins.disp}
+    have = {k.upper() for k in ins.disp} | {e.label.upper() for e in ins.sfac_long.values()}
     if any(el.upper() not in have for el in ins.sfac):
         disp = learn_disp(ins_text, hkl_text, workdir / "disp", name, mem=mem, fab_text=fab_text)
         ins_text = shelxl.with_disp(ins_text, disp)

@@ -13,6 +13,7 @@ from cctbx import sgtbx
 from takanawa import __version__, cif_writer, job, native_rows
 from takanawa.shelx import build
 
+import sfac_inputs
 from test_build import RES
 from test_job import write_hkl
 
@@ -279,6 +280,20 @@ def run_with_a_centre(tmp_path, *lines):
     (tmp_path / "x.ins").write_text(text)
     assert job.run(str(tmp_path / "x"), threads=1, stream=io.StringIO()) == 0
     return block(tmp_path)[0]
+
+
+def test_the_source_of_written_scattering_factors_is_the_input(tmp_path):
+    sfac = next(line for line in RES.splitlines() if line.startswith("SFAC "))
+    elements = sfac.split()[1:]
+    assert "C" in elements
+    text = RES.replace(sfac, "\n".join(sfac_inputs.long_line(e, 0.01, 0.02, 11.5) if e == "C" else "SFAC " + e for e in elements))
+    text = re.sub(r"(?m)^DISP C .*\n", "", text).replace("WGHT 0.05 1.2", "WGHT 0")
+    write_hkl(build.build(text), tmp_path / "x.hkl")
+    (tmp_path / "x.ins").write_text(text.replace("FVAR 1.0 0.7", "L.S. 1\nACTA\nFVAR 1.0 0.7"))
+    assert job.run(str(tmp_path / "x"), threads=1, stream=io.StringIO()) == 0
+    cif = (tmp_path / "x.cif").read_text(encoding="latin-1").split("_shelx_res_file")[0]
+    assert cif.count("'SFAC of the input (f, f-prime, f-double-prime)'") == 1
+    assert re.search(r"'C'  'C' +0\.0100 +0\.0200", cif)
 
 
 def test_takanawa_writes_no_line_of_more_than_80_characters(tmp_path):

@@ -580,7 +580,7 @@ def run_both(ins_text, hkl_text, workdir, name, mem="2g", fab_text=None, shelxl_
     ShelxlStopped if shelxl does not go through, unless `shelxl_may_stop` (a run where it is to stop)."""
     workdir = Path(workdir)
     ins = insfile.read(ins_text)
-    have = {k.upper() for k in ins.disp}
+    have = {k.upper() for k in ins.disp} | {e.label.upper() for e in ins.sfac_long.values()}
     if any(el.upper() not in have for el in ins.sfac):
         disp = compare.learn_disp(ins_text, hkl_text, workdir / "disp", name, mem=mem, fab_text=fab_text)
         ins_text = shelxl.with_disp(ins_text, disp)

@@ -5,6 +5,7 @@ The restraints are made from the connectivity of the structure (the atoms of PAR
 targets are the present distances moved by a little, so that every restraint pulls.  Nothing here depends on one structure.
 """
 
+import os
 from pathlib import Path
 
 from takanawa.dev import cifref
@@ -157,7 +158,9 @@ def converged(ins_text, hkl_text, directory, cycles=40, fab_text=None, mem="2g")
     (pre / "pre.fab").unlink(missing_ok=True)
     if fab_text is not None:
         (pre / "pre.fab").write_text(fab_text, encoding="latin-1")
-    shelxl.run_finished(pre, "pre", flags=("-t1",), mem=mem)
+    # (a starting point only, up to 40 cycles of a large structure: with one thread it held up the slow suite for half an hour)
+    threads = min(4, os.cpu_count() or 1)
+    shelxl.run_finished(pre, "pre", flags=("-t%d" % threads,), mem=mem)
     return (pre / "pre.res").read_text(encoding="latin-1")
 
 
