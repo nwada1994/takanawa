@@ -14,7 +14,7 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 | 2442 | 103 | 26 | 19 | 5.2 |
 | 6611, many restraints | 1081 | 245 | 156 | 26 |
 
-Below about 800 parameters SHELXL is still faster, by less than a second. (The one file takes up to 0.1 s more than these times, which are those of the Python version.)
+Below about 800 parameters SHELXL is still faster, by less than a second. (These are the times of the Python version; the one file takes 0.1 to 0.6 s more.)
 
 **`takanawa name --gpu`: the normal equations on an NVIDIA card.** The rows of the normal matrix (F and its derivatives, the weights, the corrections for extinction and SWAT, twins and HKLF 5 data), their product and the solution of each cycle are made on the card, in single precision with safeguards that go back to double precision on the CPU. The refined values are those of a run without `--gpu` to far less than their s.u.
 

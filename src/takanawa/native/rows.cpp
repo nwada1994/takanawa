@@ -30,7 +30,8 @@
 #define RESTRICT __restrict__
 #endif
 // GCC does not vectorise the loops of the derivatives (eleven arrays, some of them of one block of memory: it does not see
-// that they do not overlap) without this; clang does.  The loops are element by element, so the bits are the same.
+// that they do not overlap) without this, and up to GCC 14 not the loop of the waves of the atoms in single precision (a tenth of a
+// run); clang does.  The loops are element by element, so the bits are the same.
 #if defined(__GNUC__) && !defined(__clang__)
 #define TK_NO_ALIAS _Pragma("GCC ivdep")
 #else
@@ -426,6 +427,7 @@ TK_API int tk_rows_single(const Model *m, int64_t n, const int32_t *hkl, const d
                          d3 = hd * Rd[2] + kd * Rd[5] + ld * Rd[8];
             const double dt = hd * Td[0] + kd * Td[1] + ld * Td[2];
             const double *RESTRICT xd = m->x, *RESTRICT yd = m->y, *RESTRICT zd = m->z;
+            TK_NO_ALIAS
             for (int64_t j = 0; j < na; j++) {
                 R a = q11 * u[j] + q22 * u[pad + j] + q33 * u[2 * pad + j] + q12 * u[3 * pad + j]
                     + q13 * u[4 * pad + j] + q23 * u[5 * pad + j];
@@ -437,6 +439,7 @@ TK_API int tk_rows_single(const Model *m, int64_t n, const int32_t *hkl, const d
             const R *RESTRICT w = wf, *RESTRICT ui = uif;
             if (m->any_iso) {
                 const R b = -TWO_PI_SQ_F * static_cast<R>(d_star_sq[i]);
+                TK_NO_ALIAS
                 for (int64_t j = 0; j < na; j++) {
                     R re, im;
                     wave(0.0f, clamp(b * ui[j]), re, im);
