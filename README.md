@@ -37,7 +37,7 @@ section 5 lists every instruction and its state.
 ## How close it is to SHELXL
 
 The 18 structures of `tests/data/cod/` (from the Crystallography Open Database, 3 to 515 parameters, centrosymmetric,
-chiral and polar) were refined by takanawa 0.4.0 and by SHELXL from the same `.ins` and `.hkl`, with 10 cycles and the
+chiral and polar) were refined by takanawa 0.5.0 and by SHELXL from the same `.ins` and `.hkl`, with 10 cycles and the
 same DISP values:
 
 | Value | Largest difference in the 18 structures |
@@ -53,16 +53,19 @@ each of 4 polar structures (up to about 0.0002 Å). `env/bin/python -m pytest -m
 Wall time in seconds of the released program and of SHELXL 2025/1 on the same Linux PC (AMD Ryzen 5 3500, 6 cores,
 Ubuntu 26.04, both with `-t6`), median of 5 runs:
 
-| Structure | Parameters | Reflections | L.S. | takanawa 0.4.0 | SHELXL |
-|---|---:|---:|---:|---:|---:|
-| COD 2243923 | 67 | 1051 | 10 | 0.6 | 0.2 |
-| COD 2244034 | 344 | 4420 | 20 | 1.4 | 0.4 |
-| COD 2023249 | 515 | 7726 | 20 | 2.1 | 0.9 |
-| CCDC 2333601 (crystalline sponge) | 1529 | 30485 | 10 | 8.8 | 14 |
-| CCDC 2506278 | 2442 | 89240 | 10 | 29 | 103 |
+| Structure | Parameters | Reflections | L.S. | takanawa 0.5.0 | with `--gpu` | SHELXL |
+|---|---:|---:|---:|---:|---:|---:|
+| COD 2243923 | 67 | 1051 | 10 | 0.4 | | 0.2 |
+| COD 2244034 | 344 | 4420 | 20 | 0.9 | | 0.4 |
+| COD 2023249 | 515 | 7726 | 20 | 1.3 | | 0.9 |
+| COD 2020017 | 824 | 13146 | 10 | 2.2 | 1.4 | 2.0 |
+| CCDC 2333601 (crystalline sponge) | 1529 | 30485 | 10 | 5.3 | 2.8 | 14 |
+| CCDC 2506278 | 2442 | 89240 | 10 | 19 | 5.4 | 103 |
+| CCDC 2530724 (many restraints; one run without `--gpu` and of SHELXL) | 6611 | 118601 | 10 | 155 | 26 | 1081 |
 
-SHELXL is faster on small structures, takanawa on large ones. How much depends on the processor: on an Apple M1
-(8 threads) the last structure takes 27 s, and SHELXL 64 s. `scripts/dev/time_readme.py` measures the table.
+`--gpu` uses a GeForce GTX 1080 Ti ([below](#usage)). Without a card SHELXL is faster up to about 800 parameters, by less than
+a second, and takanawa on larger structures. How much depends on the processor: on an Apple M1 (8 threads) CCDC 2506278 takes
+22 s, and SHELXL 64 s. `scripts/dev/time_readme.py` measures the table.
 
 ## Download
 
@@ -87,7 +90,7 @@ The program is not signed, so the system asks about it once. On macOS a download
 `xattr -d com.apple.quarantine takanawa` once, and a copy that Terminal fetches needs nothing:
 
 ```sh
-curl -L https://github.com/nwada1994/takanawa/releases/download/v0.4.0/takanawa-0.4.0-applesilicon.tar.gz | tar xz
+curl -L https://github.com/nwada1994/takanawa/releases/download/v0.5.0/takanawa-0.5.0-applesilicon.tar.gz | tar xz
 ```
 
 On Windows SmartScreen asks once ("More info", then "Run"). The Windows zip does not contain Microsoft's Visual C++ run-time:
@@ -97,7 +100,7 @@ library (libquadmath on macOS and Linux x86_64), its complete source as
 `takanawa-<version>-<platform>-lgpl-sources.tar.gz`.
 
 The oldest macOS and glibc are the versions that the program files declare (macOS 11.0
-and glibc 2.17 for 0.1.0 to 0.4.0; the text of the release has them). Each program has been tried on the
+and glibc 2.17 for 0.1.0 to 0.5.0; the text of the release has them). Each program has been tried on the
 system it was built on (macOS 15 for Apple Silicon, Ubuntu 22.04 for Linux), and the Windows one also on Windows 11 with
 an Intel processor and from Olex2 1.5, but not on the oldest system.
 
