@@ -115,8 +115,9 @@ HFIXも仮のiotbx restraintも切り替えていない。policyのCONN/BIND/FRE
   正のPART同士のBINDはDELUにも効く。3つのPART組の対照で確認。
 - **CONNの半径の状態**: 0単独は既定半径を保ち、小さい半径を指定した後の0/省略も
   その小さい半径を保つ。`conn_radius_{zero,small,omitted_after_small,zero_after_small}`。
-- **範囲**: `CONN 0 C2 > C4`は対象3原子の結合を消す。残基をまたぐ明示 `_0` の形は未対応。
-  SHELXLは今回の `residue_range` を警告付きで部分適用したが、こちらは明示エラーにする。
+- **範囲**: `CONN 0 C2 > C4`は対象3原子の結合を消す。`residue_range` (`CONN 0 C2_1 > C5_0`) は、SHELXL が
+  `Unknown atom` を出して始まりの原子だけに当てる。takanawa も同じに読み、結合表と ADP の対が一致する
+  (2026-12-27 までは明示エラー。CONN の名前の読み方は `restraint-names.md`)。
 - **I-4**: PART 0の親とH、共通の隣1個、PART 1/2の隣各1個のAFIX 43。
   `i4_positive` はPART 1、番号を入れ替えた `i4_reordered` は新しいPART 1、
   −1/+2にした `i4_signed` は+2を使った。「符号付き最小」や「ファイル順先頭」ではない。
@@ -149,7 +150,7 @@ SIMUはdmaxと末端σも点検し、重なるSIMUはiotbxが二重に重みを�
 
 まだ受け付けない形: HFIX/riding/配置AFIXとの併用、実際にiotbxの対/末端σが異なる
 ADPとの併用、重なるSIMUとの併用、CONNの負/非整数bmax・負r・対称像・数字なし/名前なし、
-BIND/FREEの両方がEQIVの形、CONNの残基横断 `_0` の形。
+BIND/FREEの両方がEQIVの形、CONNの残基横断 `_0` の形（CONN は 0.6.0 で SHELXL と同じく通るようになった。`restraint-names.md`）。
 後3種の不正な形以外に、SHELXLが受理するのに意図して拒否する形も含む。
 従来の異なる正PARTのDELU/RIGUの見張りも維持したので、BINDで許したその組合せも
 仮のiotbxの間は製品で拒否する。

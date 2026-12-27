@@ -2,6 +2,44 @@
 
 The text under a version goes into the notes of its GitHub release (scripts/dev/release_notes.py).
 
+## 0.6.0
+
+**`ACTA` writes name.cif**, with the items that SHELXL writes, the `.res` and the `.hkl`. An item that takanawa cannot give is `?`, with a warning. The absorption coefficient (mu) is computed with the values of NIST and differs a little from SHELXL's.
+
+**Corrected: 0.5.0 gave another result than SHELXL without a message.** Run a structure again if it has one of these:
+
+- `SIMU` that names H or D atoms (by name, `$H`, or at the start of a range): they were left out, and are restrained now. An H atom at the end of a range is not restrained, as in SHELXL.
+- `SIMU`, `RIGU`, `DELU` and `ISOR` with an element (`$C`) in a structure with residues. Without a suffix they take the atoms of all residues (0.5.0: of residue 0), with `_n` those of residue 0 (0.5.0: of residue n), and with a class or `*` none (0.5.0: of each residue).
+- `SIMU`, `RIGU`, `DELU` and `ISOR` without atom names, with `_0`, or with `_n` where residue n has no atom other than H: they apply to all atoms (0.5.0: the atoms of residue 0, or none).
+- `SADI` and `CHIV` with a class or `*` when a residue lacks one of the names: only the pairs with the name (`SADI`) or the name (`CHIV`) are left out (0.5.0: the whole residue).
+- A residue number on an atom name of a line with a class or `*`, as `DFIX_LIG 1.5 C1_1 C2`: it is not used, and the name is the atom of each residue that the line is applied to (0.5.0: the atom of the residue of the number). This is so for `DFIX`, `DANG`, `SADI`, `CHIV`, `DELU`, `SIMU`, `RIGU`, `ISOR`, `EADP`, `EXYZ`, `BIND`, `FREE`, `CONF`, `RTAB`, `MPLA`, `HTAB` and `FLAT` (where 0.5.0 stopped), and each such line gets a warning. `SAME`, `CONN`, `HFIX` and `ANIS` use the number, as before.
+- `EADP_LIG C1_1 C1_2 C1_3`, meant as one group over three residues: as the numbers are not used, each residue has only its C1 and nothing is constrained (0.5.0 gave the three atoms one U, so the number of parameters changes). Write `EADP C1_1 C1_2 C1_3`.
+- `CONN` reads its names as SHELXL does, on every line. A name without a residue number is only its first atom in the file among the residues of the line, not one atom in each residue, and a line without a suffix looks in all residues (0.5.0: in the residue where the line stands, so that in a structure with residues another atom can be taken now, also where 0.5.0 found none and said so). `C2 > C4` runs from the first C2 to the first C4 in the file, and a name that follows a range takes it on (`C1 > C2 C5` is C1 to C5; 0.5.0: C1, C2 and C5). `_0` names nothing, and on a line `CONN_0` only names with a residue number are found (0.5.0: the atoms of residue 0). H and D atoms are not found by their names (0.5.0: a range could end at one). This changes which atoms are bonded, and with that the bond tables and the restraints that follow the bonds (`DELU`, `SIMU`, `RIGU`, `CHIV`). A line that may not do what it says gets a warning. To change the same atom in every residue, write one line for each residue (`CONN_1`, `CONN_2`, ...).
+- `EXTI` at a very short wavelength (electron diffraction, about 0.02 Å): it stayed at its input value or stopped on the way, and is refined now. SHELXL moves EXTI there by much smaller steps, so the values after the same few cycles can differ (both end at the same place), and the s.u. of parameters correlated with EXTI can be up to 9 % larger than SHELXL's.
+- `CONN` with an element and a PART mark (`CONN 0 $C^b`): only the atoms of that PART (0.5.0: of all PARTs).
+- `HTAB`, `RTAB`, `CONF` and `MPLA` with `*` leave out residue 0, as the restraints do (0.5.0 took it).
+- `HTAB D A` with a class or `*`: where several residues have both atoms, there is no row for any of them, only the line `No suitable H-bond found for ...`, with a warning (0.5.0: the row of the first residue, with a note; with three residues or more the distance on the line differs from SHELXL's, whose value follows no rule that was found). Write `HTAB_1`, `HTAB_2`, ... for the rows. Where one residue alone has both atoms, its row is written (0.5.0: none, if it was not the first). The lines with a class or `*` come after the others in the table.
+
+**Restraint lines that do not do what they say get a warning**, on the screen and in name.lst, with the line number: a name or a class that is not there, a line that restrains nothing (and why, when its atoms are isotropic), a restraint written twice, pairs of atoms in different PARTs, a line without atom names that applies to all atoms, a residue number on an atom name of a line with a class or `*`, which is not used, and an `EADP` or `EXYZ` that constrains nothing without its numbers. A `SIMU` without atom names gets a line that says how many pairs of how many atoms it restrains.
+
+**Now accepted:** `CHIV` without atom names (it restrains nothing), several `DELU` that select the same pair (restrained once, with the smallest sigma), `_0` on an atom name of a line with a class or `*` (not for `SAME`; on `CONN` it names nothing), `$El` on `DELU`, `SIMU`, `RIGU` and `ISOR` for an element of `SFAC` that no atom has (`ISOR $O`: it selects no atom, and a line without a class or `*` that names nothing else applies to all atoms, with a warning), and on `CONN` a range that runs backwards (its start alone is taken), a name after `>` that is not there, `> >`, `A > B > C`, and `_0`, `_+` and `_-` (they name nothing), all as in SHELXL.
+
+**Also accepted now:** `SFAC` with the coefficients of the scattering factor (the long form, used for electron diffraction), also mixed with the short form. A line whose factor at θ = 0 is 0 or less, a name that is not an element and a covalent radius of 0 or less stop with a message. A refinement in which no parameter of an atom is refined (only the scale factor, with or without `EXTI` or `BASF`) runs; it stopped with `max() argument is an empty array`.
+
+**Now stops, as SHELXL does** (0.5.0 went on):
+
+- `DFIX_LIG 1.5 C1_1 C1_2`, a line with a class or `*` that was meant to restrain atoms of two residues: the numbers are not used, both names are the C1 of one residue, and the run stops with `DUPLICATE ATOMS C1_1 IN DFIX INSTRUCTION`. Write such a line without the class: `DFIX 1.5 C1_1 C1_2`.
+- `DFIX` or `DANG` without atom names.
+- `ACTA` with `MERG 3` in a structure without a centre of symmetry.
+- A `DFIX`, `DANG` or `SADI` with a class or `*` and an odd number of names, when a missing name left out every residue (on other lines 0.5.0 stopped at an odd number already).
+- A `SADI` that pairs an atom with itself.
+- A name without a residue number on a line with `_0`, and an element on `CHIV`.
+- `CONN` with `$El` before or after `>` (`C1 > $C`, `$C > C3`), and with a range whose start is not found (`H1 > C3` for an H atom, `CONN_0 0 C1 > C3`).
+
+**Also stops now:** a `CONN` without a suffix that finds its atom in a residue (0.5.0: no match, and the line did nothing) and changes the bonds of the parent of a riding H atom. This is not supported yet.
+
+**Faster:** restraint lines without atom names in structures with many residues (with 1000 residues and 10000 atoms, about 1 s less for each such line).
+
 ## 0.5.0
 
 **Faster, with and without a graphics card.** Seconds for 10 cycles on a 6-core Ryzen 5 3500 (`-t6`), the last column with a GeForce GTX 1080 Ti:

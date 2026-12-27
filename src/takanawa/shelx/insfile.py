@@ -1061,9 +1061,10 @@ def expand_ranges(ins, words, residue):
     return out
 
 
-def named_atoms(ins, record, residue):
+def named_atoms(ins, record, residue, written_numbers=True):
     """Indices of the atoms an instruction names in `residue` (ranges
-    expanded; '_n' on a name picks residue n; elements and numbers skipped)."""
+    expanded; '_n' on a name picks residue n unless not `written_numbers`;
+    elements and numbers skipped)."""
     by_name = {}
     for atom in ins.atoms:
         by_name.setdefault((atom.residue_number, atom.name.upper()), []).append(atom.index)
@@ -1075,7 +1076,7 @@ def named_atoms(ins, record, residue):
         base, *parts = word.split("_")
         res = residue
         for part in parts:
-            if part.isdigit():
+            if part.isdigit() and written_numbers:
                 res = int(part)
             elif part in ("+", "-"):
                 res = residue + (1 if part == "+" else -1)

@@ -17,8 +17,8 @@ output and in takanawa's:
   one program writes, as the sections takanawa leaves to later steps and its own warnings, break the
   neighbourhood), and the lengths of the lines of equal layout (SHELXL fills some lines with
   blanks);
-- the lines that only takanawa writes: those that are no warning (` ** ... **`; the one line ` GPU: ...` of
-  `--gpu`, spec D-156, is allowed) are counted and must be none, and the blank lines between the two lines that both write round a run of them (a warning
+- the lines that only takanawa writes: those that are no warning (` ** ... **`; the line ` GPU: ...` of
+  `--gpu`, spec D-156, and the line ` SIMU without atom names ...`, spec D-163, are allowed) are counted and must be none, and the blank lines between the two lines that both write round a run of them (a warning
   too) must be as many as shelxl writes between those two lines (step L-6r, review 2-1).
 
 Development tool (needs shelxl through dev.shelxl.run).  Run it on a CIF:
@@ -160,6 +160,10 @@ def kind_of(line):
     return " ".join(words[:2])
 
 
+# the lines of takanawa's own that are no warning
+OWN_NOTE = re.compile(r" (GPU: |SIMU(_\S+)? without atom names )")
+
+
 def takanawa_only_lines(shelxl_text, takanawa_text):
     """The lines takanawa writes and shelxl has nothing like (step L-6r, review 2-1), as (the line, the line before
     it that both write): the lines that the alignment finds only in takanawa's listing, whose kind (`kind_of`) no
@@ -174,7 +178,7 @@ def takanawa_only_lines(shelxl_text, takanawa_text):
             continue
         before = b[j1 - 1][1].strip()[:50] if j1 else ""
         found += [(line.rstrip(), before) for _, line in b[j1:j2]
-                  if not line.strip().startswith("**") and not line.startswith(" GPU: ")
+                  if not line.strip().startswith("**") and not OWN_NOTE.match(line)
                   and kind_of(line) and kind_of(line) not in kinds]
     return found
 

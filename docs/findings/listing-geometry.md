@@ -141,7 +141,7 @@ shelxl の .res は WGHT の後に空行 1、`REM Instructions for potential hyd
 | AFIX n = 1・2 と置いた原子 | su なし | BOND と同じ警告 |
 | 残基のしるしのある MPLA（`MPLA_PH` など） | 残基ごとに平面 | `residue suffix: one plane for each residue, the form not verified`（§12） |
 | `HTAB_名前 D A` の残基が無い | 書かない | `residue not found, no row written` |
-| `HTAB_名前 D A` の残基が複数 | 最初の残基だけ | `several residues: the first is used, not verified` |
+| `HTAB_名前 D A`、`HTAB_*` で D と A を持つ残基が複数 | SHELXL と同じく行は書かず `No suitable H-bond found` の 1 行（issue #11、`restraint-names.md`） | `several residues have both atoms: no row is written …` |
 | 親の無い H | 探索と `HTAB D A` から外す | `hydrogen atom without a parent in the asymmetric unit: left out of the search and of HTAB D A`（H の名前を並べる。§12） |
 
 ## 7. 期待値を直した既存の試験

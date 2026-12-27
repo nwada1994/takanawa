@@ -35,8 +35,6 @@ def verify(row):
     name = row['case']
     if name in EXPECTED_REJECTIONS:
         return row['outcome'] == 'input_error' and row['errors'] == EXPECTED_REJECTIONS[name]
-    if name == 'residue_range':
-        return row['outcome'] == 'refinement' and row.get('native_error') == 'Explicit _0 with this restraint suffix is not supported'
     g = row.get('graph', {})
     return (row['outcome'] == 'refinement' and not g.get('missing', [None])
             and not g.get('extra', [None]) and g.get('adp_match', False)

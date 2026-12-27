@@ -42,7 +42,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 - [`dfix-weights.md`](dfix-weights.md): DFIX and DANG weights, counts, su and negative targets, and how the Restrained GooF term is formed. (step 14-1)
 - [`flat.md`](flat.md): The FLAT restraint: the volume definition, sigma and weight, and how rows and table entries are named. (step 15-2)
 - [`restraint-combinations.md`](restraint-combinations.md): Tests of several restraint kinds in one input, on synthetic and saved real structures, and the differences found. (step 19-3)
-- [`restraint-names.md`](restraint-names.md): How restraint instructions resolve atom names: residues, class, wildcards, PART and EQIV. (step 13-1)
+- [`restraint-names.md`](restraint-names.md): How restraint instructions resolve atom names: residues, class, wildcards, PART and EQIV; which lines SHELXL takes without a word and takanawa warns about. (step 13-1, issue #11)
 - [`restraint-weight-rule.md`](restraint-weight-rule.md): The weight rule for restraints whose sigma depends on the difference, found from the SUMP tests. (step 18-1e)
 - [`restraints-survey.md`](restraints-survey.md): The first survey of restraints: how they are used, the objective scale, the counts and the open questions. (I-14)
 - [`rigu.md`](rigu.md): The RIGU restraint: the local frame, the per-component sigma, and the rules checked against SHELXL.

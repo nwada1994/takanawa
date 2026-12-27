@@ -612,13 +612,15 @@ def build(res_text, disp_defaults=None):
     model.fitted_shape_seconds = fitted_shape_seconds
     from ..restraints import compile_distances, compile_sadi, compile_chiv, compile_flat, compile_sump, compile_delu, compile_rigu, compile_similar_adp
     model.distance_restraints = compile_distances(ins)
-    model.sadi_restraints = compile_sadi(ins, xs)
+    model.restraint_used = used = {}      # what each line of SAME, DELU, RIGU, SIMU and ISOR selects (restraint_warnings)
+    model.restraint_isotropic = isotropic = set()      # the lines of DELU, RIGU and ISOR without any for isotropic atoms
+    model.sadi_restraints = compile_sadi(ins, xs, used)
     model.chiv_restraints = compile_chiv(ins, xs, notes)
     model.flat_restraints = compile_flat(ins, xs)
     model.sump_restraints = compile_sump(ins)
-    model.delu_restraints = compile_delu(ins, xs)
-    model.rigu_restraints = compile_rigu(ins, xs)
-    model.similar_adp_restraints = compile_similar_adp(ins, xs)
+    model.delu_restraints = compile_delu(ins, xs, used, isotropic)
+    model.rigu_restraints = compile_rigu(ins, xs, used, isotropic)
+    model.similar_adp_restraints = compile_similar_adp(ins, xs, used, isotropic)
     model.unsupported.extend(_distances_within_shared_sites(ins, model))
     model.unsupported.extend(_restraints_on_one_site(ins, xs, model))
     model.unsupported.extend(_polar_origin_with_shared_sites(ins, model))

@@ -498,16 +498,65 @@ def test_mpla_without_a_suffix_is_one_plane_in_the_residue_in_force_and_is_not_n
     assert [[r.index for r in plane.refs] for plane in planes] == [[6, 7, 8, 9]] and notes == {}
 
 
-def test_htab_with_a_class_without_residue_is_named_and_with_several_residues_the_first_is_named():
-    graph = residue_graph("HTAB_XY O1 O2\nHTAB_PH O1 O2")
-    records = gl.instructions(graph.ins, "HTAB")
-    names, notes = gl.Names(graph.ins), {}
-    donors = gl.hydrogen_donors(graph)
-    assert gl.specified_row(measure_of(graph), graph, graph.ins, records[0], names, notes, donors) == (None, None)
+def test_htab_with_a_class_without_residue_is_named():
+    graph = residue_graph("HTAB_XY O1 O2")
+    notes = {}
+    assert gl.specified_row(measure_of(graph), graph, graph.ins, gl.instructions(graph.ins, "HTAB")[0],
+                            gl.Names(graph.ins), notes, gl.hydrogen_donors(graph)) == (None, None)
     assert notes == {"residue not found, no row written": ["HTAB_XY O1 O2"]}
-    row, message = gl.specified_row(measure_of(graph), graph, graph.ins, records[1], names, notes, donors)
-    assert row is None and message is not None
-    assert notes["several residues: the first is used, not verified"] == ["HTAB_PH O1 O2"]
+
+
+def specified_line(text, command="HTAB_PH O1 O2"):
+    """(the row, the message, the notes) of the HTAB line of the .ins `text`."""
+    graph = build.build(text.replace("HKLF 4", command + "\nHKLF 4")).bond_table()
+    notes = {}
+    row, message = gl.specified_row(measure_of(graph), graph, graph.ins, gl.instructions(graph.ins, "HTAB")[0],
+                                    gl.Names(graph.ins), notes, gl.hydrogen_donors(graph))
+    return row, message, notes, graph
+
+
+def distance(graph, i, j):
+    uc = graph.structure.unit_cell()
+    return uc.distance(graph.sites[i], graph.sites[j])
+
+
+def test_htab_of_a_class_with_the_atoms_in_several_residues_gives_no_row_but_one_line_and_a_warning():
+    row, message, notes, graph = specified_line(RESIDUES)
+    # the names of the first residue, the distance from D to A of the second (no residue has an H atom); the atoms of
+    # residue 1 are 0 to 5, those of residue 2 are 6 to 11
+    assert row is None and message == " ** No suitable H-bond found for O1_1...O2_1 = %.3f A **" % distance(graph, 10, 11)
+    (reason, rows), = notes.items()
+    assert reason.startswith("several residues have both atoms: no row is written") and rows == ["HTAB_PH O1 O2 (line 23)"]
+
+
+def with_hydrogen(text, *residues):
+    """RESIDUES with an H atom next to O1 of the residues `residues`."""
+    at = {1: "O1 3 0.60 0.30 0.30 11 .03\n", 2: "O1 3 0.90 0.20 0.60 11 .03\n"}
+    near = {1: "H1 2 0.565 0.265 0.33 11 .04\n", 2: "H1 2 0.865 0.165 0.63 11 .04\n"}
+    for residue in residues:
+        text = text.replace(at[residue], at[residue] + near[residue])
+    return text
+
+
+@pytest.mark.parametrize("residues,hydrogen", [((1, 2), 2), ((1,), 1), ((2,), 2)])
+def test_htab_line_of_several_residues_is_from_the_last_hydrogen_atom_to_the_last_acceptor(residues, hydrogen):
+    row, message, notes, graph = specified_line(with_hydrogen(RESIDUES, *residues))
+    atoms = [(a.name, a.residue_number) for a in graph.ins.atoms]
+    value = distance(graph, atoms.index(("H1", hydrogen)), atoms.index(("O2", 2)))
+    assert row is None and message == " ** No suitable H-bond found for O1_1...O2_1 = %.3f A **" % value
+
+
+@pytest.mark.parametrize("lacking,residue", [("O1 3 0.90", 1), ("O2 3 0.45", 2)])
+def test_htab_of_a_class_with_the_atoms_in_one_residue_is_the_line_of_that_residue(lacking, residue):
+    # without O1 of residue 2 or O2 of residue 1 the other residue alone has both; its H atom is far from its O2, so
+    # SHELXL's line for one residue (the distance from D to A) is what is written
+    text = "".join(line for line in with_hydrogen(RESIDUES, 1, 2).splitlines(True) if not line.startswith(lacking))
+    row, message, notes, graph = specified_line(text)
+    atoms = [(a.name, a.residue_number) for a in graph.ins.atoms]
+    value = distance(graph, atoms.index(("O1", residue)), atoms.index(("O2", residue)))
+    assert row is None and message == " ** No suitable H-bond found for O1_%d...O2_%d = %.3f A **" % (
+        residue, residue, value)
+    assert not any(reason.startswith("several residues") for reason in notes)
 
 
 def test_a_new_eqiv_of_res_takes_the_lowest_number_the_ins_does_not_use():

@@ -13,6 +13,7 @@ import re
 from cctbx import sgtbx
 from cctbx.eltbx import covalent_radii
 
+from .. import listing
 from . import insfile, lexer, restraints, sfac
 from .pairs import operations
 from .restraints import AtomRef, IDENTITY
@@ -40,11 +41,117 @@ class Control:
     notes: tuple[str, ...] = ()
 
 
+def _conn_residues(ins, r):
+    """The residues among which a CONN looks for a name without a residue number: all, 0 too, without a suffix and
+    with `*`; residue n with `_n`; none with `_0`; those of the class with a class."""
+    if not r.suffix:
+        return sorted({atom.residue_number for atom in ins.atoms})
+    if r.suffix.isdigit() and int(r.suffix) == 0:
+        return []
+    return insfile.residues_of(ins, r)
+
+
+def _conn_names(ins, resolver, r, tokens):
+    """(the atoms that a CONN sets, the warnings about them), as SHELXL reads the names of the line
+    (docs/findings/restraint-names.md).  It does not go through the residues one after the other, as the restraints
+    do: a name is its first atom in the file among the residues of the line (`_conn_residues`; `$El` every atom of the
+    element in them), whatever residue the line stands in, and a written residue number is used.  No name finds an H or
+    D atom; LAST is the last atom of the file.  `A > B` is every atom other than H and D from A to B in the file.  A
+    further name, with a `>` before it or without, takes the range on from the atom that it has reached, and adds
+    nothing if it stands before that atom."""
+    residues = _conn_residues(ins, r)
+    here = ins.residue_at.get(id(r), 0)
+    chosen, missing = [], []
+    firsts, carried, behind = [], [], []        # what the writer of the line may not mean
+    last, ranged = None, False                  # the atom of the name before, or the one that a range has reached
+
+    def heavy(k):
+        return not insfile._is_hydrogen(ins.atoms[k])
+
+    def unmatched():
+        return ['Warning: CONN atom selector %s has no match%s (line %d)'
+                % (token, ', as CONN takes no H or D atom' if hydrogen else '', r.first_line)
+                for token, hydrogen in missing]
+
+    for i, token in enumerate(tokens):
+        if token == '<':
+            raise insfile.ShelxError(r, '< NOT ALLOWED HERE')
+        if token == '>':
+            if last is None:
+                error = insfile.ShelxError(r, 'BADLY PLACED > ON CONN INSTRUCTION')
+                error.messages[:0] = unmatched()    # (as SHELXL names the unknown atom before it stops)
+                raise error
+            if i+1 == len(tokens):
+                raise insfile.ShelxError(r, 'MISPLACED < OR >')
+            ranged = True
+            continue
+        selector = restraints.parse_selector(token, r)
+        element = selector.name.startswith('$')
+        if element and (ranged or last is not None and tokens[i+1:i+2] == ('>',)):
+            raise insfile.ShelxError(r, 'BADLY PLACED %s ON CONN INSTRUCTION' % token)
+        if selector.residue == 0 or isinstance(selector.residue, str):
+            found = []                          # SHELXL finds no atom by _0, _+ or _- on a CONN
+        elif selector.name == 'LAST' and selector.residue is None:
+            found = [atom.index for atom in ins.atoms[-1:]]
+        else:
+            numbers = residues if selector.residue is None else (selector.residue,)
+            found = sorted({atom.index for number in numbers for atom in resolver._found(selector, number)})
+        hydrogen = False                        # the name is that of H or D atoms only
+        if not element and selector.name != 'LAST' and found:
+            found = [k for k in found if heavy(k)]
+            hydrogen = not found
+        if not found:
+            missing.append((token, hydrogen))
+            continue
+        if element:
+            chosen.extend(found)
+            continue
+        k = found[0]
+        if (selector.residue is None and len({ins.atoms[j].residue_number for j in found}) > 1
+                and (r.suffix or ins.atoms[k].residue_number != here)):
+            firsts.append(k)
+        if not ranged:
+            if heavy(k):                        # (LAST can be a hydrogen atom)
+                chosen.append(k)
+        elif k > last:
+            between = [j for j in range(last+1, k) if heavy(j)]
+            chosen.extend(between + [k] * heavy(k))
+            if between and tokens[i-1] != '>':
+                carried.append(k)
+        else:
+            if k < last:
+                behind.append(k)
+            continue
+        last = k
+
+    def names(indices):
+        texts = list(dict.fromkeys(listing.display_name(
+            ins.atoms[k].name.upper(), ins.atoms[k].element, ins.atoms[k].residue_number) for k in indices))
+        return ', '.join(texts[:5]) + (', ... (%d in all)' % len(texts) if len(texts) > 5 else '')
+
+    said = []
+    if firsts:
+        said.append('without a residue number a name is only its first atom in the file (%s), %s, as by SHELXL'
+                    % (names(firsts), 'not one in each residue' if r.suffix
+                       else 'whatever the residue in which the line stands'))
+    if carried:
+        said.append('a range goes on to %s, which has no > before it, and takes the atoms between, as by SHELXL'
+                    % names(carried))
+    if behind:
+        said.append('%s stands before the atom that the range has reached and is not taken, as by SHELXL' % names(behind))
+    notes = unmatched()
+    if said:
+        notes.append('Warning: CONN%s: %s (line %d)'
+                     % ('_' + r.suffix if r.suffix else '', '; '.join(said), r.first_line))
+    return tuple(AtomRef(k, part=ins.atoms[k].part) for k in chosen), tuple(notes)
+
+
 def read_controls(ins):
     """Read controls independently of restraint instructions, before HKLF only.
 
-    CONN uses its source residue, unlike geometric restraints. BIND/FREE names
-    are resolved with the step 13-1 multimap. Unobserved syntax is refused.
+    CONN reads its names by rules of its own (`_conn_names`), not as the geometric restraints do.
+    BIND/FREE names are resolved with the step 13-1 multimap. Unobserved syntax
+    is refused.
     """
     # Use the same forward-reference and duplicate-definition validation as
     # restraint resolution, even when the input contains no restraints.
@@ -87,39 +194,12 @@ def read_controls(ins):
         if r.keyword != 'CONN' and sum(
                 restraints.parse_selector(t, r).symmetry is not None for t in tokens) > 1:
             raise insfile.ShelxError(r, 'Two symmetry references in connectivity control')
-        residue = ins.residue_at[id(r)]
-        effective = replace(r, suffix=str(residue)) if r.keyword == 'CONN' and not r.suffix else r
-        instruction = restraints.RestraintInstruction(effective, position, 0, residue,
-            (), tokens, restraints.Defaults(), operations)
-        if r.keyword == 'CONN' and not any(t in ('>', '<') for t in tokens):
-            selections, notes = [], []
-            for number in insfile.residues_of(ins, r):
-                for token in tokens:
-                    selector = restraints.parse_selector(token, r)
-                    if selector.name.startswith('$') and not r.suffix and selector.residue is None:
-                        selected = tuple(AtomRef(a.index, part=a.part) for a in ins.atoms
-                                         if a.element.upper() == selector.name[1:])
-                    else:
-                        # CONN's names use source residue, and explicit residue
-                        # zero is unverified here. Do not inherit DFIX's _0 rules.
-                        if selector.residue == 0 and number != 0:
-                            raise insfile.ShelxError(r, 'Explicit _0 in CONN is not supported')
-                        try:
-                            selected = resolver._select(token, instruction, number)
-                            if not selector.name.startswith('$'):
-                                # a name in several PARTs is the first of them (shelxl; the others keep their connections)
-                                selected = selected[:1]
-                        except insfile.ShelxError as error:
-                            if not str(error).startswith('No match for '):
-                                raise
-                            selected = ()
-                    if selected:
-                        selections.append(selected)
-                    else:
-                        notes.append('Warning: CONN atom selector %s has no match (line %d)'
-                                     % (token, r.first_line))
-            controls.append(Control(r, numbers, (tuple(selections),), tuple(notes)))
+        if r.keyword == 'CONN':
+            refs, notes = _conn_names(ins, resolver, r, tokens)
+            controls.append(Control(r, numbers, ((refs,),), notes))
             continue
+        instruction = restraints.RestraintInstruction(r, position, 0, ins.residue_at[id(r)],
+            (), tokens, restraints.Defaults(), operations)
         resolved = resolver.resolve(instruction)
         controls.append(Control(r, numbers, tuple(item.selections for item in resolved)))
     return tuple(controls)

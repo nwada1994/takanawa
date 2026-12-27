@@ -100,7 +100,9 @@ class Names:
         self.operations = tuple(operations)
 
     def residues(self, record):
-        return insfile.residues_of(self.ins, record)
+        """The residues that a line is applied to; `*` does not take residue 0, as for the restraints (shelxl)."""
+        residues = insfile.residues_of(self.ins, record)
+        return [n for n in residues if n != 0] if record.suffix == '*' else residues
 
     def refs(self, record, token, residue):
         """The AtomRefs of `token` in `residue`: () when no atom has the name."""
@@ -624,7 +626,9 @@ class HBond(SimpleNamespace):
 
 def htab_requests(ins):
     """(whether an HTAB without atom names asks for the search, the records with two atom names, the records that
-    are not of either form).  `HTAB 2.0` and `HTAB` are the search (the reach is not read: the heading shows 2.000)."""
+    are not of either form).  `HTAB 2.0` and `HTAB` are the search (the reach is not read: the heading shows 2.000).
+    The records stand in the order of the rows of SHELXL, in name.lst and name.cif: those with a class or `*` after the
+    others."""
     search, reach, named, odd = False, HTAB_REACH, [], []
     for record in instructions(ins, 'HTAB'):
         words, numbers = _names(record.words), _numbers(record.words)
@@ -636,6 +640,7 @@ def htab_requests(ins):
             named.append(record)
         else:
             odd.append(record.text.strip())
+    named.sort(key=lambda r: bool(r.suffix) and not r.suffix.isdigit())
     return search, named, odd
 
 
@@ -774,37 +779,76 @@ def rule_seen_for(donor, acceptor):
     return donor.upper() == RULE_DONOR and acceptor.upper() in RULE_ACCEPTORS
 
 
+def _placed_hydrogen(measure, h):
+    """Whether the H atom `h` is one that the refinement places or keeps, whose distances are written without su."""
+    return h in measure.afix.riding or h in measure.afix.fixed or any(h in group.atoms for group in measure.afix.rigid_groups)
+
+
+def _no_bond_line(measure, ins, d, a, distance, su):
+    """The line of an HTAB without a row, with the names of D and A and a distance: 2 decimals with the su of the CIF
+    form, 3 without a su (CGLS, L.S. 0)."""
+    return ' ** No suitable H-bond found for %s...%s = %s A **' % (
+        measure.operators.name(AtomRef(d.index)), _plain_name(ins, a, True),
+        cif_number(distance, su, 2 if su is not None else 3))
+
+
+def _several_residues(measure, graph, ins, found, donors):
+    """(None, the line) for a class or `*` HTAB with both atoms in several residues (`found`: (D, A) in the order of the
+    file).  SHELXL writes the names of the first residue; with two residues its distance is from the H atom of D to A of
+    the second (from D where no residue has the H atom), with three or more the distances seen follow no rule, and the
+    same as for two is written here (docs/findings/restraint-names.md)."""
+    last_d, last_a = found[-1]
+    uc = graph.structure.unit_cell()
+    acceptor = sgtbx.rt_mx(last_a.operation) * graph.sites[last_a.index]
+    start, placed = AtomRef(last_d.index), False
+    for donor, _ in reversed(found):
+        hydrogens = [h for h, parent in donors.items() if parent == donor.index]
+        if hydrogens:
+            h = min(hydrogens, key=lambda i: uc.distance(graph.sites[i], acceptor))
+            start, placed = AtomRef(h), _placed_hydrogen(measure, h)
+            break
+    distance, su = measure.value((start, last_a), 'distance') if not placed else (
+        uc.distance(graph.sites[start.index], acceptor), None)
+    return None, _no_bond_line(measure, ins, *found[0], distance, su)
+
+
 def specified_row(measure, graph, ins, record, names, notes, donors, collect=None):
-    """The row of `HTAB D A` (a line of the table of the specified hydrogen bonds, or the warning of the
-    donor without a hydrogen atom): the hydrogen atom of D nearest to A is the one of the bond.  With `collect` (a
-    list, for name.cif) the atoms and the (value, su) of the row are appended to it."""
+    """(the row of `HTAB D A`, None), (None, the line `No suitable H-bond found`) or (None, None): the hydrogen atom of
+    D nearest to A is the one of the bond.  A class or `*` gives the row of the one residue that has both atoms; where
+    several have them SHELXL writes no row (`_several_residues`).  With `collect` (a list, for name.cif) the atoms and
+    the (value, su) of the row are appended to it."""
     residues = names.residues(record)
     if not residues:
         bond_listing.add_note(notes, 'residue not found, no row written', record.text.strip())
         return None, None
-    if len(residues) > 1:
-        bond_listing.add_note(notes, 'several residues: the first is used, not verified', record.text.strip())
-    residue = residues[0]
     donor_words = _names(record.words)
-    d_refs, a_refs = names.refs(record, donor_words[0], residue), names.refs(record, donor_words[1], residue)
-    if not d_refs or not a_refs:
+    found = []              # (D, A) of each residue that has both
+    for residue in residues:
+        d_refs, a_refs = names.refs(record, donor_words[0], residue), names.refs(record, donor_words[1], residue)
+        if d_refs and a_refs:
+            found.append((d_refs[0], a_refs[0]))
+    if not found:
         bond_listing.add_note(notes, 'atom not found, no row written', record.text.strip())
         return None, None
-    d, a = d_refs[0], a_refs[0]
+    found.sort(key=lambda pair: pair[0].index)          # the residues in the order of the file
+    d, a = found[0]
     if d.operation != IDENTITY:
         bond_listing.add_note(notes, 'donor with a symmetry operation: not verified, no row written',
                               record.text.strip())
         return None, None
+    if len(found) > 1:
+        bond_listing.add_note(
+            notes, 'several residues have both atoms: no row is written for any of them, as by SHELXL, and the '
+            'distance on the line in its place is not that of the two atoms named there; write a line HTAB_n for each '
+            'residue n', '%s (line %d)' % (record.text.strip(), record.first_line))
+        return _several_residues(measure, graph, ins, found, donors)
     hydrogens = [h for h, parent in donors.items() if parent == d.index]
     uc = graph.structure.unit_cell()
     acceptor = sgtbx.rt_mx(a.operation) * graph.sites[a.index]
     d_da, s_da = measure.value((d, a), 'distance')
 
     def none():
-        # the distance of the line: 2 decimals with the su of the CIF form, 3 without a su (CGLS, L.S. 0)
-        number = cif_number(d_da, s_da, 2 if s_da is not None else 3)
-        return None, ' ** No suitable H-bond found for %s...%s = %s A **' % (
-            measure.operators.name(AtomRef(d.index)), _plain_name(ins, a, True), number)
+        return None, _no_bond_line(measure, ins, d, a, d_da, s_da)
     if not hydrogens:
         return none()
     h = min(hydrogens, key=lambda i: uc.distance(graph.sites[i], acceptor))
@@ -828,8 +872,7 @@ def specified_row(measure, graph, ins, record, names, notes, donors, collect=Non
                              'row' if suitable else 'no row'))
     if not suitable:
         return none()
-    riding = h in measure.afix.riding or h in measure.afix.fixed or any(
-        h in group.atoms for group in measure.afix.rigid_groups)
+    riding = _placed_hydrogen(measure, h)
     d_dh, s_dh = measure.value((d, h_ref), 'distance') if not riding else (
         uc.distance(graph.sites[d.index], graph.sites[h]), None)
     d_ha, s_ha = measure.value((h_ref, a), 'distance') if not riding else (

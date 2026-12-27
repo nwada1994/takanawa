@@ -704,6 +704,16 @@ def test_partly_fixed_eadp_other_than_one_pair_is_refused():
     _refused(_partly_fixed(group, 'EADP C1 C3\nEADP C1 C4\n'), 'more than one EADP line', 'C1')
 
 
+def test_partly_fixed_eadp_of_a_class_takes_no_written_number():
+    """On a line with a class shelxl uses no residue number written on a name: `EADP_LIG C1_1 C2_1` is the C1 and C2 of
+    every residue of the class, two groups, and not the one pair that was compared."""
+    one = ['C2 1 .2 .3 .4 11 .03', 'RESI 0']
+    two = ['C2 1 .2 .3 .4 11 .03', 'RESI 2 LIG', 'C1 1 .5 .3 .4 11 .03', 'C2 1 .6 .3 .4 11 .03', 'RESI 0']
+    for line in ('EADP_LIG C1_1 C2_1\n', 'EADP_* C1 C2\n'):
+        _refused(_partly_fixed(two, line, header='RESI 1 LIG\n'), 'EADP with 4 atoms', 'C1')
+        assert not verdict(_partly_fixed(one, line, header='RESI 1 LIG\n')).errors, line
+
+
 def test_partly_fixed_dfix_with_a_d_exponent():
     """The reader refuses a D or E exponent before policy sees it (test_insfile), so the file is an
     InsError.  Should the exponent reach the DFIX target, policy reads it as 1.45 (D as E), as

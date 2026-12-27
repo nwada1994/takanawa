@@ -32,11 +32,17 @@ def test_separate_weights_and_defs():
 
 
 def test_single_distance_is_not_evaluated():
-    # A one-distance group has no rows; even a coincident pair must not stop it.
-    r = refinement('SADI .02 C1 C1')
+    r = refinement('SADI .02 C1 C2')
     assert [len(g.pairs) for g in r.model.sadi_restraints] == [1]
     assert r.ls.sadi_rows.reported_count == 0
     assert r.ls.sadi_rows.sum_z2 == 0
+
+
+@pytest.mark.parametrize('command, keyword', [
+    ('SADI .02 C1 C1', 'SADI'), ('SADI C1 C2 C3 C3', 'SADI'), ('DFIX 1.5 C2 C2', 'DFIX'), ('DANG 1.5 C2 C2', 'DFIX')])
+def test_an_atom_paired_with_itself_stops_as_in_shelxl(command, keyword):
+    with pytest.raises(insfile.ShelxError, match='DUPLICATE ATOMS C. IN %s INSTRUCTION' % keyword):
+        refinement(command)
 
 
 @pytest.mark.parametrize('command', ['SADI 0 C1 C2 C2 C3', 'SADI -.02 C1 C2 C2 C3'])

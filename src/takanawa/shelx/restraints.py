@@ -12,12 +12,19 @@ from dataclasses import dataclass, replace
 from itertools import product
 import re
 
+from .. import listing
 from . import insfile, lexer
 
 COMMANDS = frozenset('DFIX DANG SADI FLAT CHIV DELU SIMU RIGU ISOR SAME SUMP BUMP XNPD'.split())
 PAIR_COMMANDS = frozenset(('DFIX', 'DANG', 'SADI'))
 ADP_COMMANDS = frozenset(('DELU', 'SIMU', 'RIGU', 'ISOR'))
 ALL_ATOMS_COMMANDS = ADP_COMMANDS | {'CHIV'}
+# the commands for whose plain names a suffix _0 finds no atom (CONN, which is read in connectivity.py, is one too)
+ZERO_SUFFIX_COMMANDS = COMMANDS | {'EADP', 'EXYZ'}
+# the commands of which shelxl uses no residue number that is written on an atom name of a line with a class or `*`:
+# the name is the atom of the residue that the line is at.  SAME uses the number, and so do CONN, HFIX and ANIS
+# (docs/findings/restraint-names.md)
+UNNUMBERED_COMMANDS = PAIR_COMMANDS | ADP_COMMANDS | frozenset('FLAT CHIV EADP EXYZ BIND FREE CONF RTAB MPLA HTAB'.split())
 # (non-zero entries, trailing _0 entries) of a numbered DFIX with observed SHELXL results.
 ZERO_TAIL_SHAPES = frozenset({(0, 2), (2, 2), (1, 1)})
 IDENTITY = 'x,y,z'
@@ -115,6 +122,12 @@ class ResolvedInstruction:
     ordered_atoms: tuple[AtomRef, ...] = ()  # range sites in their own file order
     ambiguous_ends: tuple[str, ...] = ()     # range ends (names) that match atoms in several PARTs
     part_links: frozenset = frozenset()      # the PARTs that `BIND m n` links
+    # What the line says that this residue does not give (`Resolver.expand`; restraint_warnings reads it)
+    left_out: bool = False                   # the line restrains nothing here (`Resolver.resolve` drops it)
+    lacking: tuple[str, ...] = ()            # names of a class or `*` line that no atom has, as written, with the residue
+    elements_without_atoms: tuple[str, ...] = ()    # `$El` of DELU, SIMU, RIGU or ISOR that select no atom
+    as_without_names: bool = False           # every name is such an `$El`, and the line is taken as one without names
+    all_residues: bool = False               # `_n` without names and residue n has no atom other than H: all atoms
 
     @property
     def atoms(self):
@@ -133,9 +146,15 @@ class ResolvedInstruction:
             r = self.instruction.record
             raise insfile.ShelxError(r, 'ODD NUMBER OF ENTRIES FOR '+r.keyword+
                                     ('_'+r.suffix if r.suffix else ''))
-        return tuple((a, b) for i in range(0, len(self.selections), 2)
-                     for a, b in product(self.selections[i], self.selections[i+1])
-                     if compatible_parts(a, b, self.part_links))
+        return tuple((a, b) for first, second in zip(self.selections[::2], self.selections[1::2])
+                     for a, b in product(first, second) if compatible_parts(a, b, self.part_links))
+
+    @property
+    def unpaired(self):
+        """The two names of DFIX, DANG or SADI (each with its atoms) that give no pair, as their atoms are in PARTs
+        that are not paired."""
+        return tuple((a, b) for a, b in zip(self.selections[::2], self.selections[1::2])
+                     if a and b and not any(compatible_parts(x, y, self.part_links) for x in a for y in b))
 
 
 def part_links(ins):
@@ -233,8 +252,15 @@ class Resolver:
     def __init__(self, ins):
         self.ins = ins
         self.by_name = {}
+        self.by_residue = {}        # the atoms of each residue, in the order of the file
+        self.heavy = []             # the atoms other than H and D, and the same by residue
+        self.heavy_by_residue = {}
         for a in ins.atoms:
             self.by_name.setdefault((a.residue_number, a.name.upper()), []).append(a)
+            self.by_residue.setdefault(a.residue_number, []).append(a)
+            if not insfile._is_hydrogen(a):
+                self.heavy.append(a)
+                self.heavy_by_residue.setdefault(a.residue_number, []).append(a)
         self._links = None          # part_links(ins), made at the first instruction that needs it (not for each one)
 
     def part_links(self):
@@ -249,21 +275,29 @@ class Resolver:
             # Never silently reinterpret _+ as a successfully resolved _n.
             raise insfile.ShelxError(instruction.record,
                 'INCORRECT USE OF + OR - SYMBOLS IN '+instruction.keyword+' INSTRUCTION')
-        class_zero = (s.residue == 0 and instruction.suffix
-                      and not instruction.suffix.isdigit())
-        number = residue if s.residue is None or class_zero else s.residue
-        if s.name == 'LAST':
-            selected = self.ins.atoms[-1:]
-        elif s.name.startswith('$'):
-            selected = [a for a in self.ins.atoms if a.residue_number == number
-                        and a.element.upper() == s.name[1:]]
+        in_class = class_suffix(instruction)
+        # whether the name is looked up in the residue that the line is at: a name with no number, `_0` on a class or
+        # `*`, and any number there for the commands that do not use it
+        here = s.residue is None or in_class and (s.residue == 0 or number_unused(instruction))
+        number = residue if here else s.residue
+        element_adp = s.name.startswith('$') and instruction.keyword in ADP_COMMANDS
+        if element_adp:
+            selected = self._element(s, instruction)
+        elif (s.residue is None and s.name != 'LAST' and not s.name.startswith('$')
+                and _zero_suffix(instruction) and instruction.keyword in ZERO_SUFFIX_COMMANDS):
+            # shelxl finds no atom by a plain name under a suffix _0, though the atoms of residue 0 are there
+            if instruction.keyword == 'SAME':
+                raise insfile.ShelxError(instruction.record, 'CANNOT RESOLVE SAME_0')
+            raise insfile.ShelxError(instruction.record,
+                'No match for %s in %s_%s' % (token, instruction.keyword, instruction.suffix))
         else:
-            selected = self.by_name.get((number, s.name), [])
-        if s.part is not None:
+            selected = self._found(s, number)
+        if element_adp and s.part is not None:
             selected = [a for a in selected if abs(a.part) == s.part]
         if not selected:
-            if (instruction.suffix and not instruction.suffix.isdigit()
-                    and (s.residue is None or class_zero)):
+            if element_adp:
+                return ()       # an element that no atom in question has is no error (resolve)
+            if in_class and here:
                 return ()
             raise insfile.ShelxError(instruction.record,
                 'No match for %s in %s' % (token, instruction.keyword))
@@ -276,7 +310,60 @@ class Resolver:
             selected = selected[:1]
         return tuple(AtomRef(a.index, operation, a.part, s.symmetry) for a in selected)
 
+    def _found(self, s, number):
+        """The atoms that the selector `s` finds in residue `number`."""
+        if s.name == 'LAST':
+            selected = self.ins.atoms[-1:]
+        elif s.name.startswith('$'):
+            selected = [a for a in self.by_residue.get(number, ()) if a.element.upper() == s.name[1:]]
+        else:
+            selected = self.by_name.get((number, s.name), [])
+        if s.part is not None:
+            selected = [a for a in selected if abs(a.part) == s.part]
+        return selected
+
+    def _note_absent(self, token, instruction, residue, lacking, elements):
+        """Note `token` of a class or `*` line in `lacking` when `residue` has no atom of it, or in `elements` when it
+        is an `$El` that selects no atom there (DELU, SIMU, RIGU, ISOR).  No error."""
+        s = parse_selector(token, instruction.record)
+        if s.name.startswith('$') and instruction.keyword in ADP_COMMANDS:
+            elements.append(token)
+            return
+        number = residue if s.residue in (None, 0) or number_unused(instruction) else s.residue
+        if not self._found(s, number):
+            lacking.append('%s_%s%s%s' % (s.name, number, listing.part_mark(s.part or 0),
+                                          '' if s.symmetry is None else '_$%d' % s.symmetry))
+
+    def _element(self, s, instruction):
+        """The atoms of `$El` in DELU, SIMU, RIGU and ISOR, as shelxl takes them (docs/findings/restraint-names.md):
+        without a suffix those of every residue, with a number suffix those of residue 0, with a class or `*`
+        none; a residue number on the element selects in that residue."""
+        element = s.name[1:]
+        if element not in {label.upper() for label in self.ins.sfac}:
+            raise insfile.ShelxError(instruction.record,
+                'UNKNOWN ELEMENT %s IN %s INSTRUCTION' % (element, instruction.keyword))
+        if instruction.suffix and not instruction.suffix.isdigit():
+            return []
+        number = s.residue
+        if number is None and instruction.suffix:
+            number = 0
+        atoms = self.ins.atoms if number is None else self.by_residue.get(number, ())
+        return [a for a in atoms if a.element.upper() == element]
+
+    def residues(self, instruction):
+        """The residue numbers that an instruction is applied to (none for a class that no residue has)."""
+        r = instruction.record
+        residues = insfile.residues_of(self.ins, r) if r.suffix else [0]
+        if r.suffix == '*':
+            residues = [n for n in residues if n != 0]
+        return residues
+
     def resolve(self, instruction):
+        """What the line names, for each residue where it restrains something."""
+        return tuple(item for item in self.expand(instruction) if not item.left_out)
+
+    def expand(self, instruction):
+        """`resolve`, and the residues that the line leaves out (`left_out`)."""
         r, tokens = instruction.record, instruction.tokens
         if tokens and instruction.keyword in ('BUMP', 'XNPD', 'SUMP'):
             raise insfile.ShelxError(r, 'ATOM NAMES NOT ALLOWED')
@@ -285,7 +372,7 @@ class Resolver:
                 and not instruction.suffix.isdigit() and instruction.suffix != '*'
                 and any(s.symmetry is not None for s in selectors)):
             raise insfile.ShelxError(r, 'EQIV references with a DFIX class suffix are not supported')
-        if (instruction.suffix and any(s.residue == 0 for s in selectors)
+        if (instruction.suffix and any(s.residue == 0 for s in selectors) and not number_unused(instruction)
                 and (instruction.keyword != 'DFIX' or instruction.suffix == '*' or any(
                     s.symmetry is not None or s.part is not None or s.name.startswith('$')
                     for s in selectors) or any(t in ('>', '<') for t in tokens))):
@@ -312,6 +399,13 @@ class Resolver:
             for token in tokens:
                 if token not in ('>', '<') and parse_selector(token, r).name.startswith('$'):
                     raise insfile.ShelxError(r, token+' NOT ALLOWED HERE')
+        if instruction.keyword == 'CHIV':
+            for token in tokens:
+                if token not in ('>', '<') and parse_selector(token, r).name.startswith('$'):
+                    element = parse_selector(token, r).name[1:]
+                    if element not in {label.upper() for label in self.ins.sfac}:
+                        raise insfile.ShelxError(r, 'UNKNOWN ELEMENT %s IN CHIV INSTRUCTION' % element)
+                    raise insfile.ShelxError(r, '$%s NOT ALLOWED HERE' % element)
         if '<' in tokens and instruction.keyword != 'SAME':
             raise insfile.ShelxError(r, '< NOT ALLOWED HERE')
         if '>' in tokens and instruction.keyword == 'CHIV':
@@ -330,6 +424,22 @@ class Resolver:
                 raise insfile.ShelxError(r, 'ODD NUMBER OF ENTRIES FOR '+r.keyword+'_'+r.suffix)
             raise insfile.ShelxError(r,
                 'INCORRECT USE OF + OR - SYMBOLS IN '+instruction.keyword+' INSTRUCTION')
+        # shelxl counts the names of DFIX and DANG first, and those of a SADI with a class or `*`
+        if instruction.keyword in ('DFIX', 'DANG') and (not tokens or len(tokens) % 2):
+            raise insfile.ShelxError(r, 'WRONG NUMBER OF ATOM NAMES')
+        if instruction.keyword == 'SADI' and len(tokens) % 2 and r.suffix and not r.suffix.isdigit():
+            raise insfile.ShelxError(r, 'BAD SADI_' + r.suffix)
+        if (instruction.keyword == 'DFIX' and _zero_suffix(instruction)
+                and any(s.residue == 0 for s in selectors)):
+            # Under a suffix _0 the names written with _0 are left out.  Only lists of such names alone were
+            # tried in SHELXL (1: WRONG NUMBER OF ATOM NAMES; 2 and 4: no restraint).
+            if not all(s.residue == 0 for s in selectors):
+                raise insfile.ShelxError(r, 'Unverified _0 placement in numeric DFIX is not supported')
+            if len(selectors) % 2:
+                raise insfile.ShelxError(r, 'WRONG NUMBER OF ATOM NAMES')
+            for token in tokens:
+                self._select(token, instruction, 0)     # (each name still has to be an atom)
+            return (ResolvedInstruction(instruction, 0, (), part_links=self.part_links()),)
         if (instruction.keyword == 'DFIX' and instruction.suffix
                 and instruction.suffix.isdigit() and int(instruction.suffix) != 0
                 and any(s.residue == 0 for s in selectors)):
@@ -342,13 +452,12 @@ class Resolver:
                 raise insfile.ShelxError(r,
                     'Unverified _0 placement in numeric DFIX is not supported')
         results = []
-        residues = insfile.residues_of(self.ins, r) if r.suffix else [0]
-        if r.suffix == '*':
-            residues = [n for n in residues if n != 0]
-        for residue in residues:
+        for residue in self.residues(instruction):
             selections = []
             ordered_atoms = []
             ambiguous_ends = []
+            lacking, without_atoms = [], []
+            left_out = as_without_names = all_residues = False
             i = 0
             while i < len(tokens):
                 token = tokens[i]
@@ -356,7 +465,19 @@ class Resolver:
                     raise insfile.ShelxError(r, 'BAD ATOM RANGE')
                 start = self._select(token, instruction, residue)
                 if not start:
-                    break  # Missing class selector skips this whole residue.
+                    if _element_adp(token, instruction):
+                        without_atoms.append(token)
+                        i += 1          # no atom of the element: the other names stand
+                        continue
+                    self._note_absent(token, instruction, residue, lacking, without_atoms)
+                    if (instruction.keyword in ('SADI', 'CHIV') and r.suffix and not r.suffix.isdigit()
+                            and (i+1 >= len(tokens) or tokens[i+1] not in ('>', '<'))):
+                        # a name that a residue of the class lacks: SADI loses the pair with it, CHIV the name
+                        selections.append(())
+                        i += 1
+                        continue
+                    left_out = True     # Missing class selector skips this whole residue.
+                    break
                 if (r.suffix and r.suffix.isdigit() and int(r.suffix) != 0
                         and parse_selector(token, r).residue == 0):
                     # Numeric commands validate explicit residue-zero names but
@@ -368,10 +489,8 @@ class Resolver:
                         raise insfile.ShelxError(r, 'BAD ATOM RANGE')
                     end = self._select(tokens[i+2], instruction, residue)
                     if not end:
+                        left_out = True
                         break
-                    if instruction.keyword == 'CONN':
-                        # CONN takes the first atom of a name that is in several PARTs, for each end of a range as well
-                        start, end = start[:1], end[:1]
                     ambiguous_ends.extend(token_ for token_, matched in ((token, start), (tokens[i+2], end))
                                           if len({ref.index for ref in matched}) > 1)
                     if instruction.keyword == 'SAME' and any(
@@ -410,8 +529,8 @@ class Resolver:
                         raise insfile.ShelxError(r, 'BAD ATOM RANGE')
                     for k in range(a, b+step, step):
                         atom = self.ins.atoms[k]
-                        if insfile._is_hydrogen(atom) and k != a and (k != b or instruction.keyword == 'SAME'):
-                            continue        # (a hydrogen atom at the end of the range is left out by SAME only)
+                        if insfile._is_hydrogen(atom) and k != a and (k != b or instruction.keyword in ('SAME', 'SIMU')):
+                            continue        # (a hydrogen atom at the end of the range is left out by SAME and SIMU)
                         expanded.setdefault((atom.residue_number, atom.name.upper()), []).append(AtomRef(k, part=atom.part))
                     selections.extend(tuple(group) for group in expanded.values())
                     ordered_atoms.extend(sorted(
@@ -422,20 +541,85 @@ class Resolver:
                     selections.append(start)
                     ordered_atoms.extend(start)
                     i += 1
+            if left_out:
+                # (the names after the one that leaves the residue out are looked at for the warning only)
+                for token in tokens[i+1:]:
+                    if token not in ('>', '<'):
+                        self._note_absent(token, instruction, residue, lacking, without_atoms)
+                selections, ordered_atoms = [], []
             else:
-                if tokens and not selections:
-                    continue
-                if not tokens and instruction.keyword in ALL_ATOMS_COMMANDS:
-                    selections = [(AtomRef(a.index, part=a.part),) for a in self.ins.atoms
-                        if (a.residue_number == residue or
-                            instruction.keyword in ADP_COMMANDS and not instruction.suffix)
-                        and not insfile._is_hydrogen(a)]
-                result = ResolvedInstruction(instruction, residue, tuple(selections),
-                                             tuple(ordered_atoms), tuple(ambiguous_ends), self.part_links())
-                if instruction.keyword in PAIR_COMMANDS:
-                    result.pairs  # Reject odd lists even without a downstream adapter.
-                results.append(result)
+                # (elements alone that select no atom are as no names at all)
+                as_without_names = bool(tokens) and not selections and all(
+                    _element_adp(t, instruction) for t in tokens)
+                left_out = bool(tokens) and not selections and not as_without_names
+                if not left_out and (not tokens or as_without_names) and instruction.keyword in ALL_ATOMS_COMMANDS:
+                    atoms, all_residues = self._unnamed(instruction, residue, as_without_names)
+                    selections = [(AtomRef(a.index, part=a.part),) for a in atoms]
+            result = ResolvedInstruction(instruction, residue, tuple(selections),
+                                         tuple(ordered_atoms), tuple(ambiguous_ends), self.part_links(),
+                                         left_out, tuple(lacking), tuple(without_atoms),
+                                         as_without_names, all_residues)
+            if instruction.keyword in PAIR_COMMANDS and not left_out:
+                self._refuse_same_atom(result)  # (and an odd list, without a downstream adapter as well)
+            results.append(result)
         return tuple(results)
+
+    def _unnamed(self, instruction, residue, empty_elements=False):
+        """(the atoms other than H and D that an instruction without atom names applies to, whether they are all
+        atoms because residue n of `_n` has none).  CHIV: those of the residue (shelxl restrains nothing by it).
+        DELU, SIMU, RIGU and ISOR: all atoms without a suffix and with _0, those of residue n with _n, or all
+        atoms where residue n has none; with a class or `*` those of each residue."""
+        suffix = instruction.suffix
+        here = self.heavy_by_residue.get(residue, [])
+        if instruction.keyword in ADP_COMMANDS:
+            if empty_elements or not suffix or _zero_suffix(instruction):
+                return self.heavy, False
+            if suffix.isdigit() and not here:
+                return self.heavy, True
+        return here, False
+
+    def _refuse_same_atom(self, result):
+        for a, b in result.pairs:
+            if a.index == b.index and a.symmetry == b.symmetry:
+                atom = self.ins.atoms[a.index]
+                name = listing.display_name(atom.name.upper(), atom.element, atom.residue_number,
+                                            a.part if a.part > 0 else 0, a.symmetry)
+                instruction = result.instruction
+                keyword = 'DFIX' if instruction.keyword == 'DANG' else instruction.keyword
+                error = insfile.ShelxError(instruction.record,
+                    'DUPLICATE ATOMS %s IN %s INSTRUCTION' % (name, keyword))
+                if number_unused(instruction):
+                    # (SHELXL's words do not say why: two residues were written, and one is used for both)
+                    numbered = list(dict.fromkeys(t for t in instruction.tokens
+                                                  if t not in ('>', '<') and parse_selector(t).residue is not None))
+                    if numbered:
+                        error.messages.append(
+                            'Warning: %s_%s: the residue numbers written on the names (%s%s) are not used on a line with '
+                            'a class or *, as by SHELXL (line %d)' % (
+                                instruction.keyword, instruction.suffix, ', '.join(numbered[:5]),
+                                ', ...' if len(numbered) > 5 else '', instruction.record.first_line))
+                raise error
+
+
+def class_suffix(instruction):
+    """Whether the suffix of the line is a class or `*`."""
+    return bool(instruction.suffix) and not instruction.suffix.isdigit()
+
+
+def number_unused(instruction):
+    """Whether shelxl uses no residue number that is written on a name of the line (UNNUMBERED_COMMANDS)."""
+    return instruction.keyword in UNNUMBERED_COMMANDS and class_suffix(instruction)
+
+
+def _zero_suffix(instruction):
+    return bool(instruction.suffix) and instruction.suffix.isdigit() and int(instruction.suffix) == 0
+
+
+def _element_adp(token, instruction):
+    """Whether `token` is `$El` on a DELU, SIMU, RIGU or ISOR without a class or `*`."""
+    return (instruction.keyword in ADP_COMMANDS
+            and not (instruction.suffix and not instruction.suffix.isdigit())
+            and token not in ('>', '<') and parse_selector(token, instruction.record).name.startswith('$'))
 
 
 def resolve_instructions(ins):

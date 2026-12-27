@@ -62,9 +62,18 @@ def test_table_omitted_once_per_reason(tmp_path, command):
     assert text.count('Summary of restraints applied') == 2
 
 
-def test_overlap_rejected():
-    with pytest.raises(ShelxError, match='overlapping DELU'):
-        refinement('DELU C1 C2 C3\nDELU C1 C2')
+@pytest.mark.parametrize('commands', [
+    'DELU .02 .04 C1 C2 C3\nDELU .01 .03 C1 C2', 'DELU .01 .03 C1 C2\nDELU .02 .04 C1 C2 C3',
+    'DELU .02 .04 C1 C2 C3\nDELU .02 .04 C1 C2 C3'])
+def test_a_pair_of_several_delu_is_restrained_once_with_the_smallest_sigma(commands):
+    # as shelxl does (docs/findings/restraint-names.md): each pair once, whatever the order of the lines
+    r = refinement(commands)
+    merged = {tuple(sorted(ref.index for ref in item.atoms)): item.sigma for item in r.model.delu_restraints}
+    alone = refinement('DELU .02 .04 C1 C2 C3').model.delu_restraints
+    assert sorted(merged) == sorted(tuple(sorted(ref.index for ref in item.atoms)) for item in alone)
+    assert len(r.model.delu_restraints) == len(merged)
+    first = min(merged)
+    assert merged[first] == (.01 if '.01' in commands else .02)
 
 
 @pytest.mark.parametrize('controls,count', [('FREE C1 C2', 6), ('BIND C1 C6', 10), ('CONN 0 C3', 2)])

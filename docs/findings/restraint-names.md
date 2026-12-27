@@ -922,3 +922,147 @@ PYTHONPATH=src ~/claude/takanawa/env/bin/python scripts/dev/probe_restraint_name
 新たに持ち主の判断を求める点は無い。ただし `_0` の文は前の案より狭くなったので、spec の反映時に伝える。
 
 コミット: 447c988（観測の入力の追加）、be84b5b（規則と試験）、この節を含む記録のコミット。
+
+## 受け付けて警告する形（2026-12-27、issue #11、D-163 と D-167 の 1）
+
+COD 1564731（Pbca）を元にした小さい入力を SHELXL 2025/1 で回し（L.S. 1〜10）、restraint の本数、`.lst` の表、座標、画面の警告を比べた（入力と結果は git の外の `out/names/`）。公開 CIF の 1545758（SIMU の無い原子名）と 1568967（SADI の同じ原子の組）の値は SHELXL 2014/7 のもので、2025/1 はどちらの形でも止まる。無い名前と同じ原子の組は「受け付けて警告」ではなく、止まる形だった。
+
+### SHELXL が止まる形（takanawa も止まる）
+
+- class・`*` の無い行の、無い原子名（DFIX、DANG、SADI、FLAT、CHIV、DELU、SIMU、RIGU、ISOR。範囲の端、残基番号つき、EQIV つきも）。
+- 組の 2 つが同じ原子: `DUPLICATE ATOMS C1 IN SADI INSTRUCTION`（DANG は `IN DFIX`、対称像は `C1_$2`、PART は `C2DA^a`）。`C1 C1_$1`（$1 が恒等）は重複と言わない。自分の対称像との組は正しい形。
+- 名前の無い DFIX・DANG: `WRONG NUMBER OF ATOM NAMES`。
+- 接尾辞 `_0` の行の、残基番号を書かない名前: `No match for … in DFIX_0`（SAME は `CANNOT RESOLVE SAME_0`）。残基 0 に原子があっても同じ。EADP、EXYZ も同じ。残基番号を書いた名前は働く。
+- DFIX の `_0` の行に `_0` の名前が 1 つだけ: `WRONG NUMBER OF ATOM NAMES`。
+- SFAC に無い元素の `$El`: `UNKNOWN ELEMENT`。
+- CHIV の `$El`（class・`*`、残基番号つきも）: `$C NOT ALLOWED HERE`。無い名前より先。SFAC に無い元素は `UNKNOWN ELEMENT`。
+- 名前の数が奇数の行。DFIX、DANG はどの接尾辞でも `WRONG NUMBER OF ATOM NAMES`（無い名前より先）。class・`*` の SADI は `BAD SADI_LIG`（無い名前より先、存在しない class も）。ほかの SADI は、無い名前があれば `No match`、無ければ `ODD NUMBER OF ENTRIES`。`$El` はこれらより先に `NOT ALLOWED HERE`。
+- class の残基がある行の `SADI_LIG C1 C1`: `DUPLICATE ATOMS C1_1`。
+- `LAST` だけの指定: `INCORRECT USE OF > OR < SYMBOLS`。takanawa は受け付ける（この作業の対象外）。
+
+### SHELXL が黙って通す形
+
+| 形 | SHELXL の扱い |
+|---|---|
+| class・`*` の行で、ある残基に名前が無い | DFIX、DANG、FLAT、DELU、SIMU、RIGU、ISOR はその残基を丸ごと飛ばす。SADI はその名前を含む組だけ、CHIV はその名前だけ飛ばす |
+| class・`*` の行の `$El`（残基番号つきも） | その行は何もしない（同じ行の名前も） |
+| DELU、SIMU、RIGU、ISOR の名前なし | 接尾辞なしと `_0` は全原子。`_n` は残基 n、残基 n に H と D の他の原子が無ければ全原子。class・`*` はその残基 |
+| 上の 4 命令の `$El` | 接尾辞なしは全残基、数字の接尾辞は残基 0。残基番号を書けばその残基。原子が 1 つも当たらず他に名前も無ければ、名前なしと同じ（全原子） |
+| CHIV の名前なし | 0 本 |
+| `_0` の行の `_0` の名前 | 落とす（DFIX・SADI は 0 本、SIMU・ISOR は全原子） |
+| 同じ組の重なり | DFIX、DANG、FLAT、CHIV は回数分。SIMU、ISOR、RIGU、DELU は 1 回（σ は小さい方）。SADI は σ が同じときだけ 1 回（σ が違えば別の群で、それぞれ数える） |
+| class・`*` の行の、残基番号を書いた名前（`_0` も） | 番号を使わず、展開している残基の原子にする。SAME は使う（下の節） |
+
+### takanawa の警告
+
+`restraint_warnings.py`。入力の 1 行に 1 つまで、同じ文の行は行番号をまとめる。画面と `.lst` に ` ** Warning: … (line N) **`。
+
+- class・`*` の行で飛ばした残基・組・名前（名前を挙げる。PART の `^a` は書いたとおり）。無い class。
+- class・`*` の行の、使わない残基番号（`the residue number of C1_1 is not used on a line with a class or *, as by SHELXL`。EADP、EXYZ、BIND、FREE、CONF、RTAB、MPLA、HTAB の行も。class の残基が 1 つでその番号なら言わない）。番号を使わないとどの残基にも 2 原子が無い EADP、EXYZ には、何も constrain しないことを足す（`EADP_LIG C1_1 C1_2` は SHELXL もパラメータの数が行なしと同じ）。
+- 番号を書いた class・`*` の行が `DUPLICATE ATOMS` で止まるときは、SHELXL と同じ文のあとに、番号は使われないという 1 行（`DFIX_LIG 1.5 C1_1 C1_2`。0.5.0 は 2 残基の原子を restrain した）。
+- class・`*` の行の CONN（上の節。`connectivity.py` が出す）。
+- DFIX、DANG、SADI の、PART が違って組にならない 2 名（一部だけでも）。
+- 原子が等方なので何もしない DELU、RIGU、ISOR（理由を付ける）。
+- 何も restraint しない行（1 組の SADI、原子 3 個の FLAT、組の無い DELU・RIGU・SIMU など）。
+- 全原子に掛かった `_n` の行、原子の無い `$El`。
+- 同じ行が 2 つ、DFIX・DANG の同じ組、SADI の 1 行の中の同じ組、CHIV の同じ中心、同じ FLAT の面。
+- 名前なしの SIMU は警告でなく 1 行: ` SIMU without atom names (line N): K pairs of M atoms restrained`（組が無ければ警告）。
+
+### 警告と解決の分担
+
+飛ばした残基・名前・組は `Resolver.expand` が `ResolvedInstruction` に記録し（`left_out`、`lacking`、`elements_without_atoms`、`as_without_names`、`all_residues`、`unpaired`）、警告はそれを読むだけにする。`Resolver.resolve` は `left_out` でないものを返す。警告の側で名前を引き直すと、解決が見ない名前（`SIMU_LIG C9 C1_5` の `C1_5`、`DFIX_LIG 1.5 C1 C2_+` の `C2_+`）で止まる。
+
+### SIMU が名前で指した H 原子
+
+SHELXL は、名前、`$H`、範囲の始点で指した H と D を SIMU に入れる。範囲の終点の H は入れない（`SIMU C4 > H1` は H1 を含まない。SAME と同じ）。名前の無い SIMU は H を入れない。COD 1564731（riding の H、U を自由にした形も）で、本数と座標・U が一致した（差は最後の桁）。対称心と 2 回軸の特殊位置の C と、そのそばの等方の H を含む合成の入力も一致した（特殊位置の確認は、等方の H を除いた原子で行う）。`.lst` の restraint の表は、H があると行の順が SHELXL と違うことがある（`SIMU restraint table order may differ` の警告が出る）。
+
+### class・`*` の行の残基番号
+
+class か `*` の接尾辞がある行で、原子名に書いた残基番号（`C1_1`、無い番号の `C1_7`、`_0`、範囲の端の番号）は、SHELXL では下の「使わない」命令では使われない。名前は、行を展開している残基の原子になる。番号の接尾辞の行と接尾辞なしの行では、どの命令も書いた番号に従う（無ければ `No match`）。この文書の前の方と spec の「明示した番号はその残基」「class の行でも無ければエラー」は、class・`*` の行については誤りで、番号が違いを作る入力を SHELXL で比べていなかった（0.5.0 は番号に従い、黙って別の原子を restrain していた）。
+
+調べ方（`out/names/c/`、`out/names/d/`、git の外）: class LIG の残基 3 個（各 C1〜C5、O1）と残基 0 の C1 の合成の入力で、番号を書いた行と書かない行の restraint の表（`Summary of restraints`）、`.res`、結合表、幾何の表を比べた。`*` の行でも、「使わない」の命令（下の表の上の 4 行）を 1 本ずつ（DFIX、SADI、DELU、EADP は前の回、ほかは残基 2 個と残基 0 の入力の `out/names/d/probe3.py` で）比べ、class の行と同じだった。
+
+| 命令 | 番号 | SHELXL で見たもの |
+|---|---|---|
+| DFIX、DANG、SADI、FLAT、CHIV、DELU、SIMU、RIGU、ISOR | 使わない | 表と `.res` が番号なしと同じ（無い番号、`_0`、FLAT と ISOR の範囲も） |
+| EADP、EXYZ | 使わない | `.res` が同じ |
+| BIND、FREE | 使わない | 結合表が同じ（無い番号も） |
+| CONF、RTAB、MPLA、HTAB | 使わない | 表が同じ（HTAB はメッセージの原子の組） |
+| SAME | 使う | `C1_2` は残基 2 の C1（本数と表が番号なしと違う）。`C1_7` は `No match for C1_7 in SAME_2` |
+| CONN、HFIX、ANIS | 使う | `CONN_LIG 1 C3_2`、`HFIX_LIG 13 C3_1`、`ANIS_LIG C1_2` はその残基だけ（CONN は class に無い残基の番号でも使う）。無い番号は `Unknown atom` |
+
+takanawa は「使わない」の命令を同じにした（`shelx/restraints.py` の `UNNUMBERED_COMMANDS`）。FLAT の番号つきの行は以前は未検証のエラー、DFIX 以外の class の行の `_0` は未対応のエラーで、どちらも通るようになった。SAME、CONN、HFIX、ANIS は変えていない（もともと番号に従う）。直したあと、同じ入力で takanawa の restraint の本数と `.res` が SHELXL と一致し（L.S. 20 で差は 1e-5。L.S. 2 で止めた入力は 4e-4 で、番号の有無によらず同じ）、CONF、RTAB、MPLA の表の値の差は 0.0001 以内。番号が同じ原子を 2 回指すことになる行（`SADI_LIG C1_1 C2_1 C1 C2` など）は、同じ原子の組を 2 回書いた行として警告も出る（SADI は 1 回、DFIX は 2 回数える）。
+
+SAME の `_0` は、残基 0 に同じ名前があれば番号なしと同じ結果、無ければ `No match for O1_0 in SAME_2` だった。takanawa は `Explicit _0 … is not supported` のまま。
+
+#### 番号を書かない名前（CONN は restraint と違う）
+
+接尾辞が class か `*` の行で、番号を書かない名前がどの残基の原子になるかは、命令で違う。
+
+- **restraint、EADP、EXYZ、BIND、FREE、CONF、RTAB、MPLA**: 展開する残基ごと。
+- **CONN**: 残基ごとに展開しない。接尾辞の無い行も同じ（下の節）。0.5.0 は残基ごと（接尾辞の無い行は行のある残基）に当てていた。
+- **ANIS**: SHELXL も takanawa も最初の残基だけ。`ANIS_LIG C1_0` は、残基 0 に C1 があっても SHELXL は `Unknown atom C1_0`。
+- **HFIX**: SHELXL も takanawa も全残基。
+- **HTAB**: D と A の両方を持つ残基が 1 つならその残基の行、2 つ以上なら行は無い（下の節）。
+
+### `*` に残基 0 が入るか
+
+残基 0 に同じ名前の原子がある合成の入力（`tests/shelxl/test_conn_class.py`、`out/names/d/probe2.py`）。
+
+| 命令 | `*` と残基 0 |
+|---|---|
+| CONN | 入る（`CONN_* 0 C3` は、残基 0 の C3 がファイルで先なら残基 0 の C3 だけ） |
+| HFIX、ANIS | 入る（`HFIX_* 137 C4` は残基 0 の C4 にも H を置く。`ANIS_* C3` は残基 0 の C3 がファイルで先ならその原子。takanawa も同じ、`out/names/d/probe4.py`、`probe5.py`） |
+| restraint（前の節の対照）、HTAB、RTAB、CONF、MPLA、BIND、FREE、EADP、EXYZ | 入らない |
+
+HTAB、RTAB、CONF、MPLA は 0.5.0 まで残基 0 も取っていた（`geometry_listing.Names.residues`）。直した。`policy` が行の原子を調べる所（`_named_atoms`）も、`*` の残基 0 と、使わない残基番号を外した。
+
+### CONN の行（接尾辞なし、番号、class、`*`）
+
+SHELXL 2025/1、L.S. 0、`-t1`。合成の入力の結合表を、行の無い入力と比べた。class・`*` の行は class LIG の残基 2 個と 3 個（鎖 C1〜C4、C3 に O1、C4 に C5。一部はファイルの順を番号の順と変え、残基 0 や別の class の残基を置いた。`out/names/d/probe.py`、`cmp.py`）。接尾辞なしと番号の行は、残基の無い構造、H と D のある構造、PART のある構造、残基 2 個の構造（`out/names/e/probe.py`、`tk.py`、約 140 入力。`tests/shelxl/test_conn_lines.py`）。**どの接尾辞でも読み方は 1 つで、違うのは名前を探す残基だけ。** bmax だけの形と `bmax r` の形は同じ。
+
+| 行の接尾辞 | 番号を書かない名前を探す残基 |
+|---|---|
+| なし、`*` | 全残基（残基 0 も） |
+| `_n`（n > 0） | 残基 n |
+| `_0` | 無い（残基 0 に同じ名前があっても `Unknown atom C3_0`） |
+| class | class の残基 |
+
+- **番号を書かない名前**は、上の残基の中で**ファイル順で最初のその名前の原子** 1 つ。名前ごとに別に決まる（`CONN_LIG 0 C3 C4` で残基 1 に C3 が無ければ、C3_2 と C4_1）。残基番号の順ではなく、残基が 2 か所に分かれていても原子の順。どれにも無ければ `no match` の警告（SHELXL は `Unknown atom C3_LIG in CONN instruction`）で続ける。
+- **接尾辞の無い行は、行のある残基を見ない。** 残基 2 の中に置いた `CONN 0 C3` は、残基 1 の C3 がファイルで先なら C3_1。先頭に置いた行で残基 0 に C3 が無ければ、ほかの残基の最初の C3（restraint は残基 0 を探して `No match`）。0.5.0 は行のある残基を探していた（`findings/bond-table.md` の「現在残基」の入力は、C3 が 1 つの残基にしか無く、この違いは出なかった）。
+- **番号を書いた名前**はその残基の原子（行の残基に無い番号でも）。`_0`、`_+`、`_-` は何も指さない（`no match` で続ける）。
+- **H と D の原子は名前で見つからない**（`CONN 0 H1` は `Unknown atom H1`。`C1 > H2` は C1 だけ、`H1 > C3` は `BADLY PLACED`）。`$H` は警告が無い（結合表に H は無いので、何も変わらない）。
+- **`LAST`** はファイルの最後の原子（行の残基も `_0` も見ない）。それが H なら何も起きず、警告も無い。`C1 > LAST` はそこまでの H 以外の全原子。
+- **`$El`** は上の残基の、その元素の全原子。`$C_2` は残基 2。
+- **範囲 `A > B`** は、A の最初の原子から B の最初の原子までの、ファイル順の H 以外の全原子（残基をまたぎ、間の別の class の残基と残基 0 の原子も、PART の違う同じ名前の原子も入る）。B が A より前なら A だけ（`BAD ATOM RANGE` にしない）。B が無ければ A だけ、A が無ければ `BADLY PLACED > ON CONN INSTRUCTION`。
+- **範囲のあとの名前**は、`>` が無くても、範囲が届いた原子からそこまでを足す（`C1 > C2 C5` は C1〜C5）。届いた原子より前の名前は何も足さず、起点も動かない（`C2 > C3 C1 C4` は C2、C3、C4）。`A > B > C` も同じ扱い。無い名前は飛ばし、起点はその前のまま。`> >` は `>` と同じ。
+- **止まる形**: `> C3`、`XX > C3`、`$C > C3` は `BADLY PLACED > ON CONN INSTRUCTION`、末尾の `>` は `MISPLACED < OR >`、`<` は `< NOT ALLOWED HERE`、`>` のあとの `$El` と `C1 $C > C3` は `BADLY PLACED $C ON CONN INSTRUCTION`。`$C C1 > C2` は通る。
+
+takanawa は CONN の行をすべてこの決まりにした（`shelx/connectivity.py` の `_conn_names`。restraint の解決は通らない）。上の形の結合表と、止まるときの文、`Unknown atom` の名前は SHELXL と一致する（SHELXL は CONN 0 の原子の行を書かず、takanawa は `no bonds found` と書く。以前からの表示の差）。行番号つきで警告するのは、見つからない名前（H・D ならその理由も）、番号を書かない名前が複数の残基にある行（接尾辞の無い行は、取った原子が行のある残基のものなら言わない）、範囲が後ろ向きの名前を持つ行、`>` の無い名前が範囲を延ばして間の原子が入る行。
+
+0.5.0 は、範囲のあとの名前を単独の原子として扱い（`C1 > C2 C5` は C1、C2、C5）、後ろ向きの範囲などで止まり、`_0` は残基 0 の原子を取り、H を名前で指せた（`CONN 1 0.5 H1` は H の半径を変えた）。
+
+### class・`*` の行の HTAB
+
+SHELXL 2025/1、L.S. 0 と 1、残基ごとに O1-H1…O2 を置いた合成の入力（`out/names/e/htab.py`、`tests/shelxl/test_htab_class.py`）。
+
+- **D と A の両方を持つ残基**を数える。1 つならその残基の行（片方の原子を欠く残基は飛ばす）。0 なら行も見出しも無い。
+- **2 つ以上なら行は無く**、` ** No suitable H-bond found for D...A = x A **` の 1 行。名前はファイル順で最初の残基（番号の順ではない）。行の数はいくつでもよく、水素結合が良くても同じ。
+- その距離は、残基 2 個なら、**最後の残基の A と、H 原子を持つ最後の残基の D の H** の距離（どの残基の D にも H が無ければ、最後の残基の D と A）。受容体が O の入力では、片方の残基だけ H がある形、残基内の原子の順 6 通りを含めて合った。受容体に C を書いた形（`HTAB_LIG O1 C1`、6 通りの順のうち 5 つ）では、最初の残基の D の H と最後の残基の A の距離だった（水素結合にならない組なので追っていない）。**3 個以上では規則が見つからない**（0.00(18)、8.00(7)、154(3) A などで、名指した原子の組の距離ではない）。
+- class・`*` の行は、番号の行と接尾辞の無い行のあとに出る（行の順ではない）。
+- class・`*` の行に `_$n` の名前があると、SHELXL は残基が 1 つでも ` ** BAD RTAB_LIG O2_$1 **` で止まる（番号の行の `_$n` は通る）。takanawa は行を書く（未対応の違い）。
+
+takanawa は同じにした（`geometry_listing.specified_row`）。3 個以上の残基の距離は 2 個と同じ取り方で書くので、SHELXL の値と違う。残基が 2 つ以上のときは、行番号つきで「どの残基の行も書かない。`HTAB_n` を残基ごとに書く」と警告する。0.5.0 は最初の残基（番号の順）の行を書いていた。残基が 1 つだけ原子を持つ形で、その残基が最初でないと、0.5.0 は `atom not found` で行を書かなかった。
+
+### 速さ
+
+H 以外の原子の一覧を残基ごとに 1 回だけ作る（`Resolver.heavy_by_residue`）。残基 1000・原子 1 万の作った入力（`out/names/b/bench.py`）で、名前の無い `SIMU_*` などの解決が 1 行 0.97 秒から 0.006 秒になった。
+
+### 残る違い
+
+- class・`*` の行の HTAB の `_$n`（SHELXL は止まる）と、3 残基以上の距離（上の節）。
+- SAME の class の行の `_0` は、takanawa は未対応のエラー。
+- 番号の接尾辞の行で `_0` の名前を持つ SADI・DELU・SIMU・RIGU・ISOR は、takanawa は未対応のエラー。
+- `LAST` だけの指定を takanawa は受け付ける。
+
+確かめ: `tests/unit/test_restraint_warnings.py`、`test_restraint_residue_numbers.py`、`test_connectivity.py`、`test_geometry_listing.py`、`tests/shelxl/test_restraint_lines.py`、`test_conn_class.py`、`test_conn_lines.py`、`test_htab_class.py`。COD の試験の構造と無作為の構造の 116 入力で、`.res`、`.lst`、`.fcf`、画面は元の版と同じ（時刻とメモリの行を除く。増えたのは警告と SIMU の行）。

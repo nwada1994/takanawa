@@ -133,6 +133,8 @@ def test_flat_star_and_a_class_with_one_residue_of_another_class():
             for f in one_less.model.flat_restraints] == [30, 40, 20]
 
 
-def test_flat_class_with_a_residue_number_on_a_name_is_refused():
-    with pytest.raises(insfile.ShelxError, match='residue number on an atom'):
-        refinement(text=flat_text('FLAT_LIG C1_10 C2_10 C3_10 C4_10'))
+def test_flat_class_takes_no_residue_number_on_a_name():
+    def planes(line):
+        return [[a.index for a in f.atoms] for f in refinement(text=flat_text(line)).model.flat_restraints]
+    assert planes('FLAT_LIG C1_10 C2_10 C3_10 C4_10') == planes('FLAT_LIG C1 C2 C3 C4')
+    assert len(planes('FLAT_LIG C1 C2 C3 C4')) == 4

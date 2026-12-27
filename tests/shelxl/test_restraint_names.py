@@ -51,11 +51,11 @@ def test_resolved_pairs_or_rejection_match_shelxl(case,inputs,tmp_path,monkeypat
     # Name resolution is tested independently of DELU's intentionally
     # narrower native numerical implementation.
     from takanawa import restraints
-    monkeypatch.setattr(restraints, 'compile_delu', lambda ins, xs: ())
+    monkeypatch.setattr(restraints, 'compile_delu', lambda *args: ())
     # These resolver probes deliberately use sub-minimum sigmas to expose
     # selection in the SHELXL listing, independent of numerical validation.
-    monkeypatch.setattr(restraints, 'compile_similar_adp', lambda ins, xs: ())
-    monkeypatch.setattr(restraints, 'compile_rigu', lambda ins, xs: ())
+    monkeypatch.setattr(restraints, 'compile_similar_adp', lambda *args: ())
+    monkeypatch.setattr(restraints, 'compile_rigu', lambda *args: ())
     verification = names.verify_synthetic(case,cases[case],result)
     assert verification['matched'] or verification.get('guarded', False)
 
@@ -78,9 +78,9 @@ def test_holdout_pairs_and_all_adp_selection_lists(tmp_path, monkeypatch):
     # the numerical compilation, which refuses those sigmas (spec 6.7: RIGU |s| < 0.001 is an error),
     # is left out, so that only the name resolution is tested.
     from takanawa import restraints
-    monkeypatch.setattr(restraints, 'compile_delu', lambda ins, xs: ())
-    monkeypatch.setattr(restraints, 'compile_similar_adp', lambda ins, xs: ())
-    monkeypatch.setattr(restraints, 'compile_rigu', lambda ins, xs: ())
+    monkeypatch.setattr(restraints, 'compile_delu', lambda *args: ())
+    monkeypatch.setattr(restraints, 'compile_similar_adp', lambda *args: ())
+    monkeypatch.setattr(restraints, 'compile_rigu', lambda *args: ())
     assert all(row['matched'] for row in names.verify_deposited(tmp_path,False))
 
 

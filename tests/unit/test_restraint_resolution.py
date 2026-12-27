@@ -130,8 +130,12 @@ def test_missing_class_selector_skips_whole_residue(suffix):
     assert 2 not in [item.residue for item in items]
     assert all(len(item.pairs) == 2 for item in items)
     assert resolved('FLAT'+suffix+' C1 > XX C3\n', residue_atoms()) == ()
+    # the number on a name of a class or * line is not used: there is no residue 12, and XX is in residue 2 only
+    numbered, plain = ([(item.residue, item.selections) for item in resolved('DFIX'+suffix+' 2 C3 '+name+'\n', atoms)]
+                       for name in ('XX_12', 'XX'))
+    assert numbered == plain != []
     with pytest.raises(insfile.ShelxError, match='No match for XX_12'):
-        resolved('DFIX'+suffix+' 2 C1 XX_12\n', atoms)
+        resolved('DFIX_1 2 C1 XX_12\n', atoms)
 
 
 @pytest.mark.parametrize('kw', ['FLAT', 'ISOR', 'RIGU', 'SIMU', 'DELU'])

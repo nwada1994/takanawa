@@ -108,6 +108,179 @@ def test_conn_current_residue_and_element_global_scope():
         assert len(graph(control, everyone).pairs()) == 0, control
 
 
+# CONN with a class or `*`: a name is its first atom in the file, not one in each residue
+# (docs/findings/restraint-names.md; compared with SHELXL in tests/shelxl/test_conn_class.py)
+CHAIN = (('C1', 2, 2, 2), ('C2', 3.45, 2, 2), ('C3', 4.25, 3.2, 2.18), ('C4', 5.5, 3.1, 2), ('C5', 6.2, 4.4, 2.2))
+
+
+def residues(order=(1, 2, 3), drop=(), classes=None, zero=()):
+    """Chains C1 to C5 in the residues `order` (class LIG), 4 A apart along b; `zero`: atoms of residue 0 before them."""
+    def atom(name, x, y, z, shift):
+        return '%s 1 %.6f %.6f %.6f 11 .03\n' % (name, x/14, (y+shift)/15, z/16)
+
+    text = ''.join(atom(*site, -5) for site in CHAIN if site[0] in zero)
+    for residue in order:
+        text += 'RESI %d %s\n' % (residue, (classes or {}).get(residue, 'LIG'))
+        text += ''.join(atom(*site, 4*residue-4) for site in CHAIN if '%s_%d' % (site[0], residue) not in drop)
+    return text + 'RESI 0\n'
+
+
+def zeroed(command, **kw):
+    """The atoms that the CONN `command` left without bonds (its bmax is 0), in the order of the file."""
+    g = graph(command, residues(**kw))
+    return ' '.join('%s_%d' % (a.name, a.residue_number) if a.residue_number else a.name
+                    for i, a in enumerate(g.ins.atoms) if g.bmax[i] == 0)
+
+
+@pytest.mark.parametrize('command,kw,atoms', [
+    ('CONN_LIG 0 C3', {}, 'C3_1'),
+    ('CONN_* 0 C3', {}, 'C3_1'),
+    ('CONN_LIG 0 C3', dict(order=(3, 1, 2)), 'C3_3'),                   # the order of the file, not of the numbers
+    ('CONN_LIG 0 C3 C4', dict(drop=['C3_1']), 'C4_1 C3_2'),             # each name by itself
+    ('CONN_* 0 C3', dict(zero=('C3',)), 'C3'),                          # `*` takes residue 0 on CONN
+    ('CONN_LIG 0 C3', dict(zero=('C3',)), 'C3_1'),
+    ('CONN_LIG 0 C3', dict(classes={1: 'SOL'}), 'C3_2'),
+    ('CONN_LIG 0 C3_2', {}, 'C3_2'),                                    # a written number is used
+    ('CONN_LIG 0 C3_2', dict(classes={2: 'SOL'}), 'C3_2'),
+    ('CONN_XYZ 0 C3_2', {}, 'C3_2'),
+    ('CONN_LIG 0 $C_2', {}, 'C1_2 C2_2 C3_2 C4_2 C5_2'),
+    ('CONN_LIG 0 $C', dict(order=(1, 2), zero=('C1',)), 'C1_1 C2_1 C3_1 C4_1 C5_1 C1_2 C2_2 C3_2 C4_2 C5_2'),
+    ('CONN_LIG 0 C3_0', dict(zero=('C3',)), ''),                        # _0, _+ and _- name nothing on a CONN
+    ('CONN_LIG 0 C3_+', {}, ''), ('CONN_LIG 0 C3_-', {}, ''),
+    # ranges: from the first start to the first end in the file, across residues
+    ('CONN_LIG 0 C2 > C4', {}, 'C2_1 C3_1 C4_1'),
+    ('CONN_LIG 0 C2 > C4', dict(drop=['C4_1'], classes={2: 'SOL'}),
+     'C2_1 C3_1 C5_1 C1_2 C2_2 C3_2 C4_2 C5_2 C1_3 C2_3 C3_3 C4_3'),
+    ('CONN_LIG 0 C2 > C4', dict(drop=['C2_1']), 'C2_2'),                # backwards: the start alone
+    ('CONN_LIG 0 C4 > C2', {}, 'C4_1'),
+    ('CONN_LIG 0 C2 > C4', dict(drop=['C4_1', 'C4_2', 'C4_3']), 'C2_1'),
+    # a further name takes the range on from the atom reached, forwards only
+    ('CONN_LIG 0 C1 > C2 C4', {}, 'C1_1 C2_1 C3_1 C4_1'),
+    ('CONN_LIG 0 C2 > C3 C1 C4', {}, 'C2_1 C3_1 C4_1'),
+    ('CONN_LIG 0 C4 > C2 C5', {}, 'C4_1 C5_1'),
+    ('CONN_LIG 0 C1 > C2 > C3', {}, 'C1_1 C2_1 C3_1'),
+    ('CONN_LIG 0 C1 > > C3', {}, 'C1_1 C2_1 C3_1'),
+    ('CONN_LIG 0 C4 C1 > C2', {}, 'C1_1 C2_1 C4_1'),
+    ('CONN_LIG 0 C1 XX > C3', {}, 'C1_1 C2_1 C3_1'),                    # a name that finds nothing is passed over
+    ('CONN_LIG 0 C1 > XX', {}, 'C1_1'),
+])
+def test_conn_with_a_class_takes_each_name_once(command, kw, atoms):
+    assert zeroed(command, **kw) == atoms
+
+
+@pytest.mark.parametrize('command,said', [
+    ('CONN_LIG 0 XX > C3', 'BADLY PLACED > ON CONN INSTRUCTION'), ('CONN_LIG 0 > C3', 'BADLY PLACED > ON CONN'),
+    ('CONN_LIG 0 $C > C3', 'BADLY PLACED > ON CONN'), ('CONN_LIG 0 C1 >', 'MISPLACED < OR >'),
+    ('CONN_LIG 0 C1 < C3', '< NOT ALLOWED HERE'), ('CONN_LIG 0 C1 > $C', r'BADLY PLACED \$C ON CONN'),
+    ('CONN_LIG 0 C1 > C2 $C', r'BADLY PLACED \$C ON CONN'), ('CONN_LIG 0 C1 $C > C3', r'BADLY PLACED \$C ON CONN')])
+def test_conn_with_a_class_stops_where_shelxl_stops(command, said):
+    with pytest.raises(insfile.ShelxError, match=said):
+        graph(command, residues())
+
+
+FIRST = ('without a residue number a name is only its first atom in the file (%s), not one in each residue, as by SHELXL')
+
+
+@pytest.mark.parametrize('command,kw,said', [
+    ('CONN_LIG 1 C3', {}, [FIRST % 'C3_1']),
+    ('CONN_* 1 C3 C4', dict(zero=('C3',)), [FIRST % 'C3, C4_1']),
+    ('CONN_LIG 1 C2 > C4', dict(drop=['C2_1']),
+     [FIRST % 'C2_2, C4_1' + '; C4_1 stands before the atom that the range has reached and is not taken, as by SHELXL']),
+    ('CONN_LIG 1 C1 > C2 C4', {},
+     [FIRST % 'C1_1, C2_1, C4_1' + '; a range goes on to C4_1, which has no > before it, and takes the atoms between, '
+      'as by SHELXL']),
+    # nothing to say: one residue has the name, the number is written, or the atoms of an element are all taken
+    ('CONN_LIG 1 C3', dict(order=(1,)), []), ('CONN_LIG 1 C3', dict(drop=['C3_2', 'C3_3']), []),
+    ('CONN_LIG 1 C3_2', {}, []), ('CONN_LIG 1 $C', {}, []), ('CONN 1 C3_1', {}, []), ('CONN_2 1 C3', {}, []),
+])
+def test_conn_with_a_class_says_when_not_every_residue_is_meant(command, kw, said):
+    notes = graph(command, residues(**kw)).notes
+    assert notes == ['Warning: %s: %s (line 7)' % (command.split()[0], text) for text in said]
+
+
+# CONN without a suffix and with a number suffix reads its names by the same rules; without a suffix among all
+# residues, 0 too, whatever residue the line stands in (compared with SHELXL in tests/shelxl/test_conn_lines.py)
+FLAT5 = dict(order=(), zero=('C1', 'C2', 'C3', 'C4', 'C5'))             # a structure without residues
+
+
+@pytest.mark.parametrize('command,atoms', [
+    ('CONN 0 C1 > C2 C5', 'C1 C2 C3 C4 C5'), ('CONN 0 C4 > C2', 'C4'), ('CONN 0 C4 > C2 C5', 'C4 C5'),
+    ('CONN 0 C1 > XX', 'C1'), ('CONN 0 C1 > > C3', 'C1 C2 C3'), ('CONN 0 C1 > C3 > C5', 'C1 C2 C3 C4 C5'),
+    ('CONN 0 C1 XX > C3', 'C1 C2 C3'), ('CONN 0 C3_0', ''), ('CONN 0 C3_+', ''), ('CONN 0 C3_-', ''),
+    ('CONN 0 C3_1', ''), ('CONN_0 0 C3', ''), ('CONN_0 0 $C', ''), ('CONN_7 0 C3', ''),
+    ('CONN 0 LAST', 'C5'), ('CONN 0 LAST > C1', 'C5'), ('CONN 0 C1 > LAST', 'C1 C2 C3 C4 C5'),
+])
+def test_conn_without_residues(command, atoms):
+    assert zeroed(command, **FLAT5) == atoms
+
+
+@pytest.mark.parametrize('command,kw,atoms', [
+    ('CONN 0 C3', dict(order=(1, 2)), 'C3_1'),                          # not the residue of the line (0 here)
+    ('CONN 0 C3', dict(order=(2, 1)), 'C3_2'),                          # the order of the file
+    ('CONN 0 C3', dict(order=(1, 2), zero=('C3',)), 'C3'),              # the atom of residue 0 stands first
+    ('CONN 0 C2 > C4', dict(order=(1, 2)), 'C2_1 C3_1 C4_1'),
+    ('CONN 0 $C', dict(order=(1,), zero=('C1',)), 'C1 C1_1 C2_1 C3_1 C4_1 C5_1'),
+    ('CONN_2 0 C3', {}, 'C3_2'), ('CONN_1 0 C3_2', {}, 'C3_2'), ('CONN_2 0 $C', {}, 'C1_2 C2_2 C3_2 C4_2 C5_2'),
+    ('CONN_1 0 C2 > C3_2', dict(order=(1, 2)), 'C2_1 C3_1 C4_1 C5_1 C1_2 C2_2 C3_2'),
+    ('CONN_0 0 C3', dict(zero=('C3',)), ''), ('CONN_0 0 C3_2', {}, 'C3_2'),
+    ('CONN_1 0 LAST', {}, 'C5_3'),                                      # LAST whatever the residue
+    ('CONN_2 0 C1 > C3', dict(drop=['C3_2']), 'C1_2'),
+])
+def test_conn_without_a_class_takes_the_names_as_shelxl(command, kw, atoms):
+    assert zeroed(command, **kw) == atoms
+
+
+def test_conn_without_a_suffix_does_not_take_the_residue_it_stands_in():
+    atoms = residues(order=(1, 2)).replace('RESI 0\n', 'CONN 0 C3\nRESI 0\n')       # in residue 2
+    g = graph(atoms=atoms)
+    assert [a.residue_number for i, a in enumerate(g.ins.atoms) if g.bmax[i] == 0] == [1]
+    assert g.notes == ['Warning: CONN: without a residue number a name is only its first atom in the file (C3_1), '
+                       'whatever the residue in which the line stands, as by SHELXL (line %d)'
+                       % g.controls[0].record.first_line]
+
+
+ANY = ('without a residue number a name is only its first atom in the file (%s), whatever the residue in which the '
+       'line stands, as by SHELXL')
+FURTHER = '%s stands before the atom that the range has reached and is not taken, as by SHELXL'
+
+
+@pytest.mark.parametrize('command,kw,said', [
+    ('CONN 1 C3', dict(order=(1, 2)), [ANY % 'C3_1']),
+    # nothing to say: the first atom is that of residue 0, where the line stands, or one residue has the name
+    ('CONN 1 C3', dict(order=(1, 2), zero=('C3',)), []), ('CONN 1 C3', dict(order=(1,)), []),
+    ('CONN 1 C3', FLAT5, []), ('CONN_2 1 C3', {}, []),
+    ('CONN 1 C4 > C2', FLAT5, [FURTHER % 'C2']),
+    ('CONN 1 C1 > C2 C4', FLAT5, ['a range goes on to C4, which has no > before it, and takes the atoms between, '
+                                  'as by SHELXL']),
+])
+def test_conn_without_a_class_says_what_may_not_be_meant(command, kw, said):
+    notes = graph(command, residues(**kw)).notes
+    prefix = command.split()[0]
+    assert notes == ['Warning: %s: %s (line 7)' % (prefix, text) for text in said]
+
+
+@pytest.mark.parametrize('command,atoms,unmatched', [
+    ('CONN 0 H1', '', ['H1']), ('CONN 0 H1 C2', 'C2', ['H1']), ('CONN 0 C1 > H1', 'C1', ['H1']),
+    ('CONN 0 C5 > H1', 'C5', ['H1']), ('CONN 0 C1 H1 > C3', 'C1 C2 C3', ['H1']),
+    ('CONN 0 LAST', '', []), ('CONN 0 C4 > LAST', 'C4 C5 C6', []), ('CONN 0 $H', 'H1', []),
+])
+def test_conn_finds_no_hydrogen_atom_by_its_name(command, atoms, unmatched):
+    g = graph(command, ATOMS+'H1 2 .15 .14 .13 11 .04\n')
+    assert ' '.join(a.name for i, a in enumerate(g.ins.atoms) if g.bmax[i] == 0) == atoms
+    assert g.notes == ['Warning: CONN atom selector %s has no match, as CONN takes no H or D atom (line 7)' % name
+                       for name in unmatched]
+
+
+@pytest.mark.parametrize('command', ['CONN 0 H1 > C3', 'CONN 0 C1_0 > C3', 'CONN 0 XX > C3'])
+def test_conn_names_the_unknown_atom_before_it_stops(command):
+    with pytest.raises(insfile.ShelxError, match='BADLY PLACED > ON CONN') as stopped:
+        graph(command, ATOMS+'H1 2 .15 .14 .13 11 .04\n')
+    name = command.split()[2]
+    assert [m.split(' (line')[0] for m in stopped.value.messages] == [
+        'Warning: CONN atom selector %s has no match%s' % (name, ', as CONN takes no H or D atom' if name == 'H1' else ''),
+        'BADLY PLACED > ON CONN INSTRUCTION']
+
+
 @pytest.mark.parametrize('command', ['BIND_1 C1 C3', 'BIND_LIG C1 C3'])
 def test_bind_residue_suffix(command):
     assert len(graph(command, 'RESI 1 LIG\n'+ATOMS).pairs()) == 6

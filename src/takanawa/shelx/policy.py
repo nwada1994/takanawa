@@ -919,9 +919,14 @@ def _check_atoms(ins, v):
 
 
 def _named_atoms(ins, record):
-    """Indices of the atoms an instruction names, in the residues it applies to."""
-    return {i for residue in insfile.residues_of(ins, record)
-            for i in insfile.named_atoms(ins, record, residue)}
+    """Indices of the atoms that a restraint or EADP line names, in the residues it applies to: as shelxl reads it, `*`
+    takes no residue 0, and no residue number written on a name is used on a line with a class or `*` (SAME uses it)."""
+    from . import restraints
+    residues = insfile.residues_of(ins, record)
+    if record.suffix == '*':
+        residues = [n for n in residues if n != 0]
+    written = not restraints.number_unused(record)
+    return {i for residue in residues for i in insfile.named_atoms(ins, record, residue, written)}
 
 
 def _check_partly_fixed(ins, v, partial):

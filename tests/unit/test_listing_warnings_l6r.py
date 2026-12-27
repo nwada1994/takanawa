@@ -141,10 +141,11 @@ def test_every_warning_of_the_reading_is_after_read_instructions_and_data_on_the
     assert not any(line.startswith(" **") for line in terminal[:k])
     data = next(i for i, line in enumerate(terminal) if line.startswith(" Data: "))
     reading = [line for line in terminal[k:data] if line.startswith(" **")]
-    assert len(reading) == 3
+    assert len(reading) == 4
     assert "CGLS is solved by full-matrix" in reading[0]
-    assert "DELU/RIGU restraint table order may differ" in reading[1]
-    assert "OMIT 9 9 9 removed no reflection" in reading[2]
+    assert "DELU: restrains nothing" in reading[1]          # (the DELU of C3 alone)
+    assert "DELU/RIGU restraint table order may differ" in reading[2]
+    assert "OMIT 9 9 9 removed no reflection" in reading[3]
     positions = [lst.index(line) for line in reading]
     assert positions == sorted(positions)
 

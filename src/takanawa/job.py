@@ -160,6 +160,12 @@ class Listing:
         self.lst_warning(listing.stars(message))
         self._early.append(listing.stars(message))
 
+    def early_note(self, text):
+        """A line of takanawa's own about the reading that is no warning (`SIMU without atom names ...`): in name.lst
+        as `lst_note` writes it, on the terminal with the warnings of `early_stars`."""
+        self.lst_note(" " + text)
+        self._early.append(" " + text)
+
     def flush_early(self):
         """The warnings of `early_stars` on the terminal (the run stops before the line, or it is written)."""
         for text in self._early:
@@ -306,7 +312,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                  merge_algorithm="shelx", disp_defaults=None, log=None,
                  strict=False, warn=None, on_data=None, warn_lst=None,
                  stop_file=None, fcf_file=None, restraint_tables=None, experimental_twin=False,
-                 on_exti_warning=None, on_model=None, on_merg_warning=None, fab_path=None):
+                 on_exti_warning=None, on_model=None, on_merg_warning=None, fab_path=None, note=None):
     """Refine as SHELXL would for `L.S. n` (or `n_cycles`) and write the .res.
 
     strict: refuse what spec §5 says takanawa does not do (the takanawa
@@ -324,6 +330,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     fcf_file (name.fcf) is emptied once the reading is done (see the module
     docstring; docs/findings/command-line.md).
     fab_path (name.fab, next to the .ins unless given) is read when the .ins has an ABIN that uses it (abin.py).
+    note(message) gets the lines of takanawa's own about the reading that are no warnings (restraint_warnings).
     """
     from .refine import Refinement, find_bad_ueq_dependence
     from .shelx import build, write_res
@@ -431,10 +438,15 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
             raise policy.Refused(["takanawa does not place the hydrogen atoms of CH3 and OH groups without coordinates "
                                   "(HFIX 137, 147, ...) with a difference map from data with ABIN yet"])
     from .restraints import same_element_warnings
-    for message in same_element_warnings(ins):
+    from . import restraint_warnings
+    line_warnings, line_notes = restraint_warnings.messages(ins, model)
+    for message in same_element_warnings(ins) + line_warnings:
         warnings.append(message)
         if warn:
             warn(message)
+    if note:
+        for message in line_notes:
+            note(message)
     if any(abs(atom.part) > 26 for atom in ins.atoms):
         # the names of a PART beyond 26 have no letter (listing.part_mark); SHELXL's form was not seen (step L-6r)
         message = ("Warning: the names of the atoms of a PART beyond 26 have no letter (SHELXL's form was not seen)")
@@ -2124,7 +2136,8 @@ def _geometry_tables(out, result, tables):
             row, message = gl.specified_row(measure, graph, ins, record, names, notes, donors)
             if row or message:
                 entries.append((row, message))
-        table(2, [gl.SPECIFIED_HEADING, gl.SPECIFIED_COLUMNS])
+        if entries:         # (SHELXL writes no heading where no line has a row or a warning)
+            table(2, [gl.SPECIFIED_HEADING, gl.SPECIFIED_COLUMNS])
         for row, message in entries:
             if message:
                 # the warning of a donor without a suitable hydrogen atom is on the terminal too
@@ -2501,7 +2514,7 @@ def run(name, threads=None, stream=None, flags=None):
                 exti_warning(message)
             result = refine_files(
                 ins_path, hkl_path, res_path, strict=True,
-                log=_print_cycle(out, tables), warn=lambda w: out.early_stars(w),
+                log=_print_cycle(out, tables), warn=lambda w: out.early_stars(w), note=out.early_note,
                 # OMIT h k l counts as rejected, not suppressed (shelxl)
                 on_data=lambda rep: _print_data(out, rep, early_warnings, getattr(tables, 'ins', None),
                                                 getattr(tables, 'floating_origin', False)),

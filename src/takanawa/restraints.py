@@ -133,6 +133,8 @@ def compile_chiv(ins, xs, notes):
         first_atom.setdefault(a.residue_number, a.index)
     for instruction in instructions:
         written, sigma = instruction.parameters
+        if not instruction.tokens:
+            continue        # (CHIV without atom names restrains nothing in shelxl)
         if abs(written) >= 15:
             if written not in (21.5, -21.5) or len(ins.fvar) < 2:
                 raise insfile.ShelxError(instruction.record, 'Unverified CHIV free-variable target')
@@ -141,8 +143,6 @@ def compile_chiv(ins, xs, notes):
                 target = Target(-1.5, 2, -1.)
         else:
             target = Target(written)
-        if not instruction.tokens:
-            raise insfile.ShelxError(instruction.record, 'Unverified CHIV without atom names')
         resolved_items = resolver.resolve(instruction)
         if instruction.suffix and not instruction.suffix.isdigit():
             # a class or `*`: the residues in the order of the file, as for FLAT (shelxl)
@@ -232,8 +232,24 @@ class AdpPair:
     skip_zz: bool = False
 
 
-def compile_delu(ins, xs):
-    """Compile only DELU selections whose pair semantics have been checked."""
+def _note_isotropic(graph, ins, instruction, selections, used, isotropic):
+    """Add the record of a DELU or RIGU line without pairs to `isotropic` when the atoms that it selects would
+    have some if they were anisotropic."""
+    if used is None or isotropic is None or id(instruction.record) in used:
+        return
+    for selection in selections:
+        heavy = {ref.index for ref in selection.atoms if not insfile._is_hydrogen(ins.atoms[ref.index])}
+        if any(ins.atoms[i].is_isotropic for i in heavy) and any(
+                graph.pairs(order, selected=heavy, identity_only=True, for_adp=True, include_shorter=True)
+                for order in range(1, len(instruction.parameters) + 1)):
+            isotropic.add(id(instruction.record))
+            return
+
+
+def compile_delu(ins, xs, used=None, isotropic=None):
+    """Compile only DELU selections whose pair semantics have been checked.  `used` (a dict) gets, for the
+    record of each line, the pairs (or atoms) that the line selects, whatever other lines select; `isotropic`
+    (a set) the record of a line that has none because its atoms are isotropic."""
     from .shelx import connectivity
     instructions = [i for i in source.read_instructions(ins) if i.keyword == 'DELU']
     if not instructions:
@@ -242,7 +258,8 @@ def compile_delu(ins, xs):
     resolver = source.Resolver(ins)
     pairs = {}
     for instruction in instructions:
-        for selection in resolver.resolve(instruction):
+        selections = resolver.resolve(instruction)
+        for selection in selections:
             refs = selection.atoms
             if any(ref.symmetry is not None for ref in refs):
                 raise insfile.ShelxError(instruction.record, 'Unverified DELU symmetry reference: ' + ', '.join(ins.atoms[r.index].label for r in refs if r.symmetry is not None))
@@ -264,17 +281,17 @@ def compile_delu(ins, xs):
                     labels = ', '.join(ins.atoms[i].label for i in special)
                     raise insfile.ShelxError(instruction.record,
                         'Unverified DELU special position for ' + labels)
-            local_pairs = {}
             for order, sigma in enumerate(instruction.parameters, 1):
                 for pair in graph.pairs(order, selected=selected, identity_only=True,
                                         for_adp=True, include_shorter=True):
                     key = connectivity.pair_key(*pair)
                     sigma = max(abs(sigma), .001)
-                    if key not in local_pairs or sigma < local_pairs[key].sigma:
-                        local_pairs[key] = AdpPair(pair, sigma, instruction.record, order)
-            if pairs.keys() & local_pairs.keys():
-                raise insfile.ShelxError(instruction.record, 'Unverified overlapping DELU pairs')
-            pairs.update(local_pairs)
+                    if used is not None:
+                        used.setdefault(id(instruction.record), {})[key] = pair
+                    # a pair that several DELU select is restrained once, with the smallest sigma (shelxl)
+                    if key not in pairs or sigma < pairs[key].sigma:
+                        pairs[key] = AdpPair(pair, sigma, instruction.record, order)
+        _note_isotropic(graph, ins, instruction, selections, used, isotropic)
     return tuple(pairs.values())
 
 
@@ -318,7 +335,7 @@ def adp_cell_scale(cell, record=None):
     return np.sqrt(scale_sq)
 
 
-def compile_rigu(ins, xs):
+def compile_rigu(ins, xs, used=None, isotropic=None):
     """Compile verified RIGU pairs; the middle atom must be selected and anisotropic."""
     from .shelx import connectivity, sfac
     instructions = [i for i in source.read_instructions(ins) if i.keyword == 'RIGU']
@@ -331,7 +348,8 @@ def compile_rigu(ins, xs):
         for sigma in instruction.parameters:
             if sigma < .001:
                 raise insfile.ShelxError(instruction.record, 'RIGU sigma must be at least .001')
-        for selection in resolver.resolve(instruction):
+        selections = resolver.resolve(instruction)
+        for selection in selections:
             refs = selection.atoms
             if any(ref.symmetry is not None for ref in refs):
                 raise insfile.ShelxError(instruction.record, 'Unverified RIGU symmetry reference: ' + ', '.join(ins.atoms[r.index].label for r in refs if r.symmetry is not None))
@@ -358,10 +376,13 @@ def compile_rigu(ins, xs):
                 for pair in graph.pairs(order, selected=selected, identity_only=True,
                                         for_adp=True, include_shorter=True):
                     key = connectivity.pair_key(*pair)
+                    if used is not None:
+                        used.setdefault(id(instruction.record), {})[key] = pair
                     if key not in pairs or sigma < pairs[key].sigma:
                         z_a, z_b = (sfac.electrons(ins, ins.atoms[ref.index].sfac - 1) for ref in pair)
                         pairs[key] = AdpPair(pair, sigma, instruction.record, order,
                                              skip_zz=sfac.rigu_skips_zz(z_a, z_b))
+        _note_isotropic(graph, ins, instruction, selections, used, isotropic)
     return tuple(pairs.values())
 
 
@@ -413,7 +434,7 @@ def _pairs_within(xs, refs, limit):
             yield refs[start + i], refs[j]
 
 
-def compile_similar_adp(ins, xs):
+def compile_similar_adp(ins, xs, used=None, isotropic=None):
     """Compile verified SIMU/ISOR selections in the input coordinate frame."""
     from .shelx import connectivity
     instructions = [i for i in source.read_instructions(ins) if i.keyword in ('SIMU', 'ISOR')]
@@ -439,11 +460,17 @@ def compile_similar_adp(ins, xs):
         if instruction.keyword == 'SIMU' and cutoff <= 0:
             raise insfile.ShelxError(instruction.record,
                                      f'SIMU dmax {cutoff:g} must be positive')
+        atoms_of_isor = []
         for selection in resolver.resolve(instruction):
-            refs = tuple(r for r in selection.atoms if not insfile._is_hydrogen(ins.atoms[r.index]))
+            # (an H or D atom that a SIMU names is restrained, as by shelxl; ISOR acts on anisotropic atoms only)
+            named = instruction.keyword == 'SIMU' and instruction.tokens
+            refs = tuple(r for r in selection.atoms if named or not insfile._is_hydrogen(ins.atoms[r.index]))
             if any(r.symmetry is not None for r in refs):
                 raise insfile.ShelxError(instruction.record, 'Unverified ADP symmetry reference in %s: %s' % (instruction.keyword, ', '.join(ins.atoms[r.index].label for r in refs if r.symmetry is not None)))
-            for ref in refs:
+            # (what follows looks at the atoms other than isotropic H and D: these have no constraint of their U, and SIMU
+            # with them next to a special atom was compared with shelxl on a centre and a two-fold axis)
+            checked = [r for r in refs if not (insfile._is_hydrogen(ins.atoms[r.index]) and ins.atoms[r.index].is_isotropic)]
+            for ref in checked:
                 operations = xs.site_symmetry_table().get(ref.index).matrices()
                 if len(operations) == 1:
                     continue
@@ -466,14 +493,14 @@ def compile_similar_adp(ins, xs):
                                 (ref.part > 0 and rotations == supported[0]))
                 else:
                     special_count = sum(len(xs.site_symmetry_table().get(r.index).matrices()) != 1
-                                        for r in refs)
-                    ordinary_parts = all(not r.part for r in refs if r.index != ref.index)
+                                        for r in checked)
+                    ordinary_parts = all(not r.part for r in checked if r.index != ref.index)
                     part_verified = (not ref.part or
-                                     (ref.part == 1 and rotations == supported[0] and len(refs) == 2))
-                    all_anisotropic = all(not ins.atoms[r.index].is_isotropic for r in refs)
-                    mixed_pair = (len(refs) == 2 and not ref.part and rotations == supported[0]
+                                     (ref.part == 1 and rotations == supported[0] and len(checked) == 2))
+                    all_anisotropic = all(not ins.atoms[r.index].is_isotropic for r in checked)
+                    mixed_pair = (len(checked) == 2 and not ref.part and rotations == supported[0]
                                   and not ins.atoms[ref.index].is_isotropic
-                                  and sum(ins.atoms[r.index].is_isotropic for r in refs) == 1)
+                                  and sum(ins.atoms[r.index].is_isotropic for r in checked) == 1)
                     verified = (special_count == 1 and rotations in supported[:2]
                                 and ordinary_parts and part_verified
                                 and (all_anisotropic or mixed_pair))
@@ -490,9 +517,12 @@ def compile_similar_adp(ins, xs):
                     sigma = st if terminal[a.index] or terminal[b.index] else s
                     key = ('SIMU', min(a.index, b.index), max(a.index, b.index))
                     item = SimilarAdp('SIMU', (a, b), sigma, instruction.record)
+                    if used is not None:
+                        used.setdefault(id(instruction.record), {})[key] = (a, b)
                     if key not in selected_rows or sigma < selected_rows[key].sigma:
                         selected_rows[key] = item
             else:
+                atoms_of_isor.extend(refs)
                 for a in refs:
                     if ins.atoms[a.index].is_isotropic:
                         continue
@@ -501,8 +531,12 @@ def compile_similar_adp(ins, xs):
                         continue
                     key = ('ISOR', a.index)
                     item = SimilarAdp('ISOR', (a,), sigma, instruction.record)
+                    if used is not None:
+                        used.setdefault(id(instruction.record), {})[key] = (a,)
                     if key not in selected_rows or sigma < selected_rows[key].sigma:
                         selected_rows[key] = item
+        if isotropic is not None and atoms_of_isor and all(ins.atoms[a.index].is_isotropic for a in atoms_of_isor):
+            isotropic.add(id(instruction.record))
     return tuple(selected_rows.values())
 
 
@@ -576,11 +610,7 @@ def compile_flat(ins, xs):
         resolved_groups = resolver.resolve(instruction)
         if instruction.suffix and not instruction.suffix.isdigit():
             # a class or `*`: one plane for each residue, in the order of the residues in the file (shelxl, class
-            # and * over 4 residues numbered 30, 10, 40, 20, with the line before and inside the residues).  It
-            # ignores a residue number written on an atom name, which takanawa does not; those are refused
-            if any(s.residue is not None for s in selectors):
-                raise insfile.ShelxError(instruction.record,
-                    'Unverified FLAT residue number on an atom of a class or * instruction')
+            # and * over 4 residues numbered 30, 10, 40, 20, with the line before and inside the residues)
             first = {}
             for a in ins.atoms:
                 first.setdefault(a.residue_number, a.index)
@@ -976,7 +1006,7 @@ def _assign_same_display(groups, raw):
     return tuple(result)
 
 
-def compile_sadi(ins, xs=None):
+def compile_sadi(ins, xs=None, used=None):
     resolver = source.Resolver(ins)
     instructions = source.read_instructions(ins)
     graph = None
@@ -992,6 +1022,9 @@ def compile_sadi(ins, xs=None):
         if instruction.keyword == 'SAME':
             display_raw.extend(_same_groups(ins, instruction, resolver, graph, display=True))
             for group in _same_groups(ins, instruction, resolver, graph):
+                keys = tuple(_written_pair_key(pair) for pair in group.pairs)
+                if used is not None and len(set(keys)) > 1:
+                    used.setdefault(id(instruction.record), {})[keys] = group.pairs
                 for pair in group.pairs:
                     key = (group.sigma, _written_pair_key(pair))
                     first_seen.setdefault(key, len(first_seen))
