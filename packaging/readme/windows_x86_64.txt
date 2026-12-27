@@ -134,10 +134,10 @@ run without --gpu. On a GeForce GTX 1080 Ti and a 6-core Ryzen 5 3500 a
 structure of 2442 parameters (10 cycles, -t6) takes 5.2 s with --gpu instead
 of 19 s without it; one of 1529 parameters 2.7 s instead of 5.2 s, and one
 of 6611 parameters with many restraints 26 s instead of 156 s. The card needs
-about 0.3 GB for 2400 parameters, 0.7 GB for 6600 and 1.1 GB for 10000. Cards
-newer than that one and computers with more than one card were not tried, and
-Windows only with a stand-in for the driver (the first report from a Windows
-PC with a card is welcome).
+about 0.3 GB for 2400 parameters, 0.7 GB for 6600 and 1.1 GB for 10000. It was
+also run on Windows 11 with a card of the RTX 30 generation (one structure of
+824 parameters). Newer cards, large structures on Windows and computers with
+more than one card were not tried; reports are welcome.
 
 In ShelXle, set the path of the SHELXL executable in the settings to
 C:\takanawa\takanawa.exe (where you put it). To go back to shelxl,

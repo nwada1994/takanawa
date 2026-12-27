@@ -142,8 +142,9 @@ takanawa name --gpu
   takanawa goes on with the CPU, says so in one line on the screen and in name.lst (`** Warning: --gpu: no GPU used (...); the CPU
   does the work **`), and the exit code is that of a run without `--gpu`. With several cards the faster one is used;
   `CUDA_VISIBLE_DEVICES` chooses among them as for any CUDA program.
-- Not tried yet: cards newer than the GTX 10 generation, a computer with two or more cards, a Windows PC with a card (only a
-  stand-in for the driver was), and Olex2 (write `--gpu` in the Command line field of the settings of the method, as `-t8`).
+- Tried on a GeForce GTX 1080 Ti (Linux) and, with one structure of 824 parameters, on a card of the RTX 30 generation
+  (Windows 11). Not tried yet: newer cards, large structures on Windows, a computer with two or more cards, and Olex2 (write
+  `--gpu` in the Command line field of the settings of the method, as `-t8`).
   Reports are welcome.
 
 In Olex2 (tried in Olex2 1.5 on Windows; on macOS and Linux only with stand-ins for Olex2):
