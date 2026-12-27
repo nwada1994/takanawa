@@ -1,6 +1,7 @@
 #!/bin/bash
-# Build takanawa's CUDA kernels (src/takanawa/native/product.cu, and rows.cu, solve.cu with `scripts/build_ptx.sh rows`, `... solve`) to PTX:
-# src/takanawa/product.ptx, rows.ptx and solve.ptx.  Unlike the C++ library
+# Build takanawa's CUDA kernels (src/takanawa/native/product.cu, and rows.cu, solve.cu, matrix.cu with `scripts/build_ptx.sh rows`,
+# `... solve`, `... matrix`) to PTX:
+# src/takanawa/product.ptx, rows.ptx, solve.ptx and matrix.ptx.  Unlike the C++ library
 # of scripts/build_native.sh, the PTX is in git (it is 150 KB of text), so that nobody who runs takanawa, builds the executable
 # or runs the tests needs an NVIDIA tool; this script is run when product.cu changes, and a unit test
 # (tests/unit/test_gpu_ptx.py) fails when the PTX is not that of the source.

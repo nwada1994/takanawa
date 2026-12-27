@@ -454,6 +454,9 @@ class Device:
             from . import gpu_solve
             gpu_solve.attach(self)          # the kernels of the solution (a card that does not take them leaves it to the CPU)
             _stop_if_cancelled()
+            from . import gpu_matrix
+            gpu_matrix.attach(self)         # the kernels of the matrix that stays on the card (else it comes back to the host)
+            _stop_if_cancelled()
             self.copy_stream, self.compute_stream = _c_void(), _c_void()
             for stream in (self.copy_stream, self.compute_stream):
                 drv.check(drv.cuStreamCreate(ctypes.byref(stream), CU_STREAM_NON_BLOCKING), "cuStreamCreate")
@@ -494,6 +497,44 @@ class Device:
         if self.tile_rows != TILE_ROWS:
             raise GpuError("the kernel has bands of %d rows of D, takanawa %d" % (self.tile_rows, TILE_ROWS))
         self.jit_seconds = time.perf_counter() - started
+
+    def load_kernels(self, path, names, what, symbol, config):
+        """(module, function of each of `names`) of the PTX `path`, or None where the card does not take it: the file is not there or
+        cannot be read, the driver refuses it, or the constant `symbol` of the module does not say `config` (ints: what the host
+        launches the kernels with).  Whatever fails is logged and leaves `what` to the CPU; only `Cancelled` is raised."""
+        if not path.exists():
+            return None
+        drv = self.drv
+        module = _c_void()
+        try:
+            info_log, error_log = ctypes.create_string_buffer(8192), ctypes.create_string_buffer(8192)
+            options = (_c_int * 4)(CU_JIT_INFO_LOG_BUFFER, CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES, CU_JIT_ERROR_LOG_BUFFER,
+                                   CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES)
+            values = (_c_void * 4)(ctypes.addressof(info_log), 8192, ctypes.addressof(error_log), 8192)
+            code = drv.cuModuleLoadDataEx(ctypes.byref(module), path.read_bytes() + b"\0", 4, options, values)
+            if code:
+                raise GpuError("%s %s" % (drv.message(code), _one_line(error_log.value.decode(errors="replace"))), code)
+            functions = []
+            for name in names:
+                function = _c_void()
+                drv.check(drv.cuModuleGetFunction(ctypes.byref(function), module, name), "cuModuleGetFunction")
+                functions.append(function)
+            address, size = _dev_ptr(), _c_size()
+            drv.check(drv.cuModuleGetGlobal_v2(ctypes.byref(address), ctypes.byref(size), module, symbol), "cuModuleGetGlobal")
+            said = (_c_int * len(config))()
+            drv.check(drv.cuMemcpyDtoH_v2(ctypes.addressof(said), address.value, 4 * len(config)), "cuMemcpyDtoH")
+            if tuple(said) != tuple(config):
+                raise GpuError("the kernel says %s for %s, takanawa %s" % (tuple(said), symbol.decode(), tuple(config)))
+        except Cancelled:
+            if module:
+                self.give_back(drv.cuModuleUnload, module)
+            raise
+        except Exception as e:      # noqa: BLE001 - GpuError, or what is not the driver's answer (an OSError of the file, ...)
+            LOG.debug("the kernel of the %s (%s) is not loaded: %s", what, path.name, _one_line(e))
+            if module:
+                self.give_back(drv.cuModuleUnload, module)
+            return None
+        return (module, *functions)
 
     def _load_error(self, code, log):
         """What the driver's refusal of the kernel says to the user: for a PTX that is newer than the driver (CUDA 12.0's
@@ -640,9 +681,10 @@ class Device:
                 for stream in (self.copy_stream, self.compute_stream):
                     if stream:
                         self.give_back(drv.cuStreamDestroy_v2, stream)
-                from . import gpu_rows, gpu_solve
+                from . import gpu_matrix, gpu_rows, gpu_solve
                 gpu_rows.detach(self)
                 gpu_solve.detach(self)
+                gpu_matrix.detach(self)
                 if self.module:
                     self.give_back(drv.cuModuleUnload, self.module)
                 if getattr(self, "_retained", False):
@@ -893,6 +935,9 @@ class Product:
         self.slots, self.idle = [], []
         self.solver = None              # gpu_solve.Solver: the solution of the cycles, which uses the memory of D
         self.no_solver = False          # the card has no memory for it: the CPU solves the cycles
+        self.matrix_work = None         # gpu_matrix.Work: the matrix of the cycle that stays on the card
+        self.no_matrix = False          # the card has no memory for it
+        self.sum_number = 0             # of the sums and of the matrices of the solution that have written into D (gpu_matrix.py)
         self.lock = threading.Lock()
         self.grid = ((p + device.tile_columns - 1) // device.tile_columns, (p + device.tile_rows - 1) // device.tile_rows, 1)
         self.closed = False
@@ -932,6 +977,7 @@ class Product:
         """D = 0, before the first block (queued in the stream of the kernels)."""
         d = self.device
         d.bind()
+        self.sum_number += 1
         d.drv.check(d.drv.cuMemsetD32Async(self.d_pointer, 0, 2 * self.elements, d.compute_stream), "cuMemsetD32Async")
 
     @_driver_calls

@@ -17,7 +17,7 @@ from test_native_paths import state, with_abin
 
 import gpu_fake
 import gpu_rows_fake
-from takanawa import blas, gpu, gpu_rows, native_rows, single
+from takanawa import blas, gpu, gpu_matrix, gpu_rows, native_rows, single
 
 needs_gpu = pytest.mark.skipif(gpu.unavailable() is not None, reason="no usable NVIDIA GPU: %s" % gpu.unavailable())
 needs_cpu_kernel = pytest.mark.skipif(native_rows.LIB is None or blas.ssyrk() is None,
@@ -521,10 +521,10 @@ def test_the_rows_and_the_product_wait_for_each_other(monkeypatch, missing, firs
         driver.run_first = gpu.device().compute_stream.value
     original = gpu_rows.Rows.sums
 
-    def sums(self):
+    def sums(self, **kwargs):
         if missing:
             driver.ignore_waits.update(event.value for event in getattr(self, missing))
-        return original(self)
+        return original(self, **kwargs)
     monkeypatch.setattr(gpu_rows.Rows, "sums", sums)
     try:
         same = matches(state(refinement("plain"), True), expected)
@@ -542,10 +542,11 @@ def the_rows_of(r):
 
 def test_the_sum_of_the_rows_is_the_packed_triangle_and_the_host_holds_no_p_by_p_matrix(fake, monkeypatch):
     monkeypatch.setenv("TAKANAWA_GPU", "always")
+    monkeypatch.setattr(gpu_matrix, "keeper", lambda ls, product: None)       # (the route where the sum comes back to the host)
     seen, original = [], gpu_rows.Rows.sums
 
-    def sums(self):
-        made = original(self)
+    def sums(self, **kwargs):
+        made = original(self, **kwargs)
         seen.append((self.p, made[0].shape, made[0].dtype))
         return made
     monkeypatch.setattr(gpu_rows.Rows, "sums", sums)
@@ -694,13 +695,14 @@ def test_a_card_whose_sums_are_not_finite_is_given_up_and_the_cpu_makes_the_cycl
     """The rows of the card make sums that are not finite: the CPU makes them again from its own rows, and since those are finite the
     card is blamed (one line), as for the product alone."""
     expected = state(refinement("plain"), True)
+    monkeypatch.setattr(gpu_matrix, "keeper", lambda ls, product: None)       # (the sum comes back to the host, where the test spoils it)
     monkeypatch.setenv("TAKANAWA_GPU", "always")
     informed, warned = [], []
     gpu.configure(True, True, inform=informed.append, warn=warned.append)
     original = gpu_rows.Rows.sums
 
-    def sums(self):
-        made = original(self)
+    def sums(self, **kwargs):
+        made = original(self, **kwargs)
         made[0][0] = np.inf
         return made
     monkeypatch.setattr(gpu_rows.Rows, "sums", sums)
@@ -730,7 +732,7 @@ def test_the_queue_is_not_waited_for_after_an_error_and_everything_of_the_rows_i
     fake.queues.clear()
     fake.violations.clear()
     assert fake.bytes_held() == 0 and fake.retained[0] == 0 and gpu._device is None
-    assert fake.count("cuStreamDestroy_v2") == 3 and fake.count("cuModuleUnload") == 3          # (copy, kernel, rows; product, rows, solve)
+    assert fake.count("cuStreamDestroy_v2") == 3 and fake.count("cuModuleUnload") == 4          # (copy, kernel, rows; product, rows, solve, matrix)
     assert fake.count("cuMemFreeHost") == fake.count("cuMemHostAlloc") and fake.count("cuEventDestroy_v2") == fake.count("cuEventCreate")
 
 
@@ -746,7 +748,7 @@ def test_after_an_error_that_fails_every_call_each_buffer_of_the_rows_is_still_g
         assert got[key].tobytes() == value.tobytes(), key
     assert fake.count("cuMemFree_v2") == fake.count("cuMemAlloc_v2") and fake.count("cuMemFreeHost") == fake.count("cuMemHostAlloc")
     assert fake.count("cuEventDestroy_v2") == fake.count("cuEventCreate") and fake.count("cuStreamDestroy_v2") == 3
-    assert fake.count("cuModuleUnload") == 3 and fake.count("cuDevicePrimaryCtxRelease_v2") == 1
+    assert fake.count("cuModuleUnload") == 4 and fake.count("cuDevicePrimaryCtxRelease_v2") == 1
     fake.leaks = True                       # (nothing is freed under a broken context: that is the card's)
     fake.violations.clear()
 

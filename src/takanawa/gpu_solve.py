@@ -33,7 +33,7 @@ import numpy as np
 from scitbx.array_family import flex
 
 from . import fork_blocks, gpu, native_rows
-from .gpu import GpuError, _c_int, _c_void, _dev_ptr
+from .gpu import GpuError, _c_int, _dev_ptr
 
 LOG = logging.getLogger("takanawa.gpu")
 
@@ -70,41 +70,7 @@ SOLVE_BYTES = 16                # bytes of the card's scratch for a parameter, b
 def attach(device):
     """Load solve.ptx onto the card that was just opened (gpu.Device calls it): `device.solve_kernels` is None when that fails, and
     the CPU solves the cycles then (the card does the rows and the product)."""
-    device.solve_kernels = None
-    if not PTX.exists():
-        return
-    drv = device.drv
-    module = _c_void()
-    try:
-        info_log, error_log = ctypes.create_string_buffer(8192), ctypes.create_string_buffer(8192)
-        options = (_c_int * 4)(gpu.CU_JIT_INFO_LOG_BUFFER, gpu.CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES, gpu.CU_JIT_ERROR_LOG_BUFFER,
-                               gpu.CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES)
-        values = (_c_void * 4)(ctypes.addressof(info_log), 8192, ctypes.addressof(error_log), 8192)
-        code = drv.cuModuleLoadDataEx(ctypes.byref(module), PTX.read_bytes() + b"\0", 4, options, values)
-        if code:
-            raise GpuError("%s %s" % (drv.message(code), gpu._one_line(error_log.value.decode(errors="replace"))), code)
-        functions = []
-        for name in FUNCTIONS:
-            function = _c_void()
-            drv.check(drv.cuModuleGetFunction(ctypes.byref(function), module, name), "cuModuleGetFunction")
-            functions.append(function)
-        address, size = _dev_ptr(), gpu._c_size()
-        drv.check(drv.cuModuleGetGlobal_v2(ctypes.byref(address), ctypes.byref(size), module, b"tk_solve_config"),
-                  "cuModuleGetGlobal")
-        config = (_c_int * 4)()
-        drv.check(drv.cuMemcpyDtoH_v2(ctypes.addressof(config), address.value, 16), "cuMemcpyDtoH")
-        if tuple(config) != (NB, gpu.TILE_ROWS, 64, 256):
-            raise GpuError("the kernel has blocks of %d rows, bands of %d and tiles of %d x %d" % tuple(config))
-    except gpu.Cancelled:
-        if module:
-            device.give_back(drv.cuModuleUnload, module)
-        raise
-    except Exception as e:      # noqa: BLE001 - GpuError, or what is not the driver's answer
-        LOG.debug("the kernel of the solution (%s) is not loaded: %s", PTX.name, gpu._one_line(e))
-        if module:
-            device.give_back(drv.cuModuleUnload, module)
-        return
-    device.solve_kernels = (module, *functions)
+    device.solve_kernels = device.load_kernels(PTX, FUNCTIONS, "solution", b"tk_solve_config", (NB, gpu.TILE_ROWS, 64, 256))
 
 
 def detach(device):
@@ -181,6 +147,10 @@ class HostMatrix:
         for first in range(0, self.n, gpu.TILE_ROWS):
             end = min(first + gpu.TILE_ROWS, self.n)
             yield first, end, self.rows(first, end)
+
+    def times(self, x):
+        """A x, in double."""
+        return _symv(self, self.n, x)
 
 
 class Solver:
@@ -261,6 +231,7 @@ class Solver:
         d, drv = self.device, self.device.drv
         d.bind()
         started = time.perf_counter()
+        self.product.sum_number += 1          # (D is written over: a matrix that stayed there, gpu_matrix.py, is gone)
         for band, (first, end, piece) in enumerate(host.bands()):
             rows = end - first
             k = band % 2
@@ -391,7 +362,7 @@ class CardFactor:
         y = -self.solver.multiply(scaled, n)
         residuals = []
         for step in range(MAX_STEPS + 1):
-            r = (b - _symv(self.host, n, y * scale)) * scale
+            r = (b - self.host.times(y * scale)) * scale
             relative = float(np.linalg.norm(r)) / norm
             residuals.append(relative)
             self.residuals = tuple(residuals)
@@ -464,6 +435,7 @@ def factorise(product, packed, n):
         return None
     scale = 1.0 / np.sqrt(diagonal)
     solver = solver_of(product)
+    solver.matrix = product.d_pointer
     host = HostMatrix(packed, n)           # (a copy of the triangle for the upload and the residuals of the shift, where it is not large)
     solver.upload(host, n, scale)
     if not solver.invert(n):

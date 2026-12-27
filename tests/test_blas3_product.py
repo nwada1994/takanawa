@@ -179,7 +179,12 @@ def compare(tolerances, cod, riding_u, weighting_b, **kwargs):
         r.ls.build_up()
     a, b = product.ls, reference.ls
     assert a.built_single is tolerances["single"]       # the product ran in the precision that the tolerances are for
-    assert_relative(a.normal_matrix_packed_u(), b.normal_matrix_packed_u(), tolerances["matrix"])
+    matrix = a.normal_matrix_packed_u()
+    if a.card_matrix is not None:           # (TAKANAWA_GPU=always: the matrix stayed on the card, and the host has its diagonal only)
+        packed = np.empty(len(matrix))
+        a.card_matrix.read(packed)
+        matrix = flex.double(packed)
+    assert_relative(matrix, b.normal_matrix_packed_u(), tolerances["matrix"])
     # The right-hand side is the small difference of two large vectors, k sum w Fo^2 dFc^2 and k^2 sum w Fc^2 dFc^2.  The
     # rows of the C++ kernel and of smtbx differ by their rounding (both are 1e-14 to 1e-13 from the values in 50-digit
     # arithmetic, docs/findings/native-kernel.md), so the difference is measured against the size of those vectors.

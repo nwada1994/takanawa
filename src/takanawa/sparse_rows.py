@@ -97,6 +97,13 @@ class Rows:
         self._entries()
         return bool(np.any((self.cols == column) & (self.vals != 0)))
 
+    def places(self):
+        """The places in the packed upper triangle that `add_to` adds to, a chunk of rows at a time (a place may come more than
+        once).  They are those of the columns of the rows, whatever the values are."""
+        lib, counts = _library(), self._entries()
+        for first, last in _chunks(counts):
+            yield _pairs(lib, self.n_columns, first, last, self.indptr, self.cols, self.vals, np.zeros(len(self.delta)))[0]
+
     def add_to(self, packed, rhs, factor):
         """Add factor times the sum over the rows of w x x^T to `packed` (flex.double, the upper triangle by rows) and
         factor times the sum of w delta x to `rhs`, the rows in order."""

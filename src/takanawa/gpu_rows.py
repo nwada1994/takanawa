@@ -489,11 +489,12 @@ class Rows:
         return None if flag.value else out
 
     @gpu._driver_calls
-    def sums(self, exact=False):
+    def sums(self, exact=False, keeper=None):
         """(normal, yo, yc, calculated, I, m, weights): the upper triangle of the sum of w g g^T (the packed triangle by rows, p (p
         + 1) / 2 float64, a new array), the sums yo, yc and the numbers of every reflection, or None when a value left float's
         range (the caller makes the sums the other way).  `exact`: the product of the matrix of the final su (short chains of
-        float additions that keep their rounding errors: product.cu)."""
+        float additions that keep their rounding errors: product.cu).  `keeper` (gpu_matrix.keeper) may leave the sum on the card:
+        `normal` is then what it returns (where it returns None the sum comes back as without it)."""
         d, drv, product, p = self.device, self.device.drv, self.product, self.params
         started = time.perf_counter()
         d.bind()
@@ -527,8 +528,10 @@ class Rows:
         if flag.value:
             product.abandon()               # (the product of the blocks is waited for: nothing is left under a kernel)
             return None
-        normal = np.empty(self.p * (self.p + 1) // 2)       # (the packed triangle that the CPU's sum is: D comes in bands of rows)
-        product.finish(normal, (self.stage_pointer, 2 * STAGE))
+        normal = None if keeper is None else keeper((self.stage_pointer, 2 * STAGE))
+        if normal is None:
+            normal = np.empty(self.p * (self.p + 1) // 2)   # (the packed triangle that the CPU's sum is: D comes in bands of rows)
+            product.finish(normal, (self.stage_pointer, 2 * STAGE))
         if self.profile is not None:
             self._profile_end()
         waited = time.perf_counter()

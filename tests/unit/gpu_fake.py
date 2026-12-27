@@ -84,9 +84,12 @@ def card(name="NVIDIA Fake 1", sms=28, cores_clock_khz=1_480_000, capability=(6,
 class FakeDriver:
     """The library of the driver: `FakeDriver(devices)`; `max_ptx` is the highest PTX `.version` that it reads."""
 
-    def __init__(self, devices=None, max_ptx=(8, 8), init_error=0, lazy=False, missing=(), rows=False, delay_pageable=False, solve=None):
+    def __init__(self, devices=None, max_ptx=(8, 8), init_error=0, lazy=False, missing=(), rows=False, delay_pageable=False, solve=None, matrix=None):
         self.rows = rows                # the kernels of the rows (rows.cu) are there, made by gpu_rows_fake.py
         self.solve = rows if solve is None else solve       # the kernels of the solution (solve.cu), made by gpu_solve_fake.py
+        # the kernels of the matrix that stays on the card (matrix.cu), made by gpu_matrix_fake.py
+        self.matrix = self.solve if matrix is None else matrix
+        self.matrix_launches = {}       # the kernels of the matrix that ran: name -> times
         self.delay_pageable = delay_pageable
         self.dma = []                   # the copies from pageable memory that have returned and not landed (delay_pageable)
         self.run_first = None           # a stream that the card runs first when the host waits for another one
@@ -377,6 +380,8 @@ class FakeDriver:
             return 218          # a card that does not take the kernels of the rows (the module of rows.ptx does not load)
         if b"tk_sweep_gather" in image and not self.solve:
             return 218          # nor those of the solution (the module of solve.ptx)
+        if b"tk_d_reduce" in image and not self.matrix:
+            return 218          # nor those of the matrix (matrix.ptx)
         self.ptx_versions.append(version)
         if tuple(int(x) for x in version.split(".")) > self.max_ptx:
             return 222
@@ -388,14 +393,23 @@ class FakeDriver:
     SOLVE_FUNCTIONS = {b"tk_sweep_gather": 0x5011, b"tk_sweep_pivot": 0x5012, b"tk_sweep_scale": 0x5013, b"tk_sweep_update": 0x5014,
                        b"tk_symv_rows": 0x5015, b"tk_symv_columns": 0x5016, b"tk_fc_double": 0x5017}
 
+    MATRIX_FUNCTIONS = {b"tk_d_finite": 0x5021, b"tk_d_gather": 0x5022, b"tk_d_scatter": 0x5023, b"tk_d_reduce": 0x5024,
+                        b"tk_d_rank1": 0x5025, b"tk_d_float": 0x5026, b"tk_d_symv": 0x5027}
+
     def _cuModuleGetFunction(self, out, module, name):
-        functions = {**self.FUNCTIONS, **(self.ROWS_FUNCTIONS if self.rows else {}), **(self.SOLVE_FUNCTIONS if self.solve else {})}
+        functions = {**self.FUNCTIONS, **(self.ROWS_FUNCTIONS if self.rows else {}), **(self.SOLVE_FUNCTIONS if self.solve else {}),
+                     **(self.MATRIX_FUNCTIONS if self.matrix else {})}
         if name not in functions:
             return 500          # CUDA_ERROR_NOT_FOUND: this driver does not know the kernels of the rows (gpu_rows.attach)
         self._out(out).value = functions[name]
         return 0
 
     def _cuModuleGetGlobal_v2(self, address, size, module, name):
+        if name == b"tk_matrix_config":
+            self.matrix_config = np.array([gpu.TILE_ROWS, 256], dtype=np.int32)
+            self._out(address).value = self.matrix_config.ctypes.data
+            self._out(size).value = 8
+            return 0
         if name == b"tk_solve_config":
             self.solve_config = np.array([gpu_solve.NB, gpu.TILE_ROWS, 64, 256], dtype=np.int32)
             self._out(address).value = self.solve_config.ctypes.data
@@ -412,7 +426,16 @@ class FakeDriver:
         def argument(i, kind):
             return kind.from_address(params[i]).value
         # (the driver copies the arguments when the kernel is launched, the work is done when the card gets to it)
-        if function in self.SOLVE_FUNCTIONS.values():
+        if function in self.MATRIX_FUNCTIONS.values():
+            import gpu_matrix_fake
+            name = {v: k for k, v in self.MATRIX_FUNCTIONS.items()}[function].decode()
+            arguments = gpu_matrix_fake.copy_of(params, name)
+
+            def work():
+                gpu_matrix_fake.launch(name, arguments)
+                self.matrix_launches[name] = self.matrix_launches.get(name, 0) + 1
+            touches = gpu_matrix_fake.touches(name, arguments)
+        elif function in self.SOLVE_FUNCTIONS.values():
             import gpu_solve_fake
             name = {v: k for k, v in self.SOLVE_FUNCTIONS.items()}[function].decode()
             arguments = gpu_solve_fake.copy_of(params, name)

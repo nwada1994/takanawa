@@ -31,7 +31,7 @@ from scitbx.lstbx import normal_eqns_solving
 from smtbx.refinement import constraints, least_squares
 from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
 
-from . import adp, blas, cycle_tables, dwcut, extinction, gpu, gpu_solve, inverse, lapack, listing, native_rows, native_tables, origin, reflections
+from . import adp, blas, cycle_tables, dwcut, extinction, gpu, gpu_matrix, gpu_solve, inverse, lapack, listing, native_rows, native_tables, origin, reflections
 from . import restraints, single
 from . import swat as swat_module
 from . import fourier_data as fourier
@@ -276,6 +276,17 @@ def damped_shift(shift, previous):
                    np.maximum(0.5 * shift, shift))
 
 
+def _unidentifiable(diagonal):
+    """(the columns that `_regularize_unidentifiable_columns` projects out, the floor) for the diagonal of the normal matrix."""
+    if not diagonal.size:
+        return (), 0.0
+    largest = float(np.max(diagonal))
+    if not math.isfinite(largest) or largest <= 0:
+        return (), 0.0
+    floor = largest * (np.finfo(float).eps * diagonal.size)
+    return np.flatnonzero(diagonal < floor), floor
+
+
 def _regularize_unidentifiable_columns(packed, right_hand_side):
     """Project numerically zero columns out of the step, keeping finite covariance.
 
@@ -286,13 +297,7 @@ def _regularize_unidentifiable_columns(packed, right_hand_side):
     away from a symmetric starting point (docs/findings/singular-normal-matrix.md).
     """
     diagonal = np.asarray(packed.matrix_packed_u_diagonal(), dtype=float)
-    if not diagonal.size:
-        return ()
-    largest = float(np.max(diagonal))
-    if not math.isfinite(largest) or largest <= 0:
-        return ()
-    floor = largest * (np.finfo(float).eps * diagonal.size)
-    affected = np.flatnonzero(diagonal < floor)
+    affected, floor = _unidentifiable(diagonal)
     size = diagonal.size
     for column in affected:
         for other in range(size):
@@ -359,6 +364,7 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
         final_inflation = None              # the largest D_i (A^-1)_ii of that matrix (`Refinement._final_matrix_is_reliable`)
         final_noise = None                  # the diagonal of that matrix before the scale factor was taken out (native_rows.reduced_equations)
         card_product = None                 # the gpu.Product that made the sum of this matrix on the card (`--gpu`), which may solve it
+        card_matrix = None                  # gpu_matrix.CardMatrix: the matrix itself stayed on the card (`--gpu`)
 
         def ensure_base(self):
             """Make the C++ base of the object if it is not made."""
@@ -379,6 +385,7 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
                 self.built_single = False
                 self.final_card = False
                 self.card_product = None
+                self.card_matrix = None
                 self.final_noise = None
             correction = self.dw_correction
             if correction is not None:
@@ -428,9 +435,15 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
             self.covariance_damped = False
             if not objective_only:
                 packed, rhs = native_rows.reduced_equations(self) if native else data_normal_equations(self)
-                self.normal_matrix_packed_u().__iadd__(packed)
+                restraint_rows = (self.native_rows, self.chiv_rows, self.flat_rows, self.sump_rows, self.delu_rows,
+                                  self.rigu_rows, self.similar_adp_rows, self.sadi_rows)
+                if isinstance(packed, gpu_matrix.CardMatrix):
+                    if self._build_on_card(packed, rhs, restraint_rows):
+                        return result                   # (else the matrix came back: the host's triangle has the sums)
+                else:
+                    self.normal_matrix_packed_u().__iadd__(packed)
                 self.opposite_of_gradient().__iadd__(rhs)
-                for rows in (self.native_rows, self.chiv_rows, self.flat_rows, self.sump_rows, self.delu_rows, self.rigu_rows, self.similar_adp_rows, self.sadi_rows):
+                for rows in restraint_rows:
                     rows.add_to(self.normal_matrix_packed_u(), self.opposite_of_gradient(),
                                 self.restraint_factor)
                 self.origin_fixing_restraint.add_to(
@@ -441,6 +454,22 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
                     self.regularized_columns = _regularize_unidentifiable_columns(
                         self.normal_matrix_packed_u(), self.opposite_of_gradient())
             return result
+
+        def _build_on_card(self, matrix, rhs, restraint_rows):
+            """What `build_up` does to the matrix after the sums, for a matrix that stayed on the card (gpu_matrix.py): the host's
+            packed triangle gets the diagonal only.  (Linear constraints are not taken: gpu_matrix.keeper.)  False where the card
+            has no memory for the places of the restraints: the matrix has then come back, with nothing added to it."""
+            if not matrix.place(restraint_rows):
+                matrix.bring_back(self)
+                return False
+            affected, floor = _unidentifiable(matrix.assemble(self, rhs, restraint_rows))
+            if matrix.project(self, affected, floor):
+                self.card_matrix = matrix
+            else:                                       # (no memory for the projection: the host's, on the matrix as it is)
+                matrix.bring_back(self)
+                self.regularized_columns = _regularize_unidentifiable_columns(
+                    self.normal_matrix_packed_u(), self.opposite_of_gradient())
+            return True
 
         def evaluate_restraints(self, objective_only):
             """The rows of the restraints (`native_rows` ... `sadi_rows`), their number and their sum of squares: they are made from the
@@ -595,6 +624,16 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
             self._lapack_step = None            # (scitbx's step, if LAPACK's factor is not made: not an earlier one of LAPACK's)
             n = self.reparametrisation.n_independents
             solved = None
+            matrix = self.card_matrix
+            if matrix is not None:
+                if not matrix.solved:       # (the matrix on the card: the sweep from it; asked once, and not after a matrix is gone)
+                    matrix.solved = True
+                    solved = gpu_matrix.solve(self, matrix, n)
+                if solved is not None:
+                    self._factor, self._lapack_step = solved
+                    return
+                matrix.bring_back(self)             # the host's matrix, and the CPU's route on it
+                self.card_product = None            # (the card was asked)
             if self.card_product is not None and self.built_single and not self.for_final_su and \
                     getattr(self, 'linear_transform', None) is None:
                 # `--gpu`: the card, which made the sum of the matrix, makes its inverse (and the host corrects the shift in double)
@@ -1346,7 +1385,13 @@ class Refinement:
         self._last_cycle_double = None
         self._start_of_cycle = self._parameters() if self.single.on else None
         try:
-            return self._cycle()
+            try:
+                return self._cycle()
+            except gpu_matrix.CardLost as error:
+                # the matrix of the cycle was on a card that failed, which is given up by now: the cycle is made again, once, by the
+                # CPU (nothing of the model has moved: the failure is in the matrix or in its solution, before the shifts)
+                gpu.LOG.debug("the cycle is made again: %s", error)
+                return self._cycle()
         except (RuntimeError, np.linalg.LinAlgError, single.LostColumn) as error:
             if not (self.single.on and getattr(self.ls, "built_single", False)):
                 raise

@@ -967,8 +967,9 @@ def build(ls, objective_only):
                     gpu.add_idle(lambda: _try_base(ls))
                 if hasattr(ls, "try_restraints"):
                     gpu.add_idle(lambda: ls.try_restraints(objective_only))
+                from . import gpu_matrix          # (gpu_matrix imports gpu_solve, which imports this module)
                 try:
-                    made = card.sums()
+                    made = card.sums(keeper=gpu_matrix.keeper(ls, product))
                 except gpu.GpuError as e:
                     gpu.failed(e)
                     product = card = None
@@ -1070,7 +1071,8 @@ def final_sums(ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block
 
 
 def _finite(sums):
-    return all(np.isfinite(part).all() for part in sums)
+    # (a matrix that stayed on the card was looked at there: gpu_matrix._keep)
+    return all(np.isfinite(part).all() for part in sums if isinstance(part, np.ndarray))
 
 
 def block_size(reflections):
@@ -1092,8 +1094,13 @@ def reduced_equations(ls):
     rhs = k * (yo - k * yc) + grad_k * (yoyc - k * yc2)
     rows = np.arange(p)
     diagonal = rows * p - rows * (rows - 1) // 2
-    before = normal[diagonal]
-    LIB.tk_reduce_packed(p, normal.ctypes.data, yc.ctypes.data, grad_k.ctypes.data, k, yc2, norm)
+    on_card = not isinstance(normal, np.ndarray)    # (the matrix stayed on the card, gpu_matrix.py: the same operations there)
+    if on_card:
+        before = normal.diagonal()
+        normal.reduce(yc, grad_k, k, yc2, norm)
+    else:
+        before = normal[diagonal]
+        LIB.tk_reduce_packed(p, normal.ctypes.data, yc.ctypes.data, grad_k.ctypes.data, k, yc2, norm)
     if ls.built_single or ls.final_card or ls.for_final_su:
         # the diagonal before the elimination, in the units of the matrix after it (the elimination is k^2 N + ..., all over norm): the
         # noise of a float product is about 1e-7 of it, in every element of its column
@@ -1103,8 +1110,8 @@ def reduced_equations(ls):
         if ls.built_single or ls.final_card:
             # a column that is (nearly) parallel to the scale factor's (all the occupancies tied to a free variable, ...) is
             # left with the noise of the float product after the elimination, which D-50's floor takes for a value
-            single.require_identified(normal[diagonal], noise, "after the scale factor was taken out")
+            single.require_identified(normal.diagonal() if on_card else normal[diagonal], noise, "after the scale factor was taken out")
     double_numbers = ls.native.pop("double_numbers", None)
     if double_numbers is not None:
         double_numbers()        # (the matrix of the final su made on the card: see `build`)
-    return flex.double(normal), flex.double(rhs / norm)
+    return normal if on_card else flex.double(normal), flex.double(rhs / norm)
