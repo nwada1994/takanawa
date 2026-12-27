@@ -127,11 +127,11 @@ takanawa name --gpu
   without `--gpu` to far less than their s.u.; without `--gpu` nothing changes, not a byte of the output.
 - What it needs: a card of the GTX 10 generation (Pascal) or a newer one, and the NVIDIA driver r525 or newer (Linux 525.60,
   Windows 527.41; an older driver has to be updated). Nothing else is installed: the program carries its kernels as text that the
-  driver compiles for the card, and uses no CUDA library. The card needs about 0.3 GB for a structure of 2400 parameters, 0.6 GB
-  for 6600 and 0.9 GB for 10000; one of 8 GB takes about 37000. Linux and Windows; macOS has no CUDA, and there `--gpu` says so in one line and runs on the CPU.
+  driver compiles for the card, and uses no CUDA library. The card needs about 0.3 GB for a structure of 2400 parameters, 0.7 GB
+  for 6600 and 1.1 GB for 10000; one of 8 GB takes about 37000. Linux and Windows; macOS has no CUDA, and there `--gpu` says so in one line and runs on the CPU.
 - How much it helps, in seconds on a GeForce GTX 1080 Ti with the 6-core Ryzen 5 3500 of the table above, `-t6`, 10 cycles, the
-  same program without and with `--gpu`: CCDC 2506278 (2442 parameters) 20.8 → 6.2, CCDC 2333601 (1529 parameters) 5.7 → 3.1,
-  CCDC 2530724 (6611 parameters, many restraints) 162 → 33. It pays from roughly 600 parameters at 10 cycles (about 15
+  same program without and with `--gpu`: CCDC 2506278 (2442 parameters) 19 → 5.2, CCDC 2333601 (1529 parameters) 5.2 → 2.7,
+  CCDC 2530724 (6611 parameters, many restraints) 156 → 26. It pays from roughly 600 parameters at 10 cycles (about 15
   reflections per parameter; more cycles or reflections, or fewer threads, lower the limit). A smaller structure is left to the
   CPU, and name.lst says so in one line (`GPU: not used, the CPU is faster for a structure of this size`), so `--gpu` can stay
   set in a GUI. The `.lst` names the card when it is used.

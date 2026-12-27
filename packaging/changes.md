@@ -4,19 +4,31 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 
 ## 0.5.0
 
-**Faster for large structures on a computer with an NVIDIA card: `takanawa name --gpu`.** The rows of the normal matrix (F and its derivatives, the weights, the corrections for extinction and SWAT, twins and HKLF 5 data) and their product, the largest part of a cycle of a large structure, are made on the graphics card, in single precision with the safeguards of 0.4.0; per cycle about 1 MB goes to the card. On a GeForce GTX 1080 Ti with a 6-core Ryzen 5 3500 (`-t6`, 10 cycles) a structure of 2442 parameters takes 10.0 s with `--gpu` instead of 21.4 s without it, one of 1529 parameters 4.0 s instead of 5.9 s, and one of 6611 parameters with many restraints 69 s instead of 165 s. It is one executable for both: nothing is installed but the NVIDIA driver, which has to be r525 or newer (Linux 525.60, Windows 527.41; update an older one), for a card of the GTX 10 generation or newer; the program carries its kernels as text that the driver compiles. The card needs about 0.3 GB for 2400 parameters, 0.8 GB for 6600 and 1.2 GB for 10000. There is no line for it in the `.ins` (it would stop shelxl), so it can stay in the Command line of ShelXle or of Olex2.
+**Faster, with and without a graphics card.** Seconds for 10 cycles on a 6-core Ryzen 5 3500 (`-t6`), the last column with a GeForce GTX 1080 Ti:
 
-- A structure that is too small for the card (roughly below 600 parameters at 10 cycles) is left to the CPU, with one line in name.lst.
+| Parameters | SHELXL 2025/1 | 0.4.0 | 0.5.0 | 0.5.0 `--gpu` |
+|---:|---:|---:|---:|---:|
+| 344 | 0.2 | 0.9 | 0.7 | (CPU) |
+| 515 | 0.5 | 1.5 | 0.9 | (CPU) |
+| 1529 | 14 | 8.1 | 5.2 | 2.7 |
+| 2442 | 103 | 26 | 19 | 5.2 |
+| 6611, many restraints | 1081 | 245 | 156 | 26 |
+
+Below about 800 parameters SHELXL is still faster, by less than a second. (The one file takes up to 0.1 s more than these times, which are those of the Python version.)
+
+**`takanawa name --gpu`: the normal equations on an NVIDIA card.** The rows of the normal matrix (F and its derivatives, the weights, the corrections for extinction and SWAT, twins and HKLF 5 data), their product and the solution of each cycle are made on the card, in single precision with safeguards that go back to double precision on the CPU. The refined values are those of a run without `--gpu` to far less than their s.u.
+
+- What it needs: a card of the GTX 10 generation or newer and the NVIDIA driver r525 or newer (Linux 525.60, Windows 527.41). Nothing else is installed, and it is the same executable. The card needs about 0.3 GB for 2400 parameters, 0.7 GB for 6600 and 1.1 GB for 10000.
+- It can stay set in the Command line of ShelXle or Olex2: a structure that is too small for the card (roughly below 600 parameters at 10 cycles) is left to the CPU, with one line in name.lst.
 - Where no card can be used (no driver, a driver that is too old, too little free memory on the card, an error in the middle of the run), takanawa goes on with the CPU and says so in one line on the screen and in name.lst. On a Mac it always says so: macOS has no CUDA.
-- With several cards the faster one is used (`CUDA_VISIBLE_DEVICES` chooses among them as for any CUDA program).
-- Without `--gpu` the card is not touched.
+- With several cards the faster one is used (`CUDA_VISIBLE_DEVICES` chooses among them as for any CUDA program). Without `--gpu` the card is not touched.
 - Not tried yet: cards newer than the GTX 10 generation, a computer with two or more cards, a Windows PC with a card (only a stand-in for the driver was), and Olex2 (write `--gpu` in the Command line field of the settings of the method). Please report how it goes.
 
-**Faster with many restraints.** The restraints are put into the normal matrix without the many zeros of their rows. In a structure of 6611 parameters with many RIGU and SIMU they take 1.3 s instead of 75 s in 10 cycles (the whole run 172 s instead of 244 s, on a Ryzen 5 3500 with 6 threads). The results are the same but for rounding in the last digits.
+**What else is faster:** the start of the program, the restraints (they are put into the normal matrix without the zeros of their rows), the rows and the product on the CPU, reading an HKLF 4 file, the tables of a cycle, the difference map and its peaks, the .fcf and the statistics of the reflections.
 
-**Faster outside the normal matrix.** The reading of an HKLF 4 file, the tables of a cycle, the difference map, the .fcf and the statistics of the reflections are faster, with the same output: on an Apple M1 (8 threads) a structure of 515 parameters takes 1.35 s instead of 1.62 s and one of 2442 parameters 24.6 s instead of 27.2 s.
+**Less main memory for large structures.** The threads share the matrices of the normal equations instead of holding one each. A structure of 6611 parameters took 5.8 GB in 0.4.0 (6 threads) and takes 1.6 GB. A larger one needs about 1.2 GB + 20 p² bytes for p parameters: 3.2 GB for 10000, about 14 GB for 25000.
 
-**Less main memory for large structures.** The threads share the matrices of the normal equations instead of holding one each. A structure of 6611 parameters took 5.8 GB in 0.4.0 (6 threads) and takes 1.6 GB (2.0 GB with 24 threads). A larger one needs about 1.2 GB + 20 p² bytes for p parameters: 3.2 GB for 10000, about 14 GB for 25000. Above 3072 parameters the last printed digit of a few numbers can differ, as it can between `-t1` and `-t6`.
+**What can differ from 0.4.0:** the last printed digits, from 1000 parameters on, by far less than an s.u. And the refinement now starts from the scale factor of FVAR, as SHELXL does: the wR2 and GooF printed for the first cycle can be other ones than before (they are SHELXL's), and a structure that is still far from the end no longer loses its first cycles.
 
 **Corrected**
 
