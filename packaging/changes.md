@@ -22,7 +22,7 @@ Below about 800 parameters SHELXL is still faster, by less than a second. (These
 - It can stay set in the Command line of ShelXle or Olex2: a structure that is too small for the card (roughly below 600 parameters at 10 cycles) is left to the CPU, with one line in name.lst.
 - Where no card can be used (no driver, a driver that is too old, too little free memory on the card, an error in the middle of the run), takanawa goes on with the CPU and says so in one line on the screen and in name.lst. On a Mac it always says so: macOS has no CUDA.
 - With several cards the faster one is used (`CUDA_VISIBLE_DEVICES` chooses among them as for any CUDA program). Without `--gpu` the card is not touched.
-- Not tried yet: cards newer than the GTX 10 generation, a computer with two or more cards, a Windows PC with a card (only a stand-in for the driver was), and Olex2 (write `--gpu` in the Command line field of the settings of the method). Please report how it goes.
+- Tried on a GeForce GTX 1080 Ti (Linux; the times above) and, with one structure of 824 parameters, on a card of the RTX 30 generation (Windows 11). Not tried yet: newer cards, large structures on Windows, a computer with two or more cards, and Olex2 (write `--gpu` in the Command line field of the settings of the method). Please report how it goes.
 
 **What else is faster:** the start of the program, the restraints (they are put into the normal matrix without the zeros of their rows), the rows and the product on the CPU, reading an HKLF 4 file, the tables of a cycle, the difference map and its peaks, the .fcf and the statistics of the reflections.
 
