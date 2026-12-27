@@ -360,7 +360,7 @@ class Writer:
         words = []
         for symbol in order:
             text = "%.2f" % counts[symbol]
-            text = text[:-3] if text.endswith(".00") else text         # SHELXL: C81.90, but I12
+            text = text[:-3] if text.endswith(".00") else text         # SHELXL: C20.50, but I2
             if text != "0":
                 words.append(symbol if text == "1" else symbol + text)
         return " ".join(words)
