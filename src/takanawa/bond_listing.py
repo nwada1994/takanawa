@@ -430,9 +430,9 @@ def bond_lines(graph, operators, refinement=None, has_su=False, include_h=False,
         if insfile._is_hydrogen(atom):
             continue
         point = sites[atom.index]
-        if any(uc.distance(point, previous_point) < 1e-7 and
-               same_shared_group(graph.ins, atom.index, previous_index)
-               for previous_index, previous_point in seen_centres):
+        if graph.ins.shared_sites and any(uc.distance(point, previous_point) < 1e-7 and
+                                          same_shared_group(graph.ins, atom.index, previous_index)
+                                          for previous_index, previous_point in seen_centres):
             continue
         seen_centres.append((atom.index, point))
         refs = display_neighbours(graph, atom.index) + tuple(hydrogens[atom.index])

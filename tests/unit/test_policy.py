@@ -100,10 +100,10 @@ def test_size_is_silent():
     assert v.errors == [] and v.warnings == []
 
 
-def test_acta_is_a_warning_that_points_to_shelxl_for_the_cif():
+def test_acta_is_accepted_without_a_warning():
     # (RES has no L.S., which ACTA does not go with: the cycles are put in; tests/unit/test_acta_reading.py has the rest)
     v = verdict(with_line("L.S. 3\nACTA"))
-    assert v.errors == [] and len(v.warnings) == 1 and "no CIF" in v.warnings[0] and "shelxl" in v.warnings[0], v
+    assert v.errors == [] and v.warnings == [], v
 
 
 @pytest.mark.parametrize("old, new", [

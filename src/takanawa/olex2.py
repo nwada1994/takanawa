@@ -54,9 +54,8 @@ RESTORE_SUFFIX = ".takanawa-restore"
 
 WINDOWS, MACOS, LINUX = "windows", "macos", "linux"
 
-# what the end of the command says (the restart and the CIF)
-FINISH = ("Restart Olex2 to see takanawa among its refinement programs.  takanawa writes no CIF: make the CIF with "
-          "shelxl (an ACTA in the .ins gives a warning, and the refinement goes on).")
+# what the end of the command says (the restart)
+FINISH = "Restart Olex2 to see takanawa among its refinement programs."
 # (Olex2 1.5 on Windows: with the box Client, user.refinement.client_mode, it tries twice, a second apart, to reach a server of
 # its own, and stops with this message before it starts the program, whatever the program is: docs/findings/olex2.md, 5)
 CLIENT = ("If the box Client (in the Refine part of Olex2) is ticked, Olex2 may stop with `Failed to start the refinement` "

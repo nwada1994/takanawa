@@ -87,6 +87,7 @@ class Report:
     # inside the resolution limits, absences and OMIT h k l not yet taken out
     index_range: tuple | None = None
     max_two_theta: float | None = None
+    min_two_theta: float | None = None     # the smallest of the reflections refined (name.cif)
     # in the file's order: (position, 'shel' or 'omit', h, k, l, Fo^2, sigma) of the first LIST_LIMIT
     # reflections outside SHEL and of the first LIST_LIMIT outside OMIT's limit (the index as read),
     # and (position, h, k, l, Fo^2, sigma) of every absent reflection with I >= 3 sigma (the index of
@@ -289,6 +290,15 @@ class NoData(ValueError):
     """The .hkl has no reflections: SHELXL stops with ' ** NO REFLECTION DATA **'."""
 
 
+def ends_data(line):
+    """Whether a line of name.hkl ends the data: the line of h = k = l = 0, or a blank line.  A field of the three of four
+    columns that has no figure is 0, as iotbx and SHELXL read it."""
+    try:
+        return all(int("".join(line[k:k + 4].split()) or "0") == 0 for k in (0, 4, 8))
+    except ValueError:
+        return False
+
+
 def read_hklf4(text, crystal_symmetry):
     """Unmerged Fo^2 with sigmas, as written in the file (indices not mapped)."""
     from . import native_tables
@@ -421,8 +431,8 @@ def prepare(raw, wavelength, options=None):
         indices = index_array(array.indices())
         report.index_range = tuple(int(v) for pair in zip(indices.min(axis=0), indices.max(axis=0))
                                    for v in pair)
-        d_smallest = flex.min(array.d_spacings().data())
-        report.max_two_theta = 2 * math.degrees(math.asin(min(1.0, wavelength / (2 * d_smallest))))
+        d = array.d_spacings().data()
+        report.max_two_theta = 2 * math.degrees(math.asin(min(1.0, wavelength / (2 * flex.min(d)))))
 
     if options.merg not in (2, 3, 4):
         raise NotImplementedError("MERG %d" % options.merg)
@@ -491,6 +501,9 @@ def prepare(raw, wavelength, options=None):
         array = _remove_absent_composites(array, options.twin_laws)
     report.n_merged = array.size()
     report.r_sigma = _r_sigma(array, options.omit_s)
+    # name.cif: of the reflections that are refined (no absent ones, none of OMIT h k l)
+    if array.size():
+        report.min_two_theta = 2 * math.degrees(math.asin(min(1.0, wavelength / (2 * flex.max(array.d_spacings().data())))))
 
     if not options.clip_before_merging:
         array, report.n_clipped = _clip(array, options.omit_s)

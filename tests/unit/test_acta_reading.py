@@ -1,8 +1,8 @@
-"""ACTA: read as SHELXL reads it, and no CIF written (spec §5, docs/findings/acta.md).
+"""ACTA: read as SHELXL reads it (spec §5, docs/findings/acta.md).
 
-takanawa does everything for ACTA but the CIF: the BOND table, the FMAP 2 and the .fcf of LIST 4 that SHELXL gives an input with
-ACTA, the d of the full data in `Reflection statistics`, the text of the stops, and one warning that no CIF is written.  The
-comparison with shelxl is tests/shelxl/test_acta.py.
+takanawa does for ACTA what SHELXL does: the BOND table, the FMAP 2 and the .fcf of LIST 4, the d of the full data in
+`Reflection statistics`, the text of the stops, and name.cif, which is tested in test_cif.py.  The comparison with shelxl is
+tests/shelxl/test_acta.py and test_cif_compare.py.
 """
 
 import io
@@ -14,9 +14,6 @@ from takanawa.shelx import build, insfile, policy
 
 from test_build import RES
 from test_job import write_hkl
-
-CIF_WARNING = "Warning: ACTA is read but takanawa writes no CIF: make the CIF with shelxl"
-
 
 def with_lines(*lines, cycles=3):
     """RES (L.S. 0, no WGHT of its own) with `L.S. cycles` and the lines before FVAR."""
@@ -71,12 +68,9 @@ def test_the_last_acta_counts_and_one_after_hklf_is_not_read():
 
 # ---- the policy
 
-def test_acta_is_a_warning_with_the_line_of_the_first_acta_and_no_error():
+def test_acta_is_accepted_without_a_warning():
     v = verdict("ACTA", "ACTA 50")
-    assert v.errors == [] and len(v.warnings) == 1, v
-    assert v.warnings[0].startswith(CIF_WARNING) and "shelxl" in v.warnings[0]
-    line = next(r.first_line for r in insfile.read(with_lines("ACTA", "ACTA 50")).records if r.keyword == "ACTA")
-    assert v.warnings[0].endswith("(line %d)" % line)
+    assert v.errors == [] and v.warnings == [], v
 
 
 @pytest.mark.parametrize("lines, cycles, text", [
@@ -105,9 +99,9 @@ def test_an_input_without_l_s_has_no_cycles_and_the_error_of_l_s_0():
     ["ACTA", "FMAP 2"], ["ACTA", "FMAP 2.5"], ["ACTA", "FMAP -2", "PLAN 5"], ["ACTA", "FMAP 3", "FMAP 2"], ["ACTA", "PLAN 5"],
     ["ACTA", "BOND $H"], ["ACTA", "LIST 4"], ["ACTA", "LIST 6"], ["ACTA", "CONF"], ["ACTA", "FMAP"],
 ])
-def test_acta_with_the_instructions_it_goes_with_has_the_one_warning(lines):
+def test_acta_with_the_instructions_it_goes_with_is_silent(lines):
     v = verdict(*lines)
-    assert v.errors == [] and len(v.warnings) == 1 and v.warnings[0].startswith(CIF_WARNING), v
+    assert v.errors == [] and v.warnings == [], v
 
 
 def test_acta_gives_the_fmap_2_that_a_grid_needs():
@@ -115,7 +109,7 @@ def test_acta_gives_the_fmap_2_that_a_grid_needs():
     plain = verdict("GRID -1.429 -2 -2 1.429 2 2")
     assert len(plain.warnings) == 1 and "GRID without FMAP" in plain.warnings[0]
     v = verdict("ACTA", "GRID -1.429 -2 -2 1.429 2 2")
-    assert v.errors == [] and len(v.warnings) == 2 and "GRID is used only" in v.warnings[1], v
+    assert v.errors == [] and len(v.warnings) == 1 and "GRID is used only" in v.warnings[0], v
 
 
 def test_an_acta_inside_a_fragment_is_refused_as_before():
@@ -218,7 +212,7 @@ def run(tmp_path, text):
     return code, stream.getvalue(), (tmp_path / "x.lst").read_text()
 
 
-def test_a_run_with_acta_writes_the_bond_table_the_peaks_and_the_fcf_of_list_4_and_the_one_warning(tmp_path):
+def test_a_run_with_acta_writes_the_bond_table_the_peaks_the_fcf_of_list_4_and_the_cif(tmp_path):
     code, out, lst = run(tmp_path, with_lines("ACTA 60"))
     assert code == 0
     assert " Bond lengths and angles" in lst and " FMAP and GRID set by program" in lst
@@ -226,25 +220,19 @@ def test_a_run_with_acta_writes_the_bond_table_the_peaks_and_the_fcf_of_list_4_a
     res = (tmp_path / "x.res").read_text()
     assert "\nACTA 60\n" in res and res.count("\nQ") == 20
     assert "_shelx_refln_list_code          4" in (tmp_path / "x.fcf").read_text()
-    assert not (tmp_path / "x.cif").exists()
-    for text in (out, lst):
-        warnings = [line for line in text.split("\n") if CIF_WARNING in line]
-        assert len(warnings) == 1 and warnings[0].startswith(" ** Warning:") and warnings[0].endswith("**"), warnings
-    # the warning on the terminal stands after `Read instructions and data`, where the others of the reading do
-    lines = out.split("\n")
-    assert lines.index(next(line for line in lines if CIF_WARNING in line)) == lines.index(" Read instructions and data") + 1
+    assert (tmp_path / "x.cif").read_text().startswith(" \ndata_x\n")
 
 
 def test_a_run_without_acta_is_as_it_was(tmp_path):
     code, out, lst = run(tmp_path, with_lines())
     assert " Bond lengths and angles" not in lst and "FMAP" not in lst and "Highest peak" not in out
     assert "_shelx_refln_list_code          6" in (tmp_path / "x.fcf").read_text()
-    assert CIF_WARNING not in out and CIF_WARNING not in lst
+    assert not (tmp_path / "x.cif").exists()
 
 
-def test_an_existing_cif_is_left_alone(tmp_path):
+def test_an_existing_cif_is_left_alone_without_an_acta(tmp_path):
     (tmp_path / "x.cif").write_text("old cif\n")
-    run(tmp_path, with_lines("ACTA"))
+    run(tmp_path, with_lines())
     assert (tmp_path / "x.cif").read_text() == "old cif\n"
 
 
@@ -257,9 +245,11 @@ def test_an_existing_cif_is_left_alone(tmp_path):
 def test_a_stop_leaves_an_empty_res_and_the_old_fcf_and_writes_the_message_alone(tmp_path, lines, cycles, text):
     (tmp_path / "x.res").write_text("old\n")
     (tmp_path / "x.fcf").write_text("old\n")
+    (tmp_path / "x.cif").write_text("old\n")
     code, out, lst = run(tmp_path, with_lines(*lines, cycles=cycles))
     assert code == 0
     assert (tmp_path / "x.res").read_text() == "" and (tmp_path / "x.fcf").read_text() == "old\n"
+    assert (tmp_path / "x.cif").read_text() == "old\n"
     for text_of in (out, lst):
         stars = [line for line in text_of.split("\n") if line.startswith(" ** ")]
         assert stars == [" ** %s **" % text], stars

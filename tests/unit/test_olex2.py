@@ -705,7 +705,7 @@ def test_setup_and_remove_of_a_folder_end_to_end_on_each_system(tmp_path, platfo
     code = olex2.command("setup", str(folder), say=said.append, environment=environment, platform=platform,
                          check_quarantine=lambda path: False)
     text = "\n".join(said)
-    assert code == 0 and "Restart Olex2" in text and "shelxl" in text and "CIF" in text
+    assert code == 0 and "Restart Olex2" in text
     assert "takanawa is on your PATH" in text
     addon_dir = Path(olex2.addon_directory(system, environment))
     addon = addon_dir / olex2.ADDON_NAME

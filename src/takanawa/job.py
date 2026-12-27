@@ -55,6 +55,7 @@ class JobResult:
     wght: tuple | None = None       # the WGHT suggested for the next run (a, b), as the .res has it
     timing: dict | None = None      # seconds of the rows of the time profile that takanawa measures
     free_variable_su: dict | None = None    # the su of the free variables, where they were made before the final calculation (an L.S. 0 of `--gpu`)
+    absolute: object = None         # the absolute_structure.Result of name.lst, for name.cif
 
 
 class Stop(Exception):
@@ -465,6 +466,15 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
         restraint_tables.bond_hydrogen_images = []
         restraint_tables.bond_hydrogens = (bond_listing.hydrogen_neighbours(
             graph, restraint_tables.bond_hydrogen_images) if has_bond_h else None)
+        # for name.cif, which also takes the atoms that are bonded as the model starts (the parameters move later)
+        restraint_tables.cif_hydrogens = None
+        restraint_tables.cif_hydrogens_error = None
+        if ins.acta is not None:
+            try:
+                restraint_tables.cif_hydrogens = (restraint_tables.bond_hydrogens if has_bond_h
+                                                  else bond_listing.hydrogen_neighbours(graph))
+            except Exception as error:      # noqa: BLE001 - only name.cif needs them: the refinement goes on
+                restraint_tables.cif_hydrogens_error = "%s: %s" % (type(error).__name__, error)
         restraint_tables.bond_operators = bond_listing.Operators(ins)
         radius_notes = {}
         # the equivalents that only a restraint names (DFIX C1 C2_$1) are in the legend as well
@@ -1806,7 +1816,7 @@ def _final(out, result, tables=None):
         out.line(" " + rfree.r1_free_line(s.free))
     out.line(listing.final_r1(s.r1_gt, s.n_gt, s.r1_all, s.n_all))
     from . import absolute_structure
-    absolute = absolute_structure.ordinary(refinement)
+    absolute = result.absolute = absolute_structure.ordinary(refinement)
     if absolute is not None:
         _absolute_structure(out, absolute, getattr(result.reflection_report, "statistics", None))
     elif absolute_structure.may_report(refinement):
@@ -2388,6 +2398,42 @@ def _fcf_text(result, label, vector_length=fcf.VECTOR_LENGTH):
     return fcf.write(_fcf_document(result, label, vector_length))
 
 
+def _write_cif(out, name, result, tables, ins_path, hkl_path, res_path):
+    """name.cif, which ACTA asks for, from the objects of the run and the files it read and wrote (cif_writer).  SHELXL
+    writes none without an ACTA, or when the run stops, and then leaves a name.cif that is there.  takanawa writes it to
+    another file first and puts that in its place, so that a run that cannot write it does not leave half of one; it says
+    then that the name.cif there is not of this run."""
+    target = Path(name + ".cif")
+    temporary = target.with_name("%s.%d.tmp" % (target.name, os.getpid()))
+    try:
+        from . import cif_writer
+        if getattr(tables, "cif_hydrogens_error", None):
+            raise ValueError("the H atoms of the bonds were not found: %s" % tables.cif_hydrogens_error)
+        fab_text = None
+        if result.refinement.abin is not None:
+            fab_text = ins_path.with_suffix(".fab").read_bytes().decode("latin-1")
+        document = cif_writer.write(result, tables, Path(name).name, res_path.read_text(encoding="latin-1"),
+                                    hkl_path.read_bytes().decode("latin-1"), fab_text)
+        temporary.write_bytes(document.text.encode("latin-1", "replace"))
+        os.replace(temporary, target)
+    except Exception as error:      # noqa: BLE001 - the refinement is done: its other files stay
+        out.stars("Warning: %s was NOT written (%s: %s); a %s that is there is from an earlier run" % (
+            target.name, type(error).__name__, error, target.name))
+        return
+    finally:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+    if document.unknown:
+        # one line for all of them: the items that SHELXL fills and takanawa writes '?'
+        out.stars("Warning: %s has '?' for items that takanawa does not make: %s" % (
+            target.name, ", ".join(tag for tag, _ in document.unknown)))
+    if document.refused:
+        out.stars("Warning: lines of %s after the data are not in %s as written: %s" % (
+            hkl_path.name, target.name, "; ".join("%s (%s)" % item for item in document.refused)))
+
+
 def run(name, threads=None, stream=None, flags=None):
     """The takanawa command for `name`; returns the exit code (0, as shelxl,
     also when the run stops with an error).  `flags` are the flags of the command line by letter
@@ -2548,6 +2594,8 @@ def run(name, threads=None, stream=None, flags=None):
             _final(out, result, tables)
         except Exception as e:      # noqa: BLE001 - as above
             out.stars("%s: %s" % (type(e).__name__, e))
+        if result.refinement.model.ins.acta is not None:
+            _write_cif(out, name, result, tables, ins_path, hkl_path, res_path)
         times = dict(result.timing or {})
         fitted_seconds = getattr(getattr(result.refinement, 'model', None),
                                  'fitted_shape_seconds', None)

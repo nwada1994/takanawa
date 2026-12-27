@@ -33,7 +33,7 @@ import numpy as np
 from cctbx import miller, xray
 from cctbx.array_family import flex
 
-from .reflections import LIST_LIMIT, SIGMA_ZERO, NoData, Report
+from .reflections import LIST_LIMIT, SIGMA_ZERO, NoData, Report, ends_data
 
 # the columns of a line: 3I4, 2F8.0, I4 and, after them, the wavelength F8.4 of a line of another
 # wavelength, which takanawa does not read (docs/findings/hklf5-abin-twst.md, section 5, item 10)
@@ -93,7 +93,7 @@ def read(text, n_basf=None):
         line = line.rstrip("\r")
         try:
             h, k, l = (int(_field(line, c)) for c in _COLUMNS[:3])
-            if h == k == l == 0:
+            if ends_data(line):
                 break
             value, error = (float(_field(line, c)) for c in _COLUMNS[3:5])
             b = int(_field(line, _COLUMNS[5]))
@@ -381,6 +381,9 @@ def prepare(lines, crystal_symmetry, wavelength, options):
     report.violation_rows = violations
     kept_rows = np.array(kept_rows, dtype=np.int64)
     measurement_rows = np.array(measurement_rows, dtype=np.int64)
+    # name.cif: of the measurements that are refined
+    if measurement_rows.size:
+        report.min_two_theta = 2 * math.degrees(math.asin(min(1.0, wavelength / (2 * d[measurement_rows].max()))))
     counts = np.array([len(m) for m in members], dtype=np.int64)
     offsets = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
     component_rows = np.array([row for m in members for row in m], dtype=np.int64)

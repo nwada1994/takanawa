@@ -4,10 +4,9 @@
   the run, so that takanawa never quietly differs from SHELXL;
 - an instruction that only asks for output not produced yet is warned about
   and kept in the .res;
-- ACTA is read as SHELXL reads it and does not stop the run: takanawa writes no CIF, says so in a warning and leaves
-  the CIF to shelxl (the instructions that ACTA implies, and what it cannot go with, are acta_conflict and the
-  places that read `ins.acta`);
-- SIZE, which only matters for a CIF, is accepted silently.
+- ACTA is read as SHELXL reads it and makes takanawa write name.cif (cif_writer; the instructions that ACTA implies,
+  and what it cannot go with, are acta_conflict and the places that read `ins.acta`);
+- SIZE, which only matters for the CIF, is accepted silently.
 
 Nothing here depends on cctbx.
 """
@@ -72,17 +71,16 @@ def _at(record):
     return "line %d" % record.first_line
 
 
-# the one line that says what ACTA does here (takanawa writes no CIF), at the first ACTA before HKLF
-ACTA_WARNING = "Warning: ACTA is read but takanawa writes no CIF: make the CIF with shelxl (%s)"
-
-
 def acta_conflict(ins):
     """The text of the error SHELXL gives when the ACTA before HKLF does not go with the rest of the instructions, or None.
-    It gives it after it has read every instruction and before it reads the reflections (docs/findings/acta.md): CGLS,
-    L.S. 0 (also no L.S. at all) and an FMAP of another code than 2 are incompatible with ACTA, in this order."""
+    It gives it after it has read every instruction and before it reads the reflections (docs/findings/acta.md): MERG 3
+    or 4 without a centre of symmetry (LATT negative), CGLS, L.S. 0 (also no L.S. at all) and an FMAP of another code
+    than 2 are incompatible with ACTA, in this order."""
     from .. import listing_values
     if ins.acta is None:
         return None
+    if ins.merg >= 3 and ins.latt < 0:
+        return "ACTA requires MERG <3 for non-centrosymmetric space group"
     if listing_values.conjugate_gradient(ins):
         return "CGLS incompatible with ACTA"
     if not ins.ls_cycles:
@@ -137,11 +135,7 @@ def check(ins):
             _check_cycles(r, v)
         if kw == "DEFS" and len(r.words) >= 5 and _number(r.words[4]) != 1:
             v.errors.append("DEFS maxsof other than 1 is not supported yet (%s)" % _at(r))
-        if kw == "ACTA":
-            if kw not in seen_warn:
-                v.warnings.append(ACTA_WARNING % _at(r))
-                seen_warn.add(kw)
-        elif kw in NOT_YET:
+        if kw in NOT_YET:
             v.errors.append("takanawa does not support %s yet (%s)" % (kw, _at(r)))
         elif kw in OUT_OF_SCOPE:
             v.errors.append("takanawa does not support %s (%s)" % (kw, _at(r)))

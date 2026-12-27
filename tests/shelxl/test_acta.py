@@ -4,7 +4,7 @@ ACTA is read as shelxl reads it and no longer stops takanawa: shelxl, with an AC
 works as if `BOND`, `FMAP 2` (where there is no FMAP) and `LIST 4` (where there is no LIST) were in the .ins, counts the
 second column of `Reflection statistics` at the d of the ACTA's full data, writes `Cell contents from UNIT ...` on the
 terminal too, and stops with a text of its own for CGLS, L.S. 0 and an FMAP of another code than 2 (and for a bad number).
-takanawa does all of it but the CIF, and gives one warning that it writes none.
+takanawa does all of it; its CIF is compared item by item in test_cif_compare.py.
 
 The comparison is the one the sections of name.lst have each in their own tests, run on one input: the layout of the
 listing (listing_format_check), the reflection sections, the BOND table, the highest peak, the deepest hole and the Q peaks,
@@ -199,9 +199,7 @@ def test_acta_alone_gives_what_bond_fmap_2_and_list_4_give(tmp_path, cod):
     assert problems(tmp_path, out) == []
     s_lst, t_lst = out["shelxl"][1], out["takanawa"][1]
     assert " Bond lengths and angles" in t_lst and " FMAP and GRID set by program" in t_lst
-    # the warning (name.lst and the terminal)
-    assert any(line.startswith("Warning: ACTA is read but takanawa writes no CIF") for line in stars(out["takanawa"][0]))
-    assert any(line.startswith("Warning: ACTA is read but takanawa writes no CIF") for line in stars(t_lst))
+    assert (tmp_path / "takanawa" / "x.cif").exists()      # (its contents: test_cif_compare.py)
     assert "_shelx_refln_list_code          4" in out["takanawa_fcf"]
     assert " Bond lengths and angles" in s_lst
 

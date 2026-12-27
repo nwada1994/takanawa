@@ -1,6 +1,6 @@
 # ACTA を読んで精密化を続ける（2026-12-22、issue #9、D-148）
 
-持ち主の決定（2026-12-21）: ACTA のある .ins を止めず、「CIF は書かない」と警告して精密化を続ける。CIF は shelxl で作る。0.3.0 までは ACTA のある .ins は `.res` を空にして止まり、終了コードは 0 だった。
+持ち主の決定（2026-12-21、0.5.0 まで）: ACTA のある .ins を止めず、「CIF は書かない」と警告して精密化を続ける。0.6.0 からは `name.cif` を書き、この警告は無い（issue #11、D-162、`cif-output.md`。以下の「CIF は書かない」は当時のこと）。0.3.0 までは ACTA のある .ins は `.res` を空にして止まり、終了コードは 0 だった。
 
 shelxl 2025/1（`-t1`）で、ACTA の有無だけが違う入力を比べ、ACTA が変えるものを調べた。takanawa は CIF 以外の全部を shelxl に合わせた。調べの道具は `scripts/dev/probe_acta.py`、試験は `tests/unit/test_acta_reading.py`（単体）と `tests/shelxl/test_acta.py`（shelxl との比べ）。
 
@@ -22,7 +22,7 @@ shelxl 2025/1（`-t1`）で、ACTA の有無だけが違う入力を比べ、ACT
 | 標準出力 | `** Cell contents from UNIT instruction and atom list do not agree **` が標準出力にも出る（ACTA が無いと name.lst だけ。`unit.md`）。位置は `Systematic absence violations` の行の次 |
 | 標準出力と name.lst | 入力のどの反射にも同値の反射が無いとき（読んだ反射の数 = 独立な反射の数。R(int) 0.0000）、` ** WARNING: Input data appear to be merged: CIF file will be incomplete **`。標準出力では `Read instructions and data` の次の警告の並びのあと、`Data:` の前。name.lst では `Systematic absence violations (I>3sig(I)) before merging` の行と `Inconsistent equivalents` の間（前後に空行 1）。2243923 のデータで、独立な反射だけにすると出て、同値の反射が 1 つ入ると出ない。HKLF 5 と ACTA の無い入力には出ない |
 
-ACTA が入れないもの: CONF、HTAB、MPLA、RTAB、WPDB、SIZE（入力にあれば効くが、ACTA は足さない）。Q ピークの表（PLAN）は FMAP 2 のあとの既定のもの。`.cif` は shelxl が書く（takanawa は書かない。前からある `name.cif` には触らない）。`NOHKL` は CIF の中身だけを変える（`.lst`、`.fcf` に違いは無い）。
+ACTA が入れないもの: CONF、HTAB、MPLA、RTAB、WPDB、SIZE（入力にあれば効くが、ACTA は足さない）。Q ピークの表（PLAN）は FMAP 2 のあとの既定のもの。`.cif` の中身は `cif-output.md`（ACTA が無ければ takanawa も書かず、前からある `name.cif` には触らない）。`NOHKL` は CIF の中身だけを変える（`.lst`、`.fcf` に違いは無い）。
 
 ACTA の読み方:
 
@@ -36,15 +36,18 @@ ACTA の読み方:
 
 | 順 | 条件 | 文 |
 |---|---|---|
+| 0 | 対称心の無い空間群（LATT が負）で MERG 3 か 4 | `ACTA requires MERG <3 for non-centrosymmetric space group` |
 | 1 | 最後の L.S./CGLS が CGLS（`CGLS 0` も） | `CGLS incompatible with ACTA` |
 | 2 | L.S. の数が 0、または L.S. も CGLS も無い（`L.S. 0 0 0` も） | `L.S. 0 incompatible with ACTA` |
 | 3 | 最後の FMAP の code が 2 でない（3、4、5、6。`-3`、`3.5` も 3） | `FMAP  3 incompatible with ACTA`（`FMAP` と数字の間に空白 2 つ。`%2d`） |
+
+順 0 は 2026-12-27 に足した（issue #11）。CGLS、L.S. 0、FMAP 3、HKLF 5 のどれと重なってもこの文が出ることを SHELXL で 1 本ずつ見た。対称心のある群の MERG 3、4 は止まらない。0.5.0 は MERG 3 を警告つきで受け付けていた。
 
 `L.S. -2` は 2 サイクル走る（takanawa は負の数を前から受けつけない、D-58）。ACTA の数の誤りは読み込みの途中で、その行で止まる（shelxl の name.lst の写しもその行までで終わる。takanawa は HKLF の行まで写す。文は同じ）。
 
 ## 4. takanawa の動き
 
-- 警告 1 行（標準出力は `Read instructions and data` の次、name.lst は写しの末尾の次）: ` ** Warning: ACTA is read but takanawa writes no CIF: make the CIF with shelxl (line N) **`。N は最初の ACTA の行。終了コードは 0。`.res` には ACTA の行がそのまま残る。
+- 精密化が終わると `name.cif` を書く（`cif-output.md`）。`.res` には ACTA の行がそのまま残る。0.5.0 までは代わりに「CIF は書かない」の警告 1 行を出した。
 - 暗黙の BOND、FMAP 2、LIST 4 は、`ins.acta` を見て使う側（`job._bond_tables`、`fourier.settings`、`job.list_code`）が足す。`ins.records`（`.res` に書く元）には足さない。
 - `Reflection statistics` の d は `reflections.cif_full_d(ins)` と `reflection_statistics(…, full_d)`。上の CIF: full の 2 つめの列は、d_min が限界以上なら 1 つめと同じ。
 - 止まる形は `policy.acta_conflict`（読み込みの文は `insfile._read_acta`）。
@@ -60,6 +63,6 @@ ACTA の読み方:
 - FMAP の code の範囲: shelxl は `FMAP 0`、`FMAP 1`、`FMAP 7` 以上、`FMAP 0.5`、`FMAP -1.5`、`FMAP 6.9` を ACTA の有無にかかわらず `PARAMETER OUT OF RANGE` で止める（`FMAP 1.9`、`-6` は通る。丸めの規則は分からない）。takanawa は前から FMAP の範囲を調べず、ACTA が無ければ警告で続ける。ACTA があれば code が 2 でないので `FMAP  n incompatible with ACTA` で止める（文が違う）。
 - `L.S.` に数のない行が `L.S. 5` のあとにあるときの扱いは、確かめていない。
 - ACTA と同時の `EXTI`/`SWAT` の警告（`Extinction (EXTI) or solvent water (SWAT) correction may be required` は shelxl が標準出力に出す。takanawa は条件が分からず、別の警告を出す。前から）。
-- CIF の中身、`_fcf.cif`、`ACTA` の `NOHKL` の効きは、shelxl の CIF の側のことで takanawa は書かない（持ち主の決定、将来の版）。
+- CIF の中身と `ACTA` の `NOHKL` は `cif-output.md`。
 - **`Input data appear to be merged` の条件は 1 構造で決めた**: 「入力のどの反射にも同値の反射が無い（読んだ反射の数 = 独立な反射の数）」は、COD 2243923 のデータ（独立な反射だけにすると出る、同値の反射を 1 つ入れると出ない）と、合成の入力で見て決めた。shelxl 自身の条件は分かっていない。同値の反射が一部にだけある入力、MERG の値（0、1、3）、Friedel の対だけが組になる入力、拒否された反射のある入力では確かめていない（`listing_values.appears_merged`）。
 - **ACTA と一般の双晶**（0.4.0 で、一般の双晶の差フーリエを shelxl と比べて合ったので、この省略は無くなった。`GENERAL_TWIN_UNVERIFIED` は空で、`"FMAP"` を入れれば以下の振る舞いが戻る）: ACTA が暗黙に入れる `FMAP 2` は、一般の双晶（`policy.is_general_twin`）では確かめていない。書いた `FMAP` は双晶の確認（`_check_twin`）で止まるが、ACTA は警告にするという持ち主の決定なので、**精密化は止めず**、暗黙の FMAP 2 が要る出力（差の地図、highest peak と deepest hole、Q ピーク）だけを出さず、警告 ` ** Warning: ACTA implies an FMAP 2, which is not verified with this TWIN: no difference map is calculated, so there are no highest peak, deepest hole or Q peaks (line N) **` で名指しする。BOND の表と `LIST 4` の `.fcf` は出す。判定は `policy.general_twin_refuses_fmap` の 1 か所（一般の双晶が FMAP を受け付けるようになったら、`policy.GENERAL_TWIN_UNVERIFIED` から `"FMAP"` を外せば、書いた FMAP の拒否と、この省略が一緒に無くなる）。shelxl で比べていない（shelxl は FMAP 2 を計算する。takanawa が出さないのは、一般の双晶の差の地図を確かめていないため）。試験は `tests/unit/test_acta_reading.py`。

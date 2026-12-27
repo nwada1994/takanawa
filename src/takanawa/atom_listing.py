@@ -22,6 +22,7 @@ known (docs/findings/listing-atoms.md); `positional_esd` is takanawa's estimate.
 from __future__ import annotations
 
 import math
+from typing import NamedTuple
 
 import numpy as np
 from cctbx import adptbx, covariance
@@ -103,17 +104,31 @@ def fixed_group_atoms(model):
     return {index for group in model.afix_groups if group.kind == "fixed" or group.placed for index in group.atoms}
 
 
-def atom_rows(refinement, with_su):
-    """The lines of the table of the atoms below its header: an atom's row, and with `with_su` the esd row and
-    a blank line after it."""
+class AtomValues(NamedTuple):
+    """One atom as the tables of the atoms list it (name.lst, name.cif): the values of the structure that is written, and,
+    where they were asked for, the esds (0 for what no cycle refines; a riding atom has the esds that the covariance carries
+    over from its parent, which the tables do not print)."""
+
+    site: tuple
+    sof: float                  # as name.lst lists it (listed_sof)
+    weight: float               # the share of the site: multiplicity / order of the space group
+    occupancy: float            # the chemical occupancy
+    u: tuple                    # (Uiso,) or U11 U22 U33 U23 U13 U12
+    ueq: float | None
+    site_su: tuple
+    sof_su: float
+    occupancy_su: float
+    u_su: tuple
+    ueq_su: float | None
+
+
+def atom_values(refinement, with_su):
+    """The AtomValues of the atoms in the order of the .ins."""
     r = refinement
     model = r.model
-    ins = model.ins
-    labels = listed_names(model, r._display_labels())
     structure = r.stored_structure()
     unit_cell = structure.unit_cell()
     scatterers = structure.scatterers()
-    riding = riding_atoms(model)
     reciprocal = unit_cell.reciprocal_parameters()[:3]
     if with_su:
         covariance_matrix = r.full_covariance()
@@ -124,9 +139,9 @@ def atom_rows(refinement, with_su):
     def sd(index):
         return math.sqrt(max(diagonal[index], 0.0)) if index >= 0 else 0.0
 
-    lines = []
-    for i, (atom, scatterer) in enumerate(zip(ins.atoms, scatterers)):
+    for i, (atom, scatterer) in enumerate(zip(model.ins.atoms, scatterers)):
         sof = listed_sof(atom, scatterer)
+        weight = scatterer.weight_without_occupancy()
         aniso = scatterer.flags.use_u_aniso()
         if aniso:
             u_cif = adptbx.u_star_as_u_cif(unit_cell, scatterer.u_star)
@@ -134,13 +149,15 @@ def atom_rows(refinement, with_su):
             ueq = scatterer.u_iso_or_equiv(unit_cell)
         else:
             u, ueq = (scatterer.u_iso,), None
-        lines.append(listing.atom_row(labels[i], scatterer.site, sof, u, ueq))
         if not with_su:
+            zero = (0.0,) * len(u)
+            yield AtomValues(tuple(scatterer.site), sof, weight, scatterer.occupancy, u, ueq, (0.0,) * 3, 0.0, 0.0,
+                             zero, 0.0 if aniso else None)
             continue
         e = parameter_map[i]
         site_su = tuple(sd(e.site + k) if e.site >= 0 else 0.0 for k in range(3))
-        weight = scatterer.weight_without_occupancy()
-        sof_su = sd(e.occupancy) * weight if e.occupancy >= 0 else 0.0
+        occupancy_su = sd(e.occupancy) if e.occupancy >= 0 else 0.0
+        sof_su = occupancy_su * weight
         if aniso:
             if e.u_aniso >= 0:
                 star = [sd(e.u_aniso + k) for k in range(6)]
@@ -156,8 +173,25 @@ def atom_rows(refinement, with_su):
             u_su = (math.sqrt(max(covariance.variance_for_u_iso(i, covariance_matrix, parameter_map), 0.0))
                     if e.u_iso >= 0 else 0.0,)
             ueq_su = None
+        yield AtomValues(tuple(scatterer.site), sof, weight, scatterer.occupancy, u, ueq, site_su, sof_su, occupancy_su,
+                         u_su, ueq_su)
+
+
+def atom_rows(refinement, with_su):
+    """The lines of the table of the atoms below its header: an atom's row, and with `with_su` the esd row and
+    a blank line after it."""
+    r = refinement
+    model = r.model
+    labels = listed_names(model, r._display_labels())
+    unit_cell = r.stored_structure().unit_cell()
+    riding = riding_atoms(model)
+    lines = []
+    for i, v in enumerate(atom_values(r, with_su)):
+        lines.append(listing.atom_row(labels[i], v.site, v.sof, v.u, v.ueq))
+        if not with_su:
+            continue
         is_riding = i in riding
-        lines.append(listing.atom_su_row(positional_esd(unit_cell, site_su), site_su, sof_su, u_su, ueq_su,
+        lines.append(listing.atom_su_row(positional_esd(unit_cell, v.site_su), v.site_su, v.sof_su, v.u_su, v.ueq_su,
                                          riding=is_riding))
         lines.append("")
     return lines

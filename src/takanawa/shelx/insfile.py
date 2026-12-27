@@ -249,8 +249,8 @@ def _floats(record, words):
 @dataclass
 class Acta:
     """The ACTA instruction in force (the last one before HKLF; docs/findings/acta.md).  `two_theta_full` is its number, the
-    2 theta of the CIF's full data in degrees (None: SHELXL's default); `nohkl` is the word that keeps the reflections out of
-    the CIF (no effect on takanawa, which writes no CIF)."""
+    2 theta of the CIF's full data in degrees (None: SHELXL's default); `nohkl` is the word that SHELXL 2025/1 reads and, as
+    takanawa does, puts the reflections in the CIF all the same."""
     record: lexer.Record
     two_theta_full: float | None = None
     nohkl: bool = False

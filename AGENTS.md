@@ -1,6 +1,6 @@
 # takanawa
 
-SHELXL 互換の小分子の精密化プログラム（計算は cctbx/smtbx）。ShelXle から shelxl と同じ呼び方で呼べ、Olex2 には `--setup-olex2` で登録できる（spec D-152）。**設計原則: shelxl を置き換えない。** 最終の精密化と CIF は shelxl で行う。CIF は書かず、ACTA のある .ins は警告して精密化を続ける（持ち主、2026-12-21、D-152）。
+SHELXL 互換の小分子の精密化プログラム（計算は cctbx/smtbx）。ShelXle から shelxl と同じ呼び方で呼べ、Olex2 には `--setup-olex2` で登録できる（spec D-152）。**目標: shelxl を置き換える**（持ち主、2026-12-25、D-162）。ACTA のある .ins では CIF も書く（spec §9.5）。利用者向けの文は、版が実際にそうなったときに変える。
 
 このファイルは、Claude Code で作業するときの規則。作業は Claude だけで進める。
 

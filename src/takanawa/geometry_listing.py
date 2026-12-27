@@ -773,9 +773,10 @@ def rule_seen_for(donor, acceptor):
     return donor.upper() == RULE_DONOR and acceptor.upper() in RULE_ACCEPTORS
 
 
-def specified_row(measure, graph, ins, record, names, notes, donors):
+def specified_row(measure, graph, ins, record, names, notes, donors, collect=None):
     """The row of `HTAB D A` (a line of the table of the specified hydrogen bonds, or the warning of the
-    donor without a hydrogen atom): the hydrogen atom of D nearest to A is the one of the bond."""
+    donor without a hydrogen atom): the hydrogen atom of D nearest to A is the one of the bond.  With `collect` (a
+    list, for name.cif) the atoms and the (value, su) of the row are appended to it."""
     residues = names.residues(record)
     if not residues:
         bond_listing.add_note(notes, 'residue not found, no row written', record.text.strip())
@@ -839,6 +840,9 @@ def specified_row(measure, graph, ins, record, names, notes, donors):
                             _plain_name(ins, a, True))
     cells = (cif_number(d_dh, s_dh, 2), cif_number(d_ha, s_ha, 2), cif_number(d_da, s_da, 3),
              cif_number(angle, s_angle, 1))
+    if collect is not None:
+        collect.append({'donor': d, 'hydrogen': h_ref, 'acceptor': a, 'dh': (d_dh, s_dh), 'ha': (d_ha, s_ha),
+                        'da': (d_da, s_da), 'angle': (angle, s_angle)})
     return '  ' + ''.join('%-13s' % c for c in cells) + label, None
 
 
