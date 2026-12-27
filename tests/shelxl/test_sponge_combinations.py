@@ -606,7 +606,10 @@ def test_exti_with_a_real_inversion_twin_agrees_with_shelxl(tmp_path):
     control = si.compare_converged(shelxl.edited(ins, add=["EXTI 0.01"]), hkl, tmp_path / "control", cycles_before=60)
     assert len(twin_rows(twin)) == 2 and all(row.ok for row in twin_rows(twin)), compare.format_comparison(twin)
     exti_rows(twin)
-    agrees_as_the_control(twin, control, minimum=100)
+    # takanawa's wR2 of these noisy data (0.29) is 0.0001 to 0.0002 above SHELXL's, with the twin and without it, and on main as well;
+    # whether the four printed places show it in the control too depends on the data, which have takanawa's f' and f''
+    # (docs/findings/dispersion.md)
+    agrees_as_the_control(twin, control, minimum=100, known={"^wR2$": 2.5e-4})
 
 
 @pytest.mark.slow

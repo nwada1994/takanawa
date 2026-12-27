@@ -275,7 +275,7 @@ def test_an_l_s_0_with_a_free_variable_makes_the_matrix_of_the_final_su_once_on_
     assert lst.index(" GPU: ") < lst.index(" Final Structure Factor Calculation")
     assert "** Warning: --gpu" not in lst and same_res(res, base[3])
     assert [l for l in steady(lst) if "--gpu" not in l and " GPU: " not in l] == steady(base[2])
-    assert " FVAR 2 0.90000 0.00856" in lst            # (the su of the free variable, as the CPU's matrix gives it)
+    assert " FVAR 2 0.90000 0.00870" in lst            # (the su of the free variable, as the CPU's matrix gives it)
     gpu_fake.close(fake)
 
 

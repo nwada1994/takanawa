@@ -11,7 +11,7 @@ import smtbx.refinement.constraints.geometrical.hydrogens as smtbx_hydrogens
 import smtbx.utils
 from smtbx.refinement.constraints.rigid import rigid_riding_expandable_group
 
-from . import bonds, sfac
+from . import bonds, dispersion_table, sfac
 from .constraints import (
     bonded_atoms, rigid_pivoted_rotatable_group_with_symmetry, rigid_rotatable_expandable_group_listed)
 
@@ -75,6 +75,8 @@ class ShelxModel:
     cif_labels: list[str]           # label as SHELXL writes it in a CIF
     notes: list[str] = field(default_factory=list)
     ins: object = None              # takanawa.shelx.insfile.InsFile, if built from it
+    # where the f', f'' of each type without DISP came from: "caller", "iucr" or "sasaki" (apply_dispersion)
+    disp_sources: dict[str, str] = field(default_factory=dict)
     # what the takanawa command must refuse (spec §5) but only the built
     # model shows; development tools may go on with it
     unsupported: list[str] = field(default_factory=list)
@@ -157,29 +159,51 @@ def afix_kind(mn):
 
 
 def disp_fallback(element, wavelength):
+    """(f', f'', source) of an element without DISP (spec §6.3).  Within 0.01 A of Cu, Mo or Ag K-alpha, as far as
+    policy gives no warning for the wavelength, the values of International Tables Vol. C, Table 4.2.6.8, source
+    "iucr" (dispersion_table); else, and for an element that the table does not have, those of Sasaki's table at
+    the wavelength, source "sasaki".  Sasaki's table ends at about 0.1 and 2.9 A: beyond it (electrons), the values of
+    Mo K-alpha, as SHELXL takes them there, source "mo"."""
+    name = element.rstrip("0123456789+-")     # (the tables have elements; an ion of a short SFAC line, O2-, has its element's)
+    for radiation, standard in dispersion_table.WAVELENGTHS.items():
+        if not abs(wavelength - standard) > 0.01:
+            values = dispersion_table.TABLES[radiation].get(name)
+            if values is not None:
+                return values[0], values[1], "iucr"
     from cctbx.eltbx import sasaki
     try:
         fp_fdp = sasaki.table(element).at_angstrom(wavelength)
     except (RuntimeError, ValueError):     # e.g. no entry for H
-        return 0.0, 0.0
-    return fp_fdp.fp(), fp_fdp.fdp()
+        return 0.0, 0.0, "sasaki"
+    if not (fp_fdp.is_valid_fp() and fp_fdp.is_valid_fdp()):      # cctbx gives -9999 outside the table
+        return (*dispersion_table.TABLES["Mo"].get(name, (0.0, 0.0)), "mo")
+    return fp_fdp.fp(), fp_fdp.fdp(), "sasaki"
 
 
-def apply_dispersion(xray_structure, disp, disp_defaults, wavelength, notes):
-    """f', f'' from DISP; else from disp_defaults; else from Sasaki's table
-    at the CELL wavelength."""
+# what the note of an element without DISP calls the source of its f' and f''
+DISPERSION_SOURCE_NAMES = {"iucr": "International Tables Vol C 4.2.6.8", "sasaki": "Sasaki",
+                           "mo": "Mo K-alpha (no table at this wavelength)"}
+
+
+def apply_dispersion(xray_structure, disp, disp_defaults, wavelength, notes, sources=None):
+    """f', f'' from DISP; else from disp_defaults; else from disp_fallback.  `sources`, a dict, gets for each type
+    of the structure that is not in `disp` where its values came from: "caller", "iucr" or "sasaki"."""
     disp = dict(disp)
     for sc in xray_structure.scatterers():
         values = disp.get(sc.scattering_type)
-        if values is None and disp_defaults:
-            values = disp_defaults.get(sc.scattering_type)
+        if values is None:
+            values = disp_defaults.get(sc.scattering_type) if disp_defaults else None
             if values is not None:
+                source = "caller"
                 notes.append("no DISP for %s; using f'=%.4f f''=%.4f given by "
                              "the caller" % (sc.scattering_type, *values))
-        if values is None:
-            values = disp_fallback(sc.scattering_type, wavelength)
-            notes.append("no DISP for %s; using Sasaki f'=%.4f f''=%.4f"
-                         % (sc.scattering_type, values[0], values[1]))
+            else:
+                *values, source = disp_fallback(sc.scattering_type, wavelength)
+                values = tuple(values)
+                notes.append("no DISP for %s; using %s f'=%.4f f''=%.4f"
+                             % (sc.scattering_type, DISPERSION_SOURCE_NAMES[source], *values))
+            if sources is not None:
+                sources[sc.scattering_type] = source
         disp[sc.scattering_type] = values
         sc.fp, sc.fdp = values
         sc.flags.set_use_fp_fdp(True)

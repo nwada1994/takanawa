@@ -6,6 +6,8 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 
 **`ACTA` writes name.cif**, with the items that SHELXL writes, the `.res` and the `.hkl`. An item that takanawa cannot give is `?`, with a warning. The absorption coefficient (mu) is computed with the values of NIST and differs a little from SHELXL's.
 
+**f' and f'' without `DISP` are SHELXL's for Cu, Mo and Ag.** For these radiations (a wavelength within 0.01 Å of K-alpha), an element without `DISP` now takes f' and f'' from International Tables Vol. C, Table 4.2.6.8, as the IUCr publishes it; 0.5.0 took those of Sasaki. The R values, the refined values and the CIF come closer to SHELXL's (on 102 structures of the COD, R1 agreed to 4 places in 101, before in 59), so such inputs give slightly other results than in 0.5.0. Other wavelengths, and inputs with `DISP`, are as before, but for wavelengths outside Sasaki's table (below 0.1 Å, as with electrons, or above 2.9 Å): 0.5.0 took the meaningless value -9999 for an element without `DISP` there, and now it is the value of Mo K-alpha, as in SHELXL.
+
 **Corrected: 0.5.0 gave another result than SHELXL without a message.** Run a structure again if it has one of these:
 
 - `SIMU` that names H or D atoms (by name, `$H`, or at the start of a range): they were left out, and are restrained now. An H atom at the end of a range is not restrained, as in SHELXL.

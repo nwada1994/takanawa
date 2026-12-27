@@ -364,7 +364,7 @@ def _empty_restraints(ins, xs, notes):
 
 def build(res_text, disp_defaults=None):
     """disp_defaults: f', f'' per element for elements without DISP (e.g. the
-    values SHELXL used, read from a CIF); Sasaki's table is the last resort."""
+    values SHELXL used, read from a CIF); else model.disp_fallback's."""
     ins = insfile.read(res_text)
     if ins.riding_error is not None:
         raise ins.riding_error
@@ -581,7 +581,8 @@ def build(res_text, disp_defaults=None):
     disp = sfac.dispersion(ins)
     disp.update({xray_scattering.get_standard_label(label, exact=True): values
                  for label, values in ins.disp.items()})
-    disp = apply_dispersion(xs, disp, disp_defaults, ins.wavelength, notes)
+    disp_sources = {}
+    disp = apply_dispersion(xs, disp, disp_defaults, ins.wavelength, notes, disp_sources)
 
     a, b, c, d, e, f = ins.wght
     hklf_matrix = ins.hklf_matrix
@@ -604,6 +605,7 @@ def build(res_text, disp_defaults=None):
             hklf_sigma_scale=ins.hklf_sigma_scale,
             hklf_matrix=None if hklf_matrix in (None, IDENTITY) else hklf_matrix),
         disp=disp,
+        disp_sources=disp_sources,
         afix_groups=groups,
         cif_labels=[atom.label for atom in ins.atoms],
         notes=notes,

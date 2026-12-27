@@ -1,0 +1,17 @@
+NOTICE: the table of f' and f'' for Cu, Mo and Ag K-alpha radiation
+
+takanawa holds a table of the anomalous dispersion terms f' and f'' of the elements for
+Cu, Mo and Ag K-alpha radiation (International Tables for Crystallography Vol. C,
+Table 4.2.6.8), which it takes for an element without DISP.
+
+Source:   templ_enum.cif of Enumeration_Templates, by COMCIFS (the IUCr Committee for the
+          Maintenance of the CIF Standard) and the contributors of the repository
+          https://github.com/COMCIFS/Enumeration_Templates
+          commit e5d42888209340c52ebce74f1533d0cf0dc5d93d
+License:  Creative Commons Attribution 4.0 International (CC BY 4.0),
+          https://creativecommons.org/licenses/by/4.0/
+          The text of the license is CC-BY-4.0.txt in this folder.
+Changes:  only the values for these three radiations are taken, and they are written as a
+          table of the program; the numbers are unchanged.
+
+The license gives no warranties and limits the liability of the licensor (its section 5).

@@ -10,7 +10,10 @@ executable folder for the same platform:
 | `linux_arm64/` | `bin/takanawa_linux_arm64/licenses/` |
 | `windows_x86_64/` | `bin/takanawa_windows_x86_64/licenses/` |
 
-The license texts are the files of conda-forge packages, copied unchanged and committed here, so
+`data/` is copied into the `licenses/` folder of every platform: the data that takanawa itself holds
+and that is not under takanawa's license (below, "Data").
+
+The license texts of the platform folders are the files of conda-forge packages, copied unchanged and committed here, so
 that a build does not depend on the local env. `NOTICE.txt` in each folder is written for takanawa
 (it names the library, its version and file, and where its source is: for the LGPL libraries, the
 `takanawa-<version>-<platform>-lgpl-sources.tar.gz` that is attached to the GitHub release of the same
@@ -59,6 +62,18 @@ the `libgcc` package, under `share/licenses/gcc-libs/`, not in `info/licenses/`.
   downloaded from `https://conda.anaconda.org/conda-forge/<subdir>/`: linux-64 libgcc `ha9f2e26_7` and
   libiconv `h0cb94f2_3`, linux-aarch64 libgcc `h205dda4_7`, win-64 libiconv `hc1393d2_3` and mkl
   `h5461014_12`. The Mac files are from the env's package cache (`.mamba/pkgs/`).
+
+## Data
+
+`data/` holds what goes with `src/takanawa/shelx/dispersion_table.py`, the f' and f'' of Cu, Mo and Ag K-alpha
+(spec §6.3; written by `scripts/dev/make_dispersion_table.py`):
+
+| file | what it is | sha256 |
+|---|---|---|
+| `IUCr-dispersion-table.txt` | written for takanawa: the source (COMCIFS Enumeration_Templates, `templ_enum.cif`, the commit), the license (CC BY 4.0) and what was changed | (not a copy) |
+| `CC-BY-4.0.txt` | the file `LICENSE` of that repository at the same commit, unchanged: the legal code of CC BY 4.0 | `f5b745ef98087f531e719ee8ca6a96809444573ecc7173c6fa68eaad39b3cc3f` |
+
+The commit is in the script, the module and the notice: change them together.
 
 ## Not in this folder
 

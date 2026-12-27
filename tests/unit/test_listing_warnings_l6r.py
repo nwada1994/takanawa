@@ -35,7 +35,8 @@ def test_the_notes_of_the_input_are_warnings_in_the_listing_and_on_the_terminal(
         assert not any(line.startswith(" note:") for line in lines)
         warning = [line for line in lines if "no DISP for Co" in line]
         assert len(warning) == 1
-        assert re.fullmatch(r" \*\* Warning: no DISP for Co; using Sasaki f'=\d\.\d{4} f''=\d\.\d{4} \*\*", warning[0])
+        # (Mo K-alpha: the values of International Tables Vol C Table 4.2.6.8, those of the DISP that was taken out)
+        assert warning[0] == " ** Warning: no DISP for Co; using International Tables Vol C 4.2.6.8 f'=0.3494 f''=0.9721 **"
 
 
 def test_the_free_variables_are_a_warning_with_the_values_and_su_of_the_last_cycle(tmp_path):

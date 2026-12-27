@@ -23,6 +23,7 @@ from cctbx import sgtbx
 from . import __version__, atom_listing, bond_listing, cellsummary, fcf, listing, listing_values, reflections
 from . import geometry_listing as gl
 from .shelx import connectivity, insfile, policy
+from .shelx.model import disp_fallback
 from .shelx.restraints import AtomRef
 
 PROGRAM = "takanawa-%s" % __version__
@@ -381,24 +382,36 @@ class Writer:
                     if key.upper() == label.upper():
                         values = pair[:2]
                         break
-            if values is None:
-                texts = ["%9s" % self.cannot(tag, "no atom of %s, and no DISP" % symbol) for tag in (
-                    "_atom_type_scat_dispersion_real", "_atom_type_scat_dispersion_imag")]
-            else:
-                texts = ["%9.4f" % value for value in values]
+            if values is None:          # no atom of the element and no DISP: what an atom would take, as SHELXL writes
+                values = disp_fallback(symbol, self.model.wavelength)[:2]
+            texts = ["%9.4f" % value for value in values]
             lines.append(" '%s'  '%s'%s%s" % (symbol, symbol, *texts))
-            lines.append(" '%s'" % self.scattering_source(index in self.ins.sfac_long, label.upper() in written))
+            lines.append(" '%s'" % self.scattering_source(index in self.ins.sfac_long, label.upper() in written,
+                                                          self.dispersion_source(symbol)))
         lines.append(" ")
         return lines
 
-    def scattering_source(self, coefficients, from_disp):
+    def dispersion_source(self, symbol):
+        """What gives f', f'' of an element without DISP: "iucr" (International Tables Vol C Table 4.2.6.8),
+        "sasaki" or "mo" (model.disp_fallback; for an element without atoms what it would give)."""
+        for key, source in self.model.disp_sources.items():
+            if key.upper() == symbol.upper():
+                return source
+        return disp_fallback(symbol, self.model.wavelength)[2]
+
+    def scattering_source(self, coefficients, from_disp, dispersion):
         """Where the scattering factor and f', f'' of an element came from (no ' or " in it: it stands between quotes).  With
-        `coefficients` (a long SFAC line) SHELXL names the International Tables all the same; takanawa names the input."""
+        `coefficients` (a long SFAC line) SHELXL names the International Tables all the same; takanawa names the input.
+        `dispersion` is dispersion_source's."""
         if coefficients:
             return "SFAC (f) and DISP (f-prime, f-double-prime) of the input" if from_disp else (
                 "SFAC of the input (f, f-prime, f-double-prime)")
         if from_disp:
             return "International Tables Vol C 6.1.1.4 (f), DISP (f-prime, f-double-prime)"
+        if dispersion == "iucr":
+            return "International Tables Vol C Tables 4.2.6.8 and 6.1.1.4"
+        if dispersion == "mo":
+            return "International Tables Vol C Tables 4.2.6.8 (values of Mo K-alpha) and 6.1.1.4"
         return "International Tables Vol C 6.1.1.4 (f), Sasaki (f-prime, f-double-prime)"
 
     def space_group(self):

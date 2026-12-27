@@ -73,6 +73,8 @@ esac
 rm -rf "bin/$folder/licenses"
 mkdir "bin/$folder/licenses"
 cp -R "packaging/licenses/$licenses/." "bin/$folder/licenses/"
+# the notice and the license of the data that takanawa holds (every OS)
+cp -R packaging/licenses/data/. "bin/$folder/licenses/"
 # takanawa's own license
 cp LICENSE "bin/$folder/licenses/LICENSE-takanawa.txt"
 # licenses/THIRD_PARTY_LICENSES.txt: every part of the folder with its license text, from the

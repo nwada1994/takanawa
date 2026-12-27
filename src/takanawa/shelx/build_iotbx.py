@@ -167,7 +167,7 @@ def _cif_labels(builder):
 
 def build(res_text, disp_defaults=None, strictly_shelxl=True):
     """disp_defaults: f', f'' per element for elements without DISP (e.g. the
-    values SHELXL used, read from a CIF); Sasaki's table is the last resort."""
+    values SHELXL used, read from a CIF); else model.disp_fallback's."""
     builder, atom_parser, instruction_parser = _parse(res_text, strictly_shelxl)
     xs = builder.structure
     xs.scattering_type_registry(table="it1992")
@@ -182,8 +182,9 @@ def build(res_text, disp_defaults=None, strictly_shelxl=True):
 
     disp, groups, unsupported = _scan(res_text)
     notes.extend(unsupported)
+    disp_sources = {}
     disp = apply_dispersion(xs, disp, disp_defaults,
-                            builder.wavelength_in_angstrom, notes)
+                            builder.wavelength_in_angstrom, notes, disp_sources)
 
     model = ShelxModel(
         res_text=res_text,
@@ -200,6 +201,7 @@ def build(res_text, disp_defaults=None, strictly_shelxl=True):
         free_variable_links=links,
         reflection_settings=_reflection_settings(instruction_parser.instructions),
         disp=disp,
+        disp_sources=disp_sources,
         afix_groups=groups,
         cif_labels=_cif_labels(builder),
         notes=sorted(set(notes)))
