@@ -474,7 +474,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     from .restraints import same_element_warnings
     from . import restraint_warnings
     line_warnings, line_notes = restraint_warnings.messages(ins, model)
-    for message in same_element_warnings(ins) + line_warnings:
+    for message in same_element_warnings(ins) + line_warnings + list(model.axis_warnings):
         warnings.append(message)
         if warn:
             warn(message)

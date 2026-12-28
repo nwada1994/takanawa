@@ -31,6 +31,8 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 
 **Now accepted:** `CHIV` without atom names (it restrains nothing), several `DELU` that select the same pair (restrained once, with the smallest sigma), `_0` on an atom name of a line with a class or `*` (not for `SAME`; on `CONN` it names nothing), `$El` on `DELU`, `SIMU`, `RIGU` and `ISOR` for an element of `SFAC` that no atom has (`ISOR $O`: it selects no atom, and a line without a class or `*` that names nothing else applies to all atoms, with a warning), and on `CONN` a range that runs backwards (its start alone is taken), a name after `>` that is not there, `> >`, `A > B > C`, and `_0`, `_+` and `_-` (they name nothing), all as in SHELXL.
 
+**Riding H atoms on a parent bonded to atoms of more than one PART** are calculated as SHELXL does in the forms where 0.5.0 stopped: PART n with PART -n, `BIND` with negative or mixed PART numbers, a parent that is itself in a PART and bonded to another PART through `BIND`, two groups of one parent, a torsion angle refined where a bond of another PART is nearer than the one that the group counts, and n = 0, 1 and 2 without coordinates. A warning tells where SHELXL could turn the torsion angle about another bond.
+
 **Also accepted now:** `SFAC` with the coefficients of the scattering factor (the long form, used for electron diffraction), also mixed with the short form. A line whose factor at θ = 0 is 0 or less, a name that is not an element and a covalent radius of 0 or less stop with a message. A refinement in which no parameter of an atom is refined (only the scale factor, with or without `EXTI` or `BASF`) runs; it stopped with `max() argument is an empty array`.
 
 **Now stops, as SHELXL does** (0.5.0 went on):

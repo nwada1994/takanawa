@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import weakref
 
 import smtbx.refinement.constraints as smtbx_constraints
@@ -267,8 +268,25 @@ class _sulfur_without_temperature:
         return super().ideal_bond_length(pivot, temperature)
 
 
-class terminal_tetrahedral_xh_site(_sulfur_without_temperature,
+class _keeps_the_azimuth:
+    """A group with a torsion angle (AFIX m = 8, 13, 14 and m = 3, 8 with n = 7, 8): the independent parameter of the angle, which smtbx
+    keeps to itself, is given to a reparametrisation that collects them (`azimuths`, by the set of the hydrogen atoms:
+    `torsion_axis.Reparametrisation`)."""
+
+    def add_hydrogen_to(self, reparametrisation, **kwds):
+        parameter = super().add_hydrogen_to(reparametrisation=reparametrisation, **kwds)
+        azimuths = reparametrisation.__dict__.get("azimuths")
+        if azimuths is not None:
+            azimuths[frozenset(self.constrained_site_indices)] = parameter.argument(2)
+        return parameter
+
+
+class terminal_tetrahedral_xh_site(_keeps_the_azimuth, _sulfur_without_temperature,
                                    smtbx_hydrogens.terminal_tetrahedral_xh_site):
+    pass
+
+
+class terminal_tetrahedral_xh3_sites(_keeps_the_azimuth, smtbx_hydrogens.terminal_tetrahedral_xh3_sites):
     pass
 
 
@@ -282,11 +300,60 @@ _REPLACEMENTS = {
     "tertiary_xh_site": tertiary_xh_site,
     "secondary_xh2_sites": secondary_xh2_sites,
     "terminal_tetrahedral_xh_site": terminal_tetrahedral_xh_site,
+    "terminal_tetrahedral_xh3_sites": terminal_tetrahedral_xh3_sites,
     "staggered_terminal_tetrahedral_xh_site": staggered_terminal_tetrahedral_xh_site,
     "staggered_terminal_tetrahedral_xh3_sites": staggered_terminal_tetrahedral_xh3_sites,
 }
 
 
+class _counting_only:
+    """A riding group that is given the bonds of its parent that SHELXL counts for it (`counting_only`), in place of the ones that
+    smtbx's table and conformers give: `counted_bonds`, [(atom, operation)], or None for smtbx's own choice."""
+
+    counted_bonds = None
+
+    def add_to(self, reparametrisation):
+        if self.counted_bonds is None:
+            return super().add_to(reparametrisation)
+        table = reparametrisation.pair_sym_table
+        reparametrisation.pair_sym_table = _RowOfParent(table, self.pivot, self.counted_bonds, reparametrisation.structure)
+        try:
+            return super().add_to(reparametrisation)
+        finally:
+            reparametrisation.pair_sym_table = table
+
+
+class _RowOfParent:
+    """smtbx's `pair_sym_table` with the row of the atom `pivot` holding only the bonds `counted` (atom, operation): the images of the
+    atoms are compared where they are now, so that two operations that give one image are one bond."""
+
+    def __init__(self, table, pivot, counted, structure):
+        self.table, self.pivot = table, pivot
+        unit_cell, scatterers = structure.unit_cell(), structure.scatterers()
+        self.row = {}
+        for j, ops in table[pivot].items():
+            site = scatterers[j].site
+            kept = [op for op in ops if any(k == j and unit_cell.distance(op * site, other * site) < 0.01 for k, other in counted)]
+            if kept:
+                self.row[j] = kept
+
+    def __getitem__(self, i):
+        return self.row if i == self.pivot else self.table[i]
+
+
+def counting_only(constraints, counted):
+    """Give the riding groups of `constraints` the bonds `counted` ({the hydrogen atoms of a group, sorted: [(atom, operation)]})."""
+    for constraint in constraints:
+        if isinstance(constraint, _counting_only):
+            constraint.counted_bonds = counted.get(tuple(sorted(constraint.constrained_site_indices)))
+
+
+@functools.cache
+def _with_counted_bonds(constraint_type):
+    """`constraint_type` with `_counting_only` (under the same name: smtbx takes the parameter of a group by the name of its class)."""
+    return type(constraint_type.__name__, (_counting_only, constraint_type), {})
+
+
 def riding_hydrogen_type(name):
     """smtbx geometrical constraint class by name, with takanawa's replacements."""
-    return _REPLACEMENTS.get(name) or getattr(smtbx_geometrical, name)
+    return _with_counted_bonds(_REPLACEMENTS.get(name) or getattr(smtbx_geometrical, name))

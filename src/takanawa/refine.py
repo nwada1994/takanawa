@@ -38,6 +38,7 @@ from . import fourier_data as fourier
 from . import stats as stats_module
 from .normal_eqns import _refuse_unsupported_corrections, data_normal_equations
 from .linear_constraints import site_transform, u_transform
+from .shelx import torsion_axis
 from .shelx.constraints import PlainConnectivity, listed_parameters
 from .shelx.write_res import WGHT_F_TOLERANCE
 
@@ -1121,8 +1122,8 @@ class Refinement:
         self.model.xray_structure._takanawa_dw_held = self._held
         # smtbx's model.least_squares() does not pass the temperature on, so
         # riding X-H distances would be the room-temperature ones.
-        self.reparametrisation = constraints.reparametrisation(
-            self.model.xray_structure, self.constraints, self._plain_connectivity,
+        self.reparametrisation = torsion_axis.Reparametrisation(
+            self.model.xray_structure, self.constraints, self._plain_connectivity, turning=self.model.turning,
             temperature=self.model.temperature, extinction=self.extinction,
             twin_fractions=self.basf_fractions)
         observations = (self.hklf5.as_xray_observations(self.twin_fractions) if self.twin_fractions

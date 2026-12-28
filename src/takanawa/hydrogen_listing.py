@@ -77,7 +77,7 @@ def conformation(graph, ins, group, hydrogen):
     part = ins.atoms[group.atoms[0]].part if group.atoms else 0
     every = _heavy_neighbours(graph, ins, pivot)
     near = _of_the_group(ins, group, every, bonds.allowed_parts(
-        part, [ins.atoms[i].part for i, _ in every], bonds.positive_links(pairs)))
+        part, [ins.atoms[i].part for i, _ in every], pairs))
     if m in ALL_NEIGHBOURS:
         return [_name(ins.atoms[i]) for i, _ in near], None
     if m in NEIGHBOUR_ONLY:

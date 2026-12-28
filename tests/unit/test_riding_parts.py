@@ -1,13 +1,22 @@
 """Riding hydrogen atoms on a parent that bonds to the atoms of two or more PARTs (docs/findings/cif-inputs.md, 2.1 and 3): a group in PART n
 counts the bonds to the atoms of PART 0 and PART n, a group in PART 0 those to the atoms of PART 0 and of the lowest PART, and a BIND of
-two PART numbers adds the PART that it links; the groups whose count the PARTs do not change are taken as they were, and the others that
-were not compared are refused; the substituent of X that a CH3 or =CH2 is oriented by.  Nothing here needs shelxl
+two PART numbers adds the PART that it links; the groups whose count the PARTs do not change are taken as they were, and the others are
+given the bonds that they count; the torsion angle about a nearer bond of another PART; the AFIX that were not compared are refused; the
+substituent of X that a CH3 or =CH2 is oriented by.  Nothing here needs shelxl
 (tests/shelxl/test_cif_inputs.py compares it)."""
+import gc
+import io
+import weakref
+
 import numpy as np
 import pytest
 import smtbx.utils
+from cctbx import uctbx
+from cctbx.array_family import flex
 
-from takanawa.shelx import bonds, build, hgeom, hydrogens, insfile, policy
+from takanawa import job, native_rows
+from takanawa.shelx import bonds, build, hgeom, hydrogens, insfile, policy, torsion_axis
+from takanawa.shelx.constraints import PlainConnectivity
 from scitbx.matrix import col
 
 CELL = 12.0
@@ -16,7 +25,7 @@ TETRAHEDRON = [np.array(v) / np.sqrt(3) for v in ((1, 1, 1), (1, -1, -1), (-1, 1
 
 def atom(name, part, vector, sof="11.0", distance=1.52):
     f = (np.array([6.0, 6.0, 6.0]) + distance * vector) / CELL
-    return "PART %d\n%-4s 1 %.6f %.6f %.6f %s 0.05" % (part, name, *f, sof)
+    return "PART %d\n%-4s 1 %.9f %.9f %.9f %s 0.05" % (part, name, *f, sof)
 
 
 def sof_of(part):
@@ -143,9 +152,9 @@ def test_bad_connectivity_names_the_bonds_that_the_group_counts_only():
         assert sorted(message.split("BONDS TO ")[1].split()) == expected
 
 
-@pytest.mark.parametrize("m,n,part", [(13, 7, 1), (13, 7, 0), (14, 8, 2), (14, 7, 0), (15, 3, 1)])
+@pytest.mark.parametrize("m,n,part", [(15, 3, 1), (15, 4, 2)])
 def test_the_groups_of_an_afix_that_was_not_compared_are_refused_on_a_parent_of_two_parts(m, n, part):
-    """The groups that refine their torsion angle and the others that were not compared stop with a message that names them."""
+    """The groups of an AFIX that was not compared (the BH group of a polyhedron) stop with a message that names them."""
     with pytest.raises(policy.Refused, match=r"has not verified the riding hydrogen atoms of C3 \(AFIX %d" % (10 * m + n)):
         build.build(text([["PART %d" % part, "AFIX %d" % (10 * m + n), "H3A 2 0.5 0.5 0.5 %s -1.5" % sof_of(part), "AFIX 0"]], CHAIN))
 
@@ -177,24 +186,45 @@ def test_a_bind_adds_the_linked_part_to_the_bonds_that_a_group_counts():
     assert sorted(set(model.riding_conformers.values())) == [0]         # the conformer that makes smtbx count every bond
 
 
-def test_a_bind_does_not_link_through_a_third_part_and_is_not_taken_where_it_cannot_be_matched():
+def counted_of(model, group):
+    """The labels of the bonds that the constraint of the `group`-th group of hydrogen atoms is given in place of smtbx's choice (None:
+    smtbx's own)."""
+    atoms = set(model.afix_groups[group].atoms)
+    constraint = next(c for c in model.constraints if set(getattr(c, "constrained_site_indices", ())) == atoms and hasattr(c, "counted_bonds"))
+    return None if constraint.counted_bonds is None else sorted(model.ins.atoms[j].label for j, _ in constraint.counted_bonds)
+
+
+def test_a_bind_does_not_link_through_a_third_part():
     partners = [("C2", 0, 0), ("C4A", 1, 1), ("C4C", 3, 2)]
     # BIND 1 2 and BIND 2 3: PART 3 is not linked to PART 1 (shelxl takes the group: two bonds)
     model = build.build(text([group(["H3A", "H3B"], 1)], partners, binds=["BIND 1 2", "BIND 2 3"]))
     assert not model.riding_conformers
+    assert counted_of(model, 0) == ["C2", "C4A"]
     # BIND 1 3 adds PART 3 to the group in PART 1: three bonds, shelxl stops with BAD AFIX
     with pytest.raises(insfile.ShelxMessages, match="BAD AFIX  23"):
         build.build(text([group(["H3A", "H3B"], 1)], partners, binds=["BIND 1 3"]))
-    # a BIND that adds a PART but not all the PARTs of the parent cannot be had from smtbx's conformers
-    with pytest.raises(policy.Refused, match="a BIND adds a PART to those it counts, but not all the PARTs of the parent"):
-        build.build(text([group(["H3A", "H3B"], 1)], [("C4A", 1, 0), ("C4B", 2, 1), ("C4C", 3, 2)], binds=BIND))
 
 
-@pytest.mark.parametrize("bind,parts", [("BIND -1 -2", (-1, -2)), ("BIND 1 2", (-1, -2)), ("BIND -1 2", (1, 2))])
-def test_a_bind_with_a_negative_part_is_refused_where_it_could_count(bind, parts):
-    partners = [("C4A", parts[0], 1), ("C4B", parts[1], 2)]
-    with pytest.raises(policy.Refused, match="negative"):
-        build.build(text([group(["H3A", "H3B"], parts[0])], partners, binds=[bind]))
+def test_a_bind_that_adds_a_part_but_not_all_the_parts_of_the_parent():
+    """smtbx's conformers can see one PART or all of them: the group is given its two bonds."""
+    model = build.build(text([group(["H3A", "H3B"], 1)], [("C4A", 1, 0), ("C4B", 2, 1), ("C4C", 3, 2)], binds=BIND))
+    assert counted_of(model, 0) == ["C4A", "C4B"]
+    assert sorted(set(model.riding_conformers.values())) == [0]
+
+
+@pytest.mark.parametrize("bind,parts,linked", [("BIND -1 -2", (-1, -2), True), ("BIND 1 2", (-1, -2), False), ("BIND -1 2", (1, 2), False),
+                                               ("BIND -1 2", (-1, 2), True), ("BIND 2 -1", (2, -1), True), ("BIND 1 -2", (1, -2), True),
+                                               ("BIND 1 -2", (1, 2), False)])
+def test_a_bind_links_the_numbers_with_their_signs(bind, parts, linked):
+    """A CH2 of the PART of C4A on a parent with that bond and the one to C4B: two bonds where the BIND links the two numbers as they are
+    written, one (BAD AFIX) where it does not (tests/shelxl/test_cif_inputs.py)."""
+    ins = text([group(["H3A", "H3B"], parts[0])], [("C4A", parts[0], 1), ("C4B", parts[1], 2)], binds=[bind])
+    if not linked:
+        with pytest.raises(insfile.ShelxMessages, match="BAD AFIX  23"):
+            build.build(ins)
+        return
+    model = build.build(ins)
+    assert counted_of(model, 0) == ["C4A", "C4B"]           # the two bonds are given to smtbx (the BIND adds one of another PART)
 
 
 def raw_table(model):
@@ -233,29 +263,150 @@ def rotating(part, names=("H3A", "H3B", "H3C"), m=13, n=7):
     return ["PART %d" % part, "AFIX %d%d" % (m, n)] + ["%-4s 2 0.5%d 0.56 0.57 %s -1.5" % (h, k, sof_of(part)) for k, h in enumerate(names)] + ["AFIX 0"]
 
 
-@pytest.mark.parametrize("d4a,taken", [(1.60, True), (1.52, False), (1.45, False)])
-def test_a_torsion_angle_is_taken_where_the_bond_it_counts_is_the_nearest_of_the_parent(d4a, taken):
-    """A CH3 of PART 2 counts C2 (PART 0, 1.52 A) and not C4A (PART 1): SHELXL's refinement of the angle agrees with takanawa's where C4A
-    is the farther one, and not where it is as near or nearer (tests/shelxl/test_cif_inputs.py)."""
-    ins = text([rotating(2)], [("C2", 0, 0), ("C4A", 1, 1, d4a)])
-    if taken:
-        build.build(ins)
-        return
-    with pytest.raises(policy.Refused, match=r"AFIX 137.*bond of another PART is as near as the bond that the group counts"):
-        build.build(ins)
+@pytest.mark.parametrize("d4a,turned", [(1.60, False), (1.45, True)])
+def test_a_torsion_angle_has_the_nearest_bond_of_the_parent_noted_where_it_is_not_the_counted_one(d4a, turned):
+    """A CH3 of PART 2 counts C2 (PART 0, 1.52 A) and not C4A (PART 1): where C4A is the nearer one, SHELXL's refinement of the angle
+    goes about C3-C4A (torsion_axis; tests/shelxl/test_cif_inputs.py compares it)."""
+    model = build.build(text([rotating(2)], [("C2", 0, 0), ("C4A", 1, 1, d4a)]))
+    index = {a.label: a.index for a in model.ins.atoms}
+    assert [(g.pivot, g.counted[0], g.nearest[0]) for g in model.turning] == ([(index["C3"], index["C2"], index["C4A"])] if turned else [])
+    assert counted_of(model, 0) == ["C2"]
 
 
-def test_two_groups_of_one_parent_that_refine_the_same_parameter_are_refused():
-    chain = [("C4A", 1, 0), ("C4B", 2, 1)]
-    with pytest.raises(policy.Refused, match="two groups of one parent that refine the X-H distance or the torsion angle did not agree with SHELXL"):
-        build.build(text([rotating(1), rotating(2, ("H4A", "H4B", "H4C"))], chain))
-    # one group that refines the distance, with another that does not: taken
-    build.build(text([group(["H3A", "H3B"], 1, 2), group(["H3C", "H3D"], 2, 2)], [("C2", 0, 0), ("C4A", 1, 1), ("C4B", 2, 2)]))
-    two = [["PART 1", "AFIX 24", "H3A 2 0 0 0 21.0 -1.2", "H3B 2 0 0 0 21.0 -1.2", "AFIX 0"],
-           ["PART 2", "AFIX 24", "H3C 2 0 0 0 21.0 -1.2", "H3D 2 0 0 0 21.0 -1.2", "AFIX 0"]]
-    with pytest.raises(policy.Refused, match="two groups of one parent that refine"):
-        build.build(text(two, [("C2", 0, 0), ("C4A", 1, 1), ("C4B", 2, 2)]))
-    build.build(text(two[:1], [("C2", 0, 0), ("C4A", 1, 1), ("C4B", 2, 2)]))     # the one that refines the distance: taken
+@pytest.mark.parametrize("partners,taken", [
+    ([("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.52)], "C2"),                                 # the counted bond is one of them: taken
+    ([("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.519995)], "C2"),                             # 5e-6 A nearer: within the window all the same
+    ([("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.40), ("C4B", 3, 2, 1.40)], "C4A"),           # two bonds left out: the first atom of the file
+    ([("C2", 0, 0, 1.52), ("C4B", 3, 2, 1.40), ("C4A", 1, 1, 1.40)], "C4B"),
+    ([("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.40), ("C4B", 3, 2, 1.399995)], "C4A"),       # the distances do not choose
+])
+def test_a_torsion_angle_about_bonds_that_are_equally_long_takes_a_fixed_one_and_warns(partners, taken):
+    """SHELXL turns about the nearest bond of the parent; where bonds to two places are within `torsion_axis.as_near` of the nearest, its
+    choice depends on the rounding of its own distances: takanawa takes the counted one if it is among them, else the first atom, and says
+    so (tests/shelxl/test_cif_inputs.py)."""
+    model = build.build(text([rotating(2)], partners))
+    (warning,) = model.axis_warnings
+    assert warning.startswith("Warning: AFIX 137 on C3 (line ")
+    assert "are equally long" in warning and "SHELXL's if it takes another" in warning and "\n" not in warning
+    assert warning.split("turned about the bond to ")[1].split(",")[0].split("^")[0] == taken
+    assert [model.ins.atoms[g.nearest[0]].label for g in model.turning] == ([] if taken == "C2" else [taken])
+
+
+@pytest.mark.parametrize("partners", [
+    [("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.52)],          # equal, but the group does not refine its torsion angle (AFIX 133)
+    [("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.40), ("C4B", 3, 2, 1.40)]])
+def test_a_group_that_does_not_refine_its_torsion_angle_has_no_warning_about_the_axis(partners):
+    model = build.build(text([rotating(2, n=3)], partners))
+    assert not model.axis_warnings and not model.turning
+
+
+def test_the_window_of_equal_bonds_grows_with_the_cell():
+    """SHELXL's distances have the precision of its coordinates, which is relative to the cell."""
+    for edge in (12.0, 100.0):
+        assert torsion_axis.as_near(uctbx.unit_cell((10.0, edge, 8.0, 90, 95, 90))) == pytest.approx(1e-6 * edge)
+
+
+def test_the_warning_of_the_axis_is_written_once_to_the_listing_and_to_the_terminal(tmp_path):
+    turned_files(tmp_path / "x", 2)
+    ins = text([rotating(2)], [("C2", 0, 0), ("C4A", 1, 1)]).replace("L.S. 0", "L.S. 2")
+    (tmp_path / "x" / "x.ins").write_text(ins)
+    stream = io.StringIO()
+    assert job.run(str(tmp_path / "x" / "x"), threads=1, stream=stream) == 0
+    for output in (stream.getvalue(), (tmp_path / "x" / "x.lst").read_text(encoding="latin-1")):
+        assert output.count("** Warning: AFIX 137 on C3 (line ") == 1
+
+
+MIRROR = np.array([1.0, -1.0, 1.0])
+
+
+def mirror_text(cycles, turned=0.0):
+    """C3 on the mirror y = 0 of P m with the counted atom C2 in the mirror and C4A of PART 1 outside it, nearer: its image is as near."""
+    cell = np.array([10.0, 11.0, 12.0])
+    centre = np.array([3.0, 0.0, 4.6])
+
+    def line(name, part, offset, sof="10.5"):
+        return "PART %d\n%-4s 1 %.6f %.6f %.6f %s 0.05" % (part, name, *((centre + offset) / cell), sof)
+    out = np.radians(25.0)
+    c2 = 1.52 * np.array([1.0, 0.0, 0.2]) / np.linalg.norm([1.0, 0.0, 0.2])
+    c4a = 1.40 * np.array([-0.5 * np.cos(out), np.sin(out), -0.866 * np.cos(out)])
+    lines = ["TITL mirror", "CELL 0.71073 10 11 12 90 90 90", "ZERR 1 0 0 0 0 0 0", "LATT -1", "SYMM X, -Y, Z", "SFAC C H",
+             "DISP C 0 0 0", "DISP H 0 0 0", "UNIT 8 8", "L.S. %d" % cycles, "WGHT 0.1", "FVAR 1.0", line("C3", 0, np.zeros(3)),
+             "PART 2", "AFIX 137"]
+    axis = c2 / np.linalg.norm(c2)
+    first = np.array([0.0, 0.0, 1.0]) - axis * axis[2]
+    first /= np.linalg.norm(first)
+    second = np.cross(axis, first)
+    for k, name in enumerate(("H3A", "H3B", "H3C")):
+        angle = np.radians(20.0 + turned + 120.0 * k)
+        position = -0.32 * axis + 0.90 * (np.cos(angle) * first + np.sin(angle) * second)
+        lines.append("%-4s 2 %.6f %.6f %.6f 10.5 -1.5" % (name, *((centre + position) / cell)))
+    lines += ["AFIX 0", line("C2", 0, c2), line("C2S", 0, c2 + 1.52 * np.array([0.35, 0.0, 0.94])), line("C4A", 1, c4a),
+              line("C4AS", 1, c4a + np.array([-1.37, 0.6, 0.26])), "PART 0", "HKLF 4", "END", ""]
+    return "\n".join(lines)
+
+
+def test_a_torsion_angle_about_a_bond_and_its_mirror_image_is_refined_on_a_special_position(tmp_path):
+    """The parent on a mirror: its bond to C4A and to the image of C4A are equally long, both nearer than the counted one.  takanawa turns
+    about the bond to C4A itself (the atom before its image), warns, and refines with the constraints of the position."""
+    model = build.build(mirror_text(0))
+    (warning,) = model.axis_warnings
+    assert "(to C4A^a C4A^a_$1)" in warning and "turned about the bond to C4A^a," in warning     # (in the order of the atoms)
+    (group,) = model.turning
+    assert model.ins.atoms[group.nearest[0]].label == "C4A" and group.nearest[1].is_unit_mx()
+    xs = build.build(mirror_text(0, turned=17.0)).xray_structure
+    intensities = xs.structure_factors(d_min=0.8, algorithm="direct").f_calc().as_intensity_array()
+    data = intensities.data() * (5000 / flex.max(intensities.data()))
+    observed = intensities.customized_copy(data=data, sigmas=0.01 * data + 0.5)
+    (tmp_path / "x.ins").write_text(mirror_text(6))
+    with open(tmp_path / "x.hkl", "w") as f:
+        observed.export_as_shelx_hklf(file_object=f, normalise_if_format_overflow=True)
+    assert job.run(str(tmp_path / "x"), threads=1, stream=io.StringIO()) == 0
+    read = insfile.read((tmp_path / "x.res").read_text(encoding="latin-1"), apply_shared=False)
+    atoms = {a.label: a for a in read.atoms}
+    assert atoms["C3"].site[1].written == 0.0 and atoms["C2"].site[1].written == 0.0
+    start = {a.label: a for a in insfile.read((tmp_path / "x.ins").read_text(), apply_shared=False).atoms}
+    assert max(abs(atoms[h].site[k].written - start[h].site[k].written) for h in ("H3A", "H3B", "H3C") for k in range(3)) > 1e-3
+    # a run from the .res takes the same axis
+    (again,) = build.build((tmp_path / "x.res").read_text(encoding="latin-1")).axis_warnings
+    assert "turned about the bond to C4A^a," in again
+
+
+@pytest.mark.parametrize("partners,turned", [
+    ([("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.5198)], True),       # 0.0002 A nearer
+    ([("C2", 0, 0, 1.52), ("C4A", 1, 1, 1.5202)], False),      # 0.0002 A further
+    ([("C2", 0, 0, 1.52), ("C4A", 1, 0, 1.52)], False),        # two atoms on one site (EXYZ): one axis
+])
+def test_a_torsion_angle_takes_the_nearest_bond_where_one_is_nearer_than_the_others(partners, turned):
+    model = build.build(text([rotating(2)], partners))
+    assert bool(model.turning) == turned and not model.axis_warnings
+
+
+def test_the_shift_of_a_torsion_angle_about_the_counted_bond_itself_is_the_angle_about_it():
+    """`_angle_about_the_counted_bond` with the axis of the turn on the counted bond changes nothing, whatever the sense; with a tilted
+    one the angle is that of the first hydrogen atom after the turn."""
+    axis = col((0.0, 0.0, 1.0))
+    first = col((0.9, 0.0, 0.3))
+    for sense in (1.0, -1.0):
+        assert torsion_axis._angle_about_the_counted_bond(0.2, sense, axis, axis, first, 0.9) == pytest.approx(0.2, abs=1e-12)
+    foreign = col((1.0, 0.0, 1.0)).normalize()
+    distance = foreign.cross(first).length()
+    angle = torsion_axis._angle_about_the_counted_bond(1e-4, 1.0, axis, foreign, first, 0.9)
+    moved = first + foreign.cross(first) * (0.9 * 1e-4 / distance)
+    assert angle == pytest.approx(np.arctan2(moved[1], moved[0]), rel=1e-3)
+
+
+@pytest.mark.parametrize("n,groups", [(3, 2), (4, 2), (7, 2), (8, 2)])
+def test_two_groups_of_one_parent_that_refine_the_same_parameter_are_taken(n, groups):
+    """A CH3 (n = 7, 8) or CH2 (n = 3, 4) group of PART 1 and one of PART 2 on one parent: each refines its own parameters."""
+    if n in (7, 8):
+        lines = [rotating(1, n=n), rotating(2, ("H4A", "H4B", "H4C"), n=n)]
+        chain = [("C4A", 1, 0, 1.50), ("C4B", 2, 1, 1.54)]
+    else:
+        lines = [["PART %d" % p, "AFIX 2%d" % n, "%s 2 0 0 0 21.0 -1.2" % a, "%s 2 0 0 0 21.0 -1.2" % b, "AFIX 0"]
+                 for p, (a, b) in ((1, ("H3A", "H3B")), (2, ("H3C", "H3D")))]
+        chain = [("C2", 0, 0), ("C4A", 1, 1), ("C4B", 2, 2)]
+    model = build.build(text(lines, chain))
+    assert len(model.afix_groups) == groups
 
 
 FAR = 1.95      # 0.55 A beyond the two bonds of an aromatic CH: no group counts it
@@ -277,10 +428,64 @@ def test_bonds_that_no_part_counts_are_left_alone_whatever_the_parts_and_the_bin
     assert len(model.afix_groups[0].atoms) == 1
 
 
-def test_the_part_and_the_negative_part_of_one_number_are_refused_where_a_bond_that_counts_is_left_out():
+def test_the_part_and_the_negative_part_of_one_number_are_two_parts():
+    """PART 1 and PART -1 are two PARTs to a group, and one conformer to smtbx: each group is given its two bonds."""
     chain = [("C2", 0, 0), ("C4A", 1, 1), ("C4B", -1, 2)]
-    with pytest.raises(policy.Refused, match="atoms of PART n and PART -n of one number"):
-        build.build(text([group(["H3A", "H3B"], 0)], chain))
+    model = build.build(text([group(["H3A", "H3B"], 1), group(["H3C", "H3D"], -1)], chain))
+    assert [counted_of(model, 0), counted_of(model, 1)] == [["C2", "C4A"], ["C2", "C4B"]]
+
+
+@pytest.mark.parametrize("partners,binds,bonded,counted", [
+    (("C4B", 2), ["BIND 1 2"], True, ["C2", "C4B"]),
+    (("C4B", 2), [], False, None),
+    (("C4B", 2), ["BIND -1 -2"], False, None),          # a BIND with a negative number makes no bond
+    (("C4B", 2), ["BIND -1 2"], False, None),
+    (("C4B", -2), ["BIND 1 -2"], False, None),
+    (("C4B", -2), ["BIND 1 2"], True, None),            # bonded (BIND of the numbers), but PART -2 is not linked to PART 1
+    (("C4B", -1), [], True, None),                      # PART 1 and PART -1 are bonded, and PART -1 is not counted
+])
+def test_a_bind_of_two_positive_parts_bonds_a_parent_in_a_part(partners, binds, bonded, counted):
+    """C3 of PART 1 with C2 of PART 0 and C4B: the CH2 group of PART 1 has the two bonds it needs only where C4B is bonded and counted
+    (tests/shelxl/test_cif_inputs.py)."""
+    name, part = partners
+    ins = text([group(["H3A", "H3B"], 1)], [("C2", 0, 0), (name, part, 1)], parent_part=1, binds=binds)
+    if counted is None:
+        with pytest.raises(insfile.ShelxMessages) as raised:
+            build.build(ins)
+        names = str(raised.value.messages[0]).split("BONDS TO ")[1].split()
+        assert sorted(n.split("^")[0] for n in names) == (["C2", "C4B"] if bonded else ["C2"])
+        return
+    model = build.build(ins)
+    assert counted_of(model, 0) == counted
+    assert has_bond(model, model.connectivity_table(), "C3", "C4B")
+    assert not any("CONN/BIND/FREE" in message for message in model.unsupported)
+
+
+@pytest.mark.parametrize("groups,partners", [
+    ([group(["H3A", "H3B"], 1)], [("C2", 0, 0), ("C4", 0, 1)]),
+    ([["PART 1", "AFIX 137", "H3A 2 0.50 0.56 0.57 21.0 -1.5", "H3B 2 0.51 0.56 0.57 21.0 -1.5",
+       "H3C 2 0.52 0.56 0.57 21.0 -1.5", "AFIX 0"]], [("C2", 0, 0)]),
+])
+def test_a_bind_makes_no_bond_between_two_atoms_on_one_site(groups, partners):
+    """C3 (PART 1) and C3B (PART 2) are on one site and `BIND 1 2` links the two PARTs: SHELXL's table has no bond between them (nor has
+    takanawa's own, connectivity.SAME_SITE), so the group has the bonds it has without C3B (tests/shelxl/test_cif_inputs.py)."""
+    ins = text(groups, partners + [("C3B", 2, np.zeros(3))], parent_part=1, binds=BIND)
+    model = build.build(ins)
+    c3 = next(a.index for a in model.ins.atoms if a.label == "C3")
+    heavy = hydrogens.HeavyAtoms(model)
+    assert labels(model, heavy.neighbours(c3)) == sorted(name for name, _, _ in partners)
+    assert not has_bond(model, model.connectivity_table(), "C3", "C3B")
+
+
+def test_a_bind_adds_no_bond_to_a_hydrogen_atom():
+    """AFIX 7 on C3 (PART 1) needs one bonded atom (C2); H9 of PART 2, 1.2 A from C3, is no bond of it under `BIND 1 2` (SHELXL's table
+    has no hydrogen atoms; tests/shelxl/test_cif_inputs.py)."""
+    group_lines = ["PART 1", "AFIX 7", "H3A 2 0.50 0.56 0.57 21.0 -1.5", "H3B 2 0.51 0.56 0.57 21.0 -1.5",
+                   "H3C 2 0.52 0.56 0.57 21.0 -1.5", "AFIX 0"]
+    h9 = ["PART 2", "H9 2 %.6f %.6f %.6f 21.0 0.05" % tuple((np.array([6.0, 6.0, 6.0]) + 1.2 * TETRAHEDRON[2]) / CELL)]
+    model = build.build(text([group_lines, h9], [("C2", 0, 0)], parent_part=1, binds=BIND))
+    table = model.connectivity_table()
+    assert has_bond(model, table, "C3", "C2") and not has_bond(model, table, "C3", "H9")
 
 
 def with_followers(partners):
@@ -294,19 +499,17 @@ def with_followers(partners):
     return out
 
 
-def test_groups_that_count_different_bonds_of_part_0_are_refused_naming_the_other_group():
+def test_groups_that_count_different_bonds_of_part_0_are_each_given_their_own():
     """=CH2 in PART 1 and PART 2: the bond to C2 (PART 0, 1.42 A) is the nearer for PART 1 (C4A is at 1.50 A) and not for PART 2 (C4B is
-    at 1.35 A): the bond to C2 is in the table of smtbx for both and the group of PART 2 would have two bonds (an InvalidConstraint)."""
+    at 1.35 A): smtbx's table has the bond to C2 for both, so each group is given the one that it counts."""
     def ene(part, names):
         return ["PART %d" % part, "AFIX 93"] + ["%-4s 2 0 0 0 21.0 -1.2" % h for h in names] + ["AFIX 0"]
     groups = [ene(1, ("H3A", "H3B")), ene(2, ("H3C", "H3D"))]
 
     def chain(d2, da, db):
         return with_followers([("C2", 0, 0, d2), ("C4A", 1, 1, da), ("C4B", 2, 2, db)])
-    with pytest.raises(policy.Refused, match=r"AFIX 93, line \d+, PART 2\).*the group of line \d+ counts a bond that this one does not"):
-        build.build(text(groups, chain(1.42, 1.50, 1.35)))
-    build.build(text(groups, chain(1.50, 1.42, 1.35)))       # neither counts C2: taken
-    build.build(text(groups, chain(1.30, 1.42, 1.35)))       # both count C2: taken
+    model = build.build(text(groups, chain(1.42, 1.50, 1.35)))
+    assert [counted_of(model, 0), counted_of(model, 1)] == [["C2"], ["C4B"]]
 
 
 # ------------------------------------------------------------------ the substituent of X that a group is oriented by
@@ -716,3 +919,160 @@ def test_the_listing_gives_the_hydrogen_atom_of_a_group_in_part_0_the_part_of_th
     group_lines = ["PART 0", "AFIX 133", "H3A 2 0.55 0.56 0.57 11.0 -1.5", "H3B 2 0.45 0.56 0.57 11.0 -1.5", "H3C 2 0.50 0.45 0.57 11.0 -1.5", "AFIX 0"]
     columns = conformation_columns(build.build(text([group_lines], [("C4A", 1, 1), ("C4B", 2, 2)])))
     assert columns["H3A"] == ["C4A^a", "H3A^a"]
+
+
+# ------------------------------------------------------------------ the Jacobian and the shifts of a turned torsion angle
+
+def turned_reparametrisation(d4a=1.45):
+    """The reparametrisation of the CH3 of PART 2 on C3 whose nearest bond (C4A, PART 1) is not the counted one (C2)."""
+    model = build.build(text([rotating(2)], [("C2", 0, 0), ("C4A", 1, 1, d4a)]))
+    rp = torsion_axis.Reparametrisation(model.xray_structure, model.constraints, PlainConnectivity(model.connectivity_table()),
+                                        turning=model.turning, temperature=model.temperature)
+    rp.linearise()
+    rp.store()
+    assert model.turning
+    return model, rp
+
+
+def test_the_jacobian_of_a_turned_torsion_angle_has_one_record_for_each_entry():
+    """The row of the torsion angle is written over smtbx's: a column of scitbx's sparse matrix that is not compacted keeps both values,
+    and `jacobian * v` (the route without the C++ kernel, origin.py) takes both."""
+    _, rp = turned_reparametrisation()
+    random = np.random.RandomState(1)
+    jacobian = rp.jacobian_transpose_matching_grad_fc()
+    v, y = random.rand(jacobian.n_cols), random.rand(jacobian.n_rows)
+    product = np.asarray(jacobian * flex.double(v))
+    transposed = np.asarray(rp.jacobian_transpose_matching_grad_fc().transpose() * flex.double(y))
+    dense = native_rows.dense_matrix(rp.jacobian_transpose_matching_grad_fc())
+    np.testing.assert_allclose(product, dense @ v, atol=1e-12)
+    np.testing.assert_allclose(transposed, dense.T @ y, atol=1e-12)
+
+
+def turned_files(folder, cycles):
+    """name.ins and name.hkl of that CH3: the data are those of the model with the torsion angle of its H atoms at another value."""
+    start = text([rotating(2)], [("C2", 0, 0), ("C4A", 1, 1, 1.45)]).replace("L.S. 0", "L.S. %d" % cycles)
+    truth = start.replace(" 2 0.50 0.56 0.57 ", " 2 0.55 0.46 0.57 ")
+    assert truth != start
+    xs = build.build(truth).xray_structure
+    intensities = xs.structure_factors(d_min=0.8, algorithm="direct").f_calc().as_intensity_array()
+    data = intensities.data() * (5000 / flex.max(intensities.data()))
+    observed = intensities.customized_copy(data=data, sigmas=0.01 * data + 0.5)
+    folder.mkdir()
+    (folder / "x.ins").write_text(start)
+    with open(folder / "x.hkl", "w") as f:
+        observed.export_as_shelx_hklf(file_object=f, normalise_if_format_overflow=True)
+
+
+@pytest.mark.skipif(native_rows.LIB is None, reason="the C++ kernel is not built")
+def test_ten_cycles_of_a_turned_torsion_angle_without_the_kernel_end_where_those_with_it_do(tmp_path, monkeypatch):
+    """TAKANAWA_NATIVE=0: the rows are made by `jacobian * gradient` (normal_eqns), which took the two records of an entry."""
+    texts = {}
+    for name in ("kernel", "smtbx"):
+        folder = tmp_path / name
+        turned_files(folder, 10)
+        if name == "smtbx":
+            monkeypatch.setattr(native_rows, "LIB", None)
+        assert job.run(str(folder / "x"), threads=1, stream=io.StringIO()) == 0
+        lines = (folder / "x.res").read_text(encoding="latin-1").splitlines()
+        texts[name] = [line for line in lines if " at " not in line]      # the time of the run
+    assert texts["kernel"] == texts["smtbx"]
+
+
+@pytest.mark.skipif(native_rows.LIB is None, reason="the C++ kernel is not built")
+def test_cgls_ends_where_ls_does_for_a_turned_torsion_angle(tmp_path):
+    """CGLS n solves the equations of L.S. by conjugate gradients (cg.py): the turned row and the shift of the angle are those of
+    `torsion_axis` in both (tests/shelxl/test_cif_inputs.py compares L.S. with shelxl)."""
+    hydrogens_of = {}
+    for name, line in (("ls", "L.S. 20"), ("cgls", "CGLS 20")):
+        folder = tmp_path / name
+        turned_files(folder, 20)
+        (folder / "x.ins").write_text((folder / "x.ins").read_text().replace("L.S. 20", line))
+        assert job.run(str(folder / "x"), threads=1, stream=io.StringIO()) == 0
+        read = insfile.read((folder / "x.res").read_text(encoding="latin-1"), apply_shared=False)
+        hydrogens_of[name] = np.array([[c.written for c in a.site] for a in read.atoms if a.label.startswith("H3")])
+        assert "the full matrix is solved" not in (folder / "x.lst").read_text(encoding="latin-1")
+    start = insfile.read((tmp_path / "cgls" / "x.ins").read_text(), apply_shared=False)
+    moved = np.array([[c.written for c in a.site] for a in start.atoms if a.label.startswith("H3")])
+    np.testing.assert_allclose(hydrogens_of["cgls"], hydrogens_of["ls"], atol=2e-5)
+    assert np.abs(hydrogens_of["ls"] - moved).max() * CELL > 0.05
+
+
+@pytest.mark.parametrize("group_lines,partners", [
+    (rotating(0), [("C2", 0, 0)]),                                                   # AFIX 137, one PART
+    (rotating(0, ("H3",), m=14), [("C2", 0, 0)]),                                    # AFIX 147
+    # AFIX 137 about a bond of another PART (the occupancies fixed: a free variable has a cycle of smtbx's own)
+    ([line.replace("21.0", "11.0") for line in rotating(2)], [("C2", 0, 0), ("C4A", 1, 1, 1.45)]),
+], ids=["137", "147", "turned"])
+def test_a_reparametrisation_with_a_torsion_angle_is_released(group_lines, partners):
+    """One is made every cycle: the parameters of the angles keep it alive (gc does not see the cycle), so only their rows are kept."""
+    ins = text([group_lines], partners).replace(" 21.0 ", " 11.0 ")
+    if "AFIX 147" in ins:           # the parent of an OH group is an O atom
+        ins = ins.replace("SFAC C H", "SFAC C H O").replace("DISP H 0 0 0", "DISP H 0 0 0\nDISP O 0 0 0").replace("UNIT 8 8", "UNIT 8 8 1").replace("C3   1 ", "C3   3 ")
+    model = build.build(ins)
+    reparametrisation = torsion_axis.Reparametrisation(model.xray_structure, model.constraints, PlainConnectivity(model.connectivity_table()),
+                                                       turning=model.turning, temperature=model.temperature)
+    reparametrisation.linearise()
+    reparametrisation.store()
+    reparametrisation.jacobian_transpose_matching_grad_fc()
+    kept = weakref.ref(reparametrisation)
+    del reparametrisation
+    gc.collect()
+    assert kept() is None
+
+
+def turned_about(v, axis, angle):
+    """`v` turned by `angle` about the unit vector `axis` (Rodrigues)."""
+    return v * np.cos(angle) + np.cross(axis, v) * np.sin(angle) + axis * np.dot(axis, v) * (1 - np.cos(angle))
+
+
+def test_the_row_and_the_shift_of_a_turned_torsion_angle():
+    """The CH3 of PART 2 counts C2 (PART 0) while C4A (PART 1) is nearer: each H atom moves, for one unit of the torsion angle, by the
+    radius r of the group about C3-C2 along its circle about C3-C4A (the sense of smtbx's angle), and after a shift s of that row the
+    first H atom has the azimuth about C3-C2 that it has after a turn about C3-C4A by the arc r s."""
+    model, rp = turned_reparametrisation()
+    index = {a.label: a.index for a in model.ins.atoms}
+    hydrogen_atoms = [index[name] for name in ("H3A", "H3B", "H3C")]
+    scatterers, cell = model.xray_structure.scatterers(), model.xray_structure.unit_cell()
+
+    def position(i):
+        return np.array(cell.orthogonalize(scatterers[i].site))
+
+    start = {i: position(i) for i in range(scatterers.size())}
+    parent, counted, nearest = (start[index[name]] for name in ("C3", "C2", "C4A"))
+    axis = (parent - counted) / np.linalg.norm(parent - counted)
+    foreign = (parent - nearest) / np.linalg.norm(parent - nearest)
+    first = start[hydrogen_atoms[0]] - parent
+    radius = np.linalg.norm(np.cross(axis, first))
+
+    row = rp._torsion_rows[frozenset(hydrogen_atoms)]
+    jacobian = rp.jacobian_transpose_matching_grad_fc()
+    columns = model.xray_structure.parameter_map()
+    moves = {i: np.array(cell.orthogonalize([jacobian[row, columns[i].site + k] for k in range(3)])) for i in hydrogen_atoms}
+    # smtbx's own derivative (no turned group) has the sense of its angle
+    plain = torsion_axis.Reparametrisation(model.xray_structure, model.constraints, PlainConnectivity(model.connectivity_table()),
+                                           temperature=model.temperature)
+    plain.linearise()
+    plain.store()
+    own = plain.jacobian_transpose_matching_grad_fc()
+    own_row = plain._torsion_rows[frozenset(hydrogen_atoms)]
+    own_first = np.array(cell.orthogonalize([own[own_row, columns[hydrogen_atoms[0]].site + k] for k in range(3)]))
+    sense = np.sign(np.dot(own_first, np.cross(axis, first)))
+    assert np.linalg.norm(own_first) == pytest.approx(radius, rel=1e-6)
+    for i in hydrogen_atoms:
+        tangent = np.cross(foreign, start[i] - parent)
+        np.testing.assert_allclose(moves[i], sense * radius * tangent / np.linalg.norm(tangent), atol=1e-6)
+
+    s = 0.02
+    shifts = flex.double(rp.n_independents, 0.0)
+    shifts[row] = s
+    rp.apply_shifts(shifts)
+    rp.linearise()
+    rp.store()
+    distance = np.linalg.norm(np.cross(foreign, first))
+    moved = turned_about(first, foreign, sense * radius * s / distance)
+    across = lambda v: v - axis * np.dot(axis, v)
+    angle = np.arctan2(np.dot(axis, np.cross(across(first), across(moved))), np.dot(across(first), across(moved)))
+    for i in hydrogen_atoms:        # (the three are placed about C3-C2 again, the first at that angle)
+        np.testing.assert_allclose(position(i) - parent, turned_about(start[i] - parent, axis, angle), atol=1e-6)
+    assert np.linalg.norm(position(hydrogen_atoms[0]) - start[hydrogen_atoms[0]]) == pytest.approx(radius * abs(angle), rel=1e-3)
+    assert abs(angle - sense * s) > 1e-3        # not smtbx's own change of the angle

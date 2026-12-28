@@ -31,7 +31,10 @@ atoms of a group in PART 0 the conformer of the lowest PART.
 
 from __future__ import annotations
 
+import smtbx.utils
+
 from . import insfile, lexer
+from .connectivity import SAME_SITE
 from .pairs import operations
 
 # bonds to the parent that SHELXL needs, by AFIX m, where further bonds that are long enough
@@ -75,18 +78,14 @@ def bind_pairs(ins):
     return pairs
 
 
-def positive_links(pairs):
-    """The pairs of PART numbers that a `BIND m n` of two positive numbers links (frozensets), of the `bind_pairs` of an input."""
-    return frozenset(pair for pair in pairs if min(pair) > 0)
-
-
 def allowed_parts(part, bonded_parts, links=()):
     """The PARTs (signed numbers, as read) of the bonds of a parent that a group of hydrogen atoms in PART `part` (as read) counts: PART 0
     and its own PART, with its sign (a group in PART 1 does not count a bond to an atom of PART -1: docs/findings/cif-inputs.md, 2.1).  For a group in PART 0 on a parent whose bonds are
     to atoms of two or more PARTs (`bonded_parts`, the PART of each bonded atom, as read): PART 0 and the PART of the lowest number among the positive ones
     (docs/findings/cif-inputs.md, 2.1, rule 3); the atoms of a negative PART are not counted, unless no PART is positive (shelxl then
-    counts every bond).  Each `BIND m n` in `links` (frozensets of positive numbers) adds the other PART of a pair to that PART (not
-    to the PARTs it added: the link is not transitive, 3).  None: every bond (also for `part` None)."""
+    counts every bond).  Each `BIND m n` in `links` (`bind_pairs`) adds the other PART of a pair to that PART, the numbers with their
+    signs (`BIND -1 2` links PART -1 and PART 2, `BIND 1 2` does not link PART -1), and not to the PARTs it added: the link is not
+    transitive (3).  None: every bond (also for `part` None)."""
     if part is None:
         return None
     if part:
@@ -97,7 +96,7 @@ def allowed_parts(part, bonded_parts, links=()):
         if len(nonzero) < 2 or not positive:
             return None
         base = {0, min(positive)}
-    return base | {q for pair in links for p in base if p > 0 and p in pair for q in pair}
+    return base | {q for pair in links for p in base if p and p in pair for q in pair}
 
 
 def substituent_parts(part, pairs=()):
@@ -129,6 +128,31 @@ def indices_for_riding(model):
     return conformers, exclusions
 
 
+def add_bound(connectivity, parts, pairs):
+    """Add to `connectivity`, a table with conformers (atoms of two conformers do not bond in it), the bonds that a `BIND m n` of two
+    positive PART numbers makes between atoms of PART m or -m and atoms of PART n or -n.  A BIND with a negative number makes no
+    bond (docs/findings/cif-inputs.md, 2.1.7); which of the bonds a group of hydrogen atoms then counts is for `allowed_parts`,
+    with the signs as written.  No bond is added to a hydrogen atom, nor between two atoms on one site (`connectivity.SAME_SITE`):
+    SHELXL's table has neither (docs/findings/cif-inputs.md, 2.1.7).  `parts`: the PART of each atom of the table (signed, as read);
+    `pairs`: `bind_pairs`.  Call it before `exclude_negative_symmetry`."""
+    links = {pair for pair in pairs if min(pair) > 0}
+    present = {abs(p) for p in parts}
+    if not any(pair <= present for pair in links):
+        return
+    structure = connectivity.structure
+    scatterers, uc = structure.scatterers(), structure.unit_cell()
+    hydrogen = [sc.scattering_type in ("H", "D") for sc in scatterers]
+    free = smtbx.utils.connectivity_table(structure, radii=connectivity.radii)
+    table = free.pair_asu_table.extract_pair_sym_table(skip_j_seq_less_than_i_seq=True, all_interactions_from_inside_asu=True)
+    for i, row in enumerate(table):
+        for j, ops in row.items():
+            if hydrogen[i] or hydrogen[j] or frozenset((abs(parts[i]), abs(parts[j]))) not in links:
+                continue
+            for op in operations(ops):
+                if uc.distance(scatterers[i].site, op * scatterers[j].site) > SAME_SITE:
+                    connectivity.add_bond(i, j, op)
+
+
 def exclude_negative_symmetry(connectivity, parts):
     """Remove symmetry-related contacts involving a negative PART."""
     if not any(p < 0 for p in parts):
@@ -156,7 +180,6 @@ def prune(afix_groups, connectivity, parts=None, pairs=()):
     structure = connectivity.structure
     scatterers = structure.scatterers()
     uc = structure.unit_cell()
-    links = positive_links(pairs)
     table = connectivity.pair_asu_table.extract_pair_sym_table(
         skip_j_seq_less_than_i_seq=False, all_interactions_from_inside_asu=True)
 
@@ -187,7 +210,7 @@ def prune(afix_groups, connectivity, parts=None, pairs=()):
         i = g.pivot
         part = group_part(parts, g.atoms)
         allowed = None if parts is None else allowed_parts(
-            part, [parts[j] for j in table[i] if j not in g.atoms and not is_hydrogen(j)], links)
+            part, [parts[j] for j in table[i] if j not in g.atoms and not is_hydrogen(j)], pairs)
         every, bonds, hydrogens = [], [], []
         for j, ops in table[i].items():
             if j in g.atoms:

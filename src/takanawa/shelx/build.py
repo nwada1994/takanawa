@@ -279,22 +279,28 @@ def _controls_reach_riding(ins, xs, groups):
     """Labels of the atoms whose neighbours CONN, BIND and FREE change and that a riding or idealised group uses.
 
     A group uses the neighbours of its parent, and for AFIX m = 3, 8 and 9 (the staggered CH3, OH and =CH2, which are placed
-    against the other bonds of the neighbour X) those of X too."""
+    against the other bonds of the neighbour X) those of X too.  A `BIND m n` of two PART numbers is no change to a riding group:
+    the groups count the bonds that it makes themselves (bonds.add_bound, bonds.allowed_parts).  It is one for the axis of an AFIX
+    with m = 0 (n = 7, 8), for which it was not compared."""
     edited = connectivity.build(ins, xs)
     plain = connectivity.Connectivity(ins, xs, controls=())
+    linked = connectivity.Connectivity(ins, xs, controls=tuple(
+        c for c in edited.controls if c.record.keyword == 'BIND' and not c.groups))
 
     def neighbours(graph, i):
         return {(n.index, n.operation) for n in graph.neighbours(i)}
 
-    used = set()
+    moved = set()
     for g in groups:
         if g.pivot is None or not (g.kind in ('riding_h', 'rotating') or g.placed):
             continue
-        used.add(g.pivot)
+        base = plain if g.kind == 'rotating' else linked
+        used = {g.pivot}
         if g.m in (3, 8, 9) or g.m == 0:
-            for graph in (edited, plain):
+            for graph in (edited, base):
                 used |= {n.index for n in graph.neighbours(g.pivot)}
-    return sorted(ins.atoms[i].label for i in used if neighbours(edited, i) != neighbours(plain, i))
+        moved |= {i for i in used if neighbours(edited, i) != neighbours(base, i)}
+    return sorted(ins.atoms[i].label for i in moved)
 
 
 def _afix_groups(ins, notes):

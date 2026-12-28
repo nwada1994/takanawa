@@ -83,6 +83,11 @@ class ShelxModel:
     # hydrogen atom (index) -> the conformer that its group takes in the connectivity table, where smtbx would count other bonds than
     # SHELXL does for the PART of the atom (hydrogens.check_riding_groups; bonds.indices_for_riding)
     riding_conformers: dict = field(default_factory=dict)
+    # the groups with a torsion angle whose parent has bonds that they do not count (torsion_axis.TurningGroup): where one of these bonds
+    # is the nearest of the parent, SHELXL takes the derivative of the angle from a turn about it
+    turning: tuple = ()
+    # a line for each torsion angle whose axis takanawa takes by its own rule, the bonds of the parent being equally long
+    axis_warnings: tuple = ()
 
     distance_restraints: tuple = ()
     sadi_restraints: tuple = ()
@@ -102,6 +107,7 @@ class ShelxModel:
             sym_excl_indices=exclusions,
             radii=sfac.radii_by_type(self.ins))
         if self.ins is not None:
+            bonds.add_bound(table, [a.part for a in self.ins.atoms], bonds.bind_pairs(self.ins))
             bonds.exclude_negative_symmetry(table, [a.part for a in self.ins.atoms])
         bonds.prune(self.afix_groups, table, None if self.ins is None else [a.part for a in self.ins.atoms],
                     () if self.ins is None else bonds.bind_pairs(self.ins))
@@ -273,6 +279,7 @@ def align_riding_hydrogen_order(model):
     connectivity = smtbx.utils.connectivity_table(
         trial, conformer_indices=conformers, sym_excl_indices=exclusions, radii=sfac.radii_by_type(model.ins))
     if model.ins is not None:
+        bonds.add_bound(connectivity, [a.part for a in model.ins.atoms], bonds.bind_pairs(model.ins))
         bonds.exclude_negative_symmetry(connectivity, [a.part for a in model.ins.atoms])
     reparametrisation = smtbx_constraints.reparametrisation(
         trial, model.constraints, connectivity, temperature=model.temperature)
