@@ -175,10 +175,10 @@ def test_the_cgls_warning_is_for_a_cgls_that_solves_and_names_the_first_one(cycl
 
 def test_a_refused_input_still_has_its_warnings_before_the_errors_on_the_terminal(tmp_path):
     base = probe.ins_text(ls_cycles=2)
-    ins = base.replace("L.S. 2", "CGLS 2").replace("FVAR", "SWAT 0.01\nFVAR", 1)
+    ins = base.replace("L.S. 2", "CGLS 2").replace("FVAR", "SWAT 0.01 -1\nFVAR", 1)
     lst, terminal = run(tmp_path, ins, base)
     warning = next(i for i, line in enumerate(terminal) if "Warning: CGLS (line" in line)
-    error = next(i for i, line in enumerate(terminal) if "SWAT with CGLS is not verified yet" in line)
+    error = next(i for i, line in enumerate(terminal) if "SWAT: a negative U is not verified" in line)
     assert warning < error
     assert not any(line.startswith(" Data: ") for line in terminal)
 

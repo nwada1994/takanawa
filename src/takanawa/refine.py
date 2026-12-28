@@ -583,11 +583,21 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
                     self.cg_system, self.cg_rhs = packed, flex.double(values)
                     self.regularized_columns = packed.regularized
                     return result
-                if isinstance(packed, gpu_matrix.CardMatrix):
+                aliased = []
+                if self.swat is not None:
+                    aliased = swat_module.scale_damping(
+                        packed.diagonal() if isinstance(packed, gpu_matrix.CardMatrix)
+                        else packed.matrix_packed_u_diagonal().as_numpy_array(),
+                        self.scale_cross, self.sum_w_yo_sq(), self.swat.grad_indices, self.swat_damping)
+                if isinstance(packed, gpu_matrix.CardMatrix) and aliased:
+                    packed.bring_back(self)             # (the few elements that SHELXL's damping adds are added by the host)
+                    self._add_to_matrix(aliased)
+                elif isinstance(packed, gpu_matrix.CardMatrix):
                     if self._build_on_card(packed, rhs, restraint_rows):
                         return result                   # (else the matrix came back: the host's triangle has the sums)
                 else:
                     self.normal_matrix_packed_u().__iadd__(packed)
+                    self._add_to_matrix(aliased)
                 self.opposite_of_gradient().__iadd__(rhs)
                 for rows in restraint_rows:
                     rows.add_to(self.normal_matrix_packed_u(), self.opposite_of_gradient(),
@@ -601,6 +611,13 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
                         self.normal_matrix_packed_u(), self.opposite_of_gradient(), _columns_small_by_units(self),
                         _fixed_by_block(self))
             return result
+
+        def _add_to_matrix(self, entries):
+            """Add [(i, j, value)], i <= j, to the packed upper triangle of the normal matrix."""
+            if entries:
+                matrix, n = self.normal_matrix_packed_u(), len(self.opposite_of_gradient())
+                for i, j, value in entries:
+                    matrix[i * (2 * n - i + 1) // 2 + j - i] += value
 
         def _build_on_card(self, matrix, rhs, restraint_rows):
             """What `build_up` does to the matrix after the sums, for a matrix that stayed on the card (gpu_matrix.py): the host's
@@ -744,7 +761,11 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
             multipliers and the |F|^2 of this build stay for the rows of the normal equations."""
             fo = self.observations.fo_sq
             raw = np.asarray(self.fc_sq.data().as_numpy_array(), dtype=float)
-            s_sq = swat_module.s_squared(self.xray_structure.unit_cell(), fo.indices(),
+            # HKLF 5 data: A is that of the label of the measurement (the index of its observation line), and A^2
+            # multiplies the mixed intensity (docs/findings/swat.md)
+            hklf5 = getattr(self, "hklf5", None)
+            s_sq = swat_module.s_squared(self.xray_structure.unit_cell(),
+                                         fo.indices() if hklf5 is None else hklf5.labelled().indices(),
                                          self.swat.clamp)
             a, d_g, d_u = swat_module.multipliers(s_sq, self.swat.g, self.swat.u)
             if not np.all(np.isfinite(a)):
@@ -1054,8 +1075,8 @@ class Refinement:
             # its .lst parameter rows and su come from the plain normal matrix (cycle())
             raise NotImplementedError("SWAT with linearly constrained or partly fixed U or "
                                       "coordinates is not verified yet")
-        if swat is not None and (extinction is not None or self.basf_fractions):
-            raise NotImplementedError("SWAT with EXTI or TWIN is not verified")
+        if swat is not None and extinction is not None:
+            raise NotImplementedError("SWAT with EXTI is not verified")
         if (self._has_linear_u or self._has_linear_site) and self.basf_fractions:
             # the BASF row of the .lst parameter table and its su come from the plain normal
             # matrix (cycle()), which the linear transform replaces; policy refuses the pair
@@ -1218,6 +1239,7 @@ class Refinement:
         self.ls.hklf5 = self.hklf5
         self.ls.twin_laws = self.twin_law_rows
         self.ls.swat = self.swat
+        self.ls.swat_damping = self.damping / 1000      # (swat.scale_damping)
         self.ls.distance_restraints = self.model.distance_restraints
         self.ls.sadi_restraints = self.model.sadi_restraints
         self.ls.chiv_restraints = self.model.chiv_restraints
@@ -1640,7 +1662,7 @@ class Refinement:
         for component, value in zip(self.basf_fractions, state["basf"]):
             component.value = value
         if self.swat is not None:
-            self.swat.initial, self.swat.parameters = state["swat"], [None, None]
+            self.swat.initial, self.swat.parameters, self.swat.override = state["swat"], [None, None], None
         for n, scalar in self.target_scalars.items():
             scalar.initial, scalar.parameter = state["scalars"][n], None
 
@@ -1657,7 +1679,8 @@ class Refinement:
             kept = {name: getattr(self, name) for name in ("ls", "reparametrisation", "_covariance_ls", "_full_covariance",
                                                            "_linear_transform", "_linear_keep")}
             bound = (None if self.swat is None else self.swat.parameters, self.swat is not None and self.swat.clamp,
-                     {n: scalar.parameter for n, scalar in self.target_scalars.items()})
+                     {n: scalar.parameter for n, scalar in self.target_scalars.items()},
+                     None if self.swat is None else self.swat.override)
             single.LOG.debug("the matrix of the last cycle is made again in double for its su")
             try:
                 self._put_back(self._start_of_cycle)
@@ -1672,17 +1695,16 @@ class Refinement:
                 for name, value in kept.items():
                     setattr(self, name, value)
                 if self.swat is not None:
-                    self.swat.parameters, self.swat.clamp = bound[0], bound[1]
+                    self.swat.parameters, self.swat.clamp, self.swat.override = bound[0], bound[1], bound[3]
                 for n, scalar in self.target_scalars.items():
                     scalar.parameter = bound[2][n]
         return self._last_cycle_double
 
     def _cycle(self):
         t0 = time.perf_counter()
-        swat_g_before = None
         if self.swat is not None:
             self.swat.clamp = False
-            swat_g_before = self.swat.g
+            swat_g_at_start = self.swat.g
         before = self._atoms()
         u_before = [tuple(scatterer.u_star) for scatterer in self.model.xray_structure.scatterers()]
         self._u_iso_before = [scatterer.u_iso for scatterer in self.model.xray_structure.scatterers()]
@@ -1758,9 +1780,13 @@ class Refinement:
                 % (labels[i], value, len(self.cycles) + 1))
         self.ls.covariance_damped = True
         if self.swat is not None:
-            self.swat.check_cycle(len(self.cycles) + 1, swat_g_before,
-                                  getattr(self.ls, "regularized_columns", ()))
+            self.swat.after_cycle(len(self.cycles) + 1)
+            self.swat.note_columns(getattr(self.ls, "regularized_columns", ()), swat_g_at_start)
             self.cycle_scale = self.ls.scale_factor()
+            # the columns that the data did not see (U where g is 0) are listed with SHELXL's su of them; not in the first
+            # cycle, which listed them as smtbx has them before the stops at the ends of the range were taken out
+            dropped = getattr(self.ls, "regularized_columns", ()) if self.cycles else ()
+            self.ls.swat_unseen = tuple(i for i in self.swat.grad_indices if i in dropped)
         stats = self._statistics()
         if self.osf_start is not None and not self.cycles:
             # SHELXL's statistics of the first cycle are those of its start, with the weights and Fc at the osf of the input
@@ -1781,8 +1807,12 @@ class Refinement:
             covariance = ls.covariance_matrix().matrix_packed_u_diagonal()
             for k, (index, value) in enumerate(zip(self.swat.grad_indices, self.swat.values)):
                 su = math.sqrt(max(covariance[index], 0)) * self.su_scale() / ls._scale
-                swat_rows.append((self._first_extra_number + k, value, su,
-                                  full_step[index] / su if su else 0.0, k + 1))
+                unseen = index in self.ls.swat_unseen
+                if unseen:
+                    su = swat_module.NO_SU
+                # (numbered after the BASF, as SHELXL does)
+                swat_rows.append((self._first_extra_number + sum(c.grad for c in self.basf_fractions) + k, value, su,
+                                  full_step[index] / su if su and not unseen else 0.0, k + 1))
             swat_rows = tuple(swat_rows)
         basf_rows = []
         if self._linear_transform is None and system is None:
@@ -2753,7 +2783,8 @@ class Refinement:
 
     def fourier_f0(self, fo, indices):
         """|F0| of the Fourier observations `fo` at `indices` (fourier_indices): at the index of each, and, for a measurement of a general
-        twin that is written under the index of a component, F0 of that component's line (line_f0)."""
+        twin that is written under the index of a component, F0 of that component's line (line_f0); with SWAT, |A F0| with A of the
+        measurement's own index, which is what SHELXL has where the matrix does not keep the metric (docs/findings/swat.md)."""
         xs = self.model.xray_structure
         f0 = fourier.f0_amplitudes(fo, xs, held=self._held, swat=self.swat, kept=self._kept_factors, indices=indices)
         rows = self.written_rows()
@@ -2761,8 +2792,28 @@ class Refinement:
             return f0
         written, own, moved = rows
         f0 = np.array(f0, dtype=float)
-        f0[moved] = np.abs(self.line_f0(written[moved], own[moved], lines=True))
+        line = np.abs(self.line_f0(written[moved], own[moved], lines=True))
+        if self.swat is not None:
+            line = line * np.abs(self._swat_multipliers_after_cycles(own[moved]))
+        f0[moved] = line
         return f0
+
+    def _swat_multipliers_after_cycles(self, indices):
+        """A of SWAT (signed) at `indices` as the calculation after the cycles has it (the spacing limited, swat.py)."""
+        s_sq = swat_module.s_squared(self.model.xray_structure.unit_cell(), indices, True)
+        return swat_module.multipliers(s_sq, *self.swat.values)[0]
+
+    def class_multipliers(self, data, indices):
+        """A of SWAT (signed) of the classes of the Fourier data `data` at `indices` (as class_f0 takes them): that of the class's index,
+        except where the class's last member is a measurement of a general twin that is written under the index of a component, which
+        gives A of its own index (SHELXL's Fc of LIST 6 and of the difference map, docs/findings/swat.md)."""
+        indices = np.array([tuple(h) for h in indices], dtype=np.int64).reshape(-1, 3)
+        rows = self.written_rows()
+        if rows is not None and data.last is not None:
+            _, own, moved = rows
+            pick = moved[data.last]
+            indices[pick] = own[data.last[pick]]
+        return self._swat_multipliers_after_cycles(indices)
 
     def class_f0(self, data, indices):
         """F0 (complex, f'' set to zero) of the classes of the Fourier data `data` at `indices` (n x 3, the class's index or the one

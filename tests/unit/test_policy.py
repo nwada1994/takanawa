@@ -177,6 +177,18 @@ def test_ls_extra_parameters_with_a_twin(twin, refused):
     assert any("nextra" in e for e in verdict(text).errors) == refused
 
 
+@pytest.mark.parametrize("twin, number, refused", [
+    (True, 3, False),           # BASF: the number after the 2 free variables, compared with SWAT
+    (True, 4, True), (True, 5, True),        # g and U follow it
+    (False, 3, True),           # without BASF g is number 3
+])
+def test_sump_with_swat_names_g_and_u_after_the_basf(twin, number, refused):
+    text = with_line("SWAT\nSUMP 0.2 0.001 1 %d" % number)
+    if twin:
+        text = text.replace("HKLF 4\n", "TWIN\nBASF 0.2\nHKLF 4\n")
+    assert any("SUMP with g or U of SWAT" in e for e in verdict(text).errors) == refused
+
+
 def test_ls_extra_parameters_with_hklf_5_are_refused():
     text = with_line("L.S. 4 0 26").replace("HKLF 4\n", "HKLF 5\n")
     assert any("nextra" in e for e in verdict(text).errors)

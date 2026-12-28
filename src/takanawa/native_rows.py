@@ -706,7 +706,10 @@ class Correction:
         elif ls.swat is not None:
             key = "s_sq", bool(ls.swat.clamp)
             if key not in native:
-                native[key] = swat_module.s_squared(unit_cell, ls.observations.fo_sq.indices(), ls.swat.clamp)
+                # (HKLF 5 data: A of the label of the measurement, on the mixed intensity)
+                indices = (ls.observations.fo_sq.indices() if ls.hklf5 is None
+                           else flex.miller_index([tuple(h) for h in lines.label_hkl.tolist()]))
+                native[key] = swat_module.s_squared(unit_cell, indices, ls.swat.clamp)
             self.swat = ls.swat
             self.a, self.d_g, self.d_u = swat_module.multipliers(native[key], ls.swat.g, ls.swat.u)
             if not np.all(np.isfinite(self.a)):

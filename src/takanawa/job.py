@@ -56,6 +56,7 @@ class JobResult:
     timing: dict | None = None      # seconds of the rows of the time profile that takanawa measures
     free_variable_su: dict | None = None    # the su of the free variables, where they were made before the final calculation (an L.S. 0 of `--gpu`)
     absolute: object = None         # the absolute_structure.Result of name.lst, for name.cif
+    end_warnings: tuple = ()        # takanawa's warnings about the end of the cycles, written after them (SWAT)
 
 
 class Stop(Exception):
@@ -338,7 +339,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                  merge_algorithm="shelx", disp_defaults=None, log=None,
                  strict=False, warn=None, on_data=None, warn_lst=None,
                  stop_file=None, fcf_file=None, restraint_tables=None, experimental_twin=False,
-                 on_exti_warning=None, on_model=None, on_merg_warning=None, fab_path=None, note=None,
+                 on_exti_warning=None, on_model=None, on_merg_warning=None, fab_path=None, note=None, on_swat_warning=None,
                  on_hklf_warning=None):
     """Refine as SHELXL would for `L.S. n` (or `n_cycles`) and write the .res.
 
@@ -501,6 +502,14 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                 on_exti_warning(message)
             elif warn:
                 warn(message)
+    swat_words = [record.words for record in ins.by_keyword("SWAT") if id(record) not in after_hklf]
+    if (swat_words and len(swat_words[-1]) <= 2 and all(insfile.is_number(word) for word in swat_words[-1])
+            and swat_module.unusual(*swat_module.read_words(swat_words[-1]))):
+        warnings.append(swat_module.UNUSUAL_WARNING)
+        if on_swat_warning:
+            on_swat_warning(swat_module.UNUSUAL_WARNING)
+        elif warn:
+            warn(swat_module.UNUSUAL_WARNING)
     if restraint_tables is not None:
         from . import bond_listing
         from .shelx import connectivity
@@ -779,6 +788,10 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     initial = refinement.evaluate()
     cycles = refinement.run(n_cycles, callback=log,
                             should_stop=_name_fin_requests_stop(stop_file))
+    end_warnings = []
+    if swat is not None and swat.undetermined(len(refinement.cycles)):
+        end_warnings.append(swat_module.UNDETERMINED_WARNING)
+    warnings += end_warnings
     final = refinement.evaluate()
     free_su = None
     if n_cycles == 0 and gpu.wanted() and gpu.PLAN.state is None:
@@ -837,7 +850,8 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                      initial=initial, cycles=cycles, final=final, fvar=fvar,
                      notes=model.notes, warnings=warnings, refinement=refinement,
                      difference=difference, difference_error=difference_error,
-                     wght_limited=wght_limited, wght=tuple(suggested_wght), timing=timing, free_variable_su=free_su)
+                     wght_limited=wght_limited, wght=tuple(suggested_wght), timing=timing, free_variable_su=free_su,
+                     end_warnings=tuple(end_warnings))
 
 
 def _final_su_is_asked(refinement):
@@ -1911,7 +1925,7 @@ def _final(out, result, tables=None):
     out.gap(1)
     out.lst_only(listing.occupancy_sum(heavy, light))
     if refinement.swat is not None:
-        out.gap(0)
+        out.gap(1)
         out.lst_only(listing.final_swat(*refinement.swat.values))
     _principal_displacements(out, refinement, more0)
     if s.free is not None and s.free.n_gt:
@@ -2557,6 +2571,11 @@ def run(name, threads=None, stream=None, flags=None):
                 out.lst_stars(message)
                 early_warnings.append(message)
 
+            def swat_warning(message):
+                # SHELXL leaves a blank line between the echo of the .ins and this warning
+                out.lst_warning("")
+                exti_warning(message)
+
             def hklf_warning(message):
                 # SHELXL leaves a blank line between the echo of the .ins and its warning about the matrix of HKLF
                 out.lst_warning("")
@@ -2578,6 +2597,7 @@ def run(name, threads=None, stream=None, flags=None):
                                                 getattr(tables, 'floating_origin', False)),
                 on_model=lambda model, contents: _print_model(out, model, contents),
                 on_exti_warning=exti_warning, on_merg_warning=merg_warning, on_hklf_warning=hklf_warning,
+                on_swat_warning=swat_warning,
                 stop_file=Path(name + ".fin"),
                 fcf_file=Path(name + ".fcf"), restraint_tables=tables)
         except policy.Refused as e:
@@ -2653,6 +2673,8 @@ def run(name, threads=None, stream=None, flags=None):
             # the notes of the input (the f' and f'' taken for an element without DISP, ...) are takanawa's own lines:
             # warnings, as every line SHELXL does not write (D-89, D119)
             out.stars(note_message(note))
+        for message in result.end_warnings:
+            out.stars(message)
         try:
             document = _fcf_document(result, label, _vector_length(tables))
             Path(name + ".fcf").write_text(fcf.write(document), encoding="latin-1")

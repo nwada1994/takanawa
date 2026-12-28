@@ -307,13 +307,15 @@ HKLF5_AFIX = ("0", "13", "23", "33", "43", "137", "138", "147")
 HKLF5_ACCEPTED = frozenset({
     "TITL", "CELL", "ZERR", "LATT", "SYMM", "SFAC", "UNIT", "DISP", "FVAR", "WGHT", "L.S.", "CGLS", "SHEL", "OMIT", "MERG",
     "BASF", "HKLF", "END", "REM", "TEMP", "SIZE", "LIST", "FMAP", "PLAN", "GRID", "MORE", "BOND", "CONF", "HTAB", "MPLA", "RTAB",
-    "TIME", "HOPE", "MOLE", "WPDB", "ACTA", "PART", "AFIX", "ANIS", "TWIN", "EQIV", "DAMP", "EXTI", "TWST", "ABIN", "BLOC",
+    "TIME", "HOPE", "MOLE", "WPDB", "ACTA", "PART", "AFIX", "ANIS", "TWIN", "EQIV", "DAMP", "EXTI", "SWAT", "TWST", "ABIN",
+    "BLOC",
     *HKLF5_RESTRAINTS})
 #   - the starting values of BASF with L.S. cycles (each value in the range, and their sum too)
 HKLF5_BASF_RANGE = (-0.2, 1.1)
 # (the rest was not compared with HKLF 5; EXTI is accepted from step T-1c, with `_check_extinction`'s rules for it, and ABIN, which is in
-# the list, with `_check_abin`'s: an ABIN with HKLF 5 is read as with HKLF 4 and a TWIN stops at the reading, as without ABIN)
-HKLF5_NOT_YET = ("SWAT", "SUMP", "EADP", "SAME")
+# the list, with `_check_abin`'s: an ABIN with HKLF 5 is read as with HKLF 4 and a TWIN stops at the reading, as without ABIN.
+# SWAT is taken as EXTI is, with `_check_swat`'s rules)
+HKLF5_NOT_YET = ("SUMP", "EADP", "SAME")
 
 
 def _check_hklf5(ins, verdict, after_hklf):
@@ -436,7 +438,7 @@ def _check_twin(ins, verdict, after_hklf):
         if not osf > 0 or is_osf_one(osf):
             verdict.errors.append("TWIN with L.S. 0 and an overall scale factor (first FVAR) of 1.0 in single precision or not "
                                   "positive: shelxl estimates it, not verified yet")
-    blocked = {"EXTI", "SWAT", "XNPD"}
+    blocked = {"EXTI", "XNPD"}
     has_exti = any(id(r) not in after_hklf for r in ins.by_keyword("EXTI"))
     if has_exti:
         blocked.discard("EXTI")
@@ -594,9 +596,7 @@ def _check_extinction(ins, verdict, after_hklf):
     # docs/findings/sponge-combinations.md, C)
     # (HKLF 4 data take the restraints, constraints, AFIX and HFIX and free occupancies of the plain path: sponge-combinations.md, C;
     # the forms that HKLF 5 data were compared with are those of `_check_hklf5` and the lists below)
-    _check_correction(ins, verdict, after_hklf, "EXTI", 1,
-                      ("0", "13", "23", "33", "43", "83", "137", "147", "163"),
-                      ("13", "23", "33", "43", "83", "137", "147", "163"), fmap_numbers=True, plain_path=not is_hklf5(ins))
+    _check_correction(ins, verdict, after_hklf, "EXTI", 1, plain_path=not is_hklf5(ins))
 
 
 def _check_swat(ins, verdict, after_hklf):
@@ -604,15 +604,15 @@ def _check_swat(ins, verdict, after_hklf):
     if (any(id(r) not in after_hklf for r in ins.by_keyword("EXTI"))
             and any(id(r) not in after_hklf for r in ins.by_keyword("SWAT"))):
         verdict.errors.append("EXTI and SWAT may not be used together")
-    # the riding groups that the comparisons had (docs/findings/swat.md)
-    # (HKLF 4 data take the restraints (SAME too), the pairs of AFIX 13 with 33 and the free variables of the occupancies, as
-    # EXTI does: five synthetic inputs and CCDC 2530726, docs/findings/cif-inputs.md, 2.4.  SUMP numbers its terms with the
-    # numbers of g and U (swat.md), EXYZ, the AFIX and HFIX of the lists above only, and the pairs of AFIX 13 with 83, 147 and 163 were
-    # not compared)
-    _check_correction(ins, verdict, after_hklf, "SWAT", 2,
-                      ("0", "13", "23", "33", "43", "83", "137", "147", "163"),
-                      ("13", "23", "33", "43", "83", "137", "147", "163"),
-                      plain_path=not is_hklf5(ins), not_plain=("SUMP", "EXYZ", "codes", "pairs"))
+    # HKLF 4 data take what EXTI takes: the restraints and constraints, every AFIX and HFIX of the plain path, PART, the free
+    # variables of the occupancies, SUMP and CGLS (compared, docs/findings/swat.md)
+    _check_correction(ins, verdict, after_hklf, "SWAT", 2, plain_path=not is_hklf5(ins))
+    # (SUMP numbers g and U after the free variables and the BASF, swat.md: a restraint on them is not made)
+    first_swat = max(len(ins.fvar), 1) + 1 + sum(len(r.words) for r in ins.by_keyword("BASF") if id(r) not in after_hklf)
+    if any(id(r) not in after_hklf for r in ins.by_keyword("SWAT")):
+        for r in ins.by_keyword("SUMP"):
+            if id(r) not in after_hklf and any(insfile.is_number(w) and _number(w) >= first_swat for w in r.words[3::2]):
+                verdict.errors.append("takanawa does not support SUMP with g or U of SWAT yet (%s)" % _at(r))
     records = [r for r in ins.by_keyword("SWAT") if id(r) not in after_hklf]
     if len(records) != 1:
         return
@@ -625,21 +625,21 @@ def _check_swat(ins, verdict, after_hklf):
         return
     g = _number(words[0]) if words else swat_module.DEFAULT_G
     u = _number(words[1]) if len(words) > 1 else swat_module.DEFAULT_U
-    if not 0 <= g <= 1:
-        # shelxl sets a negative g to 0 and warns of a g above 1 (unusual EXTI or SWAT parameter)
-        verdict.errors.append("SWAT: g outside 0 to 1 is not verified (%s)" % _at(records[0]))
-    if not u > 0:
-        verdict.errors.append("SWAT: U must be positive (%s)" % _at(records[0]))
+    # any g is taken (a negative one is 0, as SHELXL's).  A negative U makes the multiplier of the high angles enormous,
+    # and the refinement from there goes to one of several minima, another than SHELXL's (docs/findings/swat.md); g = 0
+    # with U = 0 is a start that neither g nor U can leave (SHELXL leaves it by its own scale factor)
+    if u < 0:
+        verdict.errors.append("SWAT: a negative U is not verified (%s)" % _at(records[0]))
+    elif u == 0 and g <= 0:
+        verdict.errors.append("SWAT: g = 0 with U = 0 is not verified (%s)" % _at(records[0]))
 
 
-def _check_correction(ins, verdict, after_hklf, name, n_numbers, afix_codes, hfix_codes, fmap_numbers=False, plain_path=False,
-                      not_plain=()):
+def _check_correction(ins, verdict, after_hklf, name, n_numbers, plain_path=False):
     """The checks that EXTI and SWAT share: the corrections of the calculated intensity that
-    add parameters (the comparisons with shelxl are in docs/findings/exti.md and swat.md).  `plain_path`: the restraints and
-    constraints (SAME, SUMP, EXYZ), every AFIX and HFIX that the plain path takes, the pairs of AFIX 13 with 33, 83, 147 and 163, and
-    free variables in the occupancies are accepted (EXTI, HKLF 4: docs/findings/sponge-combinations.md, C).  `not_plain`: what of
-    that the correction does not take, because its comparisons did not have the form: 'SUMP' and 'EXYZ' (refused), 'codes' (the AFIX
-    and HFIX of the lists only) and 'pairs' (AFIX 13 with 83, 147 and 163 refused; with 33 it is taken)."""
+    add parameters (the comparisons with shelxl are in docs/findings/exti.md and swat.md).  `plain_path` (HKLF 4 data): the
+    restraints and constraints (SAME, SUMP, EXYZ), every AFIX and HFIX that the plain path takes, the pairs of AFIX 13 with 33,
+    83, 147 and 163, and free variables in the occupancies are accepted (docs/findings/sponge-combinations.md, C, and swat.md);
+    else (HKLF 5 data) what was compared with them."""
     records = [r for r in ins.by_keyword(name) if id(r) not in after_hklf]
     if not records:
         return
@@ -656,42 +656,32 @@ def _check_correction(ins, verdict, after_hklf, name, n_numbers, afix_codes, hfi
             verdict.errors.append("%s with L.S. 0 and an overall scale factor (first FVAR) of "
                                   "1.0 in single precision or not positive: shelxl estimates "
                                   "it, not verified yet" % name)
-    codes = not plain_path or "codes" in not_plain
+    afix_codes = ("0", "13", "23", "33", "43", "83", "137", "147", "163")
     blocked = {"XNPD"} if plain_path else {"SUMP", "SAME", "XNPD", "EXYZ"}
-    if name != "EXTI":
-        blocked.add("CGLS")
-    blocked |= {word for word in not_plain if word in ("SUMP", "EXYZ")}
     for r in ins.records:
         if r.kind == lexer.INSTRUCTION and r.keyword in blocked and id(r) not in after_hklf:
             verdict.errors.append("%s with %s is not verified yet (%s)" % (name, r.keyword, _at(r)))
-    for r in (ins.by_keyword("HFIX") if codes else []):
-        if id(r) not in after_hklf and (len(r.words) != 2 or r.words[0] not in hfix_codes):
+    for r in ([] if plain_path else ins.by_keyword("HFIX")):
+        if id(r) not in after_hklf and (len(r.words) != 2 or r.words[0] not in afix_codes[1:]):
             verdict.errors.append("%s with HFIX %s is not verified yet (%s)" %
                                   (name, " ".join(r.words), _at(r)))
-    for r in ins.by_keyword("AFIX", "FMAP") if codes else ins.by_keyword("FMAP"):
+    for r in ins.by_keyword("FMAP") if plain_path else ins.by_keyword("AFIX", "FMAP"):
         if id(r) in after_hklf:
             continue
         allowed = afix_codes if r.keyword == "AFIX" else ("2",)
-        if not r.words or r.words[0] not in allowed or (len(r.words) != 1 and not (fmap_numbers and r.keyword == "FMAP")):
+        # (FMAP 2 with an axis and nl: the grid is set automatically then, with the warning of `_check_fourier`)
+        if not r.words or r.words[0] not in allowed or (len(r.words) != 1 and r.keyword != "FMAP"):
             verdict.errors.append("%s with %s %s is not verified yet (%s)" %
                                   (name, r.keyword, " ".join(r.words), _at(r)))
-    used_afix = {r.words[0] for r in ins.by_keyword("AFIX")
-                 if id(r) not in after_hklf and r.words}
-    used_hfix = {r.words[0] for r in ins.by_keyword("HFIX")
-                 if id(r) not in after_hklf and r.words}
-    # note: a HFIX 13 reaches this test through the AFIX 13 record that the reading of the HFIX
-    # puts into ins.records (insfile.py), so "13" is in used_afix for HFIX 13 too; the pair of a
-    # HFIX 13 with a 33, 147 or 163 is refused by this line, and a test pins that
-    # (test_swat.py::test_hfix_13_is_accepted_and_its_pairs_with_33_147_163_are_refused, for EXTI
-    # and SWAT).  If the HFIX stopped leaving an AFIX 13 record, this test would have to look at
-    # used_hfix for the 13.  The 83 (OH or SH with a torsion, like 147) is in the set because no
-    # input had a 13 and an 83 together (the 83 was compared without the 13 groups of COD
-    # 2244034; review of step 27b).
-    paired = {"83", "147", "163"} if plain_path else {"33", "83", "147", "163"}
-    if ((not plain_path or "pairs" in not_plain) and "13" in used_afix
-            and (used_afix | used_hfix).intersection(paired)):
-        verdict.errors.append("%s with AFIX 13 and AFIX/HFIX %s is not verified yet"
-                              % (name, "/".join(sorted(paired, key=int))))
+    if not plain_path:
+        # a HFIX 13 reaches this test through the AFIX 13 record that the reading of the HFIX puts into ins.records
+        # (insfile.py), so "13" is in used_afix for HFIX 13 too
+        used_afix = {r.words[0] for r in ins.by_keyword("AFIX") if id(r) not in after_hklf and r.words}
+        used_hfix = {r.words[0] for r in ins.by_keyword("HFIX") if id(r) not in after_hklf and r.words}
+        paired = {"33", "83", "147", "163"}
+        if "13" in used_afix and (used_afix | used_hfix).intersection(paired):
+            verdict.errors.append("%s with AFIX 13 and AFIX/HFIX %s is not verified yet"
+                                  % (name, "/".join(sorted(paired, key=int))))
     if plain_path:
         # (the free variables of the occupancies, and the extra FVAR of PART and SUMP; not the ones of the coordinates and U)
         free = any(c.kind in ("fv", "fv_minus_1") for a in ins.atoms for c in [*a.site, *a.u])

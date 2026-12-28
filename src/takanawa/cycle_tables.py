@@ -258,6 +258,7 @@ class Solved:
     def __init__(self, ls):
         self._covariance, self._covariance_scale = ls.covariance_matrix(), ls.covariance_scale()
         self._scale, self.scale_cross, self._k = ls._scale, getattr(ls, "scale_cross", None), ls.scale_factor()
+        self.swat_unseen = getattr(ls, "swat_unseen", ())
 
     def covariance_matrix(self):
         return self._covariance
@@ -335,8 +336,9 @@ def cycle_tables(r, ls, step, linear=None):
         elif label == "EXTI":
             rows.append(((3, 0, 0), "EXTI", "", r.extinction.value, sd[k], ratio(step[k], sd[k]), k, float(step[k])))
         elif label == "SWAT":
-            rows.append(((4, int(atom), 0), "SWAT", atom, r.swat.values[int(atom) - 1], sd[k],
-                         ratio(step[k], sd[k]), k, float(step[k])))
+            unseen = keep[k] in getattr(ls, "swat_unseen", ())
+            rows.append(((4, int(atom), 0), "SWAT", atom, r.swat.values[int(atom) - 1], UNREFINED_FVAR_SU if unseen else sd[k],
+                         0.0 if unseen else ratio(step[k], sd[k]), k, 0.0 if unseen else float(step[k])))
         elif label == "FVAR":
             number = int(atom)
             if matrix is not None:

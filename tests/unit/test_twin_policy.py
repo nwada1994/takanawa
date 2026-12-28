@@ -42,12 +42,17 @@ def test_adjustment_checked_general_shapes_are_accepted(variant):
     assert policy.check(insfile.read(ins)).errors == []
 
 
+def test_swat_is_accepted_with_a_twin():
+    for maker in (probe_twin_three.make_input, probe_twin_general_refine.make_input):
+        ins, _ = maker('plain')
+        assert policy.check(insfile.read(ins.replace('TWIN ', 'SWAT\nTWIN '))).errors == []
+
+
 @pytest.mark.parametrize('old,new', [
     ('BASF 0.15 0.2', 'BASF 0.15'),                    # one value too few
     ('BASF 0.15 0.2', 'BASF 1.4 0.4'),                 # the sum is above the range that was compared
     ('BASF 0.15 0.2', 'BASF -0.3 0.2'),                # a value below it
     ('TWIN ', 'XNPD\nTWIN '),
-    ('TWIN ', 'SWAT\nTWIN '),
 ])
 def test_unverified_general_twin_forms_are_refused(old, new):
     ins, _ = probe_twin_three.make_input()

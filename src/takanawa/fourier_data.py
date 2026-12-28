@@ -186,7 +186,7 @@ def f0_amplitudes(miller_array, xs, held=None, swat=None, kept=None, indices=Non
     if swat is not None:
         from . import swat as swat_module
         s_sq = swat_module.s_squared(xs.unit_cell(), indices, True)
-        f0 = f0 * swat_module.multipliers(s_sq, *swat.values)[0]
+        f0 = f0 * np.abs(swat_module.multipliers(s_sq, *swat.values)[0])      # (A is negative at low angles where g > 1)
     return f0
 
 

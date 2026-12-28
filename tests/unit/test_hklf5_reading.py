@@ -683,7 +683,6 @@ def test_policy_still_refuses_merg_0_with_hklf4_and_a_basf_without_a_twin(synth)
 
 
 @pytest.mark.parametrize("extra,message", [
-    (("SWAT",), "takanawa does not support SWAT with HKLF 5 yet"),
     (("SUMP 1 0.01 1 2",), "takanawa does not support SUMP with HKLF 5 yet"),
     (("EADP N1 N3",), "takanawa does not support EADP with HKLF 5 yet"),
     (("EXYZ N1 N3",), "takanawa does not support EXYZ with HKLF 5 yet"),
@@ -740,7 +739,7 @@ def test_policy_takes_exti_with_hklf5_data_where_the_forms_were_compared(synth, 
     (("EXTI 0.01", "SUMP 1 0.01 1 2"), "takanawa does not support SUMP with HKLF 5 yet"),
     (("EXTI 0.01", "SAME N1 N3"), "takanawa does not support SAME with HKLF 5 yet"),
     (("EXTI 0.01", "EXTI 0.02"), "EXTI: expected one instruction"),
-    (("EXTI 0.01", "SWAT"), "takanawa does not support SWAT with HKLF 5 yet"),
+    (("EXTI 0.01", "SWAT"), "EXTI and SWAT may not be used together"),
     (("EXTI 0.01", "AFIX 66", "AFIX 0"), "takanawa does not support AFIX 66 with HKLF 5 yet"),
     (("EXTI 0.01", "AFIX 138", "AFIX 0"), "EXTI with AFIX 138 is not verified yet"),
     (("EXTI 0.01", "AFIX 13", "AFIX 0", "AFIX 33", "AFIX 0"), "EXTI with AFIX 13 and AFIX/HFIX 33/83/147/163 is not verified yet"),
@@ -761,6 +760,9 @@ def test_policy_takes_hklf5_at_l_s_15_and_cgls(synth):
     assert check(ins_with(synth, ls=15)).errors == []
     assert check(ins_with(synth, "CGLS 3", ls=0)).errors == []
     assert check(ins_with(synth, "CGLS 3", "EXTI 0.01", ls=0).replace("FVAR 1.0", "FVAR 0.8")).errors == []
+    # (SWAT with HKLF 5: docs/findings/swat.md)
+    assert check(ins_with(synth, "SWAT", ls=15)).errors == []
+    assert check(ins_with(synth, "SWAT", ls=0).replace("FVAR 1.0", "FVAR 0.8")).errors == []
 
 
 @pytest.mark.parametrize("basf,ok", [([-0.2], True), ([0.0], True), ([0.8], True), ([1.1], True), ([-0.3], False), ([1.2], False),

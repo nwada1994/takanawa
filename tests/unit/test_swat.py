@@ -110,7 +110,7 @@ def verdict(extra="", fvar="0.8", ls=5):
 
 
 @pytest.mark.parametrize("line", ["SWAT", "SWAT .1", "SWAT 0 2", "SWAT 0.3 2", "SWAT 1 0.5",
-                                  "SWAT 0.3 2.5"])
+                                  "SWAT 0.3 2.5", "SWAT 1.5 2", "SWAT -0.2 2", "SWAT 0.5 0"])
 def test_accepted_forms(line):
     assert verdict(line + "\n").errors == []
 
@@ -122,16 +122,26 @@ def test_a_number_with_an_exponent_is_not_read(line):
         verdict(line + "\n")
 
 
+def test_a_negative_g_of_the_input_is_zero():
+    assert swat.read_words(["-0.2", "2"]) == (0.0, 2.0)
+    assert swat.read_words(["-0.2"]) == (0.0, swat.DEFAULT_U)
+
+
+def test_the_g_and_u_that_shelxl_warns_of():
+    """g of 1.2 or more (in single precision) and a negative U (docs/findings/swat.md, "The range")."""
+    assert [swat.unusual(g, u) for g, u in ((1.19999, 2), (1.2, 2), (1.2, 0), (0.5, 0), (0.5, -0.00001))] \
+        == [False, True, True, False, True]
+
+
 def test_swat_is_no_longer_refused_as_not_yet():
     assert "SWAT" not in policy.NOT_YET
 
 
 @pytest.mark.parametrize("line,part", [
     ("SWAT 0.3 2 7", "at most 2 numbers"),
-    ("SWAT -0.2 2", "g outside 0 to 1"),
-    ("SWAT 1.5 2", "g outside 0 to 1"),
-    ("SWAT 0.5 0", "U must be positive"),
-    ("SWAT 0.5 -1", "U must be positive"),
+    ("SWAT 0 0", "g = 0 with U = 0"),
+    ("SWAT -1 0", "g = 0 with U = 0"),
+    ("SWAT 0.5 -1", "negative U"),
     ("EXTI 0.1\nSWAT 0.1 2", "EXTI and SWAT may not be used together"),
     ("SWAT 0.1 2\nSWAT 0.2 2", "expected one instruction"),
 ])
@@ -141,40 +151,27 @@ def test_refused_forms(line, part):
 
 
 def test_hfix_13_with_extinction_takes_its_pairs_with_33_147_163():
-    """HFIX 13 with HFIX 33, 83, 147 or 163 and EXTI (HKLF 4 data: docs/findings/sponge-combinations.md, C; SWAT keeps the refusal)."""
+    """HFIX 13 with HFIX 33, 83, 147 or 163 and EXTI (HKLF 4 data: docs/findings/sponge-combinations.md, C)."""
     assert verdict("EXTI .1\nHFIX 13 C1\n").errors == []
     for other in ("HFIX 33 C1", "HFIX 83 C1", "HFIX 147 C1", "HFIX 163 C1"):
         errors = verdict("EXTI .1\nHFIX 13 C1\n" + other + "\n").errors
         assert not any("EXTI with AFIX 13" in e for e in errors), other
 
 
-@pytest.mark.parametrize("correction", ["SWAT 0.3 2"])
-def test_hfix_13_is_accepted_and_its_pairs_with_83_147_163_are_refused(correction):
-    """HFIX 13 was compared with SWAT (and with EXTI: five deposits, step 27b second round).  A
-    HFIX 13 reaches the test of the pair through the AFIX 13 record that the reading of the
-    HFIX leaves in ins.records, so HFIX 13 with HFIX 83, 147 or 163 is refused as AFIX 13 is.  The pair with
-    33 was compared (a synthetic chain and CCDC 2530726, docs/findings/cif-inputs.md, 2.4)."""
-    name = correction.split()[0]
-    assert verdict(correction + "\nHFIX 13 C1\n").errors == []
-    assert verdict(correction + "\nHFIX 13 C1\nHFIX 33 C1\n").errors == []
-    for other in ("HFIX 83 C1", "HFIX 147 C1", "HFIX 163 C1"):
-        errors = verdict(correction + "\nHFIX 13 C1\n" + other + "\n").errors
-        assert any("%s with AFIX 13 and AFIX/HFIX 83/147/163" % name in e for e in errors), other
+# what EXTI takes with HKLF 4 data was compared with SWAT too (docs/findings/swat.md, "Combinations")
+@pytest.mark.parametrize("line", ["SUMP 1 0.01 1 2", "EXYZ C1 C1", "CGLS 4", "HFIX 93 C1", "AFIX 93", "HFIX 43 C1 C2",
+                                  "AFIX 13\nAFIX 0\nAFIX 147\nAFIX 0", "HFIX 13 C1\nHFIX 147 C1", "HFIX 13 C1\nHFIX 163 C1",
+                                  "AFIX 13\nAFIX 0\nAFIX 83\nAFIX 0", "FMAP 2 53"])
+def test_the_combinations_that_extinction_takes(line):
+    errors = verdict("SWAT 0.3 2\n" + line + "\n", fvar="0.8 0.5").errors
+    assert not any("SWAT" in e for e in errors), errors
 
 
 @pytest.mark.parametrize("line,part", [
-    ("SUMP 0.4 0.001 1 2", "SWAT with SUMP"),
-    ("EXYZ C1 C1", "SWAT with EXYZ"),
     ("XNPD 0.001", "SWAT with XNPD"),
-    ("CGLS 4", "SWAT with CGLS"),
-    ("HFIX 93 C1", "SWAT with HFIX 93"),
-    ("AFIX 93", "SWAT with AFIX 93"),
-    ("AFIX 13\nAFIX 0\nAFIX 147\nAFIX 0", "SWAT with AFIX 13 and AFIX/HFIX 83/147/163"),
-    ("HFIX 13 C1\nHFIX 147 C1", "SWAT with AFIX 13 and AFIX/HFIX 83/147/163"),
-    ("AFIX 13\nAFIX 0\nHFIX 163 C1", "SWAT with AFIX 13 and AFIX/HFIX 83/147/163"),
-    ("AFIX 13\nAFIX 0\nAFIX 83\nAFIX 0", "SWAT with AFIX 13 and AFIX/HFIX 83/147/163"),
-    ("HFIX 43 C1 C2", "SWAT with HFIX 43 C1 C2"),
-    ("TWIN\nBASF 0.2", "TWIN with SWAT"),
+    # g is number 2 and U number 3 of SUMP with one FVAR
+    ("SUMP 0.4 0.001 1 2", "SUMP with g or U of SWAT"),
+    ("SUMP 1 0.01 1 3", "SUMP with g or U of SWAT"),
 ])
 def test_the_combinations_that_were_not_compared(line, part):
     errors = verdict("SWAT 0.3 2\n" + line + "\n").errors
@@ -238,7 +235,7 @@ def test_the_final_line():
 
 
 def test_the_difference_map_has_a_times_f0_as_fc():
-    """fourier.coefficients: w (Fo' - A |F0|) F0 / |F0|; the weight keeps |F0|."""
+    """fourier.coefficients: w (Fo' - |A F0|) with the phase of A F0; the weight w is that of |A F0|, SHELXL's."""
     from takanawa import fourier
     f0 = np.array([30 + 40j, -12 + 5j, 7 - 24j])
     fo_sq = np.array([2000.0, 90.0, 700.0])
@@ -247,10 +244,16 @@ def test_the_difference_map_has_a_times_f0_as_fc():
     plain = fourier.coefficients(fo_sq, sigma, f0)
     scaled = fourier.coefficients(fo_sq, sigma, f0, a)
     amplitude = np.abs(f0)
-    expected = fourier.weight(sigma, amplitude) * (np.sqrt(fo_sq) - a * amplitude) * f0 / amplitude
+    expected = fourier.weight(sigma, a * amplitude) * (np.sqrt(fo_sq) - a * amplitude) * f0 / amplitude
     assert scaled == pytest.approx(expected)
     assert fourier.coefficients(fo_sq, sigma, f0, np.ones(3)) == pytest.approx(plain)
     assert not np.allclose(scaled, plain)
+    # a negative A (g above 1): the phase is that of A F0
+    negative = np.array([-0.2, 0.95, 1.0])
+    calculated = np.abs(negative) * amplitude
+    signs = np.where(negative < 0, -1, 1)
+    expected = fourier.weight(sigma, calculated) * (np.sqrt(fo_sq) - calculated) * signs * f0 / amplitude
+    assert fourier.coefficients(fo_sq, sigma, f0, negative) == pytest.approx(expected)
 
 
 # ------------------------------------------------------------------ special positions, PART

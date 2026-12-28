@@ -228,6 +228,17 @@ def test_converged_blocks_agree_with_extinction_or_solvent(tmp_path, name, line)
     assert rows[name] and rows[name + " su"]
 
 
+def test_converged_blocks_with_solvent_from_a_start_whose_first_step_takes_u_to_zero(tmp_path):
+    """The first cycle takes U below 0, where it is 0, and the blocks go on from there to the values of the data."""
+    ins = S.ins("p-1", ATOMS, instructions=["SWAT 0.4 3", "BLOC 1 -1 BR1 > O1", "BLOC 2 -2 N1 > LAST"], ls=40)
+    c = compare.compare(ins, solvent_data(g=0.5, u=0.8), tmp_path, name="x", mem="2g")
+    assert not c.failures, compare.format_comparison(c)
+    rows = {r.item: r.ok for r in c.rows}
+    assert rows["SWAT g"] and rows["SWAT g su"] and rows["SWAT U"] and rows["SWAT U su"]
+    first = job.refine_files(tmp_path / "takanawa" / "x.ins", strict=True).cycles[0]
+    assert first.swat_rows[1][1] == 0.0 and first.swat_rows[1][3] < 0
+
+
 def constrained(case, cycles, more=None):
     """(.ins, .hkl) of ATOMS with `case` (EADP, EXYZ, FVAR or SUMP) in two blocks."""
     changes, lines, values, fvar = {

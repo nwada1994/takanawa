@@ -63,10 +63,8 @@ def _refuse_unsupported_corrections(ls):
     # The same condition as smtbx's C++ has_twin_components(): HKLF 5 batch
     # fractions (twin_fractions) or merohedral twin laws (merohedral_components).
     observations = ls.observations
-    if getattr(ls, "swat", None) is not None and (
-            extinction is not None or len(observations.merohedral_components)
-            or len(observations.twin_fractions)):
-        raise NotImplementedError("SWAT with EXTI or twin components is not verified")
+    if getattr(ls, "swat", None) is not None and extinction is not None:
+        raise NotImplementedError("SWAT with EXTI is not verified")
     hklf5 = getattr(ls, "hklf5", None)
     if len(observations.twin_fractions):
         # HKLF 5: the rows of the measurements with the lines of their components (hklf5_rows), made from the set the
@@ -239,6 +237,9 @@ def data_normal_equations(ls):
             for row, index in enumerate(range(start, end)):
                 if hklf5_gradient is not None:
                     grad = hklf5_gradient(index, indices[index])
+                    if swat is not None:
+                        # (a and the mixed intensity of the measurement, at its place in the data: refine._swat_objective)
+                        grad = swat_gradient(swat, ls.swat_state, index, ls.swat_state[3][index], grad)
                     design[row] = grad.as_numpy_array()
                     w, o, c = float(weights[index]), float(fo[index]), float(fc[index])
                     yo_grad += grad * (w * o)

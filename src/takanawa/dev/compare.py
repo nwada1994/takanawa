@@ -601,7 +601,8 @@ def _parameters(result, lst, ins_s, ins_t, tk):
         else:
             r = tk.refinement
             last = tk.cycles[-1].swat_rows if tk.cycles else None
-            variances = None if last else r.covariance_ls().covariance_matrix().matrix_packed_u_diagonal()
+            # (at L.S. 0 the values are compared to the printed digits, with no su: an HKLF 5 run has no matrix then)
+            variances = None if ls0 or last else r.covariance_ls().covariance_matrix().matrix_packed_u_diagonal()
             for k, (name, decimals) in enumerate((("g", 6), ("U", 4))):
                 s_value, t_value = float(s_swat[-1].words[k]), float(t_swat[-1].words[k])
                 if ls0:

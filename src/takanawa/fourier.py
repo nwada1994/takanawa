@@ -47,14 +47,19 @@ def weight(sigma, f0):
 def coefficients(fo_sq, sigma, f0, calc_scale=None):
     """The complex coefficients w (Fo' - |F0|) F0 / |F0| of the difference map, from
     Fo'^2 and sigma' (on the Fc scale) and the complex F0 (f'' left out) of each
-    Friedel class; Fo' is zero for a negative Fo'^2.  `calc_scale` multiplies |F0| in the
-    difference (SWAT: A, docs/findings/swat.md), not in the weight."""
+    Friedel class; Fo' is zero for a negative Fo'^2.  `calc_scale` multiplies F0 in the
+    difference (SWAT: A, docs/findings/swat.md; negative at low angles where g is above 1, and
+    the phase is then that of A F0).  The weight is that of the Fc of the difference, |A F0|
+    (SHELXL's, docs/findings/swat.md, "The weight of the difference map")."""
     f0 = np.asarray(f0, dtype=complex)
     amplitude = np.abs(f0)
     fo = np.sqrt(np.maximum(np.asarray(fo_sq, dtype=float), 0.0))
     unit = np.where(amplitude > 0, f0 / np.maximum(amplitude, 1e-30), 0.0)
-    calculated = amplitude if calc_scale is None else amplitude * np.asarray(calc_scale, dtype=float)
-    return weight(sigma, amplitude) * (fo - calculated) * unit
+    calculated = amplitude
+    if calc_scale is not None:
+        calc_scale = np.asarray(calc_scale, dtype=float)
+        calculated, unit = amplitude * np.abs(calc_scale), np.where(calc_scale < 0, -unit, unit)
+    return weight(sigma, calculated) * (fo - calculated) * unit
 
 
 def difference_coefficients(data, symmetry, xs, calc_scale=None, zero=None):
@@ -894,9 +899,7 @@ def difference_map(refinement, setting, k_res=None):
     calc_scale = None
     if refinement.swat is not None:
         # Fc of the map is A |F0|, as in LIST 6 (the data have the Fo' of LIST 6)
-        from . import swat as swat_module
-        calc_scale = swat_module.multipliers(
-            swat_module.s_squared(xs.unit_cell(), data.indices, True), *refinement.swat.values)[0]
+        calc_scale = refinement.class_multipliers(data, data.indices)
     zero = None if refinement.twin_law_rows is None else refinement.class_f0(data, data.indices)
     indices, coefficient = difference_coefficients(data, cs, xs, calc_scale, zero)
     h, f = p1_coefficients(indices, coefficient, cs)
