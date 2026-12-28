@@ -14,6 +14,8 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 
 **Corrected: 0.5.0 gave another result than SHELXL without a message.** Run a structure again if it has one of these:
 
+- Reflections with sin(theta) > 1 for the wavelength of CELL: they were used; they are now rejected, as in SHELXL, with a warning that gives their number.
+- HKLF 5 where the last observation is left out (OMIT, SHEL): the resolution in the header of the .fcf now counts the component lines that are left over, as SHELXL does.
 - `HKLF` with a negative sm: the sigmas were used with their negative sign; they are now taken by their size.
 - `SIMU` that names H or D atoms (by name, `$H`, or at the start of a range): they were left out, and are restrained now. An H atom at the end of a range is not restrained, as in SHELXL.
 - `SIMU`, `RIGU`, `DELU` and `ISOR` with an element (`$C`) in a structure with residues. Without a suffix they take the atoms of all residues (0.5.0: of residue 0), with `_n` those of residue 0 (0.5.0: of residue n), and with a class or `*` none (0.5.0: of each residue).

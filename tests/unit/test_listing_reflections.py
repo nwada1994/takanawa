@@ -202,7 +202,9 @@ def test_violation_rows_have_the_index_of_the_class_the_position_and_no_limit():
     assert report.violation_rows == [
         (1, 0, 3, 0, 50.0, 1.0), (2, 0, 3, 0, 40.0, 1.0), (4, 2, 0, 1, 30.0, 2.0), (5, 1, 0, 1, 9.0, 3.0)]
     many = [((0, 1 + 2 * i, 0), 50.0, 1.0) for i in range(60)] + [((1, 1, 1), 5.0, 1.0)]
-    assert len(prepare(many)[1].violation_rows) == 60
+    # (a long b, so that (0 119 0) is a reflection: sin(theta) < 1)
+    long_b = crystal.symmetry(unit_cell=(10, 80, 12, 90, 100, 90), space_group_symbol="P2(1)/c")
+    assert len(prepare(many, cs=long_b)[1].violation_rows) == 60
 
 
 def test_violation_positions_are_those_of_the_file_with_the_resolution_rows_in_it():

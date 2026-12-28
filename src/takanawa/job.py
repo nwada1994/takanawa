@@ -599,6 +599,13 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
         options = reflections.options_for(model, merge_algorithm=merge_algorithm)
         fo_sq, report = reflections.prepare(raw, model.wavelength, options)
         _check_zero_index(report)
+    if report.n_beyond_limit:
+        # SHELXL takes them out without a word on the terminal (only name.lst counts them); 0.5.0 used them
+        message = ("Warning: %d reflection(s) with sin(theta) > 1 for the wavelength of CELL rejected"
+                   % report.n_beyond_limit)
+        warnings.append(message)
+        if warn:
+            warn(message)
     fo_all = fo_sq          # the merged reflections as they are: the refinement's (fo_sq) and, with R_free, the free ones
     free_set = None
     if hklf5_set is None and rfree.free_every(parsed):
@@ -608,10 +615,8 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     elif hklf5_set is None and rfree.flags_from_batches(parsed):
         # L.S. n -1: the reflections whose measurements all have a negative batch number in the file
         numbers = reflections.read_batch_numbers(hkl_path.read_text(encoding="latin-1"))
-        measured = raw
-        if options.hklf_matrix is not None:
-            measured, places, _ = reflections.transform_array(raw, options.hklf_matrix)
-            numbers = None if numbers is None else numbers[places]
+        measured, places = reflections.read_array(raw, model.wavelength, options.hklf_matrix)
+        numbers = None if numbers is None else numbers[places]
         free_set = rfree.FreeSet(fo_all, rfree.batch_free_mask(measured, numbers, fo_all))
         fo_sq = free_set.work
     # the instructions: everything up to here but the reading of the intensities

@@ -888,6 +888,8 @@ def _check_settings(ins, v):
                         "twin yet")
     if ins.hklf is None:
         v.errors.append("no HKLF instruction")
+    elif not ins.hklf:
+        v.errors.append("HKLF has no number")       # (SHELXL ends with a segmentation fault)
     elif ins.hklf_format not in (4, 5):
         v.errors.append("takanawa does not support HKLF %d yet" % ins.hklf_format)
     elif ins.hklf_scale <= 0:

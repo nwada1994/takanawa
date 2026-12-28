@@ -64,7 +64,7 @@ def with_matrix(res_text, matrix, extra=(), drop=(), ls=None):
 def reflection_section(lst):
     """The lines of name.lst about the reflections, from the first rejection to R(sigma).  The sign of a zero h' is taken off:
     SHELXL for macOS writes -0.00 where takanawa does, SHELXL for Linux 0.00."""
-    lines = lst.replace("-0.00 ", " 0.00 ").splitlines()
+    lines = re.sub(r"-0\.00(?!\d)", " 0.00", lst).splitlines()
     start = next(n for n, text in enumerate(lines) if "Why rejected" in text or "rejected" in text and "Reflections" in text)
     end = next(n for n in range(start, len(lines)) if "R(sigma)" in lines[n])
     return [text.rstrip() for text in lines[start:end + 1] if text.strip() and "Warning" not in text]
@@ -209,3 +209,34 @@ def test_the_messages_of_the_reading(hklf, tmp_path):
         assert all(line in lst for line in out[program])
     assert out["takanawa"] == out["shelxl"] and len(out["shelxl"]) == 1
     assert res["takanawa"] == res["shelxl"]
+
+
+# ---- the other numbers of HKLF ----------------------------------------------------------------------------------------
+
+# (structure, HKLF) with the matrix as written: a negative sm (taken by its size) with HKLF 4 and 5, ten numbers (r33 left
+# out is 1), and m and the number after it, which change nothing
+NUMBERS = {
+    "negative sm, HKLF 4": ("2022811", "HKLF 4 1 1 0 0 0 1 0 0 0 1 -3"),
+    "negative sm, HKLF 5": ("hklf5/2023298", "HKLF 5 1 1 0 0 0 1 0 0 0 1 -2.5"),
+    "ten numbers": ("2022811", "HKLF 4 1 0 1 0 1 0 0 0 0"),
+    "m and the fourteenth": ("2022811", "HKLF 4 1 1 0 0 0 1 0 0 0 1 1 3 7"),
+    "m, HKLF 5": ("hklf5/2023298", "HKLF 5 1 1 0 0 0 1 0 0 0 1 1 3"),
+}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("case", NUMBERS)
+def test_the_numbers_of_hklf(case, tmp_path):
+    name, hklf = NUMBERS[case]
+    deposit = cifref.read_deposit(DATA / (name + ".cif"))
+    lines = shelxl.edited(deposit.res_text, drop={"MORE"}).splitlines()
+    place = max(n for n, text in enumerate(lines) if text.upper().startswith("HKLF"))
+    lines[place] = hklf
+    lines.insert(next(n for n, text in enumerate(lines) if text.upper().startswith(("WGHT", "FVAR"))), "MORE 3")
+    hkl = deposit.hkl_text
+    if case == "ten numbers":      # h and k swapped in the file, so that the matrix takes them back
+        rows = [text[4:8] + text[0:4] + text[8:] if text[:12].strip() and text[:12].split() != ["0", "0", "0"] else text
+                for text in hkl.splitlines()]
+        hkl = "\n".join(rows) + "\n"
+    read = run_both("\n".join(lines) + "\n", hkl, tmp_path, fab=deposit.fab_text)
+    assert "Reflections read" in read("takanawa", ".lst")

@@ -622,11 +622,18 @@ REJECTION_COUNTS = {
 ETC = " ** etc. **"
 
 
+def _field(form, width, value):
+    """`value` in a field of `width` characters, as Fortran writes it: stars where it does not fit."""
+    text = form % value
+    return text if len(text) == width else "*" * width
+
+
 def rejected_row(reason, h, k, l, fo_sq, sigma):
     """A row of `Why rejected`: the index, Fo^2 and sigma, and the reason ('nonint', 'sintheta', 'shel', 'omit', 'absent').
     The index of 'nonint' is h' of the matrix of HKLF, which is not an integer."""
-    index = "%6.2f%6.2f%6.2f" if reason == "nonint" else "%4d%4d%4d"
-    return (index + "%12.2f%10.2f     %s") % (h, k, l, fo_sq, sigma, REJECTED_REASONS[reason])
+    form, width = ("%6.2f", 6) if reason == "nonint" else ("%4d", 4)
+    index = "".join(_field(form, width, value) for value in (h, k, l))
+    return "%s%12.2f%10.2f     %s" % (index, fo_sq, sigma, REJECTED_REASONS[reason])
 
 
 def rejection_count(n, reason):

@@ -178,8 +178,9 @@ def test_a_transformed_reflection_beyond_sin_theta_1_is_rejected(tmp_path):
     data = rows()
     _, lst, _, _ = run(tmp_path, "a", ins_text("HKLF 4 1 100 0 0 0 1 0 0 0 1", ["MORE 3"]), hkl_text(data))
     beyond = sum(1 for h, _, _ in data if h[0])
-    assert [line.strip() for line in listing_line(lst, "sin(theta) > 1")] == [
+    assert [line.strip() for line in listing_line(lst, "Reflections with sin(theta) > 1")] == [
         "%d  Reflections with sin(theta) > 1 rejected" % beyond]
+    assert listing_line(lst, "Warning: %d reflection(s) with sin(theta) > 1" % beyond)
     assert len([line for line in lst.splitlines() if line.endswith("sin(theta) greater than 1")]) == 50
 
 
@@ -259,12 +260,59 @@ def test_the_domains_of_hklf_5_are_those_of_all_the_lines():
     assert data.n_domains == 3
 
 
-def test_a_group_left_without_an_observation_is_refused():
-    rows = [((2, 1, 2), 20, 1, 1), ((2, 1, 1), 10, 1, -2), ((3, 1, 2), 40, 1, 1)]
-    with pytest.raises(hklf5.Unsupported, match="component lines"):
+def test_component_lines_left_without_an_observation_are_left_out():
+    # the last observation goes (h' = (1.5 1 2)): SHELXL drops the component in front of it, but counts it for the index
+    # range and the resolution
+    rows = [((2, 1, 2), 20, 1, 1), ((2, 1, 9), 10, 1, -2), ((3, 1, 2), 40, 1, 1)]
+    data, report = hklf5_prepare(rows, hklf_matrix=HALF)
+    assert (report.n_read, report.n_rejected, report.n_non_integral) == (2, 1, 1)
+    assert [tuple(h) for h in data.labels] == [(1, 1, 2)] and data.n_components == 0
+    assert data.trailing_hkl.tolist() == [[1, 1, 9]]
+    assert data.d_min(present_only=True) == pytest.approx(data.fo_sq.unit_cell().d((1, 1, 9)))
+    assert report.index_range == (1, 1, 1, 1, 2, 9)
+
+
+@pytest.mark.parametrize("batches", [(1,), (-2, 1), (-2, -2, 1)])
+def test_no_observation_left_is_no_data(batches):
+    rows = [((3, 1, 2) if b > 0 else (2, 1, 1), 40, 1, b) for b in batches]
+    with pytest.raises(reflections.NoData):
         hklf5_prepare(rows, hklf_matrix=HALF)
 
 
 def test_the_policy_takes_a_matrix_with_both_formats():
     for hklf in ("HKLF 4 1 0 1 0 0 0 1 1 0 0", "HKLF 5 1 0 -1 0 0 1 0 1 0 1"):
         assert policy.check(insfile.read(ins_text(hklf))).errors == []
+
+
+# ---- indices that do not fit ------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("element", [4294967296.0, -4294967297.0, 1e20, 3e38, float("inf")])
+def test_an_element_in_the_billions_does_not_wrap_round(element):
+    _, kept, nearest = reflections.transform_indices(np.array([[1, 1, 2], [0, 1, 2]]), (element, 0, 0, 0, 1, 0, 0, 0, 1))
+    assert kept.tolist() == [False, not np.isinf(element)]      # (0 times infinity is no index either)
+    assert nearest[0].tolist() == [0, 0, 0]
+
+
+def test_the_range_of_a_transformed_index_is_that_of_shelxl():
+    # SHELXL counts as not integral a transformed index of -1000 or below, and one so large that 1000 more has no fraction
+    # left in single precision (seen at 8388605; docs/findings/hklf-matrix.md)
+    for element, h, kept_ in ((999.0, -1, True), (999.9, -1, False), (1000.0, -1, False), (999.9, 1, True),
+                              (500.0, -2, False), (8387607.0, 1, True), (8388605.0, 1, False), (5e8, 1, False)):
+        kept = reflections.transform_indices(np.array([[h, 0, 0]]), (element, 0, 0, 0, 1, 0, 0, 0, 1))[1]
+        assert kept.tolist() == [kept_], (element, h)
+
+
+def test_a_transformed_index_wider_than_its_column_is_written_as_stars(tmp_path):
+    data = rows()
+    _, lst, _, _ = run(tmp_path, "a", ins_text("HKLF 4 1 100.5 0 0 0 1 0 0 0 1", ["MORE 3"]), hkl_text(data))
+    lines = [line for line in lst.splitlines() if line.endswith("non-integral transformed indices")]
+    # h = -4, -3, -2, -1 give h' of -402 to -100.5, which F6.2 does not hold; +1 to +4 give 100.5 to 402, which it does
+    assert lines and all(line[:6] == "******" or float(line[:6]) > -100 for line in lines)
+    assert any(line.startswith("******") for line in lines)
+    assert all(len(line.split("     ")[0]) <= 40 for line in lines)
+
+
+def test_hklf_without_a_number_stops(tmp_path):
+    # (SHELXL ends with a segmentation fault; 0.5.0 stopped with a TypeError)
+    out, _, res, _ = run(tmp_path, "a", ins_text("HKLF"), hkl_text(rows()))
+    assert " ** HKLF has no number **" in out and "TypeError" not in out and res == ""

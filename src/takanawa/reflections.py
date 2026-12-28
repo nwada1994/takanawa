@@ -35,6 +35,9 @@ from cctbx.array_family import flex
 HKLF_SINGULAR = np.float32(0.01)
 NON_INTEGRAL_LIMIT = np.float32(0.2)
 _INDEX_OFFSET = np.float32(1000.0)
+# SHELXL also counts as not integral a transformed index whose nearest integer is -1000 or below, or so large that the offset
+# leaves single precision no fraction (2^23); an element of the matrix in the billions would otherwise overflow the integers
+_INDEX_RANGE = (-1000.0, 2.0 ** 23 - 1000.0)
 
 
 def hklf_determinant(matrix):
@@ -48,15 +51,72 @@ def transform_indices(hkl, matrix):
     them: (h' in single precision (n x 3), the bool array of the rows that SHELXL keeps, the nearest integers of h' (n x 3)).
     A row is kept when |h' - nint(h')| + |k' - nint(k')| + |l' - nint(l')| is not above 0.2 (the findings: each h' is taken to
     single precision with an offset of 1000 first, which is what puts the limit at 0.19998 for one index; the only one of
-    72000 random rows next to the limit that differs is not reproduced), and then it has the nearest integers."""
+    72000 random rows next to the limit that differs is not reproduced) and every nint is in _INDEX_RANGE, and then it has the
+    nearest integers (the others are 0)."""
     r = np.array(matrix, dtype=np.float32).reshape(3, 3)
     h = np.asarray(hkl).reshape(-1, 3).astype(np.float32)
-    unrounded = np.stack([r[j, 0] * h[:, 0] + (r[j, 1] * h[:, 1] + r[j, 2] * h[:, 2]) for j in range(3)], axis=1)
-    held = (unrounded + _INDEX_OFFSET) - _INDEX_OFFSET
-    nearest = np.rint(held)
-    off = np.abs(held - nearest)
-    kept = (off[:, 0] + off[:, 1]) + off[:, 2] <= NON_INTEGRAL_LIMIT
-    return unrounded, kept, nearest.astype(np.int64)
+    with np.errstate(over="ignore", invalid="ignore"):      # (elements near the limit of single precision)
+        unrounded = np.stack([r[j, 0] * h[:, 0] + (r[j, 1] * h[:, 1] + r[j, 2] * h[:, 2]) for j in range(3)], axis=1)
+        held = (unrounded + _INDEX_OFFSET) - _INDEX_OFFSET
+        nearest = np.rint(held)
+        off = np.abs(held - nearest)
+        kept = (off[:, 0] + off[:, 1]) + off[:, 2] <= NON_INTEGRAL_LIMIT
+        kept &= np.all((nearest > _INDEX_RANGE[0]) & (nearest < _INDEX_RANGE[1]), axis=1)
+    return unrounded, kept, np.where(kept[:, None], nearest, 0).astype(np.int64)
+
+
+def beyond_limit(hkl, unit_cell_parameters, wavelength):
+    """The bool array of the rows of `hkl` (integers, n x 3) with sin(theta) > 1 at `wavelength` for the cell of
+    `unit_cell_parameters`: SHELXL does not read them as reflections and says so only in name.lst
+    (docs/findings/hklf-matrix.md section 4).  It works in single precision and so does this: a reflection with
+    sin(theta) = 1 exactly stays or goes as the rounding has it, the same as SHELXL's in the cases tried
+    (cos 90 degrees is not 0 there); within 5e-7 of 1 SHELXL's own rounding is not reproduced."""
+    single = np.float32
+    a, b, c = (single(x) for x in unit_cell_parameters[:3])
+    degree = single(math.pi) / single(180)
+    cosines, sines = zip(*((np.cos(single(x) * degree), np.sin(single(x) * degree))
+                           for x in unit_cell_parameters[3:]))
+    (ca, cb, cg), (sa, sb, sg) = cosines, sines
+    volume = a * b * c * np.sqrt(single(1) - ca * ca - cb * cb - cg * cg + single(2) * ca * cb * cg)
+    # the reciprocal cell, and 1/d^2 = h*h* A + k*k* B + l*l* C + k*l* D + h*l* E + h*k* F
+    ar, br, cr = b * c * sa / volume, a * c * sb / volume, a * b * sg / volume
+    A, B, C = ar * ar, br * br, cr * cr
+    D = single(2) * br * cr * ((cb * cg - ca) / (sb * sg))
+    E = single(2) * ar * cr * ((ca * cg - cb) / (sa * sg))
+    F = single(2) * ar * br * ((ca * cb - cg) / (sa * sb))
+    h, k, l = (np.asarray(hkl).reshape(-1, 3)[:, j].astype(single) for j in range(3))
+    q = h * (A * h + F * k + E * l) + k * (B * k + D * l) + C * l * l
+    w = single(wavelength)
+    return q * w * w > single(4)
+
+
+def beyond_rows(array, wavelength, matrix):
+    """beyond_limit of the measurements of the miller.array `array`, whose indices the matrix of HKLF `matrix` has made
+    (None: no matrix, they are those of the file).  An index of a file has four figures at most, and the d spacings, which
+    cost little, tell which rows are near the limit at all: in real data there are none.  A matrix can make an index so
+    large that cctbx's d spacings overflow (it squares the index in int32), so then every row is looked at."""
+    if matrix is not None:
+        return beyond_limit(index_array(array.indices()), array.unit_cell().parameters(), wavelength)
+    near = np.flatnonzero(wavelength / 2 / array.d_spacings().data().as_numpy_array() > 1 - 1e-4)
+    beyond = np.zeros(array.size(), dtype=bool)
+    if near.size:
+        hkl = index_array(array.indices().select(flex.size_t(near.tolist())))
+        beyond[near] = beyond_limit(hkl, array.unit_cell().parameters(), wavelength)
+    return beyond
+
+
+def read_array(raw, wavelength, matrix):
+    """(array, places) of the measurements `raw` that SHELXL reads as reflections: those that the matrix of HKLF (None: no
+    matrix) leaves (transform_array) without the ones with sin(theta) > 1, and the place of each of them in `raw`.  The
+    batch numbers of R_free go with these."""
+    if matrix is None:
+        array, places = raw, np.arange(raw.size())
+    else:
+        array, places, _ = transform_array(raw, matrix)
+    beyond = beyond_rows(array, wavelength, matrix)
+    if beyond.any():
+        array, places = array.select(flex.bool((~beyond).tolist())), places[~beyond]
+    return array, places
 
 
 def transform_array(raw, matrix):
@@ -127,7 +187,7 @@ class Report:
     # measurements that an OMIT h k l took out (its class, as read) are counted too
     n_outside_shel: int = 0
     n_outside_omit_limit: int = 0
-    # with a matrix of HKLF: the rows of h' that are not integers, and the transformed ones with sin(theta) > 1
+    # the rows of h' that are not integers (only with a matrix of HKLF), and the measurements with sin(theta) > 1
     n_non_integral: int = 0
     n_beyond_limit: int = 0
     zero_index: bool = False        # a matrix of HKLF takes a reflection to 0 0 0 (takanawa stops)
@@ -446,10 +506,10 @@ def _inconsistent_rows(groups, space_group, friedel):
     return rows
 
 
-def _apply_matrix(array, wavelength, matrix, report, rows):
+def _apply_matrix(array, matrix, report, rows):
     """(array, places) of the scaled measurements `array` under the matrix of HKLF: the rows of h' that are not integers are
-    taken out, and the transformed ones with sin(theta) > 1 (SHELXL counts both before the SHEL and OMIT limits, and lists
-    them with MORE 3; docs/findings/hklf-matrix.md).  `report` gets the counts and `rows` the rows of `Why rejected`."""
+    taken out (SHELXL counts them before anything else and lists them with MORE 3; docs/findings/hklf-matrix.md).  `report`
+    gets the count and `rows` the rows of `Why rejected`."""
     data = array.data().as_numpy_array()
     sigmas = array.sigmas().as_numpy_array()
     moved, places, unrounded = transform_array(array, matrix)
@@ -460,13 +520,20 @@ def _apply_matrix(array, wavelength, matrix, report, rows):
     for i in np.flatnonzero(rejected)[:LIST_LIMIT]:
         rows.append((int(i), "nonint", *(float(v) for v in unrounded[i]), float(np.float32(data[i])),
                      float(np.float32(sigmas[i]))))
-    d = moved.d_spacings().data().as_numpy_array()
-    beyond = (d > 0) & (d < wavelength / 2)        # (cctbx: -1 for 0 0 0)
+    return moved, places
+
+
+def _reject_beyond_limit(array, places, wavelength, matrix, report, rows):
+    """(array, places) without the measurements with sin(theta) > 1 (SHELXL counts them before the SHEL and OMIT limits,
+    whether or not there is a matrix of HKLF, and lists them with MORE 3).  `report` gets the count and `rows` the rows of
+    `Why rejected`."""
+    beyond = beyond_rows(array, wavelength, matrix)
     report.n_beyond_limit = int(beyond.sum())
-    for row in _rows(moved, beyond, limit=LIST_LIMIT):
+    if not report.n_beyond_limit:
+        return array, places
+    for row in _rows(array, beyond, limit=LIST_LIMIT):
         rows.append((int(places[row[0]]), "sintheta", *row[1:]))
-    moved = moved.select(flex.bool((~beyond).tolist()))
-    return moved, places[~beyond]
+    return array.select(flex.bool((~beyond).tolist())), places[~beyond]
 
 
 def prepare(raw, wavelength, options=None):
@@ -482,7 +549,8 @@ def prepare(raw, wavelength, options=None):
     places = np.arange(array.size())        # the place in the file of each reflection of `array`
     rejected_rows = []                      # (position, reason, h, k, l, Fo^2, sigma) of the rows of `Why rejected`
     if options.hklf_matrix is not None:
-        array, places = _apply_matrix(array, wavelength, options.hklf_matrix, report, rejected_rows)
+        array, places = _apply_matrix(array, options.hklf_matrix, report, rejected_rows)
+    array, places = _reject_beyond_limit(array, places, wavelength, options.hklf_matrix, report, rejected_rows)
 
     d = array.d_spacings().data()
     outside_shel = np.zeros(array.size(), dtype=bool)

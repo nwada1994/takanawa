@@ -10,7 +10,8 @@ components are not used, except for a group whose observation is absent (below; 
 sections 3.1 and `T-1a, first part`).
 
 What is kept, per line (findings, `T-1a, first part` section 3 and `T-1a fix` section 2): the lines are taken in the order
-of the file.  The resolution limits (SHEL, OMIT 2-theta) and OMIT h k l judge a component line alone (only that line is
+of the file.  A line whose index is not integral under a matrix of HKLF, or has sin(theta) > 1 at the wavelength of CELL,
+is taken out first, by itself (docs/findings/hklf-matrix.md).  The resolution limits (SHEL, OMIT 2-theta) and OMIT h k l judge a component line alone (only that line is
 left out of Fc).  An observation line closes the group of the component lines before it that were not left out, and
 that includes the ones that earlier groups, dropped, did not use: the group is dropped when the observation is outside the
 limits, or when all its lines are systematically absent; its measurement is its last line that is not absent (the
@@ -33,7 +34,7 @@ import numpy as np
 from cctbx import miller, xray
 from cctbx.array_family import flex
 
-from .reflections import LIST_LIMIT, SIGMA_ZERO, NoData, Report, ends_data, transform_indices
+from .reflections import LIST_LIMIT, SIGMA_ZERO, NoData, Report, beyond_limit, ends_data, transform_indices
 
 # the columns of a line: 3I4, 2F8.0, I4 and, after them, the wavelength F8.4 of a line of another
 # wavelength, which takanawa does not read (docs/findings/hklf5-abin-twst.md, section 5, item 10)
@@ -151,6 +152,9 @@ class Hklf5Set:
     # where the label is in its group: -1 when it is the observation line, k when it is the k-th (from 0) of the component lines
     # of the group (the observation is absent and the label is the last component that is not)
     label_component: np.ndarray = None
+    # the component lines after the last group that is kept (the last observation was taken out or dropped): no
+    # measurement is made of them, but SHELXL counts them for the resolution in the header of the .fcf (findings)
+    trailing_hkl: np.ndarray = None
     # `labelled` builds once
     _labelled: object = field(default=None, repr=False, compare=False)
     # what `as_xray_observations` builds once: the miller array of all the lines (as cctbx wants them: the lines of the
@@ -227,8 +231,10 @@ class Hklf5Set:
         that the Debye-Waller floor of an atom's U is taken at (`adp.calc_floor`), as every line is calculated.
         `present_only`: without the lines that are systematically absent, an observation or a component, where their group is
         kept: the resolution that SHELXL writes in the header of the .fcf and sets the grid of the map from (findings,
-        `T-1b fix`)."""
-        indices = np.concatenate([np.array(list(self.fo_sq.indices()), dtype=np.int64).reshape(-1, 3), self.component_hkl])
+        `T-1b fix`).  It takes the component lines left after the last group too (`trailing_hkl`)."""
+        trailing = [self.trailing_hkl] if present_only and self.trailing_hkl is not None else []
+        indices = np.concatenate([np.array(list(self.fo_sq.indices()), dtype=np.int64).reshape(-1, 3), self.component_hkl]
+                                 + trailing)
         every = miller.set(self.fo_sq.crystal_symmetry(), flex.miller_index([tuple(int(v) for v in h) for h in indices]),
                            anomalous_flag=False)
         if present_only:
@@ -268,7 +274,14 @@ class Hklf5Set:
         return both if batch is None else both[scale == batch]
 
 
-def _apply_matrix(lines, crystal_symmetry, wavelength, matrix, options, report):
+def _scaled(lines, options):
+    """(Fo^2, sigma) of the lines with the factors of HKLF, and a sigma of 0 as SHELXL takes it."""
+    fo = lines.fo * options.hklf_scale
+    sigma = np.abs(lines.sigma) * (options.hklf_scale * options.hklf_sigma_scale)
+    return fo, np.where(sigma == 0, SIGMA_ZERO, sigma)
+
+
+def _apply_matrix(lines, matrix, options, report):
     """(lines, places, rows): the lines under the matrix of HKLF, with the place of each in `lines`, and the rows of `Why
     rejected` of the lines that are taken out.  A line is transformed by itself, a component as an observation, and one
     whose h' is not integral is taken out before the groups are made: the component lines before a non-integral observation
@@ -277,22 +290,28 @@ def _apply_matrix(lines, crystal_symmetry, wavelength, matrix, options, report):
     unrounded, kept, nearest = transform_indices(lines.hkl, matrix)
     places = np.flatnonzero(kept)
     report.n_non_integral = int(len(lines.batch) - len(places))
-    fo = lines.fo * options.hklf_scale
-    sigma = np.abs(lines.sigma) * (options.hklf_scale * options.hklf_sigma_scale)
-    sigma = np.where(sigma == 0, SIGMA_ZERO, sigma)
+    fo, sigma = _scaled(lines, options)
     rows = [(int(i), "nonint", *(float(v) for v in unrounded[i]), float(np.float32(fo[i])), float(np.float32(sigma[i])))
             for i in np.flatnonzero(~kept)[:LIST_LIMIT]]
     moved = lines.take(places, nearest[places])
-    if len(places):
-        indices = flex.miller_index([tuple(int(v) for v in h) for h in moved.hkl])
-        report.zero_index = bool(np.any(np.all(moved.hkl == 0, axis=1)))
-        d = miller.set(crystal_symmetry, indices, anomalous_flag=True).d_spacings().data().as_numpy_array()
-        if np.any((d > 0) & (d < wavelength / 2)):      # (cctbx: -1 for 0 0 0)
-            raise Unsupported("takanawa does not support an HKLF matrix that takes HKLF 5 data beyond sin(theta) = 1 yet")
-    if moved.batch.size and moved.batch[-1] < 0:
-        raise Unsupported("takanawa does not read HKLF 5 data that end with component lines (negative batch numbers) after "
-                          "the lines with non-integral transformed indices are taken out")
+    report.zero_index = bool(np.any(np.all(moved.hkl == 0, axis=1)))
     return moved, places, rows
+
+
+def _reject_beyond_limit(lines, places, crystal_symmetry, wavelength, options, report):
+    """(lines, places, rows): without the lines with sin(theta) > 1, which SHELXL takes out one by one before the groups are
+    made, as it takes out the lines that are not integral (with a matrix of HKLF or without; a component goes alone, and the
+    component lines before an observation that goes belong to the next one; docs/findings/hklf-matrix.md).  `places`: the
+    place of each of `lines` in the file."""
+    beyond = beyond_limit(lines.hkl, crystal_symmetry.unit_cell().parameters(), wavelength)
+    report.n_beyond_limit = int(beyond.sum())
+    if not report.n_beyond_limit:
+        return lines, places, []
+    fo, sigma = _scaled(lines, options)
+    rows = [(int(places[i]), "sintheta", *(int(v) for v in lines.hkl[i]), float(np.float32(fo[i])),
+             float(np.float32(sigma[i]))) for i in np.flatnonzero(beyond)[:LIST_LIMIT]]
+    kept = np.flatnonzero(~beyond)
+    return lines.take(kept, lines.hkl[kept]), places[kept], rows
 
 
 def prepare(lines, crystal_symmetry, wavelength, options):
@@ -301,11 +320,14 @@ def prepare(lines, crystal_symmetry, wavelength, options):
     report = Report(n_read=int((lines.batch > 0).sum()))
     report.hklf5 = True
     places = np.arange(len(lines.batch))        # the place in the file of each line of `lines`
-    rejected_rows, n_non_integral_observations = [], 0
+    rejected_rows = []
+    written = lines
     if options.hklf_matrix is not None:
-        written = lines
-        lines, places, rejected_rows = _apply_matrix(lines, crystal_symmetry, wavelength, options.hklf_matrix, options, report)
-        n_non_integral_observations = int((written.batch > 0).sum() - (lines.batch > 0).sum())
+        lines, places, rejected_rows = _apply_matrix(lines, options.hklf_matrix, options, report)
+    lines, places, beyond_rows = _reject_beyond_limit(lines, places, crystal_symmetry, wavelength, options, report)
+    rejected_rows = sorted(rejected_rows + beyond_rows)
+    # the observations among the lines taken out one by one: `read` and `rejected` count them
+    n_lines_rejected_observations = int((written.batch > 0).sum() - (lines.batch > 0).sum())
     batch = lines.batch
     n = len(batch)
     is_observation = batch > 0
@@ -313,10 +335,7 @@ def prepare(lines, crystal_symmetry, wavelength, options):
     if not n_groups:
         raise NoData("NO REFLECTION DATA")
 
-    scale = options.hklf_scale
-    fo = lines.fo * scale
-    sigma = np.abs(lines.sigma) * (scale * options.hklf_sigma_scale)
-    sigma = np.where(sigma == 0, SIGMA_ZERO, sigma)
+    fo, sigma = _scaled(lines, options)
 
     centric = crystal_symmetry.space_group().is_centric()
     anomalous = not centric
@@ -408,12 +427,13 @@ def prepare(lines, crystal_symmetry, wavelength, options):
         members.append(buffer)
         buffer = []
         first_kept_seen = True
+    trailing = np.array(buffer, dtype=np.int64)
     if not kept_rows:
         # SHEL, OMIT's limit, the absences and OMIT h k l took every group: SHELXL stops as for a file with no line
         raise NoData("NO REFLECTION DATA")
     report.n_omitted_hkl = len({tuple(h) for h in lines.hkl[omitted_groups]})
     report.n_omitted_measurements = len(omitted_groups)
-    report.n_rejected_groups = n_groups - len(kept_rows) + n_non_integral_observations
+    report.n_rejected_groups = n_groups - len(kept_rows) + n_lines_rejected_observations
     # the line `Systematically absent reflections rejected` counts the absent groups that come before the first group
     # that is kept (SHELXL's count: the absent groups after it are rejected but not counted; found with synthetic
     # data, the count of COD 2023283 is the absent line at the start of its file)
@@ -460,7 +480,7 @@ def prepare(lines, crystal_symmetry, wavelength, options):
         n_domains=lines.n_domains,
         measurement_lines=places[kept_rows], component_lines=places[component_rows], labels=labels,
         label_lines=places[measurement_rows],
-        label_component=np.array(label_in_group, dtype=np.int64))
+        label_component=np.array(label_in_group, dtype=np.int64), trailing_hkl=lines.hkl[trailing])
     return data, report
 
 
