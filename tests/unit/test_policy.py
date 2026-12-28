@@ -183,14 +183,22 @@ def test_ls_extra_parameters_with_hklf_5_are_refused():
     assert not any("nextra" in e for e in verdict(with_line("L.S. 4").replace("HKLF 4\n", "HKLF 5\n")).errors)
 
 
-@pytest.mark.parametrize("hklf, refused", [
-    ("HKLF 4 1 1 0 0", True),                         # incomplete matrix
-    ("HKLF 4 1 1 0 0 0 1 0 0 0 1 1 0", False),        # m = 0
-    ("HKLF 4 1 1 0 0 0 1 0 0 0 1 1 2", True),         # m = 2
-    ("HKLF 4 1 1 0 0 0 1 0 0 0 1 1 0 7", True),       # more than SHELXL reads
+@pytest.mark.parametrize("hklf", [
+    "HKLF 4 1 1 0 0 0 1 0 0 0",                        # ten numbers: r33 is left out (1)
+    "HKLF 4 1 1 0 0 0 1 0 0 0 1 1 0",                  # m = 0
+    "HKLF 4 1 1 0 0 0 1 0 0 0 1 1 2",                  # m = 2 (no effect with HKLF 4)
+    "HKLF 4 1 1 0 0 0 1 0 0 0 1 1 0 7",                # a number after m
+    "HKLF 4 1 0 0 1 1 0 0 0 1 0",                      # a matrix that is not the identity
 ])
-def test_hklf_numbers(hklf, refused):
-    assert bool(verdict(RES.replace("HKLF 4", hklf)).errors) == refused
+def test_hklf_numbers_shelxl_reads(hklf):
+    assert verdict(RES.replace("HKLF 4", hklf)).errors == []
+
+
+@pytest.mark.parametrize("hklf", ["HKLF 4 1 1", "HKLF 4 1 1 0 0", "HKLF 4 1 1 0 0 0 1 0 0",
+                                  "HKLF 4 1 1 0 0 0 1 0 0 0 1 1 0 7 7"])
+def test_hklf_numbers_shelxl_does_not_read(hklf):
+    with pytest.raises(insfile.ShelxError, match="^WRONG NUMBER OF NUMERICAL PARAMETERS$"):
+        verdict(RES.replace("HKLF 4", hklf))
 
 
 def test_partly_fixed_uij_accepted():

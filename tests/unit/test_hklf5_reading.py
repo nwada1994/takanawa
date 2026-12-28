@@ -793,9 +793,8 @@ def test_policy_refuses_the_linearly_constrained_parameters_of_hklf5(synth):
     assert any("partly fixed anisotropic U" in e for e in check(partly_fixed).errors)
 
 
-def test_policy_keeps_the_matrix_and_the_other_formats_refused(synth):
-    assert check(ins_with(synth, hklf="HKLF 5 1 0 -1 0 0 1 0 1 0 1")).errors == [
-        "takanawa does not support an HKLF transformation matrix yet"]
+def test_policy_accepts_the_matrix_and_refuses_the_other_formats(synth):
+    assert check(ins_with(synth, hklf="HKLF 5 1 0 -1 0 0 1 0 1 0 1")).errors == []
     assert "takanawa does not support HKLF 6 yet" in check(ins_with(synth, hklf="HKLF 6")).errors
     assert check(ins_with(synth, hklf="HKLF 5 1 1 0 0 0 1 0 0 0 1 3")).errors == []      # the identity and sm
 

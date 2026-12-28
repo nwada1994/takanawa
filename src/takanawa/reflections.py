@@ -29,6 +29,50 @@ from cctbx import miller
 from cctbx.array_family import flex
 
 
+# the matrix of HKLF (docs/findings/hklf-matrix.md): SHELXL stops with ` ** HKLF MATRIX SINGULAR **` where |det| is below this, and
+# rejects a reflection where the distances of the three transformed indices from their nearest integers add up to more than
+# NON_INTEGRAL_LIMIT (single precision: 1000 is added and taken away again)
+HKLF_SINGULAR = np.float32(0.01)
+NON_INTEGRAL_LIMIT = np.float32(0.2)
+_INDEX_OFFSET = np.float32(1000.0)
+
+
+def hklf_determinant(matrix):
+    """The determinant of the nine numbers of HKLF (r11 r12 r13, r21 ..., r33), in single precision as SHELXL holds them."""
+    a, b, c, d, e, f, g, h, i = (np.float32(v) for v in matrix)
+    return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+
+
+def transform_indices(hkl, matrix):
+    """h' = R h, R the matrix of HKLF (its first three numbers are the first row), for the integer rows `hkl`, as SHELXL makes
+    them: (h' in single precision (n x 3), the bool array of the rows that SHELXL keeps, the nearest integers of h' (n x 3)).
+    A row is kept when |h' - nint(h')| + |k' - nint(k')| + |l' - nint(l')| is not above 0.2 (the findings: each h' is taken to
+    single precision with an offset of 1000 first, which is what puts the limit at 0.19998 for one index; the only one of
+    72000 random rows next to the limit that differs is not reproduced), and then it has the nearest integers."""
+    r = np.array(matrix, dtype=np.float32).reshape(3, 3)
+    h = np.asarray(hkl).reshape(-1, 3).astype(np.float32)
+    unrounded = np.stack([r[j, 0] * h[:, 0] + (r[j, 1] * h[:, 1] + r[j, 2] * h[:, 2]) for j in range(3)], axis=1)
+    held = (unrounded + _INDEX_OFFSET) - _INDEX_OFFSET
+    nearest = np.rint(held)
+    off = np.abs(held - nearest)
+    kept = (off[:, 0] + off[:, 1]) + off[:, 2] <= NON_INTEGRAL_LIMIT
+    return unrounded, kept, nearest.astype(np.int64)
+
+
+def transform_array(raw, matrix):
+    """(array, positions, unrounded) of the measurements `raw` (read_hklf4) under the matrix of HKLF: the measurements that
+    are kept, with their transformed indices, the place of each of them in `raw`, and h' of every row of `raw` (the rows not
+    in `positions` are the rejected ones).  The one place where HKLF 4 data are transformed: everything that reads them goes
+    through here (`prepare`, and the batch numbers of R_free)."""
+    unrounded, kept, nearest = transform_indices(index_array(raw.indices()), matrix)
+    positions = np.flatnonzero(kept)
+    keep = flex.bool(kept.tolist())
+    miller_set = miller.set(crystal_symmetry=raw.crystal_symmetry(), indices=miller_indices(nearest[positions]),
+                            anomalous_flag=raw.anomalous_flag())
+    array = miller.array(miller_set=miller_set, data=raw.data().select(keep), sigmas=raw.sigmas().select(keep))
+    return array.set_observation_type_xray_intensity(), positions, unrounded
+
+
 @dataclass
 class Options:
     merg: int = 2
@@ -38,6 +82,7 @@ class Options:
     shel: tuple[float, float] | None = None     # (d_max, d_min) in Angstrom
     hklf_scale: float = 1.0
     hklf_sigma_scale: float = 1.0       # HKLF sm: multiplies all sigmas
+    hklf_matrix: tuple | None = None    # HKLF r11 ... r33 where it is not the identity
     # 'shelx': shelx_merge below (SHELXL's numbers, docs/findings/merging.md)
     # 'gaussian': cctbx's weighted mean; its sigma is the larger of the
     #   internal (spread) and external (counting) estimates when
@@ -82,6 +127,10 @@ class Report:
     # measurements that an OMIT h k l took out (its class, as read) are counted too
     n_outside_shel: int = 0
     n_outside_omit_limit: int = 0
+    # with a matrix of HKLF: the rows of h' that are not integers, and the transformed ones with sin(theta) > 1
+    n_non_integral: int = 0
+    n_beyond_limit: int = 0
+    zero_index: bool = False        # a matrix of HKLF takes a reflection to 0 0 0 (takanawa stops)
     n_omitted_measurements: int = 0
     # the ranges of h, k, l (hmin, hmax, kmin, kmax, lmin, lmax) and Max. 2-theta of the reflections
     # inside the resolution limits, absences and OMIT h k l not yet taken out
@@ -117,7 +166,8 @@ class Report:
         """The `rejected` of `Reflections read, of which N rejected`."""
         if self.hklf5:
             return self.n_rejected_groups
-        return self.n_outside_resolution + self.n_systematic_absences + self.n_omitted_measurements
+        return (self.n_non_integral + self.n_beyond_limit + self.n_outside_resolution + self.n_systematic_absences
+                + self.n_omitted_measurements)
 
     @property
     def n_inconsistent(self):
@@ -396,6 +446,29 @@ def _inconsistent_rows(groups, space_group, friedel):
     return rows
 
 
+def _apply_matrix(array, wavelength, matrix, report, rows):
+    """(array, places) of the scaled measurements `array` under the matrix of HKLF: the rows of h' that are not integers are
+    taken out, and the transformed ones with sin(theta) > 1 (SHELXL counts both before the SHEL and OMIT limits, and lists
+    them with MORE 3; docs/findings/hklf-matrix.md).  `report` gets the counts and `rows` the rows of `Why rejected`."""
+    data = array.data().as_numpy_array()
+    sigmas = array.sigmas().as_numpy_array()
+    moved, places, unrounded = transform_array(array, matrix)
+    rejected = np.ones(array.size(), dtype=bool)
+    rejected[places] = False
+    report.n_non_integral = int(rejected.sum())
+    report.zero_index = bool(np.any(np.all(index_array(moved.indices()) == 0, axis=1)))
+    for i in np.flatnonzero(rejected)[:LIST_LIMIT]:
+        rows.append((int(i), "nonint", *(float(v) for v in unrounded[i]), float(np.float32(data[i])),
+                     float(np.float32(sigmas[i]))))
+    d = moved.d_spacings().data().as_numpy_array()
+    beyond = (d > 0) & (d < wavelength / 2)        # (cctbx: -1 for 0 0 0)
+    report.n_beyond_limit = int(beyond.sum())
+    for row in _rows(moved, beyond, limit=LIST_LIMIT):
+        rows.append((int(places[row[0]]), "sintheta", *row[1:]))
+    moved = moved.select(flex.bool((~beyond).tolist()))
+    return moved, places[~beyond]
+
+
 def prepare(raw, wavelength, options=None):
     """Merged Fo^2 (a miller.array) and a Report of what was done."""
     if options is None:
@@ -406,6 +479,10 @@ def prepare(raw, wavelength, options=None):
     array = raw.customized_copy(
         data=raw.data() * options.hklf_scale,
         sigmas=_shelx_sigmas(raw, options.hklf_scale * options.hklf_sigma_scale))
+    places = np.arange(array.size())        # the place in the file of each reflection of `array`
+    rejected_rows = []                      # (position, reason, h, k, l, Fo^2, sigma) of the rows of `Why rejected`
+    if options.hklf_matrix is not None:
+        array, places = _apply_matrix(array, wavelength, options.hklf_matrix, report, rejected_rows)
 
     d = array.d_spacings().data()
     outside_shel = np.zeros(array.size(), dtype=bool)
@@ -421,10 +498,11 @@ def prepare(raw, wavelength, options=None):
     report.n_outside_resolution = report.n_outside_shel + report.n_outside_omit_limit
     # the first LIST_LIMIT of each reason, together in the order of the file
     report.resolution_rows = sorted(
-        [(row[0], "shel", *row[1:]) for row in _rows(array, outside_shel, limit=LIST_LIMIT)]
-        + [(row[0], "omit", *row[1:]) for row in _rows(array, outside_omit, limit=LIST_LIMIT)])
+        rejected_rows
+        + [(int(places[row[0]]), "shel", *row[1:]) for row in _rows(array, outside_shel, limit=LIST_LIMIT)]
+        + [(int(places[row[0]]), "omit", *row[1:]) for row in _rows(array, outside_omit, limit=LIST_LIMIT)])
     kept = ~(outside_shel | outside_omit)
-    position_of = np.flatnonzero(kept)       # the place in the file of the reflections that stay
+    position_of = places[kept]               # the place in the file of the reflections that stay
     keep = flex.bool(kept.tolist())
     array = array.select(keep)
     if array.size():
@@ -799,8 +877,6 @@ def options_for(model, **overrides):
     """Options from the reflection settings of a built model (HKLF, OMIT,
     MERG, SHEL), with `overrides` set on top."""
     rs = model.reflection_settings
-    if rs["hklf_matrix"] is not None:
-        raise NotImplementedError("HKLF with a transformation matrix")
     if rs["hklf_format"] not in (4, 5):
         raise NotImplementedError("HKLF %s" % rs["hklf_format"])
     options = Options(
@@ -811,6 +887,7 @@ def options_for(model, **overrides):
         shel=rs["shel"],
         hklf_scale=rs["hklf_scale"],
         hklf_sigma_scale=rs.get("hklf_sigma_scale", 1.0),
+        hklf_matrix=rs["hklf_matrix"],
         twin_composite=model.ins is not None and twin_composite_of(model.ins),
         twin_laws=_laws_of_composite(model.ins))
     for k, v in overrides.items():

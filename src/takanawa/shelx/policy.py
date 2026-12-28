@@ -888,20 +888,12 @@ def _check_settings(ins, v):
                         "twin yet")
     if ins.hklf is None:
         v.errors.append("no HKLF instruction")
-    elif 2 < len(ins.hklf) < 11 or len(ins.hklf) > 13:
-        # HKLF N S r11 ... r33 sm m
-        v.errors.append("HKLF with %d numbers: an incomplete transformation matrix "
-                        "or more numbers than SHELXL reads" % len(ins.hklf))
-    elif len(ins.hklf) == 13 and ins.hklf[12] != 0:
-        v.errors.append("takanawa does not support HKLF m other than 0 yet")
     elif ins.hklf_format not in (4, 5):
         v.errors.append("takanawa does not support HKLF %d yet" % ins.hklf_format)
     elif ins.hklf_scale <= 0:
         # s = 0 ends in a ZeroDivisionError and a negative s in an error inside smtbx
         # (silent-input-audit-3.md, D33)
         v.errors.append("takanawa does not support HKLF with s <= 0")
-    elif ins.hklf_matrix is not None and ins.hklf_matrix != (1, 0, 0, 0, 1, 0, 0, 0, 1):
-        v.errors.append("takanawa does not support an HKLF transformation matrix yet")
 
 
 def _check_atoms(ins, v):

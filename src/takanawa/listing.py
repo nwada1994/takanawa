@@ -606,11 +606,15 @@ def unique_reflections(n_unique, n_suppressed):
 # The reflection sections at the start of name.lst (docs/findings/listing-reflections.md)
 WHY_REJECTED_HEADING = ("   h   k   l        Fo^2      Sigma    Why rejected (first 50 of each listed)")
 REJECTED_REASONS = {
+    "nonint": "non-integral transformed indices",
+    "sintheta": "sin(theta) greater than 1",
     "shel": "resolution outside SHEL limits",
     "omit": "resolution outside OMIT limit",
     "absent": "systematically absent but >3sig(I)",
 }
 REJECTION_COUNTS = {
+    "nonint": "Reflections with non-integral indices rejected",
+    "sintheta": "Reflections with sin(theta) > 1 rejected",
     "shel": "Reflections outside SHEL resolution limits rejected",
     "omit": "Reflections outside OMIT resolution limit rejected",
     "absent": "Systematically absent reflections rejected",
@@ -619,8 +623,10 @@ ETC = " ** etc. **"
 
 
 def rejected_row(reason, h, k, l, fo_sq, sigma):
-    """A row of `Why rejected`: the index, Fo^2 and sigma, and the reason ('shel', 'omit', 'absent')."""
-    return "%4d%4d%4d%12.2f%10.2f     %s" % (h, k, l, fo_sq, sigma, REJECTED_REASONS[reason])
+    """A row of `Why rejected`: the index, Fo^2 and sigma, and the reason ('nonint', 'sintheta', 'shel', 'omit', 'absent').
+    The index of 'nonint' is h' of the matrix of HKLF, which is not an integer."""
+    index = "%6.2f%6.2f%6.2f" if reason == "nonint" else "%4d%4d%4d"
+    return (index + "%12.2f%10.2f     %s") % (h, k, l, fo_sq, sigma, REJECTED_REASONS[reason])
 
 
 def rejection_count(n, reason):

@@ -308,11 +308,38 @@ def _empty(path):
         Path(path).write_text("")
 
 
+def _check_hklf_matrix(ins):
+    """The lines of the warnings about the matrix, sm, m and the number after m of HKLF; a singular matrix stops, in SHELXL's
+    words (docs/findings/hklf-matrix.md)."""
+    hklf = ins.hklf
+    if not hklf:
+        return []
+    messages = []
+    matrix = ins.hklf_matrix
+    if matrix is not None:
+        determinant = reflections.hklf_determinant(matrix)
+        if abs(determinant) < reflections.HKLF_SINGULAR:
+            raise ReadStop("HKLF MATRIX SINGULAR")
+        if determinant < 0:
+            messages.append("Warning: HKLF matrix changes hand of axes")
+    if ins.hklf_format in (4, 5) and (len(hklf) > 12 and hklf[12] != 0 or len(hklf) > 13):
+        messages.append("Warning: the numbers after sm on HKLF (m and what follows it) have no effect with HKLF %d"
+                        % ins.hklf_format)
+    return messages
+
+
+def _check_zero_index(report):
+    """SHELXL takes a transformed index of 0 0 0 (a row whose h' is within the limit of it) as a reflection; takanawa does not."""
+    if report.zero_index:
+        raise policy.Refused(["takanawa does not support an HKLF matrix that takes a reflection to 0 0 0"])
+
+
 def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                  merge_algorithm="shelx", disp_defaults=None, log=None,
                  strict=False, warn=None, on_data=None, warn_lst=None,
                  stop_file=None, fcf_file=None, restraint_tables=None, experimental_twin=False,
-                 on_exti_warning=None, on_model=None, on_merg_warning=None, fab_path=None, note=None):
+                 on_exti_warning=None, on_model=None, on_merg_warning=None, fab_path=None, note=None,
+                 on_hklf_warning=None):
     """Refine as SHELXL would for `L.S. n` (or `n_cycles`) and write the .res.
 
     strict: refuse what spec §5 says takanawa does not do (the takanawa
@@ -352,6 +379,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     # the reading of the .ins: what is wrong with the text itself stops here, with the old
     # name.fcf in place
     parsed = insfile.read(text)
+    hklf_messages = _check_hklf_matrix(parsed)      # (before takanawa's own refusals: SHELXL stops here)
     if strict:
         verdict = policy.check(parsed)
         warnings = verdict.warnings
@@ -360,6 +388,12 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                 warn(w)
         if verdict.errors:
             raise policy.Refused(verdict.errors)
+    for message in hklf_messages:
+        warnings.append(message)
+        if on_hklf_warning:
+            on_hklf_warning(message)
+        elif warn:
+            warn(message)
     if not hkl_path.exists():
         raise Stop("CANNOT OPEN FILE %s" % hkl_path.name)
     # shelxl reads the reflections next (NO REFLECTION DATA), then finds the Ueq dependence
@@ -546,6 +580,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                                           reflections.options_for(model))
         fo_sq = hklf5_set.fo_sq
         report.merg_message = merg_message
+        _check_zero_index(report)
         if has_basf and (parsed.ls_cycles or 0) > 0:
             empty = hklf5_set.domains_without_lines(len(basf_values))
             if empty:
@@ -561,9 +596,9 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
             if warn:
                 warn(message)
     else:
-        fo_sq, report = reflections.prepare(
-            raw, model.wavelength,
-            reflections.options_for(model, merge_algorithm=merge_algorithm))
+        options = reflections.options_for(model, merge_algorithm=merge_algorithm)
+        fo_sq, report = reflections.prepare(raw, model.wavelength, options)
+        _check_zero_index(report)
     fo_all = fo_sq          # the merged reflections as they are: the refinement's (fo_sq) and, with R_free, the free ones
     free_set = None
     if hklf5_set is None and rfree.free_every(parsed):
@@ -573,7 +608,11 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     elif hklf5_set is None and rfree.flags_from_batches(parsed):
         # L.S. n -1: the reflections whose measurements all have a negative batch number in the file
         numbers = reflections.read_batch_numbers(hkl_path.read_text(encoding="latin-1"))
-        free_set = rfree.FreeSet(fo_all, rfree.batch_free_mask(raw, numbers, fo_all))
+        measured = raw
+        if options.hklf_matrix is not None:
+            measured, places, _ = reflections.transform_array(raw, options.hklf_matrix)
+            numbers = None if numbers is None else numbers[places]
+        free_set = rfree.FreeSet(fo_all, rfree.batch_free_mask(measured, numbers, fo_all))
         fo_sq = free_set.work
     # the instructions: everything up to here but the reading of the intensities
     timing["Read and process instructions"] = (prepare_started - started
@@ -2507,6 +2546,11 @@ def run(name, threads=None, stream=None, flags=None):
                 out.lst_stars(message)
                 early_warnings.append(message)
 
+            def hklf_warning(message):
+                # SHELXL leaves a blank line between the echo of the .ins and its warning about the matrix of HKLF
+                out.lst_warning("")
+                out.early_stars(message)
+
             def merg_warning(message):
                 # SHELXL leaves a blank line after the table of the operators for the equivalent atoms, and two after
                 # the line `Floating origin restraints generated` (the blank line that follows that line otherwise, in
@@ -2522,7 +2566,7 @@ def run(name, threads=None, stream=None, flags=None):
                 on_data=lambda rep: _print_data(out, rep, early_warnings, getattr(tables, 'ins', None),
                                                 getattr(tables, 'floating_origin', False)),
                 on_model=lambda model, contents: _print_model(out, model, contents),
-                on_exti_warning=exti_warning, on_merg_warning=merg_warning,
+                on_exti_warning=exti_warning, on_merg_warning=merg_warning, on_hklf_warning=hklf_warning,
                 stop_file=Path(name + ".fin"),
                 fcf_file=Path(name + ".fcf"), restraint_tables=tables)
         except policy.Refused as e:

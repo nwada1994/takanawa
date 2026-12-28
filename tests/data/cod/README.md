@@ -202,3 +202,11 @@ index of the first component that is present) and the rules that follow (the Fou
 | 2022987 | P 1 21/c 1 | `1 0 0 0 -1 0 0 0 -1` | H atoms, BASF, Cl; Acta E 2024, 10.1107/S2056989023010812 |
 | 2020921 | P 1 21/c 1 | `1 0 1 0 -1 0 0 0 -1` | 50 restraints, a disordered chain with a free variable of occupancy; Acta C 2017, 10.1107/S2053229617013481 |
 | 2312546 | P -1 | `-1 0 0 -1 1 0 0 0 -1 2` | H atoms, BASF, 76000 lines; Acta C 2024, 10.1107/S2053229624006211 |
+
+## A matrix on HKLF: `hklf/` (issue #11, spec D-167, `docs/findings/hklf-matrix.md`)
+
+CC0 data from the COD, downloaded on 2026-12-27.  The CIF contains `_shelx_res_file` and `_shelx_hkl_file`.
+
+| COD | space group | HKLF matrix | what it has |
+|---|---|---|---|
+| 4034172 | P 1 21 1 | `0 0 0.5 0 -1 0 1 0 0` | half of the rows of the file are not integral after the matrix; TWIN with no matrix, BASF, restraints; J. Org. Chem. 2019, 10.1021/acs.joc.9b00774 |

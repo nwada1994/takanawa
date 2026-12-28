@@ -69,6 +69,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 ## Reflections, merging and statistics
 
 - [`fo4sig-count.md`](fo4sig-count.md): Why the count of reflections with Fo > 4σ differs by one from SHELXL, from a tie on the 2σ boundary.
+- [`hklf-matrix.md`](hklf-matrix.md): The transformation matrix of HKLF in SHELXL: which number is which, the counts of numbers it reads, singular and hand-changing matrices, the limit of an index that is not integral, what is done before and after the transformation, sm and m, HKLF 5, and how takanawa follows it. (issue #11, D-167)
 - [`i1-final-noise.md`](i1-final-noise.md): Last-digit differences in GooF and wR2, separated by same-model tests from the noise in SHELXL's final statistics. (I-1)
 - [`i1-final-statistics.md`](i1-final-statistics.md): A limited check of the final-statistics differences, using SHELXL's listing-4 values and the final FVAR. (I-1)
 - [`merging.md`](merging.md): How equivalent reflections are merged and sigma-floored like SHELXL, and the remaining differences.

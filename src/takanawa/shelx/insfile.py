@@ -387,16 +387,20 @@ class InsFile:
 
     @property
     def hklf_matrix(self):
-        if self.hklf and len(self.hklf) >= 11:
-            return tuple(self.hklf[2:11])
+        """r11 ... r33 of HKLF; with ten numbers on the line r33 is left out and is 1."""
+        if self.hklf and len(self.hklf) >= 10:
+            return tuple(self.hklf[2:11]) + (1.0,) * (11 - min(len(self.hklf), 11))
         return None
 
     @property
     def hklf_sigma_scale(self):
-        return self.hklf[11] if self.hklf and len(self.hklf) > 11 else 1.0
+        """sm of HKLF (SHELXL takes |sigma sm| for a negative one)."""
+        return abs(self.hklf[11]) if self.hklf and len(self.hklf) > 11 else 1.0
 
 
 _WGHT_DEFAULTS = (0.1, 0.0, 0.0, 0.0, 0.0, 1 / 3)
+# the counts of numbers that SHELXL reads on HKLF: N, N s, and from the matrix with r33 left out (10) to the number after m (14)
+_HKLF_NUMBERS = (1, 2, 10, 11, 12, 13, 14)
 
 # instructions whose parameters are all numbers, with how many SHELXL takes (fewest, most;
 # None: no limit); outside this, ' ** WRONG NUMBER OF NUMERICAL PARAMETERS **'
@@ -880,6 +884,8 @@ def resolve(records, apply_shared=True):
             _close_group(ins, state, record)
             _check_open_afix(ins, state, record)
             ins.hklf = tuple(_floats(record, words))
+            if ins.hklf and len(ins.hklf) not in _HKLF_NUMBERS:
+                raise ShelxError(record, "WRONG NUMBER OF NUMERICAL PARAMETERS")
             after_hklf = True
         elif kw == "OMIT":
             if numbers is not None:

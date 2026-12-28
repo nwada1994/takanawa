@@ -303,7 +303,8 @@ def rejection_listing(report, more):
 
 def rejection_counts(report):
     """[(reason, n)] of the lines that count the rejected reflections, in SHELXL's order."""
-    counts = (("shel", report.n_outside_shel), ("omit", report.n_outside_omit_limit),
+    counts = (("nonint", report.n_non_integral), ("sintheta", report.n_beyond_limit),
+              ("shel", report.n_outside_shel), ("omit", report.n_outside_omit_limit),
               ("absent", report.n_systematic_absences))
     return [(reason, n) for reason, n in counts if n]
 

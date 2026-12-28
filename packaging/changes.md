@@ -10,8 +10,11 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 
 **`CGLS`** is solved by conjugate gradients on the rows of the Jacobian, without the normal matrix: two to three times as fast as before on large structures, and up to four times with `--gpu`, and where both converge it ends where `L.S.` ends. It is now taken with EXTI, TWIN and HKLF 5. The `Conjugate gradient solution` lines of the .lst give takanawa's own iterations, ratio of residuals and bytes.
 
+**The transformation matrix of `HKLF` is now taken**, and computed as SHELXL does: reflections whose transformed indices are not integers are rejected and counted, a singular matrix stops, and one that changes the hand of the axes gets SHELXL's warning. Ten numbers on `HKLF` (r33 = 1) and numbers after sm (which have no effect, with a warning) are accepted too.
+
 **Corrected: 0.5.0 gave another result than SHELXL without a message.** Run a structure again if it has one of these:
 
+- `HKLF` with a negative sm: the sigmas were used with their negative sign; they are now taken by their size.
 - `SIMU` that names H or D atoms (by name, `$H`, or at the start of a range): they were left out, and are restrained now. An H atom at the end of a range is not restrained, as in SHELXL.
 - `SIMU`, `RIGU`, `DELU` and `ISOR` with an element (`$C`) in a structure with residues. Without a suffix they take the atoms of all residues (0.5.0: of residue 0), with `_n` those of residue 0 (0.5.0: of residue n), and with a class or `*` none (0.5.0: of each residue).
 - `SIMU`, `RIGU`, `DELU` and `ISOR` without atom names, with `_0`, or with `_n` where residue n has no atom other than H: they apply to all atoms (0.5.0: the atoms of residue 0, or none).
