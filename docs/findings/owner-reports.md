@@ -43,6 +43,8 @@ shelxl は、4 つの残基（番号 30、10、40、20 の順にファイルに�
 
 ## A5. CONN・BIND・FREE と riding の水素
 
+（2026-12-28: 今は編集した結合表で H を置く。以下の止め方は外した。`BIND` が無視されるというのは、足した結合が要らないときの形だった。今の規則は `cif-inputs.md` §2.7。）
+
 shelxl は riding の水素を CONN・BIND・FREE で編集した結合表で置く。`FREE C2 C3` で親の結合を切ると `TERMINATING BECAUSE OF BAD HFIX/AFIX` で止まり、`BIND C2 C5` で結合を足すと `Bond(s) to C5 ignored in idealizing H-atoms` と言って無視する。takanawa は smtbx の表で置くので、**編集が親の隣の原子の結合を変えない**ときだけ受け付ける。親と、AFIX m が 3・8・9 と m = 0（回転軸）の群では親の隣の原子も、編集した表と編集しない表で隣が同じかを比べる。違うときは止めたまま（原子名を言う）。
 
 合成入力（`BIND C7_1 C7_2`、`FREE C7_1 C1_1`、`BIND C7_2 C1_1`、`CONN 1 C7_2` と SIMU・RIGU・DELU・ISOR）は shelxl と一致（`tests/shelxl/test_residue_restraints.py` の `controls_with_riding_hydrogen`）。

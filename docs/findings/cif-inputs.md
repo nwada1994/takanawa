@@ -233,7 +233,7 @@ smtbx の結合表は親の全部の群で 1 つで、conformer に符号が無�
 - **SHELXL の結合表と PART**: 違う番号（絶対値）の 0 でない PART の原子は、**両方の番号が正の `BIND m n` があるときだけ**結ばれ、そのとき PART m・−m と PART n・−n が結ばれる（`BIND 1 2` は PART −1 の親と PART −2 の原子も結ぶ）。`BIND -1 -2`、`-1 2`、`1 -2` は結合を作らない。同じ番号の PART n と −n は BIND が無くても結ばれる（`negative-part.md`）。群がどの結合を数えるかは §2.1 の 5（符号ごと）で、結合があっても数えないことがある（`BIND 1 2` の下の PART 1 の群は、PART −2 の相手を数えない。BAD AFIX の文には出る）。
   - 確かめ方: 親が PART p、相手が C2（PART 0）と C4B（PART q）の AFIX 23 と 33 を、(p, q, BIND) の 10 組で、shelxl の「BONDS TO」の名前と takanawa の文を比べた。全部一致（親が PART −1 の文の名前だけ、shelxl は `C3^a`、takanawa は `C3`。前からの文の差で、直していない）。
 - **前の版の takanawa**: 親が PART n の群は、BIND で結ばれる PART の相手を smtbx の表が持たず、`BIND 1 2` の下の CH2（相手 C2 と PART 2 の C）を `BAD AFIX 23` で止めた（shelxl は通る）。CH3 の同じ形は、「CONN/BIND/FREE はまだ」の止め（`build._controls_reach_riding`）に掛かって止まった（shelxl は `BAD CONNECTIVITY` で止まる）。
-- **直し**: `bonds.add_bound` が、正の 2 つの番号の BIND の結合（絶対値の PART どうし）を、smtbx の表（群の検査、配置、再パラメータ化、並べ替え）に足す。**足すのは、両方が H、D でなく、別の場所にある 2 原子だけ**（SHELXL の表にも `connectivity.Connectivity` にも、H への結合と距離 0（`SAME_SITE`）の結合は無い。初めの版はこれも足して、`BIND 1 2` の下の、親と同じ座標の PART 2 の原子（AFIX 23、137）や、親から 1.2 Å の PART 2 の H（AFIX 7）で、main が通す入力を止めた。3 つとも SHELXL と L.S. 0 で一致）。`_controls_reach_riding` は PART の番号の BIND を止める理由にしない（原子名の BIND・FREE・CONN は今までどおり。AFIX の m = 0 の回る群は今までどおり止める）。
+- **直し**: `bonds.add_bound` が、正の 2 つの番号の BIND の結合（絶対値の PART どうし）を、smtbx の表（群の検査、配置、再パラメータ化、並べ替え）に足す。**足すのは、両方が H、D でなく、別の場所にある 2 原子だけ**（SHELXL の表にも `connectivity.Connectivity` にも、H への結合と距離 0（`SAME_SITE`）の結合は無い。初めの版はこれも足して、`BIND 1 2` の下の、親と同じ座標の PART 2 の原子（AFIX 23、137）や、親から 1.2 Å の PART 2 の H（AFIX 7）で、main が通す入力を止めた。3 つとも SHELXL と L.S. 0 で一致）。`_controls_reach_riding` は PART の番号の BIND を止める理由にしない（原子名の BIND・FREE・CONN と AFIX の m = 0 の回る群は §2.7）。
 - **一致を確かめた形**（L.S. 0 と 6 か 30。`tests/shelxl/test_cif_inputs.py` の H）: 親が PART 1・2 の CH2、CH、芳香族の CH、=CH2、CH3（33 と 137）で相手が PART 0 と BIND の PART、相手の置換基が BIND の PART にある CH3 と =CH2（親が PART 0 と 1）、親が PART ±1 で相手の PART ∓1 や BIND の PART の結合が数える相手より近い 137（軸はその結合）。同じ文で止まる形（BIND 無し、負の番号を含む BIND、数えられない PART）も一致。AFIX 83（OH、座標なし）は PART の無い対照でも出発の位置が違う（D-46）ので比べていない。
 
 ### 2.2 ISOR と特殊位置（#3）
@@ -292,6 +292,61 @@ L.S. 0（`MORE 3` で全行を出した）の restraint の数を命令ごとに
 - **FVAR の第 5 位**: 2530726 の L.S. 0 の .res で、占有率に使う自由変数の 1 つが入力と第 5 位で 1 違った（入力の 5 桁の値を、takanawa が 4 桁に丸めた値で書く。その占有率を使う原子の占有率も同じ丸め）。一般位置の原子が基準なので特殊位置の丸めではない。原因は未調査で、Fc への影響は 1e-5 の桁。L.S. 1 以上では精密化で動くので比べに出ない。
 - **統計量の最後の桁**: どちらの入力も、wR2・GooF・Restrained GooF が shelxl と最後の桁 1 つ違うことがある。R1 と restraint の数は一致する。LIST 6 の Fo²（と σ）が全反射で同じ比だけ違うので、最終の統計量に使う 1 回の尺度（D-133）が shelxl とごくわずか（1 万分の 1 以下）違うことに由来すると見える。SWAT の有無、restraint の有無には依らず、原因は未調査（`ls0-and-sigma0.md` と同じ類。受け入れる範囲の記録）。
 - **精密化の比べで残った差**（上の直しをすべて入れた L.S. 3 の比べ。値は書かない）: 極性方向以外も含む su の数 %（I-9・I-22 の類）、CH3 の H の名前の並び（`AFIX 137` の群。`hfix.md` の既知の差）、収束していない道での H の位置（数 mÅ）。どれもこの 2 つの入力で新しく出た類ではない。
+
+### 2.7 CONN・BIND・FREE と riding の H（2026-12-28、issue #11 の 5）
+
+以前の takanawa は、`CONN`、`BIND`、`FREE` が親（m = 3、8、9 と m = 0 の群では親の隣も）の結合を変えると `... is not supported yet when it changes the bonds of ...` で止まった（`owner-reports.md` A5）。今は、SHELXL と同じく**編集した結合表で H を置く**。合成の入力を SHELXL 2025/1（`-t1`）と比べて、次の規則を確かめた（L.S. 0 の位置と止まる文、一部は L.S. 10・40）。
+
+1. **編集した結合表をそのまま使い、ふつうの数え方（数える本数、次の相手が 0.3 Å 以上長ければ使わない、PART）を当てる。** `FREE` は結合を外し、`BIND` は足し（**必要なら数える**。以前の記録の「`BIND` で足した結合は無視する」は、足した遠い結合が要らないときに `Bond(s) to Cu1 ignored in idealizing H-atoms` が出る形のこと）、`CONN n` は近い n 本、`CONN n r` は半径を変える。原子名の無い `CONN` も同じ。`BIND m n`（PART の番号）は §2.1.7 のまま。
+2. **表の行は向き付き。** `FREE A B_$1`（や `BIND`）は `_$n` の無い側の行だけを変え、`CONN` の本数の制限もその原子の行だけに効く（`connectivity.Connectivity` は前からそう作っている）。
+3. **使う行は、親の行と、向きを決める X の行**（m = 3、9、13 の置換基）。X の行を編集すると、CH3 の向き、=CH2 の面、H1 と H2 の名前の順が変わる。X に置換基が無くなれば、m = 3、8 は `H1A NOT BONDED TO SUITABLE ATOM FOR AFIX`、=CH2 は `BAD AFIX  93`。親に向かう結合を X の行から `CONN 1 X` で落としても、H の置き方は変わらない。
+4. **親に結合が 1 つも無いとき**（`CONN 0`、`FREE`）: m = 3、8、13、14 の群は、H の座標が 0 なら `X NOT BONDED TO SUITABLE ATOM FOR AFIX`、座標があれば `BAD AFIX mn  CONNECTIVITY OR PART NUMBERS: X BONDS TO NO ATOMS`（と TERMINATING）。m = 1、2、4、9、16 は座標の有無によらず `BAD AFIX`。
+5. **`BAD AFIX … BONDS TO` の文は親の全部の結合を距離の順に並べる**（群が数えない遠いものも。以前の takanawa は m = 9、16 で数える結合だけを書いた）。
+6. **AFIX 7、8（m = 0 の回る群）の軸**: 編集の有無によらず、SHELXL は親の結合のうち **H でも F でもない一番近い原子**との結合を軸にする。群の原子も含み、ファイルの順には依らない。F は群の中でも外でも、半径を `CONN 12 0.70 $F` で変えても取らない（B、C、N、O、Si、P、S、Cl、Br、Se、I、Cu は取る）。そういう原子が無い（結合が無い、H だけ）と **回さない**: H は親に乗ったまま、**ねじれ角はパラメータとして数え**（.lst の `tors H1A 0.00000 9.99999 0.000`。GooF と su に効く）、AFIX 8 の距離は精密化する。座標が動いて見えるのは親の移動の分。**F だけ（H があってもよい）の親は、ファイルの中の原子の並びで、F を軸に回すことと回さないことがある**: F が親より前にあると回す。後ろにあると多くは回さないが、間に互いに結合した別の原子があると回した（規則は分からない）。
+7. **ある原子の群が数えない結合は、相手の原子の行には残る。** SHELXL の表は行ごとだが smtbx の表は対称で、`bonds.prune` は両方の行から落とす。そのため、X の行（m = 3、9）や別の親の行（CH2 や AFIX 13 が数えない相手が、CH3 や AFIX 7 の親のとき）が SHELXL と違った（main にもあった）: `InvalidConstraint ... bad connectivity` で落ちる形と、CH3・=CH2 が別の置換基を基準にして H が黙って 0.01〜0.14 Å 違う形。
+
+**takanawa の直し**: `hydrogens.HeavyAtoms` が、smtbx の表を作ったあと、`connectivity.Connectivity` の「`BIND m n` だけ」と「全部の制御」の差（行ごと）を当てる（`_apply_controls`）。smtbx の拘束には次の行を渡す（`constraints.counting_only`）。
+
+- 編集した親: 群が数える結合。
+- 編集の無い親で、smtbx の親の行の本数が数える本数と違う（上の 7 で 1 本足りない）もの: 数える結合。**本数が同じ行は smtbx のまま。** 長さが厳密に同じ 2 本のうち 1 本だけを数える群（=CH2）では、`bonds.prune`（`uc.distance`）と `HeavyAtoms.neighbours`（直交座標）が丸めの差で別の相手を取ることがあり、足すと X が 2 つになって `InvalidConstraint ... bad connectivity` で落ちた（main は通る。鏡像の 2 本を持つ合成 300 個のうち 96 個）。
+- m = 3、9 の全部の群: X の行（`HeavyAtoms.row`）。
+- 差の無い行は smtbx の表のまま。
+- AFIX 7、8（`model.add_group_constraints`）: 軸は群の外の原子。
+  - `CONN`・`BIND`・`FREE` が親の行を変えた群は、F を除いた一番近い原子。親の相手に群の原子があり、群の外の相手（F を除く）が 1 つだけなら、それを軸にする。ほかで、一番近いのが群の原子か、2 番目との差が 0.01 Å 未満なら止める（`takanawa has not verified AFIX 7 on … with CONN, BIND or FREE where …`。理由ごとに文が違う）。
+  - 編集の無い親は smtbx の行。**H は軸にしない**（SHELXL と同じ）。行に無い結合（上の 7。群の原子でなく、行の F でないどの相手よりも 0.001 Å を超えて遠くないもの。0.01 Å だと、S が 1.825 Å、数えられていない C が 1.830 Å の形を止めていた）を戻し、2 つ以上になれば `must be bonded to exactly one other atom` で止まる。
+  - **ただし群の外の結合が H だけで、群に H でも F でもない原子がある形**（CHCl3 や SO3 に遊んだ H を付けて AFIX 7 と書いたもの）は、0.5.0 と同じく **H を軸にして回し、警告を出す**（持ち主、2026-12-28「いまの軸のまま警告」）。SHELXL は群の原子を軸にする（距離が厳密に同じ 3 つでは、どれを取るかは丸めで決まる）。
+  - **親が H 原子の群**（遊んだ H の次に書いた AFIX 7 など）は `HeavyAtoms` に親が無いので、smtbx の行だけを使い、0.5.0 と同じ（軸も、止まる文も）。
+  - **H だけの群の親は、直前の「群で乗っていない原子」**（`build._afix_groups`。SHELXL と同じ）: メチルの 2 つの PART を AFIX 7（か 8）2 つで書くと、2 つめの直前は 1 つめの H で、SHELXL はどちらも同じ C に乗せて回す。0.5.0 は 1 つめの群で止まった（親の結合に 2 つめの H が数えられた）。H を軸の候補から外すと 1 つめが通るので、この規則が無いと 2 つめが H の上に乗り、SHELXL と 0.19 Å 違った。F などの群には当てない（AFIX 13 の H の後の F 3 つは、SHELXL が `Riding model unsuitable` で止まり、takanawa は 0.5.0 と同じ `found []`）。
+  - F を除くと結合が無い親は `rigid_riding_group_without_axis`（回さない。`idle_torsions` がパラメータの数に足され、.lst に `tors` の行。以前は `found []` で止まった）。H だけ、H と F だけの親も同じ（H と F の親は次の警告）。ただし行が F だけ（H なし）の親は、今までどおり F を軸にして回す（次の警告）。
+  - このうち **0.5.0 が通して、結果が変わる形**: 群が H か F だけで、群の外の結合が遊んだ H だけ（CHF3 や CH4 の形）の親は、0.5.0 は C–H を軸に回し、今は回さない（SHELXL と同じ。CHF3 は `tests/shelxl/test_controls_riding.py` で比べた）。遊んだ H があり、別の群が数えない結合もある親は、0.5.0 は H を軸にし、今はその結合の原子（群の原子のほうが近ければ、上の警告）。
+  - **SHELXL と軸が違いうる群は、takanawa の軸のまま警告を 1 行出す**（持ち主、2026-12-28。`hydrogens.HeavyAtoms.rotating_axis_warning`）: `Warning: AFIX 7 on S1 (line 13): takanawa turns the group about the bond to C2, SHELXL about the bond to O1; the results may differ from SHELXL's`。出すのは、H でも F でもない原子（群の原子を含む）に takanawa の軸より近いか同じ距離（差 0.001 Å 未満）のものがあるとき（H を軸にするときを含む）と、F を軸にするとき（`takanawa turns the group about the bond to F1, SHELXL may not turn it`）、F のある親の群を回さないとき（`takanawa does not turn the group, SHELXL may turn it about the bond to F1`）。CF3 は F を取らないので出ない。
+
+**比べた結果**:
+
+- 合成（`tests/shelxl/test_controls_riding.py`）: `FREE`、`BIND`、`CONN n`、`CONN n r`、`_$n` の付いた編集、X の行の編集（AFIX 33、93）、AFIX 7、m = 16 の `BIND` で、L.S. 0 の H の位置と止まる文が一致。CH2・CH・CH3・=CH を 1 つの構造で編集した 10 サイクルは、spec §2 の全部が基準の内。
+- 8 つの群（AFIX 13、23、33、43、93、163 と、N の上の 43、もう 1 つの 23）を 1 つの構造で編集した 10 サイクル: 比べた 191 項目が基準の内。HFIX 137、147、座標つきの AFIX 137、H を回す AFIX 7 を編集した構造: 40 サイクルで 94 項目が基準の内（10 サイクルでは takanawa のねじれ角がまだ収束していない。編集をやめた対照でも同じで、前からの収束の道の差）。
+- ランダムな小さい構造（親の回りに原子を置き、`FREE`・`BIND`・`CONN` を付ける。結合の基準の近くの原子対と、特殊位置の意味の無い形を除いて、比べたのは PART なし 298 組と PART あり 329 組）の L.S. 0: 残った差は、結合の基準の近くの半径の差 1 つ（§2.5 と同じ）だけで、H の位置と止まる文は全部一致。
+- COD 1572089（`FREE Cu1 C1` がある、L.S. 10）: 1261 項目が基準の内（R1 0.0901）。
+- 上の 7 の 7 形（L.S. 0）と 10 サイクル（P-1）が基準の内。ランダムな小さい構造 460 組の L.S. 0 では、残った差は前からの AFIX 93 の規則（下）の 4 組だけ。
+- AFIX 7、8（`tests/shelxl/test_controls_riding.py`）: PART の番号の `BIND` だけで軸の相手ができる形（20 サイクル）、親の結合が無い形（`CONN 0` と遠い相手。`tors` の行も同じ。`CGLS` でも）、F を取らない 3 形、別の原子の群が数えない結合を軸にする形とそれが残る結合より遠い形、H が親に結合している 3 形（H だけ、C と H、F と H）が、spec §2 の基準の内。
+- AFIX 7 の 2 組（メチルの 2 つの PART）: L.S. 8 で spec §2 の全部が基準の内、ただしパラメータの数だけ SHELXL が 1 つ少ない（下の「ふつうの乱れたメチル」と同じ既知の差）。ねじれを 0.2 rad から戻す合成では H が 0.0036 Å 違った（回した角は 1e-5 rad で一致し、親から H への距離が SHELXL では 0.960 → 0.962 Å に伸びる）。AFIX 7 の 1 組でも 0.0008 Å（占有率 0.5 で 0.0016 Å）違い、main でも同じ。回る群（m = 0）の前からの差で、直していない。
+- 同じ直しの確かめ: 上の合成 4000 個、COD の埋め込み .res 2522 と古い形の 36、鏡像の 2000 と 1500 を main と比べ直し、止まる形・H の差は前と同じ。AFIX 7、8 の群（H、F、O、S）と遊んだ H、H の親の合成 6000 個では、main が通して違うのは、上の「結果が変わる形」と、別の群が数えない近い結合で止まる 3 個だけ。
+- AFIX 8 の `dist` の行: 1 サイクル目のシフトは SHELXL が takanawa の 3/4（回る群でも回さない群でも。esd は同じ）。その後は同じ値に収束する（6 サイクルめの値と esd が一致）。この直しより前からある差で、直していない。
+- AFIX 153（m = 15、5 本の結合）でも、別の群の刈り込みで 1 本落ちると、main と 0.5.0 は残りの 4 本で H を置き、黙って SHELXL と違った（合成で 1.14 Å。鏡像の合成 2000 個のうち 31 個で 0.3〜1.8 Å）。上の直しで SHELXL と一致。
+- **長さが厳密に同じ 2 本**: 鏡像の合成 2000 個（m = 1、2、3、4、8、9、13、15、16）と、X の置換基が鏡像の OH・CH3 の 1500 個（m = 8、13、14）の L.S. 0 で、main が通す入力は全部通る。H が main と違うのは 39 個で、全部 main が別の群に結合を落とされていた形（m = 3、9、15）。SHELXL と比べると、38 個は直した群の H が一致し、1 個は X の置換基の同じ距離の 2 つで takanawa と SHELXL の取る側が違う（main はどちらでもない 3 番目の置換基）。=CH2 の親の 2 本が同じ長さの合成では、SHELXL の取る X は丸めで決まり takanawa と逆のことがある（H は鏡像。main も同じ）。
+- 制御の命令の無いランダムな合成 4000 個（AFIX 7、8、F、Cu、ほかの群の H、遊んだ H）: main が通して止まるようになったのは 7 個で、全部、別の群が数えない C が残る F や Cu より近い形（main は F か Cu を軸にし、SHELXL は C）。通るようになったのは 88 個。
+- 同じ合成のうち AFIX 7、8 があって takanawa が通す 482 個で、SHELXL が回した軸を当てはめて警告と比べた（L.S. 4）。警告の無い群は SHELXL も同じ軸（違うのは、SHELXL が別の規則で止まる入力と、C–F が 1.83〜1.93 Å の形だけ。後者は SHELXL の結合表に結合があり、smtbx の表に無いので、takanawa は回さず警告も出さない。化学的に無い距離で、追わない）。
+
+**編集と関係なく前からある差**（直していない。編集の無い入力でも同じ）:
+
+- AFIX 93 は、SHELXL が一番近い相手を X にして、X に置換基が無ければ `BAD AFIX  93` で止まる。takanawa は置換基のある一番近い相手を選んで進む（`hfix.md` §3 の規則）。上の 7 の直しの前に `InvalidConstraint` で落ちていた形のうち、この規則に当たるものは、今は進む。
+- **AFIX 7、8 の軸が群の原子になる形**: 群の原子（H と F 以外）が親の他の相手より親に近いか、他の相手が H だけだと、SHELXL は群の原子を軸にし、takanawa は群の外の相手を軸にする（上の警告）。SO3、PO3 などを AFIX 7 で書くと起こる。**合わせない理由**: SHELXL の軸ではデータに合わないことがある。合成の SO3（S–C 1.77、S–O 1.44〜1.46 Å、P-1、30 サイクル）で、始めの位相が 10° ずれると SHELXL は O が 0.23 Å ずれたまま R1 0.265、takanawa は 0.001 Å、R1 0.119。2° ずれだと 0.045 Å、0.136 と 0.119。CF3 は F を取らないので軸は同じ（F–C がそろわない合成で F が 0.0014 Å、そろうと 0.0001 Å、R1・wR2 は 4 桁まで同じ）。
+- F だけに結合した親の H の群: takanawa は回し、SHELXL は原子の並びで回すことと回さないことがある（上の 6、警告）。F と H だけに結合した親は、takanawa は回さず、SHELXL は同じく並びによる（警告）。化学的にはほぼ出ない形なので、並びの規則は追わない。
+- 親の群の外の相手が 2 つ以上の AFIX 7、8: takanawa は止まり（`must be bonded to exactly one other atom`）、SHELXL は一番近い F でない原子を軸にする。
+- 座標つきの AFIX 33、83、133、137、147 で親の結合が 2 つ以上の形は、SHELXL が進み takanawa が止まる（§6）。手で書いた座標 0 の AFIX 147 も同じ。AFIX 153 で親の結合が 6 つの形（`CU` 1 つを足した）も同じ。
+- 親の 2 つの相手が距離の厳密に同じ合成では、H1A と H1B の名前が入れ替わる（浮動小数の順の差）。2 回軸の上の CH2 でも同じ（H の位置の組は同じ）。
+- SHELXL の `Bond(s) to … ignored in idealizing H-atoms …` の警告を takanawa は書かない。
+- takanawa の結合表と CIF の `BOND $H` は、親でない原子（金属）の距離の内にある H も結合として書く。
 
 ## 3. 速さと記憶
 

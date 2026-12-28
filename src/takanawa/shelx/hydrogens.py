@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import smtbx.refinement.constraints as smtbx_constraints
 import smtbx.refinement.constraints.geometrical.hydrogens as smtbx_hydrogens
 import smtbx.utils
+from cctbx import sgtbx
 from cctbx.array_family import flex
 from scitbx.matrix import col
 
@@ -25,7 +26,7 @@ from . import bonds, connectivity, hfix, hgeom, orientation, sfac, torsion_axis
 from .insfile import OpenStars, ShelxMessages, display_name
 from .pairs import operations
 from .constraints import counting_only, riding_hydrogen_type
-from .model import RIDING_H_CONSTRAINTS
+from .model import AXIS_TIE, RIDING_H_CONSTRAINTS
 from .policy import Refused
 from .restraints import AtomRef
 
@@ -33,6 +34,7 @@ from .restraints import AtomRef
 DUMMY_DISTANCE = 0.4
 DUMMY_ASIDE = 0.05
 EQUIVALENT = 0.01     # A: an atom and its image farther apart than this are two sites (SHELXL names the image `C2_$1`)
+SAME_IMAGE = 0.01     # A: two operations that put an atom within this are one bond
 TERMINATING = "TERMINATING BECAUSE OF BAD HFIX OR AFIX INSTRUCTIONS"
 
 
@@ -67,8 +69,9 @@ class HeavyAtoms:
         parts = [a.part for a in model.ins.atoms if keep[a.index]]
         bonds.add_bound(connectivity, parts, bonds.bind_pairs(model.ins))
         bonds.exclude_negative_symmetry(connectivity, parts)
-        self.table = connectivity.pair_asu_table.extract_pair_sym_table(
+        table = connectivity.pair_asu_table.extract_pair_sym_table(
             skip_j_seq_less_than_i_seq=False, all_interactions_from_inside_asu=True)
+        self.table = [{j: list(operations(ops)) for j, ops in row.items()} for row in table]
         self.parts = [a.part for a in model.ins.atoms]
         # the `BIND m n` of PART numbers (signed, as read): a group counts the bonds to the atoms of the PARTs that link to its PART
         # (bonds.allowed_parts) and takes the substituents of X from those (bonds.substituent_parts)
@@ -77,6 +80,42 @@ class HeavyAtoms:
         self.new = {o: k for k, o in enumerate(self.old)}
         self.unit_cell = xs.unit_cell()
         self.environment = None
+        # the atoms (indices of the model) whose bonds CONN, BIND and FREE change
+        self.edited = self._apply_controls(model)
+
+    def _apply_controls(self, model):
+        """Make the rows of the table those of the connectivity table that CONN, BIND and FREE edit (`connectivity`), which is
+        what SHELXL places hydrogen atoms with (docs/findings/cif-inputs.md, 2.7): the row of an atom is its own, so that FREE and BIND with
+        a `_$n` and the limit of CONN change one row and not the other.  The bonds that are not edited stay as smtbx found them.  Returns the
+        set of the atoms whose row changed."""
+        controls = connectivity.read_controls(model.ins)
+        linked = tuple(c for c in controls if c.record.keyword == 'BIND' and not c.groups)   # (`add_bound` made these)
+        if len(linked) == len(controls):
+            return set()
+        xs = model.xray_structure
+        after = connectivity.Connectivity(model.ins, xs, controls=controls)
+        before = connectivity.Connectivity(model.ins, xs, controls=linked)
+        changed = set()
+        for k, o in enumerate(self.old):
+            now = {(r.index, r.operation) for r in after.neighbours(o)}
+            was = {(r.index, r.operation) for r in before.neighbours(o)}
+            if now == was:
+                continue
+            changed.add(o)
+            row = self.table[k]
+            for j, operation in was - now:
+                gone = self.position(j, sgtbx.rt_mx(operation))
+                row[self.new[j]] = [op for op in row.get(self.new[j], ()) if (self.position(j, op) - gone).length() > SAME_IMAGE]
+            for j, operation in sorted(now - was):
+                op = sgtbx.rt_mx(operation)
+                there = self.position(j, op)
+                ops = row.setdefault(self.new[j], [])
+                if all((self.position(j, other) - there).length() > SAME_IMAGE for other in ops):
+                    ops.append(op)
+        for row in self.table:
+            for j in [j for j, ops in row.items() if not ops]:
+                del row[j]
+        return changed
 
     def position(self, old_index, op=None):
         k = self.new[old_index]
@@ -96,6 +135,10 @@ class HeavyAtoms:
             return None
         return bonds.allowed_parts(part, [self.parts[self.old[j]] for j in self.table[self.new[old_index]]],
                                    self.pairs if links is None else links)
+
+    def row(self, old_index):
+        """The bonds of the atom as [(atom (model index), operation)]."""
+        return [(self.old[j], op) for j, ops in self.table[self.new[old_index]].items() for op in ops]
 
     def bonded_atoms(self, old_index):
         """The indices (as in the model) of the atoms bonded to the atom (the same atom twice for two operations)."""
@@ -136,16 +179,41 @@ class HeavyAtoms:
             return out
         return bonds.counted(out, m, lambda b: len(self.substituents(b[2], b[3], old_index, part)))
 
-    def listed(self, old_index, m=None, part=None):
-        """The bonds that SHELXL names in the text of a bad group (`BONDS TO`): the ones that `neighbours` counts, and every bond to
-        an atom of another PART than the ones it counts, nearest first (it names them all, however far they are:
-        docs/findings/cif-inputs.md, 2.1)."""
-        counted = self.neighbours(old_index, m, part)
-        allowed = self.allowed(old_index, part)
-        if allowed is None:
-            return counted
-        others = [t for t in self.neighbours(old_index) if self.parts[t[2]] not in allowed]
-        return sorted(counted + others, key=lambda t: t[0])
+    def rotating_axis_warning(self, model, g, atom, op, axes):
+        """The line for an AFIX 7 or 8 (m = 0) that takanawa turns about the bond from its parent to op * x_atom where SHELXL may not
+        (None where it does the same).  SHELXL takes the nearest of the atoms bonded to the parent that are no H and no F, those of the
+        group among them (`axes`, nearest first).  Where there is none it does not turn the group, but for some orders of the atoms in
+        the file it turns one about a bond to F (docs/findings/cif-inputs.md, 2.7)."""
+        centre = self.position(g.pivot)
+        # (the atom can be a H atom, which the table does not have)
+        position = col(self.unit_cell.orthogonalize(op * model.xray_structure.scatterers()[atom].site))
+        length = (position - centre).length()
+        same = [t for t in axes if t[2] == atom and (t[1] - position).length() <= EQUIVALENT]
+        rivals = [t for t in axes if t not in same]
+        if not axes:
+            shelxl = "SHELXL may not turn it"
+        elif same and not (rivals and rivals[0][0] < length + AXIS_TIE):
+            return None
+        else:
+            shelxl = "SHELXL about the bond to %s" % _names(model, rivals[:1], self)
+        taken = _names(model, [(length, position, atom, op)], self if atom in self.new else None)
+        return ROTATING_WARNING % (g.mn, display_name(model.ins.atoms[g.pivot]), g.line,
+                                   "turns the group about the bond to %s" % taken, shelxl)
+
+    def idle_axis_warning(self, model, g):
+        """The line for an AFIX 7 or 8 that takanawa does not turn although its parent is bonded to F atoms (and H atoms), which SHELXL
+        turns about one of them for some orders of the atoms (None where the parent has no bond to F)."""
+        fluorine = [t for t in self.neighbours(g.pivot)
+                    if t[2] not in g.atoms and model.xray_structure.scatterers()[t[2]].element_symbol() == 'F']
+        if not fluorine:
+            return None
+        return ROTATING_WARNING % (g.mn, display_name(model.ins.atoms[g.pivot]), g.line, "does not turn the group",
+                                   "SHELXL may turn it about the bond to %s" % _names(model, fluorine[:1], self))
+
+    def listed(self, old_index):
+        """The bonds that SHELXL names in the text of a bad group (`BONDS TO`): all of them, whatever the AFIX counts of them and
+        whatever their PART, nearest first (docs/findings/cif-inputs.md, 2.1 and 2.7)."""
+        return self.neighbours(old_index)
 
     def is_equivalent(self, bond):
         """Whether a bond of `neighbours` or `substituents` (the atom is the fourth item's operation of the atom in the asymmetric unit)
@@ -244,6 +312,9 @@ def _names(model, neighbours, heavy=None):
 # PART (docs/findings/cif-inputs.md, 2.1, 2.1.2 and 2.1.5): with n = 3, 4 (the X-H distance) and, for the groups with a torsion angle
 # (torsion_axis.ROTATING_M), 7 and 8.  The other AFIX were not tried.
 MULTIPART_M = (1, 2, 3, 4, 8, 9, 13, 14, 16)
+# the warning for an AFIX 7 or 8 (m = 0) that SHELXL may turn about another bond than takanawa, or where only one of the two turns it
+# (`HeavyAtoms.rotating_axis_warning`, `idle_axis_warning`)
+ROTATING_WARNING = "Warning: AFIX %d on %s (line %d): takanawa %s, %s; the results may differ from SHELXL's"
 # the warning for a group whose torsion angle may be turned about another of its parent's bonds by SHELXL than by takanawa
 # (torsion_axis.turning_groups)
 AXIS_WARNING = ("Warning: AFIX %d on %s (line %d): the shortest bonds of %s (to %s) are equally long; the torsion angle is turned about "
@@ -321,7 +392,7 @@ def check_riding_groups(model, heavy=None):
     if no_place:
         raise ShelxMessages(
             [OpenStars("BAD AFIX%4d  CONNECTIVITY OR PART NUMBERS: %s BONDS TO %s" % (
-                g.mn, display_name(atoms[k.pivot]), _names(model, heavy.listed(k.pivot, g.m, heavy.group_part(g.atoms)), heavy)))
+                g.mn, display_name(atoms[k.pivot]), _names(model, heavy.listed(k.pivot), heavy)))
              for g, k in no_place] + [TERMINATING])
     # a group in PART n counts the bonds of its parent to the atoms of PART 0 and PART n (HeavyAtoms.neighbours); the atoms
     # that a message names are all the bonds of the parent, whichever their PART (docs/findings/cif-inputs.md, 2.1)
@@ -331,9 +402,16 @@ def check_riding_groups(model, heavy=None):
     skip = {id(g) for g, _ in unverified}
     model.riding_conformers = {i: counting[id(g)][0] for g in groups for i in g.atoms
                                if counting[id(g)][0] is not None and id(g) not in skip}
-    # the groups of a parent that has a bond left out are given the bonds that they count: smtbx's table has the bonds of all of them
-    parents = {g.pivot for g in groups if counting[id(g)][2]}
-    counting_only(model.constraints, {tuple(sorted(g.atoms)): [(t[2], t[3]) for t in found[id(g)]] for g in groups if g.pivot in parents})
+    # the groups of a parent that has a bond left out are given the bonds that they count: smtbx's table has the bonds of all of them.
+    # Where CONN, BIND or FREE have edited any bond, every group is given its bonds.  smtbx's table is symmetric and SHELXL's is not:
+    # a bond that the group of one atom does not count is gone from the row of the atom at its other end too (`bonds.prune`), so every
+    # group is also given the bonds of its parent that it needs, and the groups oriented by the bonds of X the row of X
+    # (docs/findings/cif-inputs.md, 2.7)
+    parents = {g.pivot for g in groups if heavy.edited or counting[id(g)][2]}
+    needed = {tuple(sorted(g.atoms)): [(t[2], t[3]) for t in found[id(g)]] for g in groups}
+    given = {tuple(sorted(g.atoms)): needed[tuple(sorted(g.atoms))] for g in groups if g.pivot in parents}
+    rows = {tuple(sorted(g.atoms)): {x: heavy.row(x) for x in {t[2] for t in found[id(g)]}} for g in groups if g.m in (3, 9)}
+    counting_only(model.constraints, given, needed, rows)
     turning, tied = torsion_axis.turning_groups([g for g in groups if id(g) not in skip], heavy, found)
     model.turning = tuple(turning)
     model.axis_warnings = tuple(AXIS_WARNING % (g.mn, display_name(atoms[g.pivot]), g.line, display_name(atoms[g.pivot]),
@@ -346,8 +424,13 @@ def check_riding_groups(model, heavy=None):
         name = display_name(atoms[g.pivot])
         if id(g) in skip:
             continue
-        if g.m in (3, 8, 12) and len(nb) != 1 and not (g.m == 8 and not nb):
-            # an OH group with no bonded atom is a bad AFIX group like the others below
+        if g.m in (3, 8, 13, 14) and not nb:
+            # with no bonded atom, SHELXL says NOT BONDED of a group without coordinates and calls one with them a bad AFIX group
+            # like the others below (docs/findings/cif-inputs.md, 2.7)
+            if hfix.has_no_coordinates([atoms[i] for i in g.atoms]):
+                raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % name], reading=True)
+            continue
+        if g.m in (3, 8, 12) and len(nb) != 1:
             if not nb:
                 raise ShelxMessages(["%s NOT BONDED TO SUITABLE ATOM FOR AFIX" % name],
                                     reading=True)
@@ -379,6 +462,8 @@ def check_riding_groups(model, heavy=None):
             lines.append(OpenStars("UNSUITABLE AFIX HYDROGENS FOLLOW %s" % name))
             continue
         need = {1: (3,), 2: (2,), 4: (2,), 8: (1,), 9: (1,), 15: (4, 5), 16: (1,)}.get(g.m)
+        if g.m in (3, 13, 14) and not nb:
+            need = (1,)
         wrong = (len(nb) not in need) if need else False
         if g.m in (3, 9) and not wrong and nb and not (g.m == 3 and (g.n in (7, 8) or hfix.has_no_coordinates([atoms[i] for i in g.atoms]))):
             # the plane of =CH2 (and the staggering of a CH3 with coordinates) is that of the atom X bonded to it and a substituent of X that
@@ -387,7 +472,7 @@ def check_riding_groups(model, heavy=None):
                      or heavy.is_equivalent(nb[0]))
         if wrong:
             lines.append(OpenStars("BAD AFIX%4d  CONNECTIVITY OR PART NUMBERS: %s BONDS TO %s"
-                                   % (g.mn, name, _names(model, heavy.listed(g.pivot, g.m, heavy.group_part(g.atoms)), heavy))))
+                                   % (g.mn, name, _names(model, heavy.listed(g.pivot), heavy))))
     if lines:
         raise ShelxMessages(lines + [TERMINATING])
     # SHELXL itself fails (a crash, no listing, exit code 139) on HFIX 13n and 14n (n = 0, 1, 2, 3, 4, 7, 8: each of the 14 was tried,
@@ -401,7 +486,7 @@ def check_riding_groups(model, heavy=None):
         raise Refused(["takanawa has not verified the riding hydrogen atoms of %s (AFIX %d, line %d%s) on a parent that is bonded to "
                        "atoms of different PARTs (%s): %s" % (display_name(atoms[g.pivot]), g.mn, g.line,
                                                               ", PART %d" % heavy.group_part(g.atoms) if heavy.group_part(g.atoms) else "",
-                                                              " ".join(_names(model, heavy.listed(g.pivot, g.m), heavy).split()), reason)
+                                                              " ".join(_names(model, heavy.listed(g.pivot), heavy).split()), reason)
                        for g, reason in unverified])
     return heavy
 
@@ -599,6 +684,8 @@ def _turn_from_staggered(model, constraint, group):
         rotating=True, stretching=group.n == 8, bond_length=constraint.bond_length, pivot=constraint.pivot)
     turning.constrained_site_indices = tuple(constraint.constrained_site_indices)
     turning.counted_bonds = constraint.counted_bonds
+    turning.needed_bonds = constraint.needed_bonds
+    turning.other_rows = constraint.other_rows
     for k, existing in enumerate(model.constraints):
         if existing is constraint:
             model.constraints[k] = turning

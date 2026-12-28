@@ -8,7 +8,8 @@ import weakref
 import smtbx.refinement.constraints as smtbx_constraints
 import smtbx.refinement.constraints.geometrical.all as smtbx_geometrical
 import smtbx.refinement.constraints.geometrical.hydrogens as smtbx_hydrogens
-from smtbx.refinement.constraints.rigid import rigid_pivoted_rotatable_group, rigid_rotatable_expandable_group
+from smtbx.refinement.constraints.rigid import (
+    rigid_pivoted_rotatable_group, rigid_riding_expandable_group, rigid_rotatable_expandable_group)
 
 from . import orientation
 from .pairs import operations
@@ -27,7 +28,7 @@ def _keep_listed(constraint, parameters):
 def listed_parameters(constraint):
     """{name in SHELXL's table of the parameters: the independent scalar} of a group that turns or sizes itself
     (rigid_rotatable_expandable_group_listed: size, rotX, rotY, rotZ; rigid_pivoted_rotatable_group_with_symmetry:
-    tors, dist), or None."""
+    tors, dist; rigid_riding_group_without_axis: dist), or None."""
     try:
         return _LISTED.get(constraint)
     except TypeError:       # a constraint that is not hashable or not weakly referenceable has no entry
@@ -91,6 +92,24 @@ class rigid_rotatable_expandable_group_listed(rigid_rotatable_expandable_group):
             reparametrisation.add_new_site_proxy_parameter(param, i, j)
             reparametrisation.asu_scatterer_parameters[j].site = param
         _keep_listed(self, {"size": size, "rotX": alpha, "rotY": beta, "rotZ": gamma})
+
+
+class rigid_riding_group_without_axis(rigid_riding_expandable_group):
+    """AFIX n=7/8 with m=0 on a parent that is bonded to nothing: SHELXL does not turn the group, which rides on its parent
+    (and, with n = 8, changes its distance from it, SHELXL's `dist`).  SHELXL still counts the torsion angle, and lists it with
+    the value 0 and the esd 9.99999 (docs/findings/cif-inputs.md, 2.7: `ShelxModel.idle_torsions`)."""
+
+    def add_to(self, reparametrisation):
+        _ = smtbx_constraints
+        scatterers = reparametrisation.structure.scatterers()
+        pivot_sp = reparametrisation.add_new_site_parameter(self.pivot)
+        size = reparametrisation.add(_.independent_scalar_parameter, value=1, variable=self.sizeable)
+        group = tuple(scatterers[i] for i in self.indices)
+        param = reparametrisation.add(_.rigid_riding_expandable_group, pivot=pivot_sp, size=size, scatterers=group)
+        for i, j in enumerate(self.indices):
+            reparametrisation.add_new_site_proxy_parameter(param, i, j)
+            reparametrisation.asu_scatterer_parameters[j].site = param
+        _keep_listed(self, {"dist": size})
 
 
 class rigid_pivoted_rotatable_group_with_symmetry(rigid_pivoted_rotatable_group):
@@ -307,45 +326,91 @@ _REPLACEMENTS = {
 
 
 class _counting_only:
-    """A riding group that is given the bonds of its parent that SHELXL counts for it (`counting_only`), in place of the ones that
-    smtbx's table and conformers give: `counted_bonds`, [(atom, operation)], or None for smtbx's own choice."""
+    """A riding group that is given the bonds that SHELXL takes (`counting_only`), where smtbx's table and conformers give others.
+    SHELXL's table has a row for each atom and smtbx's is symmetric: the pruning of the bonds that the parent of one group does not
+    count (`bonds.prune`) also takes them from the row of the atom at the other end.  So a group gets
+
+    - `counted_bonds`, [(atom, operation)]: the only bonds of its parent (None: smtbx's row);
+    - `needed_bonds`: the bonds of its parent that the group counts.  smtbx's row is left alone unless it has another number of them
+      (the group of the other atom pruned one), and then holds these.  (Two bonds that are equally long, of which a group counts one,
+      may be taken in either way by the two calculations of their lengths: smtbx's choice stays);
+    - `other_rows`, {atom: [(atom, operation)]}: the rows of X, from whose bonds a CH3 is staggered and a =CH2 is planar."""
 
     counted_bonds = None
+    needed_bonds = None
+    other_rows = None
 
     def add_to(self, reparametrisation):
-        if self.counted_bonds is None:
+        if self.counted_bonds is None and self.needed_bonds is None and self.other_rows is None:
             return super().add_to(reparametrisation)
         table = reparametrisation.pair_sym_table
-        reparametrisation.pair_sym_table = _RowOfParent(table, self.pivot, self.counted_bonds, reparametrisation.structure)
+        conformers = reparametrisation.connectivity_table.conformer_indices
+        own = set(self.constrained_site_indices)
+        mine = 0 if conformers is None else conformers[self.constrained_site_indices[0]]
+
+        def seen(j):        # the atoms of a row that smtbx takes for bonded ones (`hydrogens.add_to`)
+            return j not in own and (conformers is None or conformers[j] == 0 or mine == 0 or conformers[j] == mine)
+
+        reparametrisation.pair_sym_table = _EditedRows(table, self.pivot, self.counted_bonds, self.needed_bonds, self.other_rows,
+                                                        reparametrisation.structure, seen)
         try:
             return super().add_to(reparametrisation)
         finally:
             reparametrisation.pair_sym_table = table
 
 
-class _RowOfParent:
-    """smtbx's `pair_sym_table` with the row of the atom `pivot` holding only the bonds `counted` (atom, operation): the images of the
-    atoms are compared where they are now, so that two operations that give one image are one bond."""
+class _EditedRows:
+    """smtbx's `pair_sym_table` with the rows that a group takes (`_counting_only`).  The images of the atoms are compared where they are
+    now, so that two operations that give one image are one bond.  A row that already holds what is asked for is smtbx's own; the atoms
+    of a changed row are in the order of the atoms, as smtbx has them."""
 
-    def __init__(self, table, pivot, counted, structure):
-        self.table, self.pivot = table, pivot
-        unit_cell, scatterers = structure.unit_cell(), structure.scatterers()
-        self.row = {}
-        for j, ops in table[pivot].items():
-            site = scatterers[j].site
-            kept = [op for op in ops if any(k == j and unit_cell.distance(op * site, other * site) < 0.01 for k, other in counted)]
+    def __init__(self, table, pivot, counted, needed, others, structure, seen):
+        self.table = table
+        self.structure = structure
+        scatterers = structure.scatterers()
+
+        def hydrogen(j):
+            return scatterers[j].scattering_type in ("H", "D")
+
+        # the row of X is that of the input with its heavy atoms (and whatever hydrogen atoms smtbx has there)
+        self.rows = {atom: self._row(atom, bonds, hydrogen) for atom, bonds in (others or {}).items()}
+        if counted is not None:
+            self.rows[pivot] = self._row(pivot, counted, lambda j: False)
+        elif needed and sum(len(ops) for j, ops in table[pivot].items() if seen(j)) != len(needed):
+            self.rows[pivot] = self._row(pivot, needed, hydrogen)
+
+    def _row(self, atom, bonds, keep):
+        """The row of `atom`: smtbx's bonds to the atoms `keep` (by index) and those among `bonds`, and the other `bonds`."""
+        unit_cell, scatterers = self.structure.unit_cell(), self.structure.scatterers()
+
+        def same(j, a, b):
+            return unit_cell.distance(a * scatterers[j].site, b * scatterers[j].site) < 0.01
+
+        row = {}
+        for j, ops in self.table[atom].items():
+            kept = [op for op in ops if keep(j) or any(k == j and same(j, op, other) for k, other in bonds)]
             if kept:
-                self.row[j] = kept
+                row[j] = kept
+        for k, other in bonds:
+            ops = row.setdefault(k, [])
+            if not any(same(k, op, other) for op in ops):
+                ops.append(other)
+        return dict(sorted(row.items()))
 
     def __getitem__(self, i):
-        return self.row if i == self.pivot else self.table[i]
+        row = self.rows.get(i)
+        return self.table[i] if row is None else row
 
 
-def counting_only(constraints, counted):
-    """Give the riding groups of `constraints` the bonds `counted` ({the hydrogen atoms of a group, sorted: [(atom, operation)]})."""
+def counting_only(constraints, counted, needed=None, rows=None):
+    """Give the riding groups of `constraints` their bonds (`_counting_only`), each argument {the hydrogen atoms of a group, sorted:
+    ...}: `counted` and `needed` the bonds of the parent, [(atom, operation)], `rows` {atom X: its bonds}."""
     for constraint in constraints:
         if isinstance(constraint, _counting_only):
-            constraint.counted_bonds = counted.get(tuple(sorted(constraint.constrained_site_indices)))
+            key = tuple(sorted(constraint.constrained_site_indices))
+            constraint.counted_bonds = counted.get(key)
+            constraint.needed_bonds = (needed or {}).get(key)
+            constraint.other_rows = (rows or {}).get(key)
 
 
 @functools.cache

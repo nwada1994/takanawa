@@ -1,5 +1,7 @@
 # 結合表の調査と実装（step 13-2）
 
+（2026-12-28: riding の H と CONN、BIND、FREE の併用は通るようにした。`cif-inputs.md` §2.7。以下の「受け付けない」「HFIX は旧経路」は当時の記録。）
+
 2026-10-27、`stage2/bond-table`、main `89be88e` から。
 前半は初回と続行時の観測の履歴。現状と検証結果は末尾の「再開後の最終確認」を優先する。
 spec・plan・decisions は編集しない。

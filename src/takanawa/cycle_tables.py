@@ -226,6 +226,7 @@ class State:
         self.basf_fractions = tuple(SimpleNamespace(value=c.value) for c in r.basf_fractions)
         self.extinction = None if r.extinction is None else SimpleNamespace(value=r.extinction.value)
         self.swat = None if r.swat is None else SimpleNamespace(values=tuple(r.swat.values))
+        self._idle_torsions = r.idle_torsion_rows()
         free = r.model.free_variables
         self.model = SimpleNamespace(ins=r.model.ins, free_variables=None if free is None else list(free))
         self._osf_listed = None
@@ -235,6 +236,9 @@ class State:
 
     def su_scale(self):
         return self._su_scale
+
+    def idle_torsion_rows(self):
+        return self._idle_torsions
 
     def stored_structure(self):
         return self._structure
@@ -365,6 +369,9 @@ def cycle_tables(r, ls, step, linear=None):
     for number in range(2, len(fvar) + 1):
         if number not in carried:
             rows.append(((1, number, 0), "FVAR", str(number), fvar[number - 1], UNREFINED_FVAR_SU, 0.0, None, 0.0))
+    # the torsion angles that nothing moves (AFIX 7, 8 on a parent without a bond), with the value 0
+    for i, label in r.idle_torsion_rows():
+        rows.append(((5, i, _ATOM_ORDER["tors"]), "tors", label, 0.0, UNREFINED_FVAR_SU, 0.0, None))
     # the overall scale factor
     osf_row, cross, var_scale = _osf(r, ls, covariance, step, matrix, scale, signs)
     rows.append(((0, 0, 0), "OSF", "", osf_row[0], osf_row[1], osf_row[2], None, osf_row[3]))

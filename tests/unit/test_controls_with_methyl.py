@@ -1,5 +1,5 @@
 """FREE of the bond between a methyl group (AFIX 137) and its parent's neighbour: shelxl stops (TERMINATING BECAUSE OF BAD HFIX OR AFIX
-INSTRUCTIONS), and takanawa stops by the names (tests/shelxl/test_afix_rings_owner.py has the inputs that shelxl runs)."""
+INSTRUCTIONS), and takanawa stops with the same words (tests/shelxl/test_controls_riding.py compares them)."""
 import importlib.util
 import io
 import sys
@@ -27,7 +27,8 @@ def stops(tmp_path, restraint):
 
 def test_free_of_the_bond_of_the_methyl_group_stops_by_name(tmp_path):
     errors = stops(tmp_path, 'FREE C7_1 C1_1')
-    assert errors and 'C7_1' in errors[0] and 'CONN/BIND/FREE' in errors[0]
+    assert errors == ['** BAD AFIX 137  CONNECTIVITY OR PART NUMBERS: C7_1^a BONDS TO NO ATOMS',
+                      '** TERMINATING BECAUSE OF BAD HFIX OR AFIX INSTRUCTIONS **']
 
 
 def test_bind_of_two_methyl_groups_does_not_stop(tmp_path):

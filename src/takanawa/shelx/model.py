@@ -13,7 +13,8 @@ from smtbx.refinement.constraints.rigid import rigid_riding_expandable_group
 
 from . import bonds, dispersion_table, sfac
 from .constraints import (
-    bonded_atoms, rigid_pivoted_rotatable_group_with_symmetry, rigid_rotatable_expandable_group_listed)
+    bonded_atoms, rigid_pivoted_rotatable_group_with_symmetry, rigid_riding_group_without_axis,
+    rigid_rotatable_expandable_group_listed)
 
 # Atoms closer than this to one of their own symmetry equivalents are put on
 # the special position.  iotbx's default of 0.5 A snapped a riding H 0.18 A from
@@ -86,6 +87,9 @@ class ShelxModel:
     # the groups with a torsion angle whose parent has bonds that they do not count (torsion_axis.TurningGroup): where one of these bonds
     # is the nearest of the parent, SHELXL takes the derivative of the angle from a turn about it
     turning: tuple = ()
+    # the first atom of each AFIX 7 or 8 whose parent is bonded to nothing: its torsion angle is a parameter that SHELXL counts and that
+    # nothing moves (`add_group_constraints`)
+    idle_torsions: list = field(default_factory=list)
     # a line for each torsion angle whose axis takanawa takes by its own rule, the bonds of the parent being equally long
     axis_warnings: tuple = ()
 
@@ -125,6 +129,11 @@ class ShelxModel:
         return connectivity.build(self.ins, self.xray_structure)
 
 
+# A: with CONN, BIND or FREE, the atom that an AFIX 7 or 8 (m = 0) turns about must be this much nearer than every other bonded one
+ROTATING_AXIS_MARGIN = 0.01
+# A: two bonds that differ by less are equally long for the axis of an AFIX 7 or 8, where the choice is that of the rounding (a bond
+# that another group pruned is given back where it is no further than that than the bonds left: `_bonds_to_turn_about`)
+AXIS_TIE = 0.001
 # AFIX m for which smtbx has a riding-hydrogen geometry
 RIDING_H_AFIX_M = {1, 2, 3, 4, 8, 9, 13, 14, 15, 16}
 RIDING_H_CONSTRAINTS = {
@@ -216,8 +225,37 @@ def apply_dispersion(xray_structure, disp, disp_defaults, wavelength, notes, sou
     return disp
 
 
-def add_group_constraints(model, groups):
-    """Constraints for AFIX groups other than riding hydrogens."""
+def _bonds_to_turn_about(model, g, candidates, axes):
+    """The atoms that an AFIX 7 or 8 (the group `g`, m = 0) can turn about, [(atom, operation)], from the bonds of smtbx's row of the
+    parent (`candidates`) and those of SHELXL that are not F (`axes`, of `HeavyAtoms.neighbours`: nearest first).  SHELXL never turns
+    about a hydrogen atom: of hydrogen and fluorine atoms only, it does not turn the group.  And smtbx's row has lost the bonds that the
+    group of the other atom does not count (`bonds.prune`): one that is no atom of the group is given back, where it is not further (by
+    AXIS_TIE) than every bond of the row that is not to F.  Where the only bonds outside the group are to H atoms and SHELXL turns about
+    an atom of the group (CHCl3 written as such a group), takanawa keeps the bonds to the H atoms."""
+    xs = model.xray_structure
+    scatterers, uc = xs.scatterers(), xs.unit_cell()
+
+    def site(j, op):
+        return op * scatterers[j].site
+
+    others = [(j, op) for j, op in candidates if scatterers[j].scattering_type not in ('H', 'D')]
+    if not axes:
+        return [] if len(others) < len(candidates) else others
+    if len(others) > 1:
+        return others
+    nearest = min((uc.distance(scatterers[g.pivot].site, site(j, op)) for j, op in others
+                   if scatterers[j].element_symbol() != 'F'), default=None)
+    given = list(others)
+    for distance, _, j, op in axes:
+        if (j not in g.atoms and (nearest is None or distance < nearest + AXIS_TIE)
+                and not any(k == j and uc.distance(site(j, op), site(j, other)) < 0.01 for k, other in others)):
+            given.append((j, op))
+    return given or candidates
+
+
+def add_group_constraints(model, groups, heavy=None):
+    """Constraints for AFIX groups other than riding hydrogens.  `heavy`: the model's hydrogens.HeavyAtoms, whose bonds are those that
+    CONN, BIND and FREE edit, or None."""
     scatterers = model.xray_structure.scatterers()
     connectivity = None
     for g in groups:
@@ -243,9 +281,44 @@ def add_group_constraints(model, groups):
             model.constraints.append(rigid_riding_expandable_group(
                 center=g.pivot, ind_sequence=tuple(g.atoms), sizeable=g.sizeable))
         elif g.kind == "rotating":
-            if connectivity is None:
-                connectivity = model.connectivity_table()
-            candidates = bonded_atoms(connectivity, g.pivot, set(g.atoms))
+            # SHELXL turns the group about the bond from the parent to the nearest atom bonded to it that is not F, the atoms of the group
+            # among them, and does not turn it where there is none; takanawa turns about no atom of the group, and says so where the two
+            # may differ (docs/findings/cif-inputs.md, 2.7)
+            # `HeavyAtoms` has no H atom: a group whose parent is one takes the bond of smtbx's row
+            around = heavy if heavy is not None and g.pivot in heavy.new else None
+            axes = [] if around is None else [t for t in around.neighbours(g.pivot) if scatterers[t[2]].element_symbol() != 'F']
+            if around is not None and g.pivot in around.edited:
+                # (the table that CONN, BIND and FREE edit).  Atoms of the group among the bonded ones: the one other atom, if there is
+                # just one
+                outside = [t for t in axes if t[2] not in g.atoms]
+                why = None
+                if len(outside) == 1 and len(axes) > 1:
+                    candidates = [(t[2], t[3]) for t in outside]
+                elif axes and axes[0][2] in g.atoms:
+                    why = 'the nearest atom bonded to it that is not F is %s of the group' % scatterers[axes[0][2]].label
+                elif len(axes) > 1 and axes[1][0] - axes[0][0] < ROTATING_AXIS_MARGIN:
+                    why = 'the two nearest atoms bonded to it that are not F, %s and %s, are within %g A of the same distance' % (
+                        scatterers[axes[0][2]].label, scatterers[axes[1][2]].label, ROTATING_AXIS_MARGIN)
+                else:
+                    candidates = [(t[2], t[3]) for t in axes[:1]]
+                if why:
+                    model.unsupported.append('takanawa has not verified AFIX %d on %s (line %d) with CONN, BIND or FREE where %s'
+                                             % (g.mn, scatterers[g.pivot].label, g.line, why))
+                    continue
+            else:
+                if connectivity is None:
+                    connectivity = model.connectivity_table()
+                candidates = bonded_atoms(connectivity, g.pivot, set(g.atoms))
+                if around is not None:
+                    candidates = _bonds_to_turn_about(model, g, candidates, axes)
+            if not candidates and around is not None and not axes:
+                warning = around.idle_axis_warning(model, g)
+                if warning:
+                    model.axis_warnings += (warning,)
+                model.constraints.append(rigid_riding_group_without_axis(
+                    center=g.pivot, ind_sequence=tuple(g.atoms), sizeable=g.sizeable))
+                model.idle_torsions.append(g.atoms[0])
+                continue
             if len(candidates) != 1:
                 raise ValueError(
                     "AFIX %d at line %d: %s must be bonded to exactly one other "
@@ -253,6 +326,9 @@ def add_group_constraints(model, groups):
                         g.mn, g.line, scatterers[g.pivot].label,
                         [(scatterers[j].label, str(op)) for j, op in candidates]))
             (j, op), = candidates
+            warning = None if around is None else around.rotating_axis_warning(model, g, j, op, axes)
+            if warning:
+                model.axis_warnings += (warning,)
             model.constraints.append(rigid_pivoted_rotatable_group_with_symmetry(
                 pivot=g.pivot, pivot_neighbour=j, pivot_neighbour_op=op,
                 ind_sequence=tuple(g.atoms), sizeable=g.sizeable, rotatable=True))

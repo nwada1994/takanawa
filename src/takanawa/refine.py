@@ -39,7 +39,7 @@ from . import stats as stats_module
 from .normal_eqns import _refuse_unsupported_corrections, data_normal_equations
 from .linear_constraints import site_transform, u_transform
 from .shelx import torsion_axis
-from .shelx.constraints import PlainConnectivity, listed_parameters
+from .shelx.constraints import PlainConnectivity, listed_parameters, rigid_rotatable_expandable_group_listed
 from .shelx.write_res import WGHT_F_TOLERANCE
 
 
@@ -1249,11 +1249,16 @@ class Refinement:
 
     @property
     def n_parameters(self):
-        """Refined parameters including the scale factor and the free variables that carry no
-        parameter of their own (as SHELXL counts; D64)."""
+        """Refined parameters including the scale factor and the parameters that nothing moves (as SHELXL counts; D64)."""
         n = (self.reparametrisation.n_independents if self._linear_transform is None
              else self._linear_transform.matrix.shape[1])
-        return n + 1 + self.n_unused_free_variables
+        return n + 1 + self.n_idle_parameters
+
+    @property
+    def n_idle_parameters(self):
+        """The parameters that SHELXL counts and lists that have no independent parameter here, with a shift of 0: the free variables
+        that carry no parameter, and the torsion angles of the AFIX 7 and 8 on a parent without a bond."""
+        return self.n_unused_free_variables + len(self.model.idle_torsions)
 
     @property
     def n_parameters_counted(self):
@@ -1975,9 +1980,9 @@ class Refinement:
         actual_ratio = step / (np.sqrt(variance) * self.su_scale())
         names = self._parameter_names()
         index = int(np.argmax(np.abs(actual_ratio))) if actual_ratio.size else 0
-        summary = {'terms': len(actual_ratio) + self.n_unused_free_variables,
+        summary = {'terms': len(actual_ratio) + self.n_idle_parameters,
                    'mean_shift_over_su': float(np.sum(np.abs(actual_ratio)) /
-                    (len(actual_ratio) + self.n_unused_free_variables)),
+                    (len(actual_ratio) + self.n_idle_parameters)),
                    'max_shift_over_su': float(abs(actual_ratio[index])),
                    'max_shift_signed': float(actual_ratio[index]) * cycle_tables.display_sign(
                        names[self._linear_keep[index]][0]),
@@ -2115,6 +2120,10 @@ class Refinement:
             self._labels = display_labels(self.model.ins)
         return self._labels
 
+    def idle_torsion_rows(self):
+        """(atom, its name as listed) of the torsion angles that nothing moves (`ShelxModel.idle_torsions`)."""
+        return [(i, self._display_labels()[i]) for i in self.model.idle_torsions]
+
     def _moves(self, before):
         """Largest move of an atom (Angstrom) and largest change of its Ueq
         since `before` (listing: 'Max. shift', 'Max. dU').  A riding H has no
@@ -2147,17 +2156,17 @@ class Refinement:
         not among them: smtbx solves the scale apart; `_make_cycle_tables` adds it for the listing."""
         x = ls.step()
         if x.size() == 0:
-            return {"terms": self.n_unused_free_variables, "mean_shift_over_su": None, "max_shift_over_su": None,
+            return {"terms": self.n_idle_parameters, "mean_shift_over_su": None, "max_shift_over_su": None,
                     "max_shift_signed": None, "max_shift_parameter": ("", "")}
         esd = (ls.approximate_variances() if self.ls.cg_system is not None      # (no listing line of CGLS has it)
                else ls.covariance_matrix().matrix_packed_u_diagonal())
         ratio = x / (flex.sqrt(esd) * self.su_scale() / ls._scale)
         absolute = flex.abs(ratio)
         i = flex.max_index(absolute)
-        # SHELXL's mean also divides by the unused free variables, whose shift is 0
+        # SHELXL's mean also divides by the unused free variables and the other parameters that nothing moves, whose shift is 0
         # (docs/findings/unused-fvar.md)
-        return {"terms": absolute.size() + self.n_unused_free_variables,
-                "mean_shift_over_su": flex.sum(absolute) / (absolute.size() + self.n_unused_free_variables),
+        return {"terms": absolute.size() + self.n_idle_parameters,
+                "mean_shift_over_su": flex.sum(absolute) / (absolute.size() + self.n_idle_parameters),
                 "max_shift_over_su": absolute[i],
                 "max_shift_signed": ratio[i] * cycle_tables.display_sign(self._parameter_names()[i][0]),
                 "max_shift_parameter": self._parameter_names()[i]}
@@ -2245,7 +2254,7 @@ class Refinement:
         for c in self.constraints:
             listed = listed_parameters(c)
             if listed:
-                first = c.pivot if hasattr(c, "pivot_neighbour") is False else c.indices[0]
+                first = c.pivot if isinstance(c, rigid_rotatable_expandable_group_listed) else c.indices[0]
                 for name, parameter in listed.items():
                     if parameter.index >= 0:
                         group_parameters[parameter.index] = (name, first)

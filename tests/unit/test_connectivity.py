@@ -3,6 +3,7 @@ from dataclasses import replace
 
 import pytest
 from takanawa.shelx import build, connectivity, insfile, policy, restraints, write_res
+from takanawa.shelx.constraints import rigid_pivoted_rotatable_group_with_symmetry
 
 HEADER = ('TITL graph\nCELL .71073 14 15 16 90 90 90\n'
           'LATT -1\nSFAC C H\nUNIT 6 1\nFVAR 1\n')
@@ -349,27 +350,41 @@ def test_simu_guard_checks_the_full_pair_set_even_for_noop_control():
     assert not model('SIMU .004 .008 2').unsupported
 
 
-def test_hfix_with_controls_that_change_the_bonds_of_a_parent_is_guarded():
-    # shelxl places the hydrogen atoms with the table that these edit, takanawa with the table of smtbx
-    m = model('HFIX 33 C1\nFREE C1 C2')
-    assert any('CONN/BIND/FREE with riding or idealised' in s for s in m.unsupported)
-    assert any('C1' in s and 'C2' in s for s in m.unsupported)
+def test_hfix_places_the_hydrogen_atoms_with_the_edited_table():
+    # C1 has one bond (to C2); freeing it leaves C1 with none: SHELXL's words
+    with pytest.raises(insfile.ShelxMessages, match='C1 NOT BONDED TO SUITABLE ATOM FOR AFIX'):
+        model('HFIX 33 C1\nFREE C1 C2')
 
 
 @pytest.mark.parametrize('control', ['CONN 12 C1', 'FREE C4 C5', 'CONN 2 C5'])
 def test_hfix_with_controls_that_leave_the_bonds_of_the_parents_alone_is_accepted(control):
     # C1 and its neighbours keep their bonds (the edit is further off, or no edit at all)
     m = model('HFIX 33 C1\n' + control)
-    assert not any('CONN/BIND/FREE' in s for s in m.unsupported)
+    assert not any('CONN' in s for s in m.unsupported)
 
 
 @pytest.mark.parametrize('mn', [7, 8])
-@pytest.mark.parametrize('control', ['CONN 0 O1', 'FREE CO1 O1', 'BIND CO1 O2'])
-def test_rotating_axis_with_controls_cannot_silently_use_old_connectivity(mn, control):
+@pytest.mark.parametrize('control', ['CONN 0 O1', 'FREE CO1 O1'])
+def test_rotating_axis_without_a_bond_of_the_pivot_is_not_turned(mn, control):
+    # SHELXL goes on without turning the group, whose torsion angle it counts all the same (docs/findings/cif-inputs.md, 2.7)
     from test_build import RES
     text = RES.replace('AFIX 7\n', f'AFIX {mn}\n').replace('HKLF 4', 'RESI 0\n'+control+'\nHKLF 4')
     m = build.build(text)
-    assert any('AFIX 7/8 rotation axes' in message for message in m.unsupported)
+    assert not any('AFIX' in message for message in m.unsupported)
+    assert len(m.idle_torsions) == 1
+    assert not any(isinstance(c, rigid_pivoted_rotatable_group_with_symmetry) for c in m.constraints)
+
+
+@pytest.mark.parametrize('mn', [7, 8])
+@pytest.mark.parametrize('control', ['BIND CO1 O2', 'BIND O1 O2'])
+def test_rotating_axis_with_an_added_bond_turns_about_the_nearest_atom(mn, control):
+    # SHELXL turns about the bond to the nearest atom (CO1), whatever a BIND adds further off
+    from test_build import RES
+    text = RES.replace('AFIX 7\n', f'AFIX {mn}\n').replace('HKLF 4', 'RESI 0\n'+control+'\nHKLF 4')
+    m = build.build(text)
+    assert not any('AFIX' in message for message in m.unsupported)
+    group = next(c for c in m.constraints if isinstance(c, rigid_pivoted_rotatable_group_with_symmetry))
+    assert m.ins.atoms[group.pivot_neighbour].name.upper() == 'CO1'
 
 
 def test_forward_eqiv_works_and_redefinition_cannot_be_silently_overwritten():

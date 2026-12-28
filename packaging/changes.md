@@ -15,6 +15,11 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 **Corrected: 0.5.0 gave another result than SHELXL without a message.** Run a structure again if it has one of these:
 
 - `EXYZ` with the first atom in a general position and another atom written on a special position (or within 0.2 Å of one) with the sof 11.0: 0.5.0 gave that atom the sof 1. It now gets the sof of the position where it is written, as in SHELXL (10.5 on a mirror plane).
+- A CH3 or =CH2 (HFIX or AFIX 33, 93) whose neighbour X has a substituent that another riding group does not count the bond to: another substituent was taken, and the H atoms were off (0.05 Å in the structure that was tried, up to 0.14 Å). Other inputs of this kind stopped with `InvalidConstraint ... bad connectivity`; they run now.
+- `CONN`, `BIND` or `FREE` that change the bonds of the atom X next to the parent of an `HFIX 137` (or `AFIX 137`): the H atoms took each other's names.
+- AFIX 153 (BH of a boron cage) where the riding group of a neighbour does not count one of the five bonds: the H atom was placed by the other four, about 1.1 Å off.
+- An AFIX 7 or 8 of H or F atoms on a parent whose only other bond goes to a free H atom (CHF3 written as such a group) was turned about that bond; SHELXL does not turn it, and takanawa no longer does.
+- An AFIX 7 or 8 on a parent with a free H atom and a bond that the riding group of the other atom does not count was turned about the bond to the H atom; it is now turned about the other bond.
 - Reflections with sin(theta) > 1 for the wavelength of CELL: they were used; they are now rejected, as in SHELXL, with a warning that gives their number.
 - HKLF 5 where the last observation is left out (OMIT, SHEL): the resolution in the header of the .fcf now counts the component lines that are left over, as SHELXL does.
 - `HKLF` with a negative sm: the sigmas were used with their negative sign; they are now taken by their size.
@@ -40,6 +45,8 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 
 **A fixed or free-variable isotropic U of an atom on a special position** (as `10.05` or `21.0`) is now taken. For an anisotropic U it still stops.
 
+**`CONN`, `BIND` and `FREE` with riding hydrogen atoms** are taken: the hydrogen atoms, and the groups that turn about a bond (AFIX 7, 8), are placed with the edited connectivity table, as in SHELXL (0.5.0 stopped where an edit changed the bonds of a parent). Where SHELXL stops, takanawa stops with its words. The text of `BAD AFIX` now names every bond of the parent, as SHELXL does. AFIX 7 and 8 also run with a `BIND m n` of PART numbers, on a parent without a bond, where the group is not turned, as in SHELXL, and for a methyl of two PARTs written as two such groups. Where SHELXL would turn such a group about another bond (an SO3, PO3 or CHCl3 written as AFIX 7, or a parent bonded to F atoms only), takanawa keeps its own and says so in a warning.
+
 **Also accepted now:** `SFAC` with the coefficients of the scattering factor (the long form, used for electron diffraction), also mixed with the short form. A line whose factor at θ = 0 is 0 or less, a name that is not an element and a covalent radius of 0 or less stop with a message. A refinement in which no parameter of an atom is refined (only the scale factor, with or without `EXTI` or `BASF`) runs; it stopped with `max() argument is an empty array`.
 
 **Now stops, as SHELXL does** (0.5.0 went on):
@@ -52,7 +59,7 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 - A name without a residue number on a line with `_0`, and an element on `CHIV`.
 - `CONN` with `$El` before or after `>` (`C1 > $C`, `$C > C3`), and with a range whose start is not found (`H1 > C3` for an H atom, `CONN_0 0 C1 > C3`).
 
-**Also stops now:** a `CONN` without a suffix that finds its atom in a residue (0.5.0: no match, and the line did nothing) and changes the bonds of the parent of a riding H atom. This is not supported yet.
+**Also stops now:** an AFIX 7 or 8 on a parent with two bonds of which the riding group of the other atom does not count the shorter one (0.5.0 turned the group about the longer one without a message).
 
 **Faster:** restraint lines without atom names in structures with many residues (with 1000 residues and 10000 atoms, about 1 s less for each such line).
 

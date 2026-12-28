@@ -219,7 +219,7 @@ def test_the_state_of_a_cycle_does_not_follow_the_refinement():
     r = SimpleNamespace(_parameter_names=lambda: (("x", "1"),), _parameter_owner=((0, "x"),), _lever_arm={1: 2.0}, su_scale=lambda: 1.5,
                         stored_structure=lambda: structure, free_variables=lambda: {2: 0.5}, free_variable_gradients=lambda: {2: [1.0]},
                         basf_fractions=[Free(0.25)], extinction=Free(0.01), swat=SimpleNamespace(values=[1.0, 2.0]),
-                        model=SimpleNamespace(ins="ins", free_variables=[1.0, 0.5], xray_structure=structure))
+                        idle_torsion_rows=lambda: [(3, "H3A")], model=SimpleNamespace(ins="ins", free_variables=[1.0, 0.5], xray_structure=structure))
     state = cycle_tables.State(r)
     r.basf_fractions[0].value = 0.75
     r.extinction.value = 0.5
@@ -227,7 +227,7 @@ def test_the_state_of_a_cycle_does_not_follow_the_refinement():
     r._lever_arm[1] = 5.0
     assert state.basf_fractions[0].value == 0.25 and state.extinction.value == 0.01 and state.model.free_variables == [1.0, 0.5]
     assert state._lever_arm == {1: 2.0} and state.su_scale() == 1.5 and state.free_variables() == {2: 0.5}
-    assert state.stored_structure() is not structure and Structure.copied == 1
+    assert state.stored_structure() is not structure and Structure.copied == 1 and state.idle_torsion_rows() == [(3, "H3A")]
 
 
 def occupancy_jacobian_by_unit_vectors(r):
@@ -444,3 +444,17 @@ def test_the_state_of_a_cycle_that_cannot_be_kept_is_the_warning_of_the_tables(t
     code_plain, screen_plain, lst_plain, res_plain = run_job(tmp_path / "plain", flags={"gpu": True, "t": 2})
     assert code_plain == 0 and same_res(res, res_plain)
     assert steady(lst) == steady(lst_plain) and steady(screen) == steady(screen_plain)
+
+
+@needs_cpu_kernel
+def test_a_torsion_angle_that_nothing_moves_is_listed_with_the_hand_over(tmp_path, monkeypatch, fake):
+    """AFIX 7 on a parent without a bond: the rows of the tables are the same from the snapshot (`cycle_tables.State`)."""
+    from test_riding_controls import run_job as run_group, turning_group
+    monkeypatch.setattr(gpu, "SMALL", 1.0)
+    snapshots = []
+    state = cycle_tables.State
+    monkeypatch.setattr(cycle_tables, "State", lambda r: snapshots.append(r) or state(r))
+    lst, screen = run_group(tmp_path, turning_group(), ["CONN 0 C1"], cycles=4, threads=2, flags={"gpu": True, "t": 2})
+    rows = [" ".join(row.split()) for row in lst.splitlines() if " tors H1A" in row]
+    assert snapshots and len(rows) == 4 and all(row.endswith("0.00000 9.99999 0.000 tors H1A") for row in rows), screen
+    assert "could not be made" not in lst + screen

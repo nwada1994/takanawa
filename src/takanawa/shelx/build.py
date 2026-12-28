@@ -292,34 +292,6 @@ def _restraints_on_one_site(ins, xs, model):
     return sorted(messages)
 
 
-def _controls_reach_riding(ins, xs, groups):
-    """Labels of the atoms whose neighbours CONN, BIND and FREE change and that a riding or idealised group uses.
-
-    A group uses the neighbours of its parent, and for AFIX m = 3, 8 and 9 (the staggered CH3, OH and =CH2, which are placed
-    against the other bonds of the neighbour X) those of X too.  A `BIND m n` of two PART numbers is no change to a riding group:
-    the groups count the bonds that it makes themselves (bonds.add_bound, bonds.allowed_parts).  It is one for the axis of an AFIX
-    with m = 0 (n = 7, 8), for which it was not compared."""
-    edited = connectivity.build(ins, xs)
-    plain = connectivity.Connectivity(ins, xs, controls=())
-    linked = connectivity.Connectivity(ins, xs, controls=tuple(
-        c for c in edited.controls if c.record.keyword == 'BIND' and not c.groups))
-
-    def neighbours(graph, i):
-        return {(n.index, n.operation) for n in graph.neighbours(i)}
-
-    moved = set()
-    for g in groups:
-        if g.pivot is None or not (g.kind in ('riding_h', 'rotating') or g.placed):
-            continue
-        base = plain if g.kind == 'rotating' else linked
-        used = {g.pivot}
-        if g.m in (3, 8, 9) or g.m == 0:
-            for graph in (edited, base):
-                used |= {n.index for n in graph.neighbours(g.pivot)}
-        moved |= {i for i in used if neighbours(edited, i) != neighbours(base, i)}
-    return sorted(ins.atoms[i].label for i in moved)
-
-
 def _afix_groups(ins, notes):
     groups = []
     riding = set()
@@ -333,6 +305,11 @@ def _afix_groups(ins, notes):
                 pivot -= 1
         elif kind in ("rigid", "fixed", "idealise_only"):
             pivot = None
+        elif kind == "rotating" and all(insfile._is_hydrogen(ins.atoms[i]) for i in g.atoms):
+            # H atoms of AFIX 7 or 8 written after those of another group (a methyl of two PARTs) are on the atom that those
+            # ride on, as in SHELXL
+            while pivot is not None and pivot in riding and insfile._is_hydrogen(ins.atoms[pivot]):
+                pivot -= 1
         if kind == "idealise_only":
             notes.append("AFIX %d at line %d: geometry is not re-idealised; the "
                          "atoms refine freely" % (g.mn, g.record.first_line))
@@ -504,17 +481,6 @@ def build(res_text, disp_defaults=None):
         if atom.afix_group is not None and atom.u_from == "afix" and not atom.is_isotropic:
             notes.append("%s: U on AFIX not applied to an anisotropic atom"
                          % atom.label)
-    if connectivity.read_controls(ins) and any(
-            g.kind in ('riding_h', 'rotating') or g.placed for g in groups):
-        # shelxl places a riding hydrogen atom with the connectivity table that CONN, BIND and FREE edit (FREE of a bond of
-        # the parent stops it with BAD HFIX/AFIX, BIND adds a bond that it ignores and says so); takanawa places it with
-        # the table of smtbx.  The edits that leave the neighbours of every parent and of their neighbours as they are
-        # do not reach the hydrogen atoms: those are accepted, the others are not verified
-        moved = _controls_reach_riding(ins, xs, groups)
-        if moved:
-            unsupported.append('CONN/BIND/FREE with riding or idealised AFIX/HFIX groups or AFIX 7/8 rotation axes '
-                               'is not supported yet when it changes the bonds of %s (a parent or a neighbour of a parent)'
-                               % ', '.join(moved))
     # The atoms of an EADP group have the U of the first one, whatever their own sites allow (as in SHELXL,
     # docs/findings/eadp-special.md); add_scatterer has averaged the U of an atom on a special position
     # over its site symmetry
@@ -666,7 +632,9 @@ def build(res_text, disp_defaults=None):
     model.unsupported.extend(_fixed_atoms_not_verified(ins, model, groups))
     heavy = hydrogens.check_riding_groups(model)
     first_added_group = len(model.constraints)
-    add_group_constraints(model, groups)
+    if heavy is None and any(g.kind == 'rotating' for g in groups):
+        heavy = hydrogens.HeavyAtoms(model)
+    add_group_constraints(model, groups, heavy)
     # A riding site's pivot or bonded neighbours can themselves be rigid sites.
     # Register those rigid groups before the hydrogen constraint, including when
     # an expandable fitted group has been written back as AFIX 9.
