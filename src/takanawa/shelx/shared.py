@@ -24,6 +24,13 @@ codes of the first one, so the rest of takanawa (the model, the .res, the checks
 parameters the group really has, and `ins.shared_u` and `ins.shared_sites` keep the groups
 (the atom with the lowest index first) for the constraints.  Whatever is not verified is left
 to `policy.check` and to the model builder, which refuse it.
+
+An atom on a special position needs no rule of its own (docs/findings/eadp-special.md): the
+first atom of a group gives the others its parameters, with the constraints that its own site
+puts on them (U22 = U11, U13 = 0 ...), and the constraints of the sites of the other atoms on U
+are not applied, whether or not their symmetry allows the values.  The atoms of an EXYZ group may be written at
+different positions, special ones too: all go to the place of the first atom, and the sof 11 of an atom is that of
+where it is written (the model builder reads `ins.shared_sites_written`).
 """
 
 from __future__ import annotations
@@ -87,6 +94,7 @@ def apply(ins):
     from . import lexer, restraints
 
     ins.shared_u, ins.shared_sites, ins.shared_refused = [], [], []
+    ins.shared_sites_written = {}
     if not any(r.kind == lexer.INSTRUCTION and r.keyword in SHARED_COMMANDS
                and id(r) in ins.residue_at for r in ins.records):
         return                  # nothing to read: an .ins without them is read as it always was
@@ -123,6 +131,10 @@ def apply(ins):
             atoms[i].u = first.u
     for group in ins.shared_sites:
         first = atoms[group[0]]
+        # where each atom was written: SHELXL works out its special position from that
+        # (the model builder, docs/findings/eadp-special.md)
+        for i in group:
+            ins.shared_sites_written[i] = tuple(c.written for c in atoms[i].site)
         for i in group[1:]:
             atoms[i].site = first.site
 

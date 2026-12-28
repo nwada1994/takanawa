@@ -118,17 +118,13 @@ def _free_variable_constraints(ins, xs):
     return links, constraints
 
 
-def _shared_constraints(ins, xs):
+def _shared_constraints(ins):
     """smtbx sharing of EXYZ sites and EADP displacement parameters (ins.shared_sites and
-    ins.shared_u; shared.py).  The first atom of a group is the reference.  A group whose U is
-    not refined (every U fixed) shares nothing to refine: the atoms already have the same
-    value."""
-    scatterers = xs.scatterers()
+    ins.shared_u; shared.py).  The first atom of a group is the reference.  A U is shared also
+    where nothing of it is refined: without the constraint, smtbx would average the U of an atom on a
+    special position over its site, and the atom would no longer have the U of the first one."""
     out = [shared_site(ind_sequence=tuple(group)) for group in ins.shared_sites]
-    for group in ins.shared_u:
-        flags = scatterers[group[0]].flags
-        if flags.grad_u_iso() or flags.grad_u_aniso():
-            out.append(shared_u(ind_sequence=tuple(group)))
+    out.extend(shared_u(ind_sequence=tuple(group)) for group in ins.shared_u)
     return out
 
 
@@ -196,6 +192,27 @@ def _conflicting_constraints(model):
     return ["takanawa does not support a %s that sets parameters another constraint already sets"
             % w.message.constraint_type.__name__
             for w in caught if issubclass(w.category, ConflictingConstraintWarning)]
+
+
+def _written_shares(ins, cs):
+    """{atom: share of the general multiplicity of the site where it is written} for the atoms of the EXYZ
+    groups after the first, and `written_at` of them.  SHELXL works out the sof 11 of an atom from where it
+    is written (10.5 on a mirror, 11 on a general position), although the atom is moved to the first atom's
+    place and takes its coordinates and, by EADP, its U (docs/findings/eadp-special.md).  A sof left out is
+    the same 11.  A negative PART atom has no special position."""
+    settings = crystal.special_position_settings(crystal_symmetry=cs,
+                                                 min_distance_sym_equiv=MIN_DISTANCE_SYM_EQUIV)
+    order_z = cs.space_group().order_z()
+    shares = {}
+    for group in ins.shared_sites:
+        for i in group[1:]:
+            atom = ins.atoms[i]
+            if atom.part >= 0:
+                atom.written_at = ins.shared_sites_written[i]
+                if atom.sof_from == "default":
+                    atom.sof_from = "atom"      # written out in the .res as the 11 it stands for
+                shares[i] = settings.site_symmetry(atom.written_at).multiplicity() / order_z
+    return shares
 
 
 def _distances_within_shared_sites(ins, model):
@@ -430,6 +447,7 @@ def build(res_text, disp_defaults=None):
             started = perf_counter()
             fitted_sites.update(afix_shapes.fit_circular_group(ins, g, xs.unit_cell()))
             fitted_shape_seconds = (fitted_shape_seconds or 0.0) + perf_counter() - started
+    written_shares = _written_shares(ins, cs)
     for atom in ins.atoms:
         sc = _scatterer(ins, atom, xs, notes)
         if atom.index in fitted_sites:
@@ -459,13 +477,16 @@ def build(res_text, disp_defaults=None):
             sc.occupancy = 1.0
         else:
             weight = sc.weight_without_occupancy()
-            if weight < 1.0 and atom.sof.kind == "fixed" and atom.sof.p == 1.0:
+            if atom.sof.kind == "fixed" and atom.sof.p == 1.0:
                 # SHELXL resolves fixed 11 to the site's share, including PART
-                # and AFIX overrides.  Keep the raw input record unchanged.
-                atom.sof_read = atom.sof
-                atom.sof = insfile.Coded(10.0 + weight)
-                sc.occupancy = weight
-            sc.occupancy = _round_fraction(sc.occupancy / sc.weight_without_occupancy())
+                # and AFIX overrides; for an atom that EXYZ moved, the share of
+                # where it was written.  Keep the raw input record unchanged.
+                share = written_shares.get(atom.index, weight)
+                if share < 1.0:
+                    atom.sof_read = atom.sof
+                    atom.sof = insfile.Coded(10.0 + share)
+                    sc.occupancy = share
+            sc.occupancy = _round_fraction(sc.occupancy / weight)
         conformer_indices.append(atom.part if atom.part > 0 else 0)
         sym_excl_indices.append(-atom.part if atom.part < 0 else 0)
         if atom.riding_u_factor is not None and sc.flags.use_u_iso():
@@ -494,6 +515,19 @@ def build(res_text, disp_defaults=None):
             unsupported.append('CONN/BIND/FREE with riding or idealised AFIX/HFIX groups or AFIX 7/8 rotation axes '
                                'is not supported yet when it changes the bonds of %s (a parent or a neighbour of a parent)'
                                % ', '.join(moved))
+    # The atoms of an EADP group have the U of the first one, whatever their own sites allow (as in SHELXL,
+    # docs/findings/eadp-special.md); add_scatterer has averaged the U of an atom on a special position
+    # over its site symmetry
+    u_followers = {}        # atom index -> the index of the first atom of its EADP group
+    for group in ins.shared_u:
+        first = xs.scatterers()[group[0]]
+        for i in group[1:]:
+            u_followers[i] = group[0]
+            sc = xs.scatterers()[i]
+            if sc.flags.use_u_aniso():
+                sc.u_star = first.u_star
+            else:
+                sc.u_iso = first.u_iso
     site_symmetry = xs.site_symmetry_table()
     tied_u = {i for group in ins.shared_u for i in group}
     tied_site = {i for group in ins.shared_sites for i in group}
@@ -563,15 +597,12 @@ def build(res_text, disp_defaults=None):
         if atom.part < 0 and site_symmetry.is_special_position(atom.index):
             unsupported.append("takanawa does not support a negative PART atom exactly on a "
                                "special position (%s)" % atom.label)
-        if site_symmetry.is_special_position(atom.index) and (
-                atom.index in tied_u or atom.index in tied_site):
-            unsupported.append('takanawa does not support %s for an atom on a special position '
-                               'yet (%s)' % (' and '.join(
-                                   name for name, tied in (('EADP', tied_u), ('EXYZ', tied_site))
-                                   if atom.index in tied), atom.label))
-        if site_symmetry.is_special_position(atom.index) and any(
-                c.kind in ('fv', 'fv_minus_1', 'fixed', 'zero') for c in atom.u):
-            unsupported.append('takanawa does not support coded U on special positions yet '
+        # An atom that takes its U from the first atom of an EADP group has the codes of that one (shared.py):
+        # they are the first atom's matter, which its own site has.  No site puts a constraint on an isotropic U
+        if (site_symmetry.is_special_position(atom.index) and atom.index not in u_followers
+                and atom.is_or_becomes_anisotropic
+                and any(c.kind in ('fv', 'fv_minus_1', 'fixed', 'zero') for c in atom.u)):
+            unsupported.append('takanawa does not support coded anisotropic U on special positions yet '
                                '(%s)' % atom.label)
     if ins.sfac_long:
         xs.scattering_type_registry(table="it1992", custom_dict=sfac.gaussians(ins))
@@ -583,7 +614,7 @@ def build(res_text, disp_defaults=None):
     constraints.extend(occupancy_constraints)
     # the shared sites and U go first: smtbx wants them registered before the constraints that
     # use the atoms' parameters (riding hydrogens on a pivot whose site is shared)
-    constraints[:0] = _shared_constraints(ins, xs)
+    constraints[:0] = _shared_constraints(ins)
     disp = sfac.dispersion(ins)
     disp.update({xray_scattering.get_standard_label(label, exact=True): values
                  for label, values in ins.disp.items()})

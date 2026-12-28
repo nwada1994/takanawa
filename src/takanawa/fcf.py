@@ -268,7 +268,8 @@ def atom_contents(ins, xs, fvar=None):
     share of a special site (docs/findings/unit.md); where build gave the .ins's atom the share
     of its site, `sof_read` has the sof as it was written.  An atom of a negative PART counts its
     sof times Z on a special site as well (three SHELXL listings of a PART -1 atom on a two-fold
-    axis, docs/findings/listing-format.md).  `fvar` gives the values of the free variables (the
+    axis, docs/findings/listing-format.md).  An atom with the sof 11 that EXYZ moved counts on the site
+    where it was written (docs/findings/eadp-special.md).  `fvar` gives the values of the free variables (the
     .ins's by default)."""
     fvar = ins.fvar if fvar is None else fvar
     cells = xs.space_group().order_z()
@@ -276,8 +277,12 @@ def atom_contents(ins, xs, fvar=None):
     scatterers = xs.scatterers()
     contents = [0.0] * len(ins.sfac)
     for atom in ins.atoms:
-        sof = (atom.sof_read or atom.sof).value(fvar)
-        mult = sites.site_symmetry(scatterers[atom.index].site).multiplicity()
+        written = atom.sof_read or atom.sof
+        sof = written.value(fvar)
+        where = scatterers[atom.index].site
+        if atom.written_at is not None and written.kind == "fixed" and written.p == 1.0:
+            where = atom.written_at
+        mult = sites.site_symmetry(where).multiplicity()
         share = sof == 1.0 and mult < cells and not atom.part < 0
         contents[atom.sfac - 1] += mult if share else sof * cells
     return contents

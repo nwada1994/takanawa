@@ -307,12 +307,12 @@ def test_a_second_constraint_on_the_same_parameters_is_named_by_the_model():
                       "constraint already sets"
 
 
-def test_a_special_position_is_refused_by_the_model():
+def test_eadp_and_exyz_with_a_special_atom_are_accepted():
     atoms = ATOMS.replace("C1 1 .10 .20 .30", "C1 1 0 0 0")
-    model = build.build(text("EADP C1 C2", atoms=atoms).replace("LATT 1", "LATT 1\nSYMM -X,Y,-Z"))
-    assert any("EADP for an atom on a special position" in e for e in model.unsupported)
-    model = build.build(text("EXYZ C2 C1", atoms=atoms).replace("LATT 1", "LATT 1\nSYMM -X,Y,-Z"))
-    assert any("EXYZ for an atom on a special position" in e for e in model.unsupported)
+    special = "LATT 1\nSYMM -X,Y,-Z"
+    for instructions in ("EADP C1 C2", "EXYZ C2 C1\nEADP C2 C1"):
+        model = build.build(text(instructions, atoms=atoms).replace("LATT 1", special))
+        assert not model.unsupported
 
 
 def n_independents(model):

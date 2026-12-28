@@ -14,6 +14,7 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 
 **Corrected: 0.5.0 gave another result than SHELXL without a message.** Run a structure again if it has one of these:
 
+- `EXYZ` with the first atom in a general position and another atom written on a special position (or within 0.2 Å of one) with the sof 11.0: 0.5.0 gave that atom the sof 1. It now gets the sof of the position where it is written, as in SHELXL (10.5 on a mirror plane).
 - Reflections with sin(theta) > 1 for the wavelength of CELL: they were used; they are now rejected, as in SHELXL, with a warning that gives their number.
 - HKLF 5 where the last observation is left out (OMIT, SHEL): the resolution in the header of the .fcf now counts the component lines that are left over, as SHELXL does.
 - `HKLF` with a negative sm: the sigmas were used with their negative sign; they are now taken by their size.
@@ -34,6 +35,10 @@ The text under a version goes into the notes of its GitHub release (scripts/dev/
 **Now accepted:** `CHIV` without atom names (it restrains nothing), several `DELU` that select the same pair (restrained once, with the smallest sigma), `_0` on an atom name of a line with a class or `*` (not for `SAME`; on `CONN` it names nothing), `$El` on `DELU`, `SIMU`, `RIGU` and `ISOR` for an element of `SFAC` that no atom has (`ISOR $O`: it selects no atom, and a line without a class or `*` that names nothing else applies to all atoms, with a warning), and on `CONN` a range that runs backwards (its start alone is taken), a name after `>` that is not there, `> >`, `A > B > C`, and `_0`, `_+` and `_-` (they name nothing), all as in SHELXL.
 
 **Riding H atoms on a parent bonded to atoms of more than one PART** are calculated as SHELXL does in the forms where 0.5.0 stopped: PART n with PART -n, `BIND` with negative or mixed PART numbers, a parent that is itself in a PART and bonded to another PART through `BIND`, two groups of one parent, a torsion angle refined where a bond of another PART is nearer than the one that the group counts, and n = 0, 1 and 2 without coordinates. A warning tells where SHELXL could turn the torsion angle about another bond.
+
+**`EADP` and `EXYZ` now take atoms on special positions**, as SHELXL does. The first atom of the group in the file gives every atom its U, with the constraints of its own site, also where the sites of the others would not allow the values (there is no message, as in SHELXL). The atoms of `EXYZ` take the coordinates of the first one, and a sof of 11.0 is the share of the position where the atom is written (10.5 on a mirror plane, 11.0 in a general position).
+
+**A fixed or free-variable isotropic U of an atom on a special position** (as `10.05` or `21.0`) is now taken. For an anisotropic U it still stops.
 
 **Also accepted now:** `SFAC` with the coefficients of the scattering factor (the long form, used for electron diffraction), also mixed with the short form. A line whose factor at θ = 0 is 0 or less, a name that is not an element and a covalent radius of 0 or less stop with a message. A refinement in which no parameter of an atom is refined (only the scale factor, with or without `EXTI` or `BASF`) runs; it stopped with `max() argument is an empty array`.
 

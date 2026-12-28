@@ -260,11 +260,11 @@ def special_position_counts(model):
         sof = atom.sof_read or atom.sof
         if sof.kind != "fixed" or sof.p != 1.0:
             continue
-        symmetry = settings.site_symmetry(scatterer.site)
+        symmetry = settings.site_symmetry(atom.written_at or scatterer.site)
         if symmetry.multiplicity() >= cells:
             continue
         name = insfile.display_name(atom)
-        site = tuple(coordinate.value(ins.fvar) for coordinate in atom.site)
+        site = atom.written_at or tuple(coordinate.value(ins.fvar) for coordinate in atom.site)
         on_site = exact.site_symmetry(site)
         if atom.part < 0:
             if not (on_site.multiplicity() < cells and on_site.point_group_type() == "2"):

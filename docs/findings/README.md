@@ -56,6 +56,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 
 - [`constraints-survey.md`](constraints-survey.md): The survey before stage 3: which constraint forms appear in the data, and how the work is split. (step 20-0)
 - [`eadp-exyz.md`](eadp-exyz.md): EADP and EXYZ for general-position atoms: how the first atom sets the values, the names and the checks. (step 21)
+- [`eadp-special.md`](eadp-special.md): EADP and EXYZ for atoms on special positions: the first atom gives every atom its U with the constraints of its own site, whatever the other sites allow; the sof 11 of an EXYZ atom is that of where it is written; coded isotropic U on a special position. (issue #11, D-167)
 - [`exyz-without-eadp.md`](exyz-without-eadp.md): EXYZ groups without EADP: SHELXL's rule for which atoms are refined, and the error takanawa now gives. (step 29)
 - [`fv-disorder.md`](fv-disorder.md): A difference in a disorder whose occupancies share free variables, with the cause of the su difference and open questions. (I-22)
 - [`linear-constraints.md`](linear-constraints.md): Linear constraints for U values and fixed Uij tied to free variables: the one-term transformation and its checks.

@@ -994,7 +994,11 @@ class AtomFlags:
         for i in range(len(ins.atoms)):
             if sites.is_special_position(i):
                 self.special.add(i)
-                if sites.get(i).adp_constraints().n_independent_params() < 6:
+                # SHELXL's T is that of the site where the atom is written: none for an atom that EXYZ moved
+                # there from a general position (docs/findings/eadp-special.md)
+                written = ins.atoms[i].written_at
+                site = sites.get(i) if written is None else writer.xs.site_symmetry(written)
+                if site.adp_constraints().n_independent_params() < 6:
                     self.constrained.add(i)
         self.assembly = disorder_assemblies(ins, writer.graph, writer.hydrogens)
 

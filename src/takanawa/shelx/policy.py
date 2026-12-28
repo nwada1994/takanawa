@@ -1024,10 +1024,10 @@ def _check_shared(ins, v):
     """EADP and EXYZ groups with an atom whose parameters another instruction sets: a riding
     U (U = -T), a U written with a negative free variable (any atom of an EADP group), an atom of
     an AFIX group (riding, fixed or rigid), and for EXYZ an atom with fixed or free-variable
-    coordinates.  SHELXL's answer to those is not verified (docs/findings/eadp-exyz.md);
-    a special position is refused by the model builder, which knows the site symmetry.  An EXYZ
-    atom whose U is not tied to the first atom of its group by EADP is refused too: SHELXL does
-    not refine that U (docs/findings/exyz-without-eadp.md)."""
+    coordinates.  SHELXL's answer to those is not verified (docs/findings/eadp-exyz.md).  Atoms
+    on special positions are accepted (docs/findings/eadp-special.md).  An EXYZ atom whose U is
+    not tied to the first atom of its group by EADP is refused too: SHELXL does not refine that U
+    (docs/findings/exyz-without-eadp.md)."""
     in_afix = {i for g in ins.afix_groups for i in g.atoms}
     # the atoms of a fitted ring (AFIX 5n, 6n with n = 6 or 9) move as a body, and their U are their own: EADP on them is
     # compared with shelxl (tests/shelxl/test_residue_restraints.py), EXYZ is not

@@ -103,12 +103,14 @@ def test_refinement_propagates_u_and_occupancy_through_same_fvar(tmp_path):
 
 
 @pytest.mark.parametrize('code', ['21.0', '10.04'])
-def test_coded_u_on_special_position_is_rejected(code):
+def test_coded_u_on_special_position_is_accepted_when_isotropic_and_rejected_when_anisotropic(code):
     from takanawa.shelx import build
     text = ('TITL special\nCELL .71073 10 11 12 90 100 90\n'
             'ZERR 2 .001 .001 .001 0 .01 0\nLATT 1\nSFAC C\nUNIT 1\n'
             'FVAR 1 .04\nC1 1 0 0 0 11 ' + code + '\nHKLF 4\nEND\n')
-    assert any('coded U on special positions' in e for e in build.build(text).unsupported)
+    assert not build.build(text).unsupported
+    aniso = text.replace('11 ' + code, '11 ' + code + ' .04 .04 0 0 0')
+    assert any('coded anisotropic U on special positions' in e for e in build.build(aniso).unsupported)
 
 
 def test_negative_u_shared_with_occupancy_is_rejected(tmp_path):

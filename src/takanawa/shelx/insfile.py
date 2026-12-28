@@ -113,6 +113,9 @@ class Atom:
     u_reference: int | None = None  # atom whose Ueq a U = -T refers to
     generated: bool = False         # a hydrogen atom HFIX made (docs/findings/hfix.md)
     sof_read: Coded | None = None   # the sof as written, where build gave a special position its share
+    # (x, y, z) as written, of an atom that EXYZ moved to the place of the first atom of its group (build): SHELXL
+    # takes the share of a sof 11 and the count in the cell contents from where an atom is written
+    written_at: tuple[float, float, float] | None = None
     # ANIS with a positive nrf (L.S. n nrf): the atom stays isotropic for the first nrf cycles and refine.Refinement gives it
     # the six Uij of its round U after them (docs/findings/rfree.md)
     anis_delayed: bool = False
@@ -345,6 +348,8 @@ class InsFile:
     # atom of each group in the file first
     shared_u: list[tuple[int, ...]] = field(default_factory=list)
     shared_sites: list[tuple[int, ...]] = field(default_factory=list)
+    # atom index -> (x, y, z) as written, for the atoms of the EXYZ groups
+    shared_sites_written: dict[int, tuple[float, float, float]] = field(default_factory=dict)
     # EADP groups with a riding U or a negative free-variable U, and EXYZ groups with fixed or
     # free-variable coordinates, left as they are (shared.py): (keyword, atom indices)
     shared_refused: list[tuple[str, tuple[int, ...]]] = field(default_factory=list)

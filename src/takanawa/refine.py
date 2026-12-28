@@ -2025,6 +2025,9 @@ class Refinement:
         self._parameter_names()         # fills _iso_parameter
         iso = self._iso_parameter
         scatterers = xs.scatterers()
+        # an atom of an EADP group has the parameters of the first atom, so its bounds are those of that
+        # atom's site (docs/findings/eadp-special.md)
+        leader = {i: group[0] for group in getattr(self.model.ins, 'shared_u', ()) for i in group[1:]}
         for i, scatterer in enumerate(scatterers):
             flags = scatterer.flags
             if flags.use_u_aniso():
@@ -2048,7 +2051,7 @@ class Refinement:
             else:
                 physical_before = (held_before + scatterer.u_iso - self._u_iso_before[i]
                                    if held_before is not None else scatterer.u_iso)
-            stored = adp.limit(scatterer, uc, sites.get(i),
+            stored = adp.limit(scatterer, uc, sites.get(leader.get(i, i)),
                                before=u_before[i] if flags.use_u_aniso() else self._u_iso_before[i],
                                held=self._held.pop(i, None), calc=self._calc_floor,
                                floor=self._u_floor)

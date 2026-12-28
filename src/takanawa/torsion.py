@@ -98,13 +98,26 @@ def first_component_share(model, fo_sq, xs, f1, twin):
     return share
 
 
+def _kept(xs, keep):
+    """The atoms `keep` of `xs`, each with its U as it is: cctbx's `select` averages the U of an atom on a special
+    position over its site, which the U that an atom takes from the first one of its EADP group need not allow (as
+    in SHELXL, docs/findings/eadp-special.md)."""
+    out = xs.select(keep)
+    scatterers, original = out.scatterers(), xs.scatterers()
+    for k, i in enumerate(i for i in range(keep.size()) if keep[i]):
+        if scatterers[k].flags.use_u_aniso():
+            scatterers[k].u_star = original[i].u_star
+    return out
+
+
 def difference_coefficients(model, fo_sq, atoms_out):
     """(h of every index of P1 as floats, complex coefficients) of the difference
     synthesis of the model without the atoms `atoms_out`.  With a TWIN the observation is divided into the first component's share of
     the mixed intensity that the model gives (`first_component_share`), as the Fourier data of a twin are."""
     xs = model.xray_structure
     keep = flex.bool([i not in atoms_out for i in range(xs.scatterers().size())])
-    fc = dwcut.structure_factors(fo_sq, xs.select(keep))
+    kept = _kept(xs, keep)
+    fc = dwcut.structure_factors(fo_sq, kept)
     fc_data = np.array(fc.data())
     osf = model.free_variables[0] if model.free_variables else 1.0
     osf = osf if osf > 0 else 1.0
@@ -120,7 +133,7 @@ def difference_coefficients(model, fo_sq, atoms_out):
         # negative term (COD 2022833 in I2/a: 629 of 2035 measurements, the CH3 group 0.23 A from SHELXL's; docs/findings/twin.md, 0.4.0)
         own = np.array(list(fo_sq.indices()), dtype=np.int64).reshape(-1, 3)
         fc_data = np.where(twin_module.absent_real(xs.space_group(), own), 0.0, fc_data)
-        fo = fo * np.sqrt(first_component_share(model, fo_sq, xs.select(keep), fc_data, twin))
+        fo = fo * np.sqrt(first_component_share(model, fo_sq, kept, fc_data, twin))
     amplitude = np.abs(fc_data)
     weight = relative_sigma_weights(fo_sq.data(), fo_sq.sigmas())
     # epsilon counts rotations that leave h unchanged.  It excludes centring
