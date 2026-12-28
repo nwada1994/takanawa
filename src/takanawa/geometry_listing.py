@@ -182,7 +182,7 @@ class Measure:
         written, reason = self.afix.rule(refs, kind)
         if reason:
             self.note('su: ' + reason, self.label(refs))
-        return written
+        return written and source.refined([ref.index for ref in refs])
 
     def _torsion_variance(self, refs):
         """The variance of a torsion angle in degrees squared by the propagation of the covariance of the four
@@ -192,23 +192,31 @@ class Measure:
         so its variance is wrong for any covariance, not only with correlations (docs/findings/listing-geometry.md,
         3).  The numerical propagation agrees with SHELXL's su to two decimals."""
         source = self.source
-        sub = source.sites_covariance([ref.index for ref in refs]).matrix_packed_u_as_symmetric().as_numpy_array()
         M = np.array(self.uc.orthogonalization_matrix()).reshape(3, 3)
         ops = [sgtbx.rt_mx(ref.operation) for ref in refs]
         T = image_rotation(refs, M)
-        cov = T @ sub @ T.T
-        x0 = np.array([c for ref in refs for c in self.cartesian(ref)])
+        indices = [ref.index for ref in refs]
+        covs = [T @ part.sites_covariance(indices).matrix_packed_u_as_symmetric().as_numpy_array() @ T.T
+                for part in source.variants()]
+        # (with BLOC the derivatives are those of the coordinates after the cycle of each covariance)
+        places = [np.array([c for ref in refs for c in (
+            self.cartesian(ref) if getattr(part, 'sites', None) is None
+            else self.uc.orthogonalize(sgtbx.rt_mx(ref.operation) * part.sites[ref.index]))])
+                  for part in source.variants()]
 
         def torsion(x):
             return geometry.dihedral([tuple(p) for p in x.reshape(4, 3).tolist()]).dihedral_model
-        jac = np.zeros(12)
-        for k in range(12):
-            plus, minus = x0.copy(), x0.copy()
-            plus[k] += 1e-5
-            minus[k] -= 1e-5
-            delta = (torsion(plus) - torsion(minus) + 180) % 360 - 180
-            jac[k] = delta / 2e-5
-        variance = float(jac @ cov @ jac)
+        values = []
+        for x0, cov in zip(places, covs):
+            jac = np.zeros(12)
+            for k in range(12):
+                plus, minus = x0.copy(), x0.copy()
+                plus[k] += 1e-5
+                minus[k] -= 1e-5
+                delta = (torsion(plus) - torsion(minus) + 180) % 360 - 180
+                jac[k] = delta / 2e-5
+            values.append(float(jac @ cov @ jac))
+        variance = max(values)
         cell_su = np.array(self.graph.ins.cell_su or (0,) * 6, dtype=float)
         if cell_su.any():
             from cctbx import uctbx
@@ -235,11 +243,18 @@ class Measure:
         return variance
 
     def _variance(self, measurement, refs, kind):
-        source = self.source
         if kind == 'torsion':
             return self._torsion_variance(refs)
-        sub = source.sites_covariance([ref.index for ref in refs])
+        return max(self._variance_of(part, measurement, refs, kind) for part in self.source.variants())
+
+    def _variance_of(self, part, measurement, refs, kind):
+        source = self.source
+        sub = part.sites_covariance([ref.index for ref in refs])
         ops = tuple(sgtbx.rt_mx(ref.operation) for ref in refs)
+        taken = getattr(part, 'sites', None)
+        if taken is not None:       # (BLOC: the coordinates after the cycle of the covariance)
+            moved = [self.uc.orthogonalize(op * taken[ref.index]) for op, ref in zip(ops, refs)]
+            measurement = (geometry.distance if kind == 'distance' else geometry.angle)(moved)
         if kind == 'distance':
             return measurement.variance(sub, source.cell_cov, self.uc, ops[1])
         site_variance = measurement.variance(sub, self.uc, ops)
@@ -566,10 +581,19 @@ def mpla_lines(measure, planes):
 
 def _plane_su(measure, refs, k, x0, M):
     """(su of p, q, r, s; su of the deviations; the covariance of the unit normal's Cartesian components) of a
-    plane from the covariance of the sites (position and cell)."""
+    plane from the covariance of the sites (position and cell).  With BLOC each is the largest that one of the kept
+    cycles gives (the covariance of the normal: the one whose variances of the normal are largest)."""
+    parts = [_plane_su_of(measure, part, refs, k, x0, M) for part in measure.source.variants()]
+    if len(parts) == 1:
+        return parts[0]
+    s_normal = max((part[2] for part in parts), key=np.trace)
+    return (np.max([part[0] for part in parts], axis=0), np.max([part[1] for part in parts], axis=0), s_normal)
+
+
+def _plane_su_of(measure, part, refs, k, x0, M):
+    """`_plane_su` from the covariance of `part`."""
     indices = [r.index for r in refs]
-    source = measure.source
-    sub = source.sites_covariance(indices).matrix_packed_u_as_symmetric().as_numpy_array()
+    sub = part.sites_covariance(indices).matrix_packed_u_as_symmetric().as_numpy_array()
     # a symmetry equivalent: its Cartesian covariance is its atom's turned by the operation (as for the torsion angles)
     T = image_rotation(refs, M)
     sub = T @ sub @ T.T

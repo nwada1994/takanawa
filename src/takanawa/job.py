@@ -760,6 +760,9 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     refusal = refinement.extra_parameters_refusal()
     if refusal is not None:
         raise policy.Refused([refusal])
+    if refinement.bloc is not None and warn is not None:
+        for message in refinement.bloc_warnings(n_cycles):
+            warn(message)
     if partial is not None:
         # (the reflections of the refinement: shelxl asks for the A + iB of the classes that they are in, not of those that only free
         # reflections of R_free are in, which have none; docs/findings/rfree.md, ABIN)
@@ -1565,7 +1568,8 @@ def _print_cycle(out, tables=None):
             out.gap(2)
             out.lst_only(listing.cycle_memory(c.number, _vector_length(tables), memory=_memory_figures()))
         out.gap(1)
-        out.line(listing.cycle_wr2(s.wr2, c.number, s.n_all, s.n_parameters, s.n_parameters))
+        out.line(listing.cycle_wr2(s.wr2, c.number, s.n_all, s.n_parameters if c.n_used is None else c.n_used,
+                                   s.n_parameters))
         after = 1
         if tables is not None:
             after = tables.show(c.display_rows, c.number)
@@ -1587,10 +1591,12 @@ def _print_cycle(out, tables=None):
             out.gap(1)
             out.lst_only(listing.shift_mean_max(
                 c.mean_shift_over_su, c.max_shift_signed, *c.max_shift_parameter))
-        shift = (c.max_displacement, c.max_displacement_atom, c.max_du, c.max_du_atom)
-        out.stdout_only(listing.shift_max(*shift, clock=True))
-        out.gap(1)
-        out.lst_only(listing.shift_max(*shift))
+        shift = (c.max_displacement if c.shift_sites else None, c.max_displacement_atom,
+                 c.max_du if c.shift_u else None, c.max_du_atom)
+        if shift[0] is not None or shift[2] is not None:       # (none in a cycle of BLOC that refines no atom)
+            out.stdout_only(listing.shift_max(*shift, clock=True))
+            out.gap(1)
+            out.lst_only(listing.shift_max(*shift))
         out.gap(1)      # one blank line follows the last line of a cycle whatever comes next
         _print_correlation(out, c, tables)
     show.state = state

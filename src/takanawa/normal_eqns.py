@@ -138,6 +138,8 @@ def hklf5_rows(ls):
     every column, the columns of the fractions as well (the BASF and its su agree with SHELXL's only so: without the chain on them
     the su is 3.7 % off), and the column of EXTI is I dm/dx (`extinction_gradient`, as the rows of an HKLF 4 twin have it)."""
     jac = ls.reparametrisation.jacobian_transpose_matching_grad_fc()
+    if getattr(ls, "block", None) is not None:
+        jac = ls.block.mask(jac)                # (BLOC: blocked.py)
     hklf5 = ls.hklf5
     fractions = tuple(ls.observations.twin_fractions)
     values = [float(fraction.value) for fraction in fractions]
@@ -205,6 +207,8 @@ def data_normal_equations(ls):
     """
     _refuse_unsupported_corrections(ls)
     jac = ls.reparametrisation.jacobian_transpose_matching_grad_fc()
+    if getattr(ls, "block", None) is not None:
+        jac = ls.block.mask(jac)                # (BLOC: blocked.py)
     indices = ls.observations.fo_sq.indices()
     fo = ls.observations.fo_sq.data().as_numpy_array()
     fc = ls.fc_sq.data().as_numpy_array()

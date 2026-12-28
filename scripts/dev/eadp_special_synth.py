@@ -22,6 +22,7 @@ from cctbx.array_family import flex
 # name: (space group, cell); the groups are centred on an inversion centre where they have one
 CELLS = {
     "p-1": ("P -1", (7.3, 8.9, 10.1, 84.0, 96.0, 103.0)),
+    "p21": ("P 1 21 1", (7.3, 8.9, 10.1, 90, 103.0, 90)),      # polar (for BLOC, test_bloc.py)
     "p2m": ("P 1 2/m 1", (8.1, 7.4, 9.3, 90, 102.0, 90)),
     "c2c": ("C 1 2/c 1", (12.4, 8.3, 9.7, 90, 108.0, 90)),
     "pmmm": ("P m m m", (7.1, 8.6, 9.9, 90, 90, 90)),

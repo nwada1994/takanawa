@@ -111,7 +111,7 @@ def test_an_ordinary_refinement_is_identical_without_regularization(tmp_path, mo
     assert stable.refinement.ls.regularized_columns == ()
     # Change only regularization, keeping the same BLAS-3 accumulation. The
     # independent BLAS-2 reference is covered in test_blas3_product.py.
-    monkeypatch.setattr(refine, "_regularize_unidentifiable_columns", lambda packed, rhs, keep=(): ())
+    monkeypatch.setattr(refine, "_regularize_unidentifiable_columns", lambda packed, rhs, keep=(), fixed=(): ())
     original = job.refine_files(tmp_path / "x.ins", n_cycles=3)
     assert stable.final == original.final
     for before, after in zip(stable.cycles, original.cycles):

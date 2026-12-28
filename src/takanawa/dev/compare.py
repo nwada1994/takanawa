@@ -292,11 +292,15 @@ def takanawa_su(refinement):
     `r.ls` here is a least-squares object without the normal matrix."""
     r = refinement
     r._setup()
-    r.build_covariance()
-    cov = r.covariance_ls().covariance_matrix_and_annotations()
-    scale = r.su_scale()
-    diag = cov.diagonal() * scale ** 2
-    names = cov.annotations
+    if r.block_sites():         # BLOC: the su are those of the cycles (full_covariance has SHELXL's scale)
+        diag = r.full_covariance().matrix_packed_u_diagonal()
+        names = r.reparametrisation.component_annotations
+    else:
+        r.build_covariance()
+        cov = r.covariance_ls().covariance_matrix_and_annotations()
+        scale = r.su_scale()
+        diag = cov.diagonal() * scale ** 2
+        names = cov.annotations
     xs = r.model.xray_structure
     rp = xs.unit_cell().reciprocal_parameters()[:3]
     pm = xs.parameter_map()
@@ -581,8 +585,12 @@ def _parameters(result, lst, ins_s, ins_t, tk):
                     rows.append(Row("EXTI", None, t_value, "listing parameter required", False))
                 else:
                     r = tk.refinement
-                    variance = r.ls.covariance_matrix().matrix_packed_u_diagonal()[r.extinction.grad_index]
-                    uncertainty = math.sqrt(max(variance, 0)) * r.su_scale()
+                    last_row = tk.cycles[-1].extinction_row if r.block_sites() else None
+                    if last_row is not None:    # (BLOC: the su of the last cycle; no matrix is built again)
+                        uncertainty = last_row[2]
+                    else:
+                        variance = r.ls.covariance_matrix().matrix_packed_u_diagonal()[r.extinction.grad_index]
+                        uncertainty = math.sqrt(max(variance, 0)) * r.su_scale()
                     _compare_value(rows, "EXTI", s_value, r.extinction.value,
                                    entry[1], uncertainty, 6)
     if getattr(tk.refinement, "swat", None) is not None:
@@ -592,8 +600,8 @@ def _parameters(result, lst, ins_s, ins_t, tk):
             rows.append(Row("SWAT", bool(s_swat), bool(t_swat), "present on both sides", False))
         else:
             r = tk.refinement
-            variances = r.covariance_ls().covariance_matrix().matrix_packed_u_diagonal()
             last = tk.cycles[-1].swat_rows if tk.cycles else None
+            variances = None if last else r.covariance_ls().covariance_matrix().matrix_packed_u_diagonal()
             for k, (name, decimals) in enumerate((("g", 6), ("U", 4))):
                 s_value, t_value = float(s_swat[-1].words[k]), float(t_swat[-1].words[k])
                 if ls0:

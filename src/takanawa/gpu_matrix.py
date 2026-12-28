@@ -68,6 +68,22 @@ def packed_starts(p):
     return rows * p - rows * (rows - 1) // 2
 
 
+def projected_places(columns, floor, p):
+    """(the places in D of the elements of the upper triangle whose row or column is one of `columns`, each once; what goes there:
+    `floor` on the diagonal, else 0).  A row of the matrix at a time: BLOC takes out most of the parameters of a large structure."""
+    out = np.zeros(p, dtype=bool)
+    out[columns] = True
+    every = np.arange(p, dtype=np.int64)
+    places, values = [], []
+    for row in range(p):
+        across = every[row:] if out[row] else every[row:][out[row:]]
+        places.append(d_places(row, across, p))
+        values.append(np.zeros(across.size))
+        if out[row]:
+            values[-1][0] = floor
+    return np.concatenate(places), np.concatenate(values)
+
+
 def work_bytes(p):
     """The bytes of the card that a Work of p parameters takes: the float matrix, two vectors of p doubles, the places of the
     diagonal and a flag (the places of the restraint elements come later: `CardMatrix.place`)."""
@@ -287,8 +303,10 @@ class CardMatrix:
             self.scatter(host.select(work.at).as_numpy_array())
             host.set_selected(work.at, flex.double(work.count, 0.0))        # (the host's triangle has the diagonal only)
         self._diagonal_to_host(ls)
-        ls.origin_fixing_restraint.add_to(_OriginTarget(ls, self), ls.reparametrisation.jacobian_transpose_matching_grad_fc(),
-                                          ls.reparametrisation.asu_scatterer_parameters)
+        jacobian = ls.reparametrisation.jacobian_transpose_matching_grad_fc()
+        if getattr(ls, "block", None) is not None:
+            jacobian = ls.block.mask(jacobian)      # (BLOC: blocked.py)
+        ls.origin_fixing_restraint.add_to(_OriginTarget(ls, self), jacobian, ls.reparametrisation.asu_scatterer_parameters)
         return self._diagonal_to_host(ls)
 
     @_on_card
@@ -330,10 +348,8 @@ class CardMatrix:
         `ls.regularized_columns`.  False where the card has no memory for the places."""
         if len(columns):
             p = self.p
-            columns, others = np.asarray(columns, dtype=np.int64), np.arange(p, dtype=np.int64)
-            rows, across = np.minimum.outer(columns, others).ravel(), np.maximum.outer(columns, others).ravel()
-            places, first = np.unique(d_places(rows, across, p), return_index=True)
-            if not self.put(np.ascontiguousarray(places), np.where(rows[first] == across[first], floor, 0.0)):
+            columns = np.asarray(columns, dtype=np.int64)
+            if not self.put(*projected_places(columns, floor, p)):
                 return False
             host, gradient, starts = ls.normal_matrix_packed_u(), ls.opposite_of_gradient(), packed_starts(p)
             for column in columns:

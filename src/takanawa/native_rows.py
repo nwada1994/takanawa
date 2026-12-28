@@ -784,6 +784,9 @@ def _kernel(ls, derivatives):
         native["fo"] = np.array(ls.observations.fo_sq.data().as_numpy_array(), dtype=float)
         native["sigma"] = np.array(ls.observations.fo_sq.sigmas().as_numpy_array(), dtype=float)
     jacobian = ls.reparametrisation.jacobian_transpose_matching_grad_fc() if derivatives else None
+    block = getattr(ls, "block", None)
+    if jacobian is not None and block is not None:
+        jacobian = block.mask(jacobian)         # (BLOC: blocked.py)
     return Kernel(native["structure"], ls.xray_structure, jacobian)
 
 
@@ -863,7 +866,8 @@ def build(ls, objective_only):
         cg_solver = ls.cg
     # the rows and the product in single precision (single.py), except for the matrix of the final su
     float32 = cg_solver is not None or (not objective_only and ls.single is not None and ls.single.on
-                                        and not ls.for_final_su and blas.ssyrk() is not None)
+                                        and not ls.for_final_su and not getattr(ls, "cycle_in_double", False)
+                                        and blas.ssyrk() is not None)
     # the matrix of the final su: with `--gpu`, where the cycles were made on the card, the rows are the card's (float) and the product
     # is its `exact` one (short float chains whose errors are kept); the CPU's double otherwise (single.py)
     final = (not objective_only and ls.for_final_su and not ls.final_double and ls.single is not None and ls.single.on

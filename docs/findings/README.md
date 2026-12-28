@@ -79,6 +79,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 
 ## Refinement, weights and convergence
 
+- [`bloc.md`](bloc.md): BLOC: which parameters each cycle refines (the block of cycle c is (c-1) mod max|n| + 1; riding and rigid groups; the atom that owns a shared parameter), how SHELXL's su come from the cycles, the 0.75 of every shift with BLOC, where SHELXL adds derivatives to wrong parameters (an EADP follower, a riding H named without its parent), how in a polar space group SHELXL can hold the heavy atoms of a block where they started (its origin rule was not found), memory and `--gpu`, and the comparisons. (issue #11, D-161, D-162)
 - [`cgls.md`](cgls.md): CGLS solved by conjugate gradients on the rows of the Jacobian, without the normal matrix, on the CPU and the card: what SHELXL's listing shows of its own method, how the rows are kept (8-bit integers, memory), the preconditioner and the stopping rule, the agreement with the full matrix and with SHELXL (twins and HKLF 5 included), perturbed starting models, the times with their breakdown and why they stop where they do. (D-171, issue #11)
 - [`convergence-29.md`](convergence-29.md): Two real structures where takanawa alone fails to converge: the hypotheses tested and the diagnosis. (step 29)
 - [`damp.md`](damp.md): DAMP: how SHELXL scales the diagonal of the normal matrix by (1 + damp/1000), its defaults, and the checks. (D-55, I-28, step 12d)

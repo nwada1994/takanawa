@@ -31,13 +31,15 @@ from scitbx.lstbx import normal_eqns_solving
 from smtbx.refinement import constraints, least_squares
 from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
 
-from . import adp, blas, cg, cycle_tables, dwcut, extinction, gpu, gpu_matrix, gpu_solve, inverse, lapack, listing, native_rows, native_tables, origin, reflections
+from . import adp, blas, blocked, cg, cycle_tables, dwcut, extinction, gpu, gpu_matrix, gpu_solve, inverse, lapack, listing, native_rows, native_tables, origin, reflections
 from . import restraints, single
 from . import swat as swat_module
 from . import fourier_data as fourier
 from . import stats as stats_module
 from .normal_eqns import _refuse_unsupported_corrections, data_normal_equations
 from .linear_constraints import site_transform, u_transform
+from .shelx import bloc as bloc_module
+from .shelx import insfile as insfile_module
 from .shelx import torsion_axis
 from .shelx.constraints import PlainConnectivity, listed_parameters, rigid_rotatable_expandable_group_listed
 from .shelx.write_res import WGHT_F_TOLERANCE
@@ -157,6 +159,10 @@ class Cycle:
     cg_memory: int | None = None
     # why CGLS went over to the full matrix in this cycle, or None (once a run: cg.Solver)
     cg_given_up: str | None = None
+    # with BLOC: the parameters that the cycle refines (None: all of them), and whether its block has positions and sof or U
+    n_used: int | None = None
+    shift_sites: bool = True
+    shift_u: bool = True
 
 
 class _JacobianRows:
@@ -267,6 +273,16 @@ class _OnceInverted:
         return getattr(self._ls, name)
 
 
+# the part of the shift that is applied in every cycle of BLOC (SHELXL; without BLOC it is so in the first cycle only, which takanawa
+# leaves out: spec D-10)
+BLOC_SHIFT = 0.75
+
+
+def _shrink_block_step(step):
+    """The shift that is applied in a cycle of BLOC: `step` (a flex array, changed in place) times BLOC_SHIFT."""
+    step *= BLOC_SHIFT
+
+
 def damped_shift(shift, previous):
     """The shift that is applied for the shift `shift` of this cycle (after the limse scaling),
     given the shift `previous` of the last cycle (also before this rule), parameter by parameter.
@@ -312,7 +328,25 @@ def _columns_small_by_units(ls):
     return ()
 
 
-def _regularize_unidentifiable_columns(packed, right_hand_side, keep=()):
+def _fixed_by_block(ls):
+    """The independent parameters that the block of the cycle of `ls` does not refine."""
+    block = getattr(ls, "block", None)
+    return () if block is None else block.fixed
+
+
+def _with_fixed(affected, floor, fixed, diagonal):
+    """The columns to take out of the matrix with the diagonal `diagonal` and their diagonal element, with the parameters
+    `fixed` by BLOC among them (their rows are zeros already).  A block that refines no atom can leave no diagonal above 0
+    (the scale factor is solved apart): then every column is taken out, its element 1.  Where a diagonal element is not a
+    number the columns stay, and the cycle fails as without BLOC."""
+    if not len(fixed) or not np.all(np.isfinite(diagonal)):
+        return affected, floor
+    if floor <= 0:
+        return np.arange(diagonal.size), 1.0
+    return np.union1d(np.asarray(affected, dtype=np.int64), fixed), floor
+
+
+def _regularize_unidentifiable_columns(packed, right_hand_side, keep=(), fixed=()):
     """Project numerically zero columns out of the step, keeping finite covariance.
 
     Only N[j,j] < eps64 * n * max(diag(N)) is affected.  The retained block and
@@ -324,14 +358,29 @@ def _regularize_unidentifiable_columns(packed, right_hand_side, keep=()):
     diagonal = np.asarray(packed.matrix_packed_u_diagonal(), dtype=float)
     affected, floor = _unidentifiable(diagonal)
     affected = _small_by_units(affected, diagonal, keep)
+    affected, floor = _with_fixed(affected, floor, fixed, diagonal)
     size = diagonal.size
+    if len(affected):
+        _take_out_columns(packed, size, np.asarray(affected, dtype=np.int64), floor)
     for column in affected:
-        for other in range(size):
-            row, col = sorted((int(column), other))
-            index = row * size - row * (row - 1) // 2 + col - row
-            packed[index] = floor if row == col else 0
         right_hand_side[int(column)] = 0
     return tuple(int(i) for i in affected)
+
+
+def _take_out_columns(packed, size, columns, floor):
+    """In the packed upper triangle `packed` of order `size`, zeros in the rows and columns `columns` and `floor` on their
+    diagonal.  A row of the matrix at a time: BLOC takes out most of the parameters of a large structure."""
+    out = np.zeros(size, dtype=bool)
+    out[columns] = True
+    mask = np.empty(size * (size + 1) // 2, dtype=bool)
+    start = 0
+    for row in range(size):
+        end = start + size - row
+        mask[start:end] = True if out[row] else out[row:]
+        start = end
+    packed.set_selected(flex.bool(mask), 0.0)
+    diagonal = columns * size - columns * (columns - 1) // 2
+    packed.set_selected(flex.size_t(diagonal.astype(np.uint64)), float(floor))
 
 
 def _undetermined_scalars(target_scalars, rows):
@@ -435,6 +484,8 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
         card_matrix = None                  # gpu_matrix.CardMatrix: the matrix itself stayed on the card (`--gpu`)
 
         cg = None                           # cg.Solver of a CGLS refinement (Refinement._setup)
+        block = None                        # blocked.CycleBlock of a cycle of BLOC
+        cycle_in_double = False             # the matrix of this cycle is made in double: its su are kept (BLOC)
         cg_system = None                    # cg.System of the last build, where conjugate gradients solve it
         cg_rhs = None                       # its right-hand side
         base_order0 = False                 # the base was made of order 0: there is no normal matrix (CGLS, cg.py)
@@ -543,11 +594,12 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
                                 self.restraint_factor)
                 self.origin_fixing_restraint.add_to(
                     self.step_equations(),
-                    self.reparametrisation.jacobian_transpose_matching_grad_fc(),
+                    blocked.derivative_jacobian(self),
                     self.reparametrisation.asu_scatterer_parameters)
                 if not getattr(self, 'linear_transform', None):
                     self.regularized_columns = _regularize_unidentifiable_columns(
-                        self.normal_matrix_packed_u(), self.opposite_of_gradient(), _columns_small_by_units(self))
+                        self.normal_matrix_packed_u(), self.opposite_of_gradient(), _columns_small_by_units(self),
+                        _fixed_by_block(self))
             return result
 
         def _build_on_card(self, matrix, rhs, restraint_rows):
@@ -560,12 +612,14 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
             diagonal = matrix.assemble(self, rhs, restraint_rows)
             affected, floor = _unidentifiable(diagonal)
             affected = _small_by_units(affected, diagonal, _columns_small_by_units(self))
+            affected, floor = _with_fixed(affected, floor, _fixed_by_block(self), diagonal)
             if matrix.project(self, affected, floor):
                 self.card_matrix = matrix
             else:                                       # (no memory for the projection: the host's, on the matrix as it is)
                 matrix.bring_back(self)
                 self.regularized_columns = _regularize_unidentifiable_columns(
-                    self.normal_matrix_packed_u(), self.opposite_of_gradient(), _columns_small_by_units(self))
+                    self.normal_matrix_packed_u(), self.opposite_of_gradient(), _columns_small_by_units(self),
+                    _fixed_by_block(self))
             return True
 
         def evaluate_restraints(self, objective_only):
@@ -575,7 +629,8 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
             self.restraints_made = None
             # the rows of the restraints: their derivatives only for a build that goes into the normal equations (and for the
             # FVARs that the rows have to determine, whose check looks at them)
-            context = restraints.Context(self.xray_structure, self.reparametrisation)
+            context = restraints.Context(self.xray_structure, self.reparametrisation,
+                                         None if self.block is None else blocked.derivative_jacobian(self))
             derivatives = not objective_only
             variables, gradients = self.variable_values(), self.variable_gradients()
             scalar_derivatives = derivatives or bool(self.target_scalars)
@@ -1007,6 +1062,14 @@ class Refinement:
             what = "TWIN" if self.twin_components else "HKLF 5 data"
             raise NotImplementedError("%s with linearly constrained or partly fixed U or "
                                       "coordinates is not verified yet" % what)
+        # BLOC: the blocks of the cycles, the su that they keep, and what the last run of cycles is expected to be
+        self.bloc = None if model.ins is None else model.ins.bloc
+        if self.bloc is not None and (self._has_linear_u or self._has_linear_site):
+            raise NotImplementedError("BLOC with linearly constrained or partly fixed U or coordinates is not verified yet")
+        self._cycle_su = blocked.CycleSu() if self.bloc is not None else None
+        self._planned_cycles = None
+        self._block = None              # blocked.CycleBlock of the cycle that runs
+        self._block_tables = None       # what the parameter table of a cycle of BLOC is made from
         for number in sorted((u_variables | negative_u_variables) & set(occupiers if model.ins is not None else ())):
             unrefined = [label for label, grad in occupiers[number] if not grad]
             if unrefined:
@@ -1625,6 +1688,7 @@ class Refinement:
         self._u_iso_before = [scatterer.u_iso for scatterer in self.model.xray_structure.scatterers()]
         setup_started = time.perf_counter()
         self._setup()
+        block = self._block = None if self.bloc is None else self._block_of_cycle(len(self.cycles) + 1)
         self.timing["Structure factors and derivatives"] += time.perf_counter() - setup_started
         sites_at_start = tuple(tuple(site) for site, _ in self._atoms())
         # (an atom whose U is below the floor stops a TWIN in `_setup`, which has run above)
@@ -1639,8 +1703,12 @@ class Refinement:
             # the names, and the lever arms of the torsions, on the structure the first cycle starts from
             self.reparametrisation.linearise()
             self._parameter_names()
+        # (SHELXL damps the oscillation of the shifts only where BLOC is not used (the public manual, CGLS): with BLOC it takes
+        # BLOC_SHIFT of the shifts of every cycle instead, without which a U or a free variable that two blocks share can oscillate
+        # and diverge: docs/findings/bloc.md)
         ls = _OnceInverted(self.ls, self.su_scale() if self._restrained else 1,
-                           before_step=lambda step: self._damp_oscillation(step, ("independent",)))
+                           before_step=_shrink_block_step if block is not None
+                           else lambda step: self._damp_oscillation(step, ("independent",)))
         # the occupancies before the solver, and their Jacobian with the independent
         # parameters, which the solver's Jacobian is built for (see _occupancy_jacobian)
         occ_before = [scatterer.occupancy for scatterer in self.model.xray_structure.scatterers()]
@@ -1669,6 +1737,8 @@ class Refinement:
         else:
             full_step, reduced_summary = self._linear_step()
         self.timing["Solve l.s. equations"] += time.perf_counter() - solve_started
+        if block is not None:
+            self._hold_unnamed(block, before)
         labels = self._display_labels()
         for label, scatterer in zip(labels, self.model.xray_structure.scatterers()):
             if scatterer.occupancy < 0:
@@ -1725,9 +1795,12 @@ class Refinement:
                 basf_rows.append((self._first_extra_number + offset,
                                   component.value, su, full_step[index] / su if su else 0.0))
         basf_row = basf_rows[0] if basf_rows else None
+        self._block_tables = None
+        if block is not None:
+            self._keep_cycle(block, ls, full_step)
         summary = self._shift_summary(ls) if reduced_summary is None else reduced_summary
         terms = summary.pop("terms", 0)
-        defer = self._tables_deferred()
+        defer = self._tables_deferred() and block is None
         holders = self._display_holders() if defer else ()
         cycle = Cycle(
             number=len(self.cycles) + 1,
@@ -1745,6 +1818,10 @@ class Refinement:
             cg_iterations=None if system is None else system.iterations,
             cg_ratio=None if system is None else system.ratio,
             cg_memory=None if system is None else system.bytes,
+            n_used=None if block is None else (len(block.free) + 1 + self.n_unused_free_variables
+                                               + len(self._idle_torsions_of_cycle())),
+            shift_sites=block is None or block.has_positions,
+            shift_u=block is None or block.has_adps,
             **summary,
             **self._moves(before))
         self._limit_adps(u_before, full_step)
@@ -1770,6 +1847,7 @@ class Refinement:
             self._make_cycle_tables(cycle, ls, full_step, terms)
         self.scale = self.ls.scale_factor()
         self.cycles.append(cycle)
+        self._block = None
         release = getattr(self.ls, "release_factor", None)      # (smtbx's own least-squares class has none)
         if release is not None:
             release()
@@ -1777,6 +1855,107 @@ class Refinement:
             self._cg.last = system
             system.release()        # (the rows of the reflections: the next cycle makes its own)
         return cycle
+
+    def bloc_warnings(self, n_cycles):
+        """The warnings of the forms of BLOC that do not do what they say (shelx/bloc.py, departures), for a run of
+        `n_cycles` cycles: one for each kind, naming its first atoms."""
+        riding = [tuple(g.atoms) for g in self.model.afix_groups if g.kind in ("riding", "riding_h", "rotating")]
+        found = {}
+        for number in range(1, min(n_cycles, self.bloc.period) + 1):
+            for kind, names in bloc_module.departures(self.model.ins, self.bloc.block(number), riding):
+                found.setdefault(kind, {}).setdefault(names, None)
+        differs = "SHELXL 2025/1 adds its derivatives to wrong parameters there, takanawa does not, so their values differ"
+        messages = []
+        for kind, cases in found.items():
+            atom, other = next(iter(cases))
+            more = "" if len(cases) == 1 else " (and %d more such cases)" % (len(cases) - 1)
+            if kind == "riding":
+                what = "BLOC refines %s, which rides on %s, in a cycle without %s%s: %s" % (atom, other, other, more,
+                                                                                            differs)
+            elif kind == "unnamed":
+                what = ("BLOC refines %s without %s, which rides on it%s: %s is not moved with it, as in SHELXL, and may no "
+                        "longer fit %s; name them in the same block" % (atom, other, more, other, atom))
+            elif kind == "rigid":
+                what = ("BLOC refines %s without %s of the same rigid group%s: %s is not moved with it, as in SHELXL, and the "
+                        "group may lose its shape; name them in the same block" % (atom, other, more, other))
+            elif kind == "eadp":
+                what = ("BLOC refines the U of %s, tied by EADP to %s, in a cycle without the x y z of %s%s: %s"
+                        % (atom, other, other, more, differs))
+            else:
+                what = ("BLOC refines the U of %s without that of %s, which EADP ties to it%s: their U is not determined "
+                        "from all its atoms; name them in the same block" % (atom, other, more))
+            messages.append("Warning: " + what)
+        if self.n_origin_fixing and self.origin_rows_in_matrix and self._blocks_split_the_coordinates(n_cycles):
+            messages.append("Warning: BLOC refines the coordinates of only some of the atoms in a cycle of a polar space group: "
+                            "SHELXL 2025/1, which fixes the origin in each block, can hold the block's heavy atoms where they "
+                            "are along the polar axis, takanawa does not, so the coordinates along it can differ")
+        return messages
+
+    def _blocks_split_the_coordinates(self, n_cycles):
+        """Whether a block of the first `n_cycles` cycles names, with a positive number, some but not all of the atoms
+        that have coordinates of their own to refine (riding hydrogen atoms, and the atoms of an EXYZ group after the
+        first, move with others; those that AFIX 1 or 10 + p fix stay)."""
+        riding = {i for g in self.model.afix_groups if g.kind in ("riding", "riding_h", "rotating") for i in g.atoms}
+        tied = {i for group in self.model.ins.shared_sites for i in group[1:]}
+        moving = set(range(len(self.model.ins.atoms))) - riding - tied - bloc_module.fixed_coordinates(self.model.ins)
+        return any(0 < len(moving & self.bloc.block(number).positions) < len(moving)
+                   for number in range(1, min(n_cycles, self.bloc.period) + 1))
+
+    def _block_of_cycle(self, number):
+        """The block of cycle `number` (blocked.CycleBlock), put on the least-squares object of the cycle, which is made
+        in double where its su are the ones that are kept (the last cycles of the run); stops where SHELXL does."""
+        ins = self.model.ins
+        if self._names is None:
+            self.reparametrisation.linearise()
+            self._parameter_names()
+        block = self.bloc.block(number)
+        riding = [tuple(g.atoms) for g in self.model.afix_groups if g.kind in ("riding", "riding_h", "rotating")]
+        rigid = [tuple(g.atoms) for g in self.model.afix_groups if g.kind == "rigid"]
+        message = bloc_module.cycle_error(ins, block, rigid, riding)
+        if message is not None:
+            raise insfile_module.ShelxError(self.bloc.records[0][2], message)
+        made = blocked.CycleBlock(ins, block, self.model.xray_structure, self._parameter_names(), self._parameter_owner,
+                                  self.reparametrisation.n_independents)
+        self.ls.block = made
+        self.ls.cycle_in_double = self._planned_cycles is None or number > self._planned_cycles - self.bloc.period
+        return made
+
+    def _hold_unnamed(self, block, before):
+        """An atom that the block of the cycle does not name stays where it was (`before`, as `_atoms` gives) if it is in a
+        rigid group or in a riding group with m = 0, whose hydrogen atoms SHELXL does not place anew: the group's parameters and
+        the atom it rides on move the named atoms only.  (With another m SHELXL places them from their neighbours each cycle, and
+        they move whether named or not.)"""
+        scatterers = self.model.xray_structure.scatterers()
+        for group in self.model.afix_groups:
+            if group.kind in ("rigid", "riding", "riding_h", "rotating"):
+                for i in group.atoms:
+                    if i not in block.block.positions:
+                        scatterers[i].site = before[i][0]
+
+    def _keep_cycle(self, block, ls, full_step):
+        """Keep what a cycle of BLOC gives: the covariance of the parameters that it determined (for the su of the
+        end of the run) and what its parameter table is made from.  CGLS gives no covariance."""
+        if self.ls.cg_system is not None:
+            return
+        number = len(self.cycles) + 1
+        names = self._parameter_names()
+        keep = block.free
+        # the parameters of the block that its atoms do not determine (a free variable that none of them carries, say):
+        # SHELXL lists them with the su 9.99999, and their su stays that of the cycle that last determined them
+        undetermined = np.isin(keep, np.asarray(tuple(getattr(self.ls, "regularized_columns", ())), dtype=np.int64))
+        covariance = blocked.packed_block(ls.covariance_matrix(), self.reparametrisation.n_independents, keep)
+        covariance *= (self.su_scale() / ls._scale) ** 2
+        covariance[undetermined, :] = 0
+        covariance[:, undetermined] = 0
+        determined = ~undetermined
+        self._cycle_su.add(number, block.key, [names[k] for k in keep[determined]],
+                           covariance[np.ix_(determined, determined)],
+                           self.model.xray_structure.sites_frac().deep_copy(),
+                           [blocked.positional(names[k], self._parameter_owner[k]) for k in keep[determined]])
+        self._full_covariance = None
+        step = np.where(undetermined, 0.0, np.asarray(full_step)[keep])
+        self._block_tables = (covariance, step, tuple(int(k) for k in keep), None,
+                              ls.covariance_scale() * self.su_scale() ** 2)
 
     def _make_cycle_tables(self, cycle, ls, full_step, terms, state=None):
         """The parameter table and the correlations of the cycle just solved (cycle_tables.py), and OSF in the
@@ -1794,6 +1973,8 @@ class Refinement:
                     parameters, correlation = cycle_tables.cycle_tables(state, ls, np.asarray(full_step))
                 finally:
                     self._osf_listed = state._osf_listed
+            elif self._block_tables is not None:
+                parameters, correlation = cycle_tables.cycle_tables(self, ls, None, linear=self._block_tables)
             elif self._linear_transform is None:
                 parameters, correlation = cycle_tables.cycle_tables(self, ls, np.asarray(full_step))
             else:
@@ -2121,8 +2302,16 @@ class Refinement:
         return self._labels
 
     def idle_torsion_rows(self):
-        """(atom, its name as listed) of the torsion angles that nothing moves (`ShelxModel.idle_torsions`)."""
-        return [(i, self._display_labels()[i]) for i in self.model.idle_torsions]
+        """(atom, its name as listed) of the torsion angles that nothing moves (`ShelxModel.idle_torsions`), of the cycle
+        that runs."""
+        return [(i, self._display_labels()[i]) for i in self._idle_torsions_of_cycle()]
+
+    def _idle_torsions_of_cycle(self):
+        """`model.idle_torsions`; with BLOC, those whose hydrogen atom the block names with a positive number (SHELXL lists and
+        counts them in those cycles only)."""
+        if self._block is None:
+            return self.model.idle_torsions
+        return [i for i in self.model.idle_torsions if i in self._block.block.positions]
 
     def _moves(self, before):
         """Largest move of an atom (Angstrom) and largest change of its Ueq
@@ -2155,21 +2344,29 @@ class Refinement:
         cycle just solved, with the su as shelxl prints them (su_scale).  OSF is
         not among them: smtbx solves the scale apart; `_make_cycle_tables` adds it for the listing."""
         x = ls.step()
+        free = None
+        if self._block is not None:
+            free = self._block.free
+            x = x.select(flex.size_t(free.tolist()))
+        idle = self.n_unused_free_variables + len(self._idle_torsions_of_cycle())
         if x.size() == 0:
-            return {"terms": self.n_idle_parameters, "mean_shift_over_su": None, "max_shift_over_su": None,
+            return {"terms": idle, "mean_shift_over_su": None, "max_shift_over_su": None,
                     "max_shift_signed": None, "max_shift_parameter": ("", "")}
         esd = (ls.approximate_variances() if self.ls.cg_system is not None      # (no listing line of CGLS has it)
                else ls.covariance_matrix().matrix_packed_u_diagonal())
+        if free is not None:
+            esd = esd.select(flex.size_t(free.tolist()))
         ratio = x / (flex.sqrt(esd) * self.su_scale() / ls._scale)
         absolute = flex.abs(ratio)
         i = flex.max_index(absolute)
         # SHELXL's mean also divides by the unused free variables and the other parameters that nothing moves, whose shift is 0
         # (docs/findings/unused-fvar.md)
-        return {"terms": absolute.size() + self.n_idle_parameters,
-                "mean_shift_over_su": flex.sum(absolute) / (absolute.size() + self.n_idle_parameters),
+        return {"terms": absolute.size() + idle,
+                "mean_shift_over_su": flex.sum(absolute) / (absolute.size() + idle),
                 "max_shift_over_su": absolute[i],
-                "max_shift_signed": ratio[i] * cycle_tables.display_sign(self._parameter_names()[i][0]),
-                "max_shift_parameter": self._parameter_names()[i]}
+                "max_shift_signed": ratio[i] * cycle_tables.display_sign(
+                    self._parameter_names()[i if free is None else free[i]][0]),
+                "max_shift_parameter": self._parameter_names()[i if free is None else free[i]]}
 
     def _independent_jacobian(self):
         """(owner, dense): the full parameter set and the independent parameters' Jacobian.
@@ -2678,6 +2875,7 @@ class Refinement:
         # run ends.
         pending = None
         self._defer_tables = DEFER_TABLES and gpu.wanted()
+        self._planned_cycles = len(self.cycles) + n_cycles
 
         def finish(job):
             """Make what `job` holds (once); what it raised is raised here, where the cycle it belongs to would have raised it."""
@@ -2785,6 +2983,8 @@ class Refinement:
         calculation after them, swat.py); it is built on an object of its own (covariance_ls),
         so that self.ls keeps the state of that calculation.
         """
+        if self._cycle_su:
+            return          # BLOC: the su are those of the cycles (full_covariance)
         if getattr(self.ls, "base_order0", False):
             # the last object has no normal matrix (CGLS, cg.py): a new one for the same structure
             self._setup()
@@ -2817,6 +3017,8 @@ class Refinement:
         normal matrix of the final structure is singular (an atom with a negative principal U, say; the Cholesky
         factorisation of scitbx fails) the matrix of the last cycle is taken, as SHELXL's esds are those of its
         last cycle, and `covariance_of_last_cycle` is set (the listing names it)."""
+        if self._full_covariance is None and self._cycle_su:
+            self._full_covariance = self._covariance_of_the_cycles()
         if self._full_covariance is None:
             try:
                 self.build_covariance()
@@ -2836,6 +3038,26 @@ class Refinement:
                 self._full_covariance = covariance
                 self.covariance_of_last_cycle = True
         return self._full_covariance
+
+    def _covariance_of_the_cycles(self):
+        """full_covariance of a run with BLOC: of each parameter from the last cycle that determined it."""
+        self.reparametrisation.linearise()
+        jac = self.reparametrisation.jacobian_transpose_matching_grad_fc()
+        matrix = self._cycle_su.composite(self._parameter_names())
+        dense = flex.double(np.ascontiguousarray(matrix))
+        dense.reshape(flex.grid(*matrix.shape))
+        return jac.self_transpose_times_symmetric_times_self(dense.matrix_symmetric_as_packed_u())
+
+    def block_sites(self):
+        """The covariance of sites that each kept cycle of BLOC gives (blocked.BlockSites), [] without BLOC: the su of
+        a distance, an angle, a torsion angle or a plane is the largest that one of them gives."""
+        if not self._cycle_su:
+            return []
+        self.reparametrisation.linearise()
+        jac = self.reparametrisation.jacobian_transpose_matching_grad_fc()
+        jac.compact()
+        return [blocked.BlockSites(rows, matrix, sites, jac, self.model.xray_structure)
+                for rows, matrix, sites in self._cycle_su.blocks(self._parameter_names())]
 
     def covariance_ls(self):
         """The least-squares object that build_covariance() built the matrix on."""
@@ -2935,6 +3157,10 @@ class Refinement:
         `full_covariance` takes it (the scale of the matrix and of its su are those of one cycle)."""
         if not self.model.free_variable_links and not self.target_scalars:
             return {}           # no FVAR: nothing to invert
+        if self._cycle_su:
+            matrix = self._cycle_su.composite(self._parameter_names())
+            return {number: math.sqrt(max(float(row @ matrix @ row), 0))
+                    for number, row in self.free_variable_gradients().items()}
         self.build_covariance()
         scale = self.su_scale()
         try:
@@ -3004,6 +3230,8 @@ class Refinement:
     def n_restraints(self):
         """Restraints as SHELXL counts them, origin fixing included where SHELXL generates it."""
         origin = self.n_origin_fixing if self._origin_was_applied and self.origin_restraints_counted else 0
+        if self._block is not None and not self._block.has_positions:
+            origin = 0          # (SHELXL counts none in a cycle of BLOC that refines no position)
         return (self.ls.n_restraints or 0) + origin
 
     def restrained_goof(self, stats):

@@ -1099,11 +1099,12 @@ def _plan(compiled, name, make):
     return held[1]
 
 
-def _jacobian_columns(rp):
+def _jacobian_columns(rp, jt=None):
     """The Jacobian of the full parameters as (starts, independent parameters, values): the entries of the full parameter c are
-    entries[starts[c]:starts[c + 1]]."""
+    entries[starts[c]:starts[c + 1]].  `jt` None: that of the reparametrisation."""
     from itertools import islice
-    jt = rp.jacobian_transpose_matching_grad_fc()
+    if jt is None:
+        jt = rp.jacobian_transpose_matching_grad_fc()
     if jt.n_rows != rp.n_independents:
         raise ValueError("the Jacobian has %d rows, but there are %d independent parameters" % (jt.n_rows, rp.n_independents))
     starts, rows, values = [0], [], []
@@ -1118,8 +1119,9 @@ def _jacobian_columns(rp):
 class Context:
     """The structure of one build as arrays, for the rows of every kind of restraint."""
 
-    def __init__(self, xs, rp):
+    def __init__(self, xs, rp, jacobian_transpose=None):
         self.xs, self.rp = xs, rp
+        self.jacobian_transpose = jacobian_transpose        # (that of a block of BLOC: blocked.py)
         scatterers = xs.scatterers()
         self.cell = xs.unit_cell()
         self.orth = np.array(self.cell.orthogonalization_matrix()).reshape(3, 3)
@@ -1139,7 +1141,7 @@ class Context:
         """The entries (rows, columns of the full parameters, values) in the independent parameters: each full parameter
         has the entries of its column of the Jacobian (a column that is -1 is a parameter that is not refined: no entries)."""
         if self._jacobian is None:
-            self._jacobian = _jacobian_columns(self.rp)
+            self._jacobian = _jacobian_columns(self.rp, self.jacobian_transpose)
         starts, independent, factors = self._jacobian
         kept = columns >= 0
         if not kept.all():

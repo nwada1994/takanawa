@@ -171,10 +171,14 @@ def shift_max(max_shift, atom, max_du, du_atom, clock=False):
     """' Max. shift = … A for …  Max. dU = … for …' (the largest displacement of
     an atom in Angstrom, and the largest change of its U), filled with blanks to the width of
     SHELXL's line: 67 characters in name.lst and 78 on the terminal (`clock` true).  `max_du` None:
-    no 'Max. dU', as SHELXL writes where no parameter of an atom is refined."""
-    line = " Max. shift =%6.3f A for %s" % (max_shift, atom)
-    if max_du is not None:
-        line += "        Max. dU =%6.3f for %s" % (max_du, du_atom)
+    no 'Max. dU', as SHELXL writes where no parameter of an atom is refined.  `max_shift` None: no 'Max. shift', as
+    SHELXL writes in a cycle of BLOC that refines no position."""
+    if max_shift is None:
+        line = " Max. dU =%6.3f for %s" % (max_du, du_atom)
+    else:
+        line = " Max. shift =%6.3f A for %s" % (max_shift, atom)
+        if max_du is not None:
+            line += "        Max. dU =%6.3f for %s" % (max_du, du_atom)
     return line.ljust(MAX_SHIFT_TERMINAL_WIDTH if clock else MAX_SHIFT_WIDTH)
 
 

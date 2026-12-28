@@ -163,6 +163,7 @@ class CovarianceSource:
     def __init__(self, graph, refinement, has_su):
         self.cart_cov = self.cell_cov = self.parameter_map = None
         self.error = None
+        self.blocks = []        # with BLOC, the covariance of each kept cycle (blocked.BlockSites)
         xs = graph.structure
         self.cell_unverified = (has_su and any(graph.ins.cell_su or ()) and
                                 xs.space_group().crystal_system() not in
@@ -180,8 +181,20 @@ class CovarianceSource:
             for i, su in enumerate(graph.ins.cell_su or (0,)*6):
                 cell_cov[i, i] = su**2
             self.cell_cov = cell_cov.matrix_symmetric_as_packed_u()
+            self.blocks = refinement.block_sites()
         except Exception as error:     # noqa: BLE001 - the tables name the failure
             self.error = str(error)
+
+    def refined(self, indices):
+        """Whether a cycle gives the coordinates of one of the atoms a covariance: with BLOC, SHELXL writes no su of a
+        measurement of atoms none of which a cycle refined."""
+        return not self.blocks or any(part.sites_covariance(list(indices)).as_numpy_array().any()
+                                      for part in self.blocks)
+
+    def variants(self):
+        """The covariances that the su of a measurement is the largest of: with BLOC that of each kept cycle, else
+        the one of the structure."""
+        return self.blocks or (self,)
 
     def sites_covariance(self, indices):
         """The packed covariance of the Cartesian sites of the atoms `indices` (a list of atom numbers)."""
@@ -348,8 +361,7 @@ def bond_lines(graph, operators, refinement=None, has_su=False, include_h=False,
     """Build the BOND geometry rows in the current fractional coordinates.  Returns the lines and
     the notes (reason -> rows) of the rows that are not verified (`note_lines` makes the warnings)."""
     import math
-    from cctbx import covariance, geometry
-    from cctbx.array_family import flex
+    from cctbx import geometry
     from .shelx.restraints import AtomRef
 
     xs = graph.structure
@@ -357,7 +369,7 @@ def bond_lines(graph, operators, refinement=None, has_su=False, include_h=False,
     sites = xs.sites_frac()
     notes = {}
     source = covariance_source(graph, refinement, has_su)
-    cart_cov, cell_cov, parameter_map = source.cart_cov, source.cell_cov, source.parameter_map
+    cart_cov, cell_cov = source.cart_cov, source.cell_cov
     covariance_error, cell_unverified = source.error, source.cell_unverified
 
     def site(ref):
@@ -380,22 +392,31 @@ def bond_lines(graph, operators, refinement=None, has_su=False, include_h=False,
             elif cell_unverified:
                 add_note(notes, 'su: cell covariance not verified', row_name)
             su_written, su_reason = su_rule(refs, angle) if has_su else (False, None)
+            su_written = su_written and source.refined([ref.index for ref in refs])
             if su_reason:
                 add_note(notes, 'su: ' + su_reason, row_name)
             linear = angle and (abs(v) < 1e-7 or abs(v - 180) < 1e-7)
             if cart_cov is not None and su_written and not linear:
                 try:
-                    sub = covariance.extract_covariance_matrix_for_sites(
-                        flex.size_t([ref.index for ref in refs]), cart_cov, parameter_map)
                     ops = tuple(sgtbx.rt_mx(ref.operation) for ref in refs)
-                    if angle:
-                        site_variance = measurement.variance(sub, uc, ops)
-                        total = measurement.variance(sub, cell_cov, uc, ops)
-                        # cctbx returns the cell contribution in radians squared,
-                        # while the site contribution is in degrees squared.
-                        variance = site_variance + (total - site_variance) * (180 / math.pi)**2
-                    else:
-                        variance = measurement.variance(sub, cell_cov, uc, ops[1])
+                    variances = []
+                    for part in source.variants():
+                        sub = part.sites_covariance([ref.index for ref in refs])
+                        # (with BLOC the derivatives are those of the coordinates after the cycle of the covariance)
+                        taken = getattr(part, 'sites', None)
+                        at = measurement
+                        if taken is not None:
+                            moved = [uc.orthogonalize(sgtbx.rt_mx(ref.operation) * taken[ref.index]) for ref in refs]
+                            at = geometry.angle(moved) if angle else geometry.distance(moved)
+                        if angle:
+                            site_variance = at.variance(sub, uc, ops)
+                            total = at.variance(sub, cell_cov, uc, ops)
+                            # cctbx returns the cell contribution in radians squared,
+                            # while the site contribution is in degrees squared.
+                            variances.append(site_variance + (total - site_variance) * (180 / math.pi)**2)
+                        else:
+                            variances.append(at.variance(sub, cell_cov, uc, ops[1]))
+                    variance = max(variances)
                     if variance > 2e-16:
                         sigma = math.sqrt(variance)
                 except Exception as error:

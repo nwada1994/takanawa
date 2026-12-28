@@ -29,7 +29,7 @@ NOT_YET = {
     "BUMP": 2,
     "SPEC": 3, "MOVE": 3,
 }
-OUT_OF_SCOPE = {"BLOC", "NEUT", "NCSY", "ANSC", "ANSR", "WIGL", "PRIG", "STIR",
+OUT_OF_SCOPE = {"NEUT", "NCSY", "ANSC", "ANSR", "WIGL", "PRIG", "STIR",
                 "LAUE", "BEDE", "LONE"}
 # output only, not produced; TIME, HOPE and MOLE are obsolete.  FMAP, PLAN and GRID
 # are read for the highest peak, the deepest hole and the Q peaks (_check_fourier); CONF, HTAB, MPLA
@@ -307,7 +307,7 @@ HKLF5_AFIX = ("0", "13", "23", "33", "43", "137", "138", "147")
 HKLF5_ACCEPTED = frozenset({
     "TITL", "CELL", "ZERR", "LATT", "SYMM", "SFAC", "UNIT", "DISP", "FVAR", "WGHT", "L.S.", "CGLS", "SHEL", "OMIT", "MERG",
     "BASF", "HKLF", "END", "REM", "TEMP", "SIZE", "LIST", "FMAP", "PLAN", "GRID", "MORE", "BOND", "CONF", "HTAB", "MPLA", "RTAB",
-    "TIME", "HOPE", "MOLE", "WPDB", "ACTA", "PART", "AFIX", "ANIS", "TWIN", "EQIV", "DAMP", "EXTI", "TWST", "ABIN",
+    "TIME", "HOPE", "MOLE", "WPDB", "ACTA", "PART", "AFIX", "ANIS", "TWIN", "EQIV", "DAMP", "EXTI", "TWST", "ABIN", "BLOC",
     *HKLF5_RESTRAINTS})
 #   - the starting values of BASF with L.S. cycles (each value in the range, and their sum too)
 HKLF5_BASF_RANGE = (-0.2, 1.1)

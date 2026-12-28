@@ -374,6 +374,12 @@ class _Covariance:
     def sites_covariance(self, indices):
         return _Block(self.block)
 
+    def refined(self, indices):
+        return True
+
+    def variants(self):
+        return (self,)
+
 
 def correlated_block(n, seed, scale=1e-3):
     """A positive definite covariance of n sites (3n x 3n) with correlations between all of them."""

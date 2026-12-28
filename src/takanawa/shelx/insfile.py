@@ -344,6 +344,8 @@ class InsFile:
     damp: tuple[float, float] = (0.7, 15.0)
     atoms: list[Atom] = field(default_factory=list)
     afix_groups: list[AfixGroup] = field(default_factory=list)
+    # the blocks of the BLOC instructions (shelx/bloc.py), None where there is none
+    bloc: object = None
     # the groups of atoms that EADP and EXYZ tie (shared.py): tuples of atom indices, the first
     # atom of each group in the file first
     shared_u: list[tuple[int, ...]] = field(default_factory=list)
@@ -1030,6 +1032,9 @@ def resolve(records, apply_shared=True):
     if apply_shared:
         from . import shared
         shared.apply(ins)
+    if ins.by_keyword("BLOC"):
+        from . import bloc
+        ins.bloc = bloc.read(ins)
     return ins
 
 

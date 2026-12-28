@@ -495,7 +495,10 @@ class System:
         rows_of_origin = ls.origin_fixing_restraint
         if isinstance(rows_of_origin, origin_restraints.OriginRows):    # (else there are none in the matrix: oop.null)
             diagonal = self.diagonal[place]
-            for row, strength in rows_of_origin.rows(diagonal, ls.reparametrisation.jacobian_transpose_matching_grad_fc()):
+            jacobian = ls.reparametrisation.jacobian_transpose_matching_grad_fc()
+            if getattr(ls, "block", None) is not None:
+                jacobian = ls.block.mask(jacobian)      # (BLOC: blocked.py)
+            for row, strength in rows_of_origin.rows(diagonal, jacobian):
                 row = row[order]
                 self.origin.append((row, 1.0 / strength))
             for row, weight in self.origin:
@@ -509,6 +512,12 @@ class System:
             for k in keep:
                 if self.diagonal[place[k]] > 0:
                     affected[place[k]] = False
+        block = getattr(ls, "block", None)
+        if block is not None and len(block.fixed) and np.all(np.isfinite(self.diagonal)):    # (else as without BLOC)
+            affected[place[block.fixed]] = True         # (the parameters that the block of BLOC does not refine)
+            if self.floor <= 0:                         # (the block refines no atom: no diagonal is above 0)
+                affected[:] = True
+                self.floor = 1.0
         self.affected = affected
         self.diagonal[affected] = self.floor
         rhs[order[affected]] = 0.0

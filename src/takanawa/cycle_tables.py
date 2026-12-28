@@ -289,6 +289,8 @@ def cycle_tables(r, ls, step, linear=None):
         scale = ls.covariance_scale() * r.su_scale() ** 2
         factor = (r.su_scale() / ls._scale) ** 2
     else:
+        # (the parameters of a linearly constrained least squares, `matrix` from them to the independent ones; or, with
+        # `matrix` None, the independent parameters `keep` that the block of a cycle of BLOC refines)
         dense, step, keep, matrix, scale = linear
     names = [all_names[k] for k in keep]
     owners = [all_owners[k] for k in keep]
@@ -337,7 +339,10 @@ def cycle_tables(r, ls, step, linear=None):
                          ratio(step[k], sd[k]), k, float(step[k])))
         elif label == "FVAR":
             number = int(atom)
-            gradient = gradients[number] if matrix is None else matrix.T @ gradients[number]
+            if matrix is not None:
+                gradient = matrix.T @ gradients[number]
+            else:
+                gradient = gradients[number] if linear is None else gradients[number][list(keep)]
             su = math.sqrt(max(covariance.quadratic(gradient), 0.0))
             rows.append(((1, number, 0), "FVAR", atom, free[number], su, ratio(float(gradient @ raw_step), su), k,
                          float(gradient @ raw_step)))
@@ -363,17 +368,23 @@ def cycle_tables(r, ls, step, linear=None):
                              _atom_value(kind, scatterers[i], unit_cell), su, ratio(step[k], sd[k]), k))
             else:
                 raise ValueError("a parameter named %r has no row in the table" % (label,))
+    if linear is not None and matrix is None:
+        # (BLOC: a parameter of the block that its atoms do not determine has no covariance, and SHELXL's mark of it)
+        rows = [row if row[4] > 0 else (*row[:4], UNREFINED_FVAR_SU, 0.0, *row[6:]) for row in rows]
     # the free variables that no parameter carries
     carried = {int(atom) for label, atom in names if label == "FVAR"}
     fvar = list(r.model.free_variables or ())
     for number in range(2, len(fvar) + 1):
         if number not in carried:
-            rows.append(((1, number, 0), "FVAR", str(number), fvar[number - 1], UNREFINED_FVAR_SU, 0.0, None, 0.0))
+            # (a free variable that the block of a cycle of BLOC does not determine has its value as it is now)
+            value = free.get(number, fvar[number - 1]) if linear is not None and matrix is None else fvar[number - 1]
+            rows.append(((1, number, 0), "FVAR", str(number), value, UNREFINED_FVAR_SU, 0.0, None, 0.0))
     # the torsion angles that nothing moves (AFIX 7, 8 on a parent without a bond), with the value 0
     for i, label in r.idle_torsion_rows():
         rows.append(((5, i, _ATOM_ORDER["tors"]), "tors", label, 0.0, UNREFINED_FVAR_SU, 0.0, None))
     # the overall scale factor
-    osf_row, cross, var_scale = _osf(r, ls, covariance, step, matrix, scale, signs)
+    osf_row, cross, var_scale = _osf(r, ls, covariance, step, matrix, scale, signs,
+                                     list(keep) if linear is not None and matrix is None else None)
     rows.append(((0, 0, 0), "OSF", "", osf_row[0], osf_row[1], osf_row[2], None, osf_row[3]))
     rows.sort(key=lambda row: row[0])
     # the rows that carry the shift in the unit of the value (OSF, FVAR, BASF, EXTI, SWAT) have it as the eighth item
@@ -437,7 +448,7 @@ def _osf_before(r, k_now):
     return before
 
 
-def _osf(r, ls, covariance, step, matrix, scale, signs):
+def _osf(r, ls, covariance, step, matrix, scale, signs, select=None):
     """((OSF after the cycle, its esd, its shift/esd), the covariance of the scale factor k with the
     parameters of the table or None, the variance of k or None).  `matrix` takes the reduced parameters of a
     linearly constrained least squares to the independent ones (None: they are the same), `scale` is the factor
@@ -450,6 +461,8 @@ def _osf(r, ls, covariance, step, matrix, scale, signs):
     ka, yc2 = cross
     if matrix is not None:
         ka = matrix.T @ ka
+    elif select is not None:
+        ka = ka[select]
     ka = ka / signs
     k_new = k_now - float(ka @ step) / yc2
     projected = covariance.dot(ka)

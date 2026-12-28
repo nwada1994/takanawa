@@ -603,7 +603,8 @@ class Writer:
     def refine(self):
         refinement, s = self.refinement, self.final
         lines = self.special_details()
-        lines += [item("_refine_ls_structure_factor_coef", "Fsqd"), item("_refine_ls_matrix_type", "full"),
+        matrix = "full" if refinement.bloc is None else "fullcycle"     # as SHELXL names a refinement with BLOC
+        lines += [item("_refine_ls_structure_factor_coef", "Fsqd"), item("_refine_ls_matrix_type", matrix),
                   item("_refine_ls_weighting_scheme", "calc"), "_refine_ls_weighting_details",
                   "'%s'" % weighting_formula(self.model.weighting),
                   item("_atom_sites_solution_primary", UNKNOWN), item("_atom_sites_solution_secondary", UNKNOWN)]
