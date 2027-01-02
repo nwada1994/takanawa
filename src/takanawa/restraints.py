@@ -508,10 +508,14 @@ def compile_similar_adp(ins, xs, used=None, isotropic=None):
                     FOURFOLD_Z_ROTATIONS,
                 )
                 if instruction.keyword == 'ISOR':
-                    # an anisotropic atom: PART 0 on a two-fold axis, a mirror, a centre or a four-fold axis; on a two-fold
-                    # axis (along y) the PART may be any positive number (docs/findings/cif-inputs.md)
-                    verified = ((not ref.part and rotations in supported) or
-                                (ref.part > 0 and rotations == supported[0]))
+                    # an anisotropic atom: any special position in PART 0 (the rows are those of its U, whatever the site
+                    # constrains; docs/findings/cif-inputs.md, macromolecules.md); on a two-fold axis along y the PART may
+                    # be any positive number
+                    verified = not ref.part or (ref.part > 0 and rotations == supported[0])
+                elif not any(r.part for r in checked):
+                    # SIMU in PART 0: compared with shelxl on centres, two-fold axes along an axis and diagonal, and
+                    # threefold axes, with isotropic and anisotropic partners and more than one special atom
+                    verified = True
                 else:
                     special_count = sum(len(xs.site_symmetry_table().get(r.index).matrices()) != 1
                                         for r in checked)

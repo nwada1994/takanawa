@@ -176,15 +176,26 @@ def test_special_position_isor_independent_derivatives(symmetry, site):
     assert rows.design == pytest.approx(numerical, abs=1e-7)
 
 
-def test_unverified_special_position_reports_instruction_and_atom():
+def near_c1(text):
+    """`text` of special_text with C2 moved to within 1.5 A of C1 on the axis, so that they are a pair of SIMU."""
     import re
-    from test_distance_restraints import refinement, probe
-    text = probe.micro().replace('LATT 1', 'LATT 1\nSYMM x,-y,-z')
-    text = re.sub(r'^(C1 1) \S+ \S+ \S+', r'\1 .142857143 0 0', text, flags=re.M)
-    with pytest.raises(insfile.ShelxError, match='ISOR special position for C1'):
-        refinement('ISOR C1', text=text)
+    return re.sub(r'(?m)^(C2 1) \S+ \S+ \S+', r'\1 .100000 .133333333 .020000', text)
+
+
+def test_unverified_special_position_reports_instruction_and_atom():
+    from takanawa.shelx import build
+    text = near_c1(special_text('SYMM -x,y,-z', '0 .133333333 0', 2))
     with pytest.raises(insfile.ShelxError, match='SIMU special position for C1'):
-        refinement('SIMU C1 C2', text=text)
+        build.build(text.replace('L.S. 1', 'L.S. 1\nSIMU .01 .02 3 C1 C2'))
+    with pytest.raises(insfile.ShelxError, match='ISOR special position for C1'):
+        build.build(special_text('SYMM -x,y,-z', '0 .133333333 0', -1).replace('L.S. 1', 'L.S. 1\nISOR C1'))
+
+
+def test_a_special_atom_in_no_simu_pair_is_no_obstacle():
+    from takanawa.shelx import build
+    text = special_text('SYMM -x,y,-z', '0 .133333333 0', 2)
+    model = build.build(text.replace('L.S. 1', 'L.S. 1\nSIMU .01 .02 1.7 C1 C2 C3 C4'))
+    assert all('C1' != model.ins.atoms[ref.index].name for item in model.similar_adp_restraints for ref in item.atoms)
 
 
 @pytest.mark.parametrize('symmetry,site', [
@@ -216,14 +227,14 @@ def test_simu_special_position_derivatives(symmetry, site):
     assert rows.design == pytest.approx(numerical, abs=1e-7)
 
 
-def test_two_special_atoms_in_simu_pair_rejected():
+def test_two_special_atoms_in_simu_pair_in_part_0():
+    # compared with shelxl (docs/findings/macromolecules.md)
     import re
     from test_distance_restraints import refinement, probe
     text = probe.micro().replace('LATT 1', 'LATT 1\nSYMM -x,y,-z')
     text = re.sub(r'^(C1 1) \S+ \S+ \S+', r'\1 0 .133333333 0', text, flags=re.M)
-    text = re.sub(r'^(C2 1) \S+ \S+ \S+', r'\1 0 .1 0', text, flags=re.M)
-    with pytest.raises(insfile.ShelxError, match='SIMU special position for C1'):
-        refinement('SIMU .01 .02 3 C1 C2', text=text)
+    text = re.sub(r'^(C2 1) \S+ \S+ \S+', r'\1 0 .233333333 0', text, flags=re.M)
+    assert refinement('SIMU .01 .02 3 C1 C2', text=text).model.similar_adp_restraints
 
 
 def special_text(symmetry, site, part=0, isotropic=False, cell=None):
@@ -283,23 +294,23 @@ def test_isor_of_an_isotropic_atom_at_a_special_position_makes_no_row(symmetry, 
     assert build.build(text.replace('L.S. 1', 'L.S. 1\nISOR C1')).similar_adp_restraints == ()
 
 
-def test_simu_of_an_isotropic_atom_at_a_special_position_is_still_rejected():
-    """SIMU is not changed: its pair has rows (Uiso, or six components) and was compared for the anisotropic atom on the axis only."""
+def test_simu_of_an_isotropic_atom_at_a_special_position_in_a_part_is_still_rejected():
+    """Only PART 0 was compared."""
     from takanawa.shelx import build
-    text = special_text('SYMM -x,y,-z', '0 .133333333 0', 2, isotropic=True)
+    text = near_c1(special_text('SYMM -x,y,-z', '0 .133333333 0', 2, isotropic=True))
     with pytest.raises(insfile.ShelxError, match='SIMU special position for C1'):
         build.build(text.replace('L.S. 1', 'L.S. 1\nSIMU .01 .02 3 C1 C2'))
 
 
-def test_threefold_isor_rejected():
+def test_threefold_isor():
+    # compared with shelxl (docs/findings/macromolecules.md)
     import re
     from test_distance_restraints import refinement, probe
     text = probe.micro().replace('CELL .71073 14 15 16 90 90 90',
                                  'CELL .71073 14 14 16 90 90 120')
     text = text.replace('LATT 1', 'LATT 1\nSYMM -y,x-y,z')
     text = re.sub(r'^(C1 1) \S+ \S+ \S+', r'\1 0 0 .125', text, flags=re.M)
-    with pytest.raises(insfile.ShelxError, match='ISOR special position for C1'):
-        refinement('ISOR C1', text=text)
+    assert [r.kind for r in refinement('ISOR C1', text=text).model.similar_adp_restraints] == ['ISOR']
 
 
 @pytest.mark.parametrize('isotropic,names', [((), 6), (('C1',), 6), (('C1', 'C2'), 1)])

@@ -155,6 +155,7 @@ class _nearest_substituent_of_x:
     no_coordinates = False          # the hydrogen atoms of the group have the coordinates 0 0 0 as written (build sets it)
     substituent_parts = None        # the PARTs (signed numbers) the substituent is taken from; None: every
     part_of_atom = None             # the PART of each atom (signed, as read)
+    start_distances = None          # {(atom, operation): its distance from X when first seen, that is at the start}
 
     def nearest_substituent(self, reparametrisation, pivot_neighbour_sites, label):
         """(k, op) of the substituent, or an InvalidConstraint for `label` (the pivot) if X has none."""
@@ -188,7 +189,12 @@ class _nearest_substituent_of_x:
                 if k == self.pivot and op.is_unit_mx():
                     continue
                 site = op * scatterers[k].site
-                candidates.append((k, op, (uc.distance(site, x_site), uc.orthogonalize(site), scatterers[k].scattering_type.upper() == "C")))
+                # SHELXL orders the bonds of X once, from the coordinates it starts with: the substituent stays the
+                # same when another one comes nearer during the refinement (docs/findings/macromolecules.md)
+                if self.start_distances is None:
+                    self.start_distances = {}
+                distance = self.start_distances.setdefault((k, str(op)), uc.distance(site, x_site))
+                candidates.append((k, op, (distance, uc.orthogonalize(site), scatterers[k].scattering_type.upper() == "C")))
         chosen = orientation.orient(orientation.rule_for(self.afix_m, self.no_coordinates, self.afix_n), parent, x_cartesian, [c[2] for c in candidates])
         # the stops are those of `hydrogens.check_riding_groups`, which reads them from the input as SHELXL does; the geometry moves during
         # the refinement, and a group that went on where it started must go on when the substituent comes in line (docs/findings/cif-inputs.md,
