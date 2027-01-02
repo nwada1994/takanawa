@@ -1497,7 +1497,8 @@ def _first_names(names, shown=3):
 
 def _print_model(out, model, contents_warning):
     """The sections of name.lst that follow from the model alone, after the reflection data, each
-    written on its own: the warnings about the cell contents, the table of the default X-H distances
+    written on its own: the constraints of the atoms on special positions, the warnings about the
+    cell contents, the table of the default X-H distances
     (when AFIX or HFIX makes H atoms, not with MORE 0), the warning about UNIT and the atom list
     (`contents_warning`: it is written whatever the sections before it did, where SHELXL writes it),
     and the contents of the cell (with MORE 2 or more, -2 too, or when UNIT and the atom list differ).  A
@@ -1506,6 +1507,7 @@ def _print_model(out, model, contents_warning):
     more = listing_values.more_level(ins)
     level = listing_values.level_of(more)
     _model_section(out, "cell contents and occupancy sum", lambda: _special_position_warnings(out, model))
+    _model_section(out, "Special position constraints", lambda: _special_constraints_section(out, model))
     _model_section(out, "Default effective X-H distances", lambda: _xh_section(out, model, level))
     if contents_warning is not None:
         out.gap(2)
@@ -1525,6 +1527,17 @@ def _model_section(out, name, write):
         write()
     except Exception as e:      # noqa: BLE001 - lines of the listing only
         out.stars("%s: %s: %s" % (name, type(e).__name__, e))
+
+
+def _special_constraints_section(out, model):
+    blocks = listing_values.special_position_constraints(model)
+    if not blocks:
+        return
+    out.gap(1)
+    for name, items, retained in blocks:
+        for line in listing.special_position_constraints(name, items, retained):
+            out.lst_only(line)
+        out.lst_only()
 
 
 def _special_position_warnings(out, model):

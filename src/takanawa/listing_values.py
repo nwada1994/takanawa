@@ -1,14 +1,15 @@
 """The values of the name.lst sections that need only the model, not the cycles (step L-6a,
 docs/findings/listing-format.md): the MORE level, whether the model makes H atoms by AFIX, the table
-of the default X-H distances, the cell contents and the occupancy sums, and the symmetry operators
-that only a restraint uses."""
+of the default X-H distances, the constraints of the atoms on special positions, the cell contents
+and the occupancy sums, and the symmetry operators that only a restraint uses."""
 
 from __future__ import annotations
 
+from fractions import Fraction
 from types import SimpleNamespace
 
 from . import fcf, listing
-from .shelx import insfile, restraints as source
+from .shelx import hfix, insfile, restraints as source
 from .shelx.restraints import IDENTITY
 
 MORE_DEFAULT = 1.0
@@ -274,6 +275,131 @@ def special_position_counts(model):
         elif symmetry.point_group_type() != "-1":
             other.append(name)
     return near, other, negative
+
+
+# `Special position constraints for ...` (docs/findings/move-omit-atoms.md)
+_UIJ = ((0, 0), (1, 1), (2, 2), (1, 2), (0, 2), (0, 1))     # U11 U22 U33 U23 U13 U12
+_UIJ_NAMES = ("U11", "U22", "U33", "U23", "U13", "U12")
+
+
+def _reduced(rows, size):
+    """The reduced row echelon form of `rows` (exact fractions): (rows, pivot columns)."""
+    m = [[Fraction(x) for x in row] for row in rows]
+    pivots = []
+    for column in range(size):
+        r = len(pivots)
+        p = next((i for i in range(r, len(m)) if m[i][column]), None)
+        if p is None:
+            continue
+        m[r], m[p] = m[p], m[r]
+        m[r] = [x / m[r][column] for x in m[r]]
+        for i in range(len(m)):
+            if i != r and m[i][column]:
+                m[i] = [a - m[i][column] * b for a, b in zip(m[i], m[r])]
+        pivots.append(column)
+    return m[:len(pivots)], pivots
+
+
+def _relations(conditions, size):
+    """What the conditions a . v = 0 leave of a vector v of `size` components, the components taken from the first
+    as independent where they can be: [(j, [(i, c), ...])] for the others, component j being the sum of c times
+    component i (an empty list: 0)."""
+    reduced, pivots = _reduced(conditions, size)
+    basis = []                              # of the solutions: one vector for each column without a pivot
+    for free in (c for c in range(size) if c not in pivots):
+        vector = [Fraction(0)] * size
+        vector[free] = Fraction(1)
+        for row, column in zip(reduced, pivots):
+            vector[column] = -row[free]
+        basis.append(vector)
+    chosen, relations = [], []
+    for j in range(size):
+        if not any(vector[j] for vector in basis):
+            relations.append((j, []))
+            continue
+        system = [[vector[i] for i in chosen] + [vector[j]] for vector in basis]
+        solved, columns = _reduced(system, len(chosen) + 1)
+        if len(chosen) in columns:          # not a combination of the ones chosen: independent
+            chosen.append(j)
+        else:
+            relations.append((j, [(chosen[c], row[-1]) for row, c in zip(solved, columns) if row[-1]]))
+    return relations
+
+
+def _coordinate_items(matrices, site):
+    """`x =  0.5000` for the coordinates the position fixes, then `y =  1.0 * x + 0.0000` for those that follow
+    another one."""
+    conditions = [[round(r[3 * i + j]) - (i == j) for j in range(3)]
+                  for r in (m.r().as_double() for m in matrices) for i in range(3)]
+    fixed, dependent = [], []
+    for j, terms in _relations(conditions, 3):
+        if not terms:
+            fixed.append("%s = %7.4f" % ("xyz"[j], site[j] if abs(site[j]) >= 5e-5 else -0.0))
+            continue
+        offset = site[j] - sum(float(c) * site[i] for i, c in terms)
+        text = " +".join("%5.1f * %s" % (c, "xyz"[i]) for i, c in terms)
+        dependent.append("%s =%s %s %.4f" % ("xyz"[j], text, "-" if offset < -5e-5 else "+", abs(offset)))
+    return fixed + dependent
+
+
+def _u_items(matrices):
+    """`U22 = 1.0 * U11`, `U23 = 0`: the relations of the Uij under the rotations of the position."""
+    conditions = []
+    for m in matrices:
+        r = [round(x) for x in m.r().as_double()]
+        for p, (i, j) in enumerate(_UIJ):           # U' = R U R^T
+            row = [r[3 * i + k] * r[3 * j + l] + (r[3 * i + l] * r[3 * j + k] if k != l else 0)
+                   for k, l in _UIJ]
+            row[p] -= 1
+            conditions.append(row)
+    items = []
+    for j, terms in _relations(conditions, 6):
+        text = " +".join("%4.1f * %s" % (c, _UIJ_NAMES[i]) for i, c in terms)
+        items.append("%s =%s" % (_UIJ_NAMES[j], text or " 0"))
+    return items
+
+
+def _retained_input(atom):
+    """Which parameters of the atom record were fixed or tied to a free variable (sof: any but the 11 that
+    SHELXL replaces by the share of the position)."""
+    words = []
+    if any(c.kind != "free" for c in atom.site):
+        words.append("xyz")
+    if atom.sof_from != "default" and (atom.sof_read or atom.sof).written != 11.0:
+        words.append("sof")
+    if any(c.kind != "free" for c in atom.u):
+        words.append("Uij")
+    return words
+
+
+def special_position_constraints(model):
+    """[(name, constraints, retained)] of the atoms that SHELXL lists under `Special position constraints for`:
+    those on a special position, in the order of the file, without the atoms of a negative PART and of the AFIX
+    groups of H atoms (m of `hfix.H_PER_GROUP`: their places follow from the parent).  An atom that EXYZ moved
+    is taken where it is written."""
+    ins, xs = model.ins, model.xray_structure
+    settings, table = xs.special_position_settings(), xs.site_symmetry_table()
+    order_z = xs.space_group().order_z()
+    blocks = []
+    for atom, scatterer in zip(ins.atoms, xs.scatterers()):
+        if atom.part < 0 or atom.afix // 10 in hfix.H_PER_GROUP:
+            continue
+        if atom.written_at is not None:
+            symmetry = settings.site_symmetry(atom.written_at)
+            if symmetry.is_point_group_1():
+                continue
+            site = symmetry.exact_site()
+        elif table.is_special_position(atom.index):
+            symmetry, site = table.get(atom.index), scatterer.site
+        else:
+            continue
+        matrices = symmetry.matrices()
+        items = _coordinate_items(matrices, site)
+        if scatterer.flags.use_u_aniso():
+            items += _u_items(matrices)
+        items.append("sof = %.5f" % (symmetry.multiplicity() / order_z))
+        blocks.append((insfile.display_name(atom), items, _retained_input(atom)))
+    return blocks
 
 
 # The reflection sections (step L-6b, docs/findings/listing-reflections.md).  What MORE decides, as

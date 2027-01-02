@@ -94,7 +94,7 @@ COD 4130755（Fdd2）: 2 回軸の上の C（`C1S`）と一般の位置の Cl（
 
 ## ついでに見えた違い（今回の直しと関係ない。直していない。どれも main でも同じ）
 
-- shelxl の .lst の `Special position constraints for ...` の節が、takanawa の .lst にない。
+- shelxl の .lst の `Special position constraints for ...` の節が、takanawa の .lst にない（後で直した。`move-omit-atoms.md`）。
 - 1 サイクル目の OSF と shift が少し違う。
 - `L.S. 0` で、モデルがデータに合わないと OSF（FVAR）が 1% ほど違い、wR2 と GooF が違う。
 - 鏡面の上の親の riding H（`HFIX 43`）の CIF は、shelxl が占有率 1・多重度 2、takanawa が 0.5・1。

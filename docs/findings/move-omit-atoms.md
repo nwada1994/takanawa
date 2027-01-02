@@ -70,3 +70,25 @@ takanawa は `insfile` で原子を読むときに移し（`_moved_site`）、.r
 - SHELXL は置いた後の位置で決める。面から 0.080 Å の H は 1 と 2、0.109 Å は 0.5 と 1（`HFIX 137` のねじれ角で作った形。座標を持つ H を `AFIX 3` で置いた形の境は 0.095 Å と 0.105 Å の間で、座標も面に寄る）。自分の対称像との距離が SPEC の 0.2 Å 以内なら特殊位置、と読める。置いた H の座標は寄らない。
 - takanawa は CIF を書くときに、置いた H（PART 0 以上）について、できた位置の対称（距離 0.2 Å、原子を読むときと同じ）を調べ、特殊位置ならその多重度と、それに見合う占有率を書く（`cif_writer.atoms`、`ShelxModel.placed_hydrogens`）。モデル、精密化、`.res`、`.lst` は変えていない。負の PART の H は一般位置のまま（比べていない）。
 - 鏡映面の上の CH3 を takanawa が `HFIX 137` で置くと、ねじれ角が対称の位置（H が 1 つ面の上）から動かないことがある（微分が 0 になる。`singular-normal-matrix.md` の限界と同じ）。SHELXL は面から外れた角度を選ぶことがある。この作業では変えていない。
+
+## `Special position constraints for ...` の節
+
+shelxl の .lst は、反射の統計の後（`Unique ... possible` の行の次に空行 1 つ）に、特殊位置の原子ごとに次の塊をファイルの順で書く。takanawa の .lst にはこの節がなかった（`eadp-special.md` の「ついでに見えた違い」）。
+
+```
+ Special position constraints for C1
+ y =  0.5000   U23 = 0   U12 = 0   sof = 0.50000
+ Input constraints retained (at least in part) for  xyz sof and Uij
+
+```
+
+- 拘束の行は、固定の座標（`x =  0.5000`、0 は `-0.0000`）、ほかの座標に従う座標（`y = -1.0 * x + 1.0000`、係数は 1、-1、0.5、2 を見た）、異方性なら U の関係（U22、U33、U23、U13、U12 の順。`U23 = 0`、`U13 =-1.0 * U23`、係数は 1、-1、0.5、2）、`sof = 0.50000`（席の対称の位数の逆数）。5 項目ごとに改行し、どの項目の後にも空白 3 つ。U の関係で独立に取るのは、U11 U22 U33 U23 U13 U12 の順で先の成分。全 230 の空間群のワイコフ位置で、2 つ以上の成分の和になる関係はない。
+- `Input constraints retained` の行は、入力で固定か自由変数にした座標（`xyz`）、11 でない sof（`sof`。1.0 や PART・AFIX の上書きを含む。書かなければ 11）、固定か自由変数にした U（`Uij`）があるとき。並べ方は `xyz`、`xyz and sof`、`xyz sof and Uij`。`ANIS` が作った U は自由なので入らない。
+- 出さない原子: 負の PART の原子、AFIX の m が H を置く形（1、2、3、4、8、9、12〜16）の組の原子（H の座標があっても。AFIX 3 の H と、AFIX のない H は出る）。剛体の組（m = 5、6、9 など）の原子は出る。
+- `EXYZ` で動かされた原子は、書かれた位置で決まる（一般の位置に書いた原子を鏡面の原子の所へ動かしても出ない。逆なら出る）。`EADP` の後の原子は自分の席の関係が出る。`OMIT` で外した原子も出る。
+- 節の後ろは、次に来る節の空行の数がそのまま続く。
+- shelxl は、特殊位置の原子の `EXYZ` と `L.S. 0` の組で戻ってこなかった（合成の入力。`L.S. 1` では終わる）。比べは 1 サイクルの `DAMP 0.7 0.000000001` で行った。
+
+takanawa は `listing_values.special_position_constraints` が、モデルの席の対称の回転から関係を解き、`job._print_model` がモデルの最初の節として書く。
+
+比べ: 12 の空間群の全特殊位置、等方性、向きの違う位置、入力の形（固定、PART、ANIS、残基、EADP、EXYZ、H）の合成の入力 29 とおり（`tests/shelxl/test_special_constraints_shelxl.py`）と、手元の COD の特殊位置の原子を持つ 27 の構造で、節が shelxl と一字ずつ同じ。takanawa が前から止まる形（結んだ座標、特殊位置の異方性の結んだ U、あてはめる AFIX の組が特殊位置にあるもの、など）は比べていない。

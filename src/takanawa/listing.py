@@ -821,6 +821,19 @@ def unit_cell_contents(rows):
 UNIT_CELL_CONTENTS_HEADING = " Unit-cell contents from UNIT instruction and atom list resp."
 
 
+def special_position_constraints(name, items, retained):
+    """The lines of `Special position constraints for <name>`: the heading, the constraints `items`
+    (five to a line, each followed by three blanks) and, when the input fixed or tied parameters
+    that stay (`retained`, words of "xyz", "sof" and "Uij"), the line that names them."""
+    lines = [" Special position constraints for " + name]
+    for start in range(0, len(items), 5):
+        lines.append(" " + "".join(item + "   " for item in items[start:start + 5]))
+    if retained:
+        words = " and ".join(retained) if len(retained) < 3 else "%s %s and %s" % tuple(retained)
+        lines.append(" Input constraints retained (at least in part) for  " + words)
+    return lines
+
+
 # The tables of the atoms and of the parameters of the cycles (step L-6c, docs/findings/listing-atoms.md).
 # Each function gives lines without the line feed; the blank lines are the caller's.
 
