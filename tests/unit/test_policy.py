@@ -958,3 +958,11 @@ def test_merg_2_is_not_warned():
 def test_every_number_of_wght_is_taken(line):
     v = verdict(with_line(line))
     assert v.errors == [] and v.warnings == [], v
+
+
+@pytest.mark.parametrize("extra", ["EXTI 0.01", "SWAT 0.3 2"])
+def test_a_correction_takes_a_u_tied_to_a_free_variable_and_fmap_minus_2(extra):
+    text = with_line(extra + "\nFMAP -2").replace("FVAR 1.0 0.7", "FVAR 1.1 0.7 0.03").replace("0.4 11.0 0.02", "0.4 11.0 31.0")
+    assert "31.0" in text
+    errors = verdict(text).errors
+    assert not [e for e in errors if "EXTI" in e or "SWAT" in e], errors

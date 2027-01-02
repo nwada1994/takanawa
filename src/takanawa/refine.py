@@ -859,7 +859,7 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
 
         def covariance_matrix(self, jacobian_transpose=None, normalised_by_goof=True, last=False):
             if getattr(self, 'linear_transform', None) is not None:
-                cov = self.linear_covariance(jacobian_transpose)
+                cov = self.linear_covariance(jacobian_transpose, ls=self)
                 if normalised_by_goof:
                     cov *= self.data_Q / (self.observations.fo_sq.size() -
                                            self.reparametrisation.n_independents)
@@ -1063,9 +1063,10 @@ class Refinement:
                                 if code.kind == 'fv_minus_1'} if model.ins is not None else set()
         if negative_u_variables & (u_variables | targeted | summed | set(model.free_variable_links)):
             raise ValueError('negative U free variable shared with another use is not verified')
-        self._has_linear_u = bool(u_variables or negative_u_variables) or bool(model.ins is not None and any(
+        partly_fixed_u = bool(model.ins is not None and any(
             not a.is_isotropic and any(c.kind in ('fixed', 'zero') for c in a.u)
             and any(c.kind not in ('fixed', 'zero') for c in a.u) for a in model.ins.atoms))
+        self._has_linear_u = bool(u_variables or negative_u_variables) or partly_fixed_u
         self._has_linear_site = bool(model.ins is not None and any(
             any(c.kind == 'free' for c in a.site)
             and any(c.kind in ('fixed', 'zero') for c in a.site) for a in model.ins.atoms))
@@ -1092,14 +1093,10 @@ class Refinement:
                                                 start[a.index].site[j], written,
                                                 shelx_insfile.FIXED_COORDINATE_TOLERANCE))
                         self._fixed_sites.append((a.index, j, start[a.index].site[j]))
-        if (self._has_linear_u or self._has_linear_site) and extinction is not None:
-            # its .lst parameter row and su come from the plain normal matrix (cycle())
-            raise NotImplementedError("EXTI with linearly constrained or partly fixed U or "
-                                      "coordinates is not verified yet")
-        if (self._has_linear_u or self._has_linear_site) and swat is not None:
-            # its .lst parameter rows and su come from the plain normal matrix (cycle())
-            raise NotImplementedError("SWAT with linearly constrained or partly fixed U or "
-                                      "coordinates is not verified yet")
+        if (partly_fixed_u or self._has_linear_site) and (extinction is not None or swat is not None):
+            # not compared with SHELXL (a U tied to a free variable, which is linear too, was)
+            raise NotImplementedError("%s with linearly constrained or partly fixed U or coordinates is not verified yet"
+                                      % ("EXTI" if extinction is not None else "SWAT"))
         if swat is not None and extinction is not None:
             raise NotImplementedError("SWAT with EXTI is not verified")
         if (self._has_linear_u or self._has_linear_site) and self.basf_fractions:
@@ -1819,25 +1816,36 @@ class Refinement:
             stats = self.statistics_at_osf(self.osf_start ** 2)
         # the conjugate gradients of CGLS give no covariance matrix (the rows of EXTI, SWAT and BASF with su are L.S.'s only)
         system = self.ls.cg_system
+
+        def su_and_ratio(index):
+            """The su and the shift / su of the independent parameter `index` of the rows of EXTI and SWAT.  Where linear
+            constraints (a U tied to a free variable, fixed coordinates) have made the matrix smaller, the parameter is one that
+            they keep, and the numbers are those of the tables of the cycle."""
+            if self._linear_transform is None:
+                variance = ls.covariance_matrix().matrix_packed_u_diagonal()[index]
+                su = math.sqrt(max(variance, 0)) * self.su_scale() / ls._scale
+                return su, (full_step[index] / su if su else 0.0)
+            covariance, step, keep = self._linear_tables[:3]
+            reduced = keep.index(index)
+            su = math.sqrt(max(covariance[reduced, reduced], 0))
+            return su, (step[reduced] / su if su else 0.0)
+
         extinction_row = None
-        if self.extinction is not None and self._linear_transform is None and system is None:
-            index = self.extinction.grad_index
-            variance = ls.covariance_matrix().matrix_packed_u_diagonal()[index]
-            su = math.sqrt(max(variance, 0)) * self.su_scale() / ls._scale
+        if self.extinction is not None and system is None:
+            su, ratio = su_and_ratio(self.extinction.grad_index)
             extinction_row = (self._first_extra_number + sum(c.grad for c in self.basf_fractions), self.extinction.value,
-                              su, full_step[index] / su if su else 0.0)
+                              su, ratio)
         swat_rows = None
-        if self.swat is not None and self._linear_transform is None and system is None:
+        if self.swat is not None and system is None:
             swat_rows = []
-            covariance = ls.covariance_matrix().matrix_packed_u_diagonal()
             for k, (index, value) in enumerate(zip(self.swat.grad_indices, self.swat.values)):
-                su = math.sqrt(max(covariance[index], 0)) * self.su_scale() / ls._scale
+                su, ratio = su_and_ratio(index)
                 unseen = index in self.ls.swat_unseen
                 if unseen:
-                    su = swat_module.NO_SU
+                    su, ratio = swat_module.NO_SU, 0.0
                 # (numbered after the BASF, as SHELXL does)
                 swat_rows.append((self._first_extra_number + sum(c.grad for c in self.basf_fractions) + k, value, su,
-                                  full_step[index] / su if su and not unseen else 0.0, k + 1))
+                                  ratio, k + 1))
             swat_rows = tuple(swat_rows)
         basf_rows = []
         if self._linear_transform is None and system is None:
@@ -2150,8 +2158,8 @@ class Refinement:
                                           ('11', '22', '33', '23', '13', '12')[j]),
                                          actual[j], expected, code.kind))
 
-    def _linear_normal(self, damped):
-        ls = self.ls
+    def _linear_normal(self, damped, ls=None):
+        ls = self.ls if ls is None else ls
         packed = ls.normal_matrix_packed_u()
         normal = np.asarray(packed.matrix_packed_u_as_symmetric().as_numpy_array())
         rhs = np.asarray(ls.opposite_of_gradient().as_numpy_array())
@@ -2175,11 +2183,13 @@ class Refinement:
             normal[np.diag_indices_from(normal)] *= 1 + self.damping / 1000
         return normal, rhs
 
-    def _linear_covariance(self, jacobian_transpose=None):
-        normal, _ = self._linear_normal(self.ls.covariance_damped)
+    def _linear_covariance(self, jacobian_transpose=None, ls=None):
+        # (`ls`: the object asked, which with SWAT is the one of the matrix of the final su, not self.ls)
+        ls = self.ls if ls is None else ls
+        normal, _ = self._linear_normal(ls.covariance_damped, ls)
         with blas.threads(1):       # the same bits with any -t
             covariance = self._linear_transform.covariance(np.linalg.inv(normal))
-        covariance /= self.ls.sum_w_yo_sq()
+        covariance /= ls.sum_w_yo_sq()
         if jacobian_transpose is not None:
             jac = native_rows.dense_matrix(jacobian_transpose)
             covariance = jac.T @ covariance @ jac

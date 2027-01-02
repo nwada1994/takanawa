@@ -667,7 +667,7 @@ def _check_correction(ins, verdict, after_hklf, name, n_numbers, plain_path=Fals
     for r in ins.by_keyword("FMAP") if plain_path else ins.by_keyword("AFIX", "FMAP"):
         if id(r) in after_hklf:
             continue
-        allowed = afix_codes if r.keyword == "AFIX" else ("2",)
+        allowed = afix_codes if r.keyword == "AFIX" else ("2", "-2")        # (-2 adds the holes to the Q peaks, the map is that of 2)
         # (FMAP 2 with an axis and nl: the grid is set automatically then, with the warning of `_check_fourier`)
         if not r.words or r.words[0] not in allowed or (len(r.words) != 1 and r.keyword != "FMAP"):
             verdict.errors.append("%s with %s %s is not verified yet (%s)" %
@@ -681,13 +681,6 @@ def _check_correction(ins, verdict, after_hklf, name, n_numbers, plain_path=Fals
         if "13" in used_afix and (used_afix | used_hfix).intersection(paired):
             verdict.errors.append("%s with AFIX 13 and AFIX/HFIX %s is not verified yet"
                                   % (name, "/".join(sorted(paired, key=int))))
-    if plain_path:
-        # (the free variables of the occupancies, and the extra FVAR of PART and SUMP; not the ones of the coordinates and U)
-        free = any(c.kind in ("fv", "fv_minus_1") for a in ins.atoms for c in [*a.site, *a.u])
-    else:
-        free = len(ins.fvar) > 1 or any(c.kind in ("fv", "fv_minus_1") for a in ins.atoms for c in [a.sof, *a.site, *a.u])
-    if free:
-        verdict.errors.append("%s with free variables is not verified yet" % name)
     for a in ins.atoms:
         # some of the U of an anisotropic atom fixed (10.xxx) or zero: the linear-transform
         # path of the least squares, which has not been compared with EXTI

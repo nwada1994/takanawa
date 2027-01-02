@@ -195,14 +195,13 @@ def test_the_combinations_that_were_compared(line):
 
 
 def test_free_variables_of_the_occupancies_are_accepted():
-    """A second FVAR is in no way a reason (the occupancies of the PARTs of a disorder use it: docs/findings/cif-inputs.md, 2.4);
-    one that a coordinate or U uses is still refused."""
+    """A second FVAR is in no way a reason (the occupancies of the PARTs of a disorder use it: docs/findings/cif-inputs.md, 2.4,
+    and a U tied to one: reflections-weights-0-6.md)."""
     assert verdict("SWAT 0.3 2\n", fvar="0.8 0.5").errors == []
     text = BASE.format(extra="SWAT 0.3 2\n", fvar="0.8 0.5").replace("C1 1 0.14 0.13 0.12 11 0.025", "C1 1 0.14 0.13 0.12 21 0.025")
     assert policy.check(insfile.read(text)).errors == []
     coded = BASE.format(extra="SWAT 0.3 2\n", fvar="0.8 0.5").replace("C1 1 0.14 0.13 0.12 11 0.025", "C1 1 0.14 0.13 0.12 11 20.025")
-    errors = policy.check(insfile.read(coded)).errors
-    assert any("SWAT with free variables" in e for e in errors), errors
+    assert policy.check(insfile.read(coded)).errors == []
 
 
 def test_l_s_0_with_an_osf_of_one_is_refused():
