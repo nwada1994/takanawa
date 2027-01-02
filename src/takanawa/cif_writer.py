@@ -796,9 +796,16 @@ class Writer:
             else:
                 u = atom.u[0]
                 u_text = number(u_value, None if u.is_riding_u or u.kind in ("fixed", "zero") else refined(v.u_su[0]), 3)
-            occupancy = (number(v.occupancy, v.occupancy_su, 4, 3) if v.occupancy_su > NO_SU
-                         else plain(v.occupancy, 4))
-            order = max(1, int(round(1.0 / v.weight))) if v.weight else operations
+            share, share_su, weight = v.occupancy, v.occupancy_su, v.weight
+            if i in self.model.placed_hydrogens:
+                # a hydrogen atom that was placed is on a general position in the model: SHELXL counts one that lies on a special
+                # position (within the 0.2 A of SPEC of its image) as such, with the occupancy of that position
+                special = self.xs.site_symmetry(site=v.site)
+                if not special.is_point_group_1():
+                    at_site = special.multiplicity() / operations
+                    share, share_su, weight = share * weight / at_site, share_su * weight / at_site, at_site
+            occupancy = (number(share, share_su, 4, 3) if share_su > NO_SU else plain(share, 4))
+            order = max(1, int(round(1.0 / weight))) if weight else operations
             assembly, group = flags.disorder(i)
             lines.append(" ".join([label, symbol, *site, u_text, "Uani" if aniso else "Uiso", occupancy, str(order),
                                    flags.calc(i), flags.position(i, v), flags.adp(i, v), flags.occupancy(v), assembly,

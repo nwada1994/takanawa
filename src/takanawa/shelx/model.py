@@ -92,6 +92,9 @@ class ShelxModel:
     idle_torsions: list = field(default_factory=list)
     # a line for each torsion angle whose axis takanawa takes by its own rule, the bonds of the parent being equally long
     axis_warnings: tuple = ()
+    # the hydrogen atoms that takanawa placed (written 0 0 0, in a PART of 0 or above): the model has them on general positions, their
+    # place in the CIF is judged where they are (cif_writer.atoms)
+    placed_hydrogens: frozenset = frozenset()
 
     distance_restraints: tuple = ()
     sadi_restraints: tuple = ()

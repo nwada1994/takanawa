@@ -422,6 +422,7 @@ def build(res_text, disp_defaults=None):
             fitted_sites.update(afix_shapes.fit_circular_group(ins, g, xs.unit_cell()))
             fitted_shape_seconds = (fitted_shape_seconds or 0.0) + perf_counter() - started
     written_shares = _written_shares(ins, cs)
+    placed_hydrogens = set()
     for atom in ins.atoms:
         sc = _scatterer(ins, atom, xs, notes)
         if atom.index in fitted_sites:
@@ -430,6 +431,8 @@ def build(res_text, disp_defaults=None):
         dummy_h = (atom.element.upper() in ("H", "D") and k is not None
                    and (groups[k].kind == "riding_h" or groups[k].placed)
                    and all(c.written == 0 for c in atom.site))
+        if dummy_h and atom.part >= 0:
+            placed_hydrogens.add(atom.index)
         special = xs.site_symmetry(site=sc.site) if atom.part < 0 else None
         if atom.part < 0 and not dummy_h:
             near = near_settings.site_symmetry(site=sc.site)
@@ -612,6 +615,7 @@ def build(res_text, disp_defaults=None):
         disp=disp,
         disp_sources=disp_sources,
         afix_groups=groups,
+        placed_hydrogens=frozenset(placed_hydrogens),
         cif_labels=[atom.label for atom in ins.atoms],
         notes=notes,
         ins=ins,
