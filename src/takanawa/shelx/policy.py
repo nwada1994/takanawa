@@ -21,8 +21,6 @@ import numpy as np
 
 from .. import swat as swat_module
 from . import hfix, insfile, lexer, sfac
-from .insfile import _WGHT_DEFAULTS
-from .write_res import WGHT_F_TOLERANCE
 
 # not supported yet and changing the result: keyword -> stage of spec §1.2
 NOT_YET = {
@@ -877,12 +875,6 @@ def _check_settings(ins, v):
         _check_merg(ins, v)
     if ins.omit_s > 0:
         v.errors.append("takanawa does not support OMIT s with s > 0 yet")
-    # f within 1e-4 of 1/3 is the default for shelxl too (it leaves it out of
-    # the .res); takanawa computes with 1/3, so anything else is refused
-    c, d, e, f = ins.wght[2:6]
-    if (c, d, e) != (0, 0, 0) or abs(f - _WGHT_DEFAULTS[5]) > WGHT_F_TOLERANCE:
-        v.errors.append("takanawa does not support WGHT c, d, e, f other than "
-                        "0 0 0 0.3333 yet")
     _check_nrf(ins, v)
     twins = ins.by_keyword("TWIN")
     if ins.nextra != 0 and (is_hklf5(ins) or (twins and not is_inversion_twin(twins[0].words))):

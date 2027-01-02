@@ -1126,21 +1126,21 @@ def volume_esd(cell, su, space_group):
 def weighting_formula(weighting):
     """The weights of WGHT as SHELXL writes them."""
     a, b, c, d, e, f = (weighting.get(k, default) for k, default in zip("abcdef", (0.1, 0.0, 0.0, 0.0, 0.0, 1 / 3.0)))
-    terms = ["\\s^2^(Fo^2^)"]
-    if a:
-        terms.append("(%.4fP)^2^" % a)
-    if b:
-        terms.append("%.4fP" % b)
-    if d:
-        terms.append("%.4f" % d)
-    if e:
-        terms.append("%.4fsin(\\q)/\\l" % e)
-    weight = "w=1/[%s]" % "+".join(terms)
+    terms = "\\s^2^(Fo^2^)"
+    for value, text in ((a, "(%.4fP)^2^"), (b, "%.4fP"), (d, "%.4f"), (e, "%.4fsin\\q/\\l")):
+        if value:
+            term = text % value
+            terms += term if term.startswith(("-", "(-")) else "+" + term
+    if c == 0:
+        numerator = "1"
+    else:
+        exponential = "exp[%.4f(sin\\q/\\l)^2^)]" % c
+        numerator = exponential if c > 0 else "{1-%s}" % exponential
     if abs(f - 1 / 3.0) < 1e-4:
         partition = "(Fo^2^+2Fc^2^)/3"
     else:
-        partition = "%.4fFo^2^+%.4fFc^2^" % (f, 1 - f)
-    return "%s where P=%s" % (weight, partition)
+        partition = "(%.4fFo^2^+%.4fFc^2^)" % (f, 1 - f)
+    return "w=%s/[%s] where P=%s" % (numerator, terms, partition)
 
 
 def cif_operators(symm, latt):

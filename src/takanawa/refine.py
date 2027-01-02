@@ -34,6 +34,7 @@ from smtbx.refinement.constraints.adp import u_iso_proportional_to_pivot_u_eq
 from . import adp, blas, blocked, cg, cycle_tables, dwcut, extinction, gpu, gpu_matrix, gpu_solve, inverse, lapack, listing, native_rows, native_tables, origin, reflections
 from . import restraints, single
 from . import swat as swat_module
+from . import extinction as extinction_module
 from . import fourier_data as fourier
 from . import stats as stats_module
 from .normal_eqns import _refuse_unsupported_corrections, data_normal_equations
@@ -42,7 +43,6 @@ from .shelx import bloc as bloc_module
 from .shelx import insfile as insfile_module
 from .shelx import torsion_axis
 from .shelx.constraints import PlainConnectivity, listed_parameters, rigid_rotatable_expandable_group_listed
-from .shelx.write_res import WGHT_F_TOLERANCE
 
 
 # shelxl lets a Ueq of -1e-9 through and stops at -1e-8 (a sum of U's that is zero up to rounding
@@ -547,7 +547,8 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
             self.restraints_manager = None
             exti = self.reparametrisation.extinction
             exti_scale = None
-            if isinstance(exti, xray.shelx_extinction_correction) or self.swat is not None:
+            again = getattr(self, "wght_terms", None) is not None       # (smtbx weighs with a and b only)
+            if isinstance(exti, xray.shelx_extinction_correction) or self.swat is not None or again:
                 # the scale factor the parent weighs this build with (None: its first,
                 # sigma-weighted pass finds one)
                 exti_scale = (self.scale_factor() if self.is_finalised()
@@ -566,6 +567,8 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
                 self._extinction_weights(exti, exti_scale)
             if not native and self.swat is not None:
                 self._swat_objective(exti_scale)
+            if not native and again and not isinstance(exti, xray.shelx_extinction_correction) and self.swat is None:
+                self._terms_weights(exti_scale)
             diff = self.observations.fo_sq.data() - self.scale_factor() * self.fc_sq.data()
             self.data_Q = flex.sum(self.weights * diff * diff)
             if self.restraints_made is not objective_only:
@@ -736,7 +739,7 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
                                        indices, corrected)
             self.extinction_multipliers = m
             weighting = self.weighting_scheme
-            if not weighting.b and not relabelled:
+            if not weighting.b and not relabelled and getattr(self, "wght_terms", None) is None:
                 return
             fo_sq = fo.data().as_numpy_array()
             sigmas = fo.sigmas().as_numpy_array()
@@ -744,7 +747,28 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
                 sigma_weights = 1.0 / sigmas ** 2
                 scale = (np.sum(sigma_weights * fo_sq * corrected)
                          / np.sum(sigma_weights * corrected * corrected))
-            w = extinction.weights(fo_sq, sigmas, corrected, m, scale, weighting.a, weighting.b)
+            w = extinction.weights(fo_sq, sigmas, corrected, m, scale, weighting.a, weighting.b,
+                                   getattr(self, "wght_terms", None))
+            self.reset()
+            for yc, yo, wi in zip(corrected, fo_sq, w):
+                self.add_residual(float(yc), float(yo), float(wi))
+            self.finalise(True)
+            self.weights = flex.double(w)
+            self.objective_data_only = self.objective()
+            self.chi_sq_data_only = self.chi_sq()
+
+        def _terms_weights(self, scale):
+            """The weights of WGHT c d e f (extinction.Terms) in place of smtbx's, which has a and b only, and the objective made
+            from them; only without the kernel (native_rows.build makes them itself)."""
+            fo_sq = self.observations.fo_sq.data().as_numpy_array()
+            sigmas = self.observations.fo_sq.sigmas().as_numpy_array()
+            corrected = self.fc_sq.data().as_numpy_array()
+            if scale is None:
+                sigma_weights = 1.0 / sigmas ** 2
+                scale = (np.sum(sigma_weights * fo_sq * corrected)
+                         / np.sum(sigma_weights * corrected * corrected))
+            weighting = self.weighting_scheme
+            w = extinction.weights(fo_sq, sigmas, corrected, 1.0, scale, weighting.a, weighting.b, self.wght_terms)
             self.reset()
             for yc, yo, wi in zip(corrected, fo_sq, w):
                 self.add_residual(float(yc), float(yo), float(wi))
@@ -779,7 +803,8 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
                 scale = (np.sum(sigma_weights * fo_sq * corrected)
                          / np.sum(sigma_weights * corrected * corrected))
             weighting = self.weighting_scheme
-            w = swat_module.weights(fo_sq, sigmas, corrected, scale, weighting.a, weighting.b)
+            w = swat_module.weights(fo_sq, sigmas, corrected, scale, weighting.a, weighting.b,
+                                    getattr(self, "wght_terms", None))
             self.reset()
             for yc, yo, wi in zip(corrected, fo_sq, w):
                 self.add_residual(float(yc), float(yo), float(wi))
@@ -973,11 +998,11 @@ class Refinement:
         if xs.scattering_type_registry().last_table() != "it1992":
             xs.scattering_type_registry(table="it1992")
         w = model.weighting
-        # f within WGHT_F_TOLERANCE of 1/3 is the default, as the policy takes it; the weights
-        # below are those of 1/3 (silent-input-audit-3.md, D32)
-        if any(w.get(k, 0) for k in "cde") or abs(w.get("f", 1 / 3) - 1 / 3) > WGHT_F_TOLERANCE:
-            raise NotImplementedError("WGHT with c, d, e or f other than defaults")
         self.a, self.b = w["a"], w["b"]
+        # WGHT c d e f (extinction.Terms), None without them: one value for each reflection of the least squares (HKLF 5 data: at
+        # the label of the measurement)
+        labelled = fo_sq if hklf5 is None else hklf5.labelled()
+        self.wght_terms = extinction_module.terms(w, model.xray_structure.unit_cell(), labelled.indices())
         if riding_u not in ("shelxl", "smtbx"):
             raise ValueError(riding_u)
         self.riding_u = []          # (hydrogen, atom, T): U(H) = T Ueq(atom)
@@ -1228,6 +1253,7 @@ class Refinement:
         self.ls.native = self._native
         self.ls.single = self.single
         self.ls.cg = self._cg
+        self.ls.wght_terms = self.wght_terms
         self.ls.cg_system = None            # (also of an object that is not the StableLeastSquares)
         if self.abin_f is not None:
             self.ls.abin_f = self.abin_f
@@ -1518,8 +1544,7 @@ class Refinement:
         fo2 = np.asarray(fo.data().as_numpy_array(), dtype=float)
         sig = np.asarray(fo.sigmas().as_numpy_array(), dtype=float)
         fc2 = np.asarray(self.ls.fc_sq.data().as_numpy_array(), dtype=float)
-        p = (np.maximum(fo2, 0) + 2 * k_res * fc2) / 3
-        w = 1.0 / (sig ** 2 + (self.a * p) ** 2 + self.b * k_res * extinction.b_multipliers(self) * p)
+        w = extinction.weights(fo2, sig, fc2, extinction.b_multipliers(self), k_res, self.a, self.b, self.wght_terms)
         k = np.sum(w * fo2 * fc2) / np.sum(w * fc2 * fc2)
         n = fo2.size
         d2 = (fo2 - k * fc2) ** 2
@@ -2668,7 +2693,8 @@ class Refinement:
             fo_free = np.asarray(free.free.data().as_numpy_array(), dtype=float)
             sigma_free = np.asarray(free.free.sigmas().as_numpy_array(), dtype=float)
             corrected = m_free * intensity
-            w_free = extinction.weights(fo_free, sigma_free, corrected, m_free, k, self.a, self.b)
+            extra = extinction_module.terms(self.model.weighting, self.model.xray_structure.unit_cell(), free.free.indices())
+            w_free = extinction.weights(fo_free, sigma_free, corrected, m_free, k, self.a, self.b, extra)
             err_free = np.sqrt(w_free * (fo_free - k * corrected) ** 2 / mean)
             err = np.concatenate([err, err_free])
             fo_scaled = np.concatenate([fo_scaled, fo_free / (k * m_free)])

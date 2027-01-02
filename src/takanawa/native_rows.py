@@ -27,6 +27,7 @@ from smtbx.refinement import least_squares
 from . import blas, fork_blocks, gpu, gpu_fc, gpu_rows, product_tiles, single
 from . import twin as twin_module
 from . import swat as swat_module
+from . import extinction as extinction_module
 
 try:
     from numpy._core._multiarray_umath import __cpu_features__ as CPU_FEATURES
@@ -886,6 +887,7 @@ def build(ls, objective_only):
     if add is None:
         add = None if ls.f_mask is None or not ls.f_mask.size() else np.array(ls.f_mask.data().as_numpy_array(), dtype=complex)
     a, b = ls.weighting_scheme.a, ls.weighting_scheme.b
+    extra = getattr(ls, "wght_terms", None)      # WGHT c d e f (extinction.Terms), which the card does not make
 
     def mix(start, end, i):
         """(the mixed intensity, the sums by scale number) of start:end from the intensities of their lines."""
@@ -895,6 +897,8 @@ def build(ls, objective_only):
         return sums @ scales, sums
 
     def weigh(start, end, c, m):
+        if extra is not None:
+            return extinction_module.weights(fo[start:end], sigma[start:end], c, m, scale, a, b, extra[start:end])
         p = (np.maximum(fo[start:end], 0.0) + 2.0 * scale * c) / 3.0
         ap = a * p
         return 1.0 / (sigma[start:end] * sigma[start:end] + ap * ap + b * scale * m * p)
@@ -983,7 +987,7 @@ def build(ls, objective_only):
                 # with `--gpu` the card makes the rows too where it can (gpu_rows.py); the sample of reflections that `check_rows`
                 # compares with double rows is then the card's
                 block = block_size(n)
-                product = gpu.choose(kernel.n_rows, n, block, workers)
+                product = None if extra is not None else gpu.choose(kernel.n_rows, n, block, workers)
                 if product is not None:
                     try:
                         card = gpu_rows.begin(product, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block, scales,
@@ -1078,7 +1082,7 @@ def _cg_card(ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block, 
     `check_rows` is compared."""
     from . import gpu_cg
     card = None
-    device = gpu.choose_cg(kernel.n_rows, n)
+    device = None if getattr(ls, "wght_terms", None) is not None else gpu.choose_cg(kernel.n_rows, n)
     if device is not None:
         try:
             card = gpu_cg.begin(device, ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block, scales, refined)
@@ -1145,7 +1149,8 @@ def final_sums(ls, lines, kernel, fo, sigma, add, correction, scale, a, b, block
     where the CPU makes the matrix in double: no card for it (the cycles did not use one, or it failed), rows that the card does not
     make, a column of the float rows that is mostly noise (`check_rows`: the same safeguard as in the cycles, for a run that made no
     cycle too), a value beyond float's range (the flag of the card)."""
-    product = gpu.choose_final(kernel.n_rows, n, block, workers)
+    # (the card does not make the weights of WGHT c d e f)
+    product = None if getattr(ls, "wght_terms", None) is not None else gpu.choose_final(kernel.n_rows, n, block, workers)
     if product is None:
         return None
     card = None

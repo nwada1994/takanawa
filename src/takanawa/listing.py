@@ -730,6 +730,26 @@ def weight_line(a, b):
             % (a, b))
 
 
+def _stars(form, value, width):
+    """`value` in a field of Fortran's: asterisks where it does not fit."""
+    text = form % value
+    return text if len(text) == width else "*" * width
+
+
+def weight_lines(a, b, c=0.0, d=0.0, e=0.0, f=1 / 3.0):
+    """The lines of the .lst under a cycle for the weights of WGHT a b c d e f: one line with c = d = e = 0 and f = 1/3, two
+    in SHELXL's general form otherwise."""
+    from .shelx.write_res import WGHT_F_TOLERANCE          # (write_res imports insfile, which imports this module)
+    if c == 0 and d == 0 and e == 0 and abs(f - 1 / 3.0) <= WGHT_F_TOLERANCE:
+        return [weight_line(a, b)]
+    first, second = (1.0, 0.0) if c == 0 else (0.0, 1.0) if c > 0 else (1.0, -1.0)
+    return [" Weight = [%s +%s * exp (%s*s^2 ) ] / [ sigma^2(Fo^2) +%s +%s*P + (%s*P)^2 +%s*s ]"
+            % (_stars("%8.2f", first, 8), _stars("%8.2f", second, 8), _stars("%8.2f", c, 8), _stars("%7.4f", d, 7),
+               _stars("%7.2f", b, 7), _stars("%6.4f", a, 6), _stars("%7.4f", e, 7)),
+            " where s = sin(theta)/lambda  and  P = Max ( %s*Fo^2, 0 ) +%s*Fc^2"
+            % (_stars("%8.5f", f, 8), _stars("%8.5f", 1.0 - f, 8))]
+
+
 ANALYSIS_OF_VARIANCE_HEADING = (" Analysis of variance for reflections employed in refinement"
                                 "      K = Mean[Fo^2] / Mean[Fc^2]  for group")
 

@@ -22,7 +22,7 @@ def test_the_test_structure_passes():
 @pytest.mark.parametrize("line", [
     "SPEC .2",
     "NEUT", "LIST 3", "LIST 2", "LIST 8",
-    "OMIT O1", "MERG 5", "OMIT 2 50", "WGHT 0.1 0 0.5", "+extra.ins",
+    "OMIT O1", "MERG 5", "OMIT 2 50", "+extra.ins",
 ])
 def test_refused(line):
     v = verdict(with_line(line))
@@ -952,3 +952,9 @@ def test_hklf_scale_must_be_positive(hklf, refused):
 
 def test_merg_2_is_not_warned():
     assert verdict(with_line("MERG 2")).warnings == []
+
+
+@pytest.mark.parametrize("line", ["WGHT 0.1 0 2", "WGHT 0.1 0 -2", "WGHT 0.1 0 0 50", "WGHT 0.1 0 0 0 50", "WGHT 0.1 0 0 0 0 0.9"])
+def test_every_number_of_wght_is_taken(line):
+    v = verdict(with_line(line))
+    assert v.errors == [] and v.warnings == [], v

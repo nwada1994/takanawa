@@ -1563,9 +1563,9 @@ def _unit_cell_section(out, model, more, contents_warning):
 
 
 def _weights(tables):
-    """The (a, b) of the WGHT of the run: the one the .ins gives, SHELXL's 0.1 and 0 without one."""
+    """The a b c d e f of the WGHT of the run: the one the .ins gives, SHELXL's 0.1 without one."""
     ins = getattr(tables, "ins", None)
-    return (ins.wght[0], ins.wght[1]) if ins is not None else None
+    return ins.wght if ins is not None else None
 
 
 def _print_cycle(out, tables=None):
@@ -1593,7 +1593,8 @@ def _print_cycle(out, tables=None):
         weights = _weights(tables)
         if weights is not None:
             out.gap(1)
-            out.lst_only(listing.weight_line(*weights))
+            for line in listing.weight_lines(*weights):
+                out.lst_only(line)
         _print_parameters(out, c, tables)
         if _conjugate_gradient(tables):
             # SHELXL's conjugate gradients write no 'Mean shift/esd' line (name.lst or terminal)
@@ -1882,7 +1883,8 @@ def _final(out, result, tables=None):
     weights = _weights(tables)
     if weights is not None:
         out.gap(1)
-        out.lst_only(listing.weight_line(*weights))
+        for line in listing.weight_lines(*weights):
+            out.lst_only(line)
     out.gap(1)
     out.line(listing.final_wr2(s.wr2, s.goof, restrained))
     if s.free is not None and s.free.n_all and refinement.abin is not None:

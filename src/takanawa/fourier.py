@@ -863,9 +863,8 @@ def one_pass_scale(refinement, k_res):
     fo2 = np.asarray(fo.data().as_numpy_array(), dtype=float)
     sigma = np.asarray(fo.sigmas().as_numpy_array(), dtype=float)
     fc2 = np.asarray(refinement.ls.fc_sq.data().as_numpy_array(), dtype=float)
-    p = (np.maximum(fo2, 0) + 2 * k_res * fc2) / 3
-    w = 1.0 / (sigma ** 2 + (refinement.a * p) ** 2
-               + refinement.b * k_res * extinction.b_multipliers(refinement) * p)
+    w = extinction.weights(fo2, sigma, fc2, extinction.b_multipliers(refinement), k_res, refinement.a, refinement.b,
+                           refinement.wght_terms)
     return float(np.sum(w * fo2 * fc2) / np.sum(w * fc2 * fc2))
 
 

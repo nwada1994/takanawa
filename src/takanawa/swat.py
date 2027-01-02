@@ -121,12 +121,11 @@ def multipliers(s_sq, g, u):
     return 1.0 - g * e, -e, g * EIGHT_PI_SQ * s_sq * e
 
 
-def weights(fo_sq, sigmas, corrected, scale, a, b):
-    """SHELXL's weights 1 / [s^2 + (aP)^2 + b K P], P = [max(Fo^2, 0) + 2 K Fc^2] / 3, on the
-    scale of Fo^2, with the Fc^2 of the correction (A^2 |F|^2)."""
-    fo_sq = np.asarray(fo_sq, dtype=float)
-    p = (np.maximum(fo_sq, 0.0) + 2.0 * scale * np.asarray(corrected, dtype=float)) / 3.0
-    return 1.0 / (np.asarray(sigmas, dtype=float) ** 2 + (a * p) ** 2 + b * scale * p)
+def weights(fo_sq, sigmas, corrected, scale, a, b, extra=None):
+    """SHELXL's weights on the scale of Fo^2, with the Fc^2 of the correction (A^2 |F|^2): those of extinction.weights with
+    m = 1."""
+    from . import extinction
+    return extinction.weights(fo_sq, sigmas, corrected, 1.0, scale, a, b, extra)
 
 
 class Swat:

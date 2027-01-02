@@ -235,7 +235,7 @@ def ordinary(refinement):
         from . import extinction
         weights = extinction.weights(observed, sigmas, corrected,
                                      extinction.b_multipliers(refinement), refinement.k_res,
-                                     refinement.a, refinement.b)
+                                     refinement.a, refinement.b, refinement.wght_terms)
         scale = np.sum(weights * observed * corrected) / np.sum(weights * corrected * corrected)
     # the classical fit is made with the reflections of the refinement, but the Friedel classes of the su are those of all
     # the reflections; Parsons' method has the free reflections as well (docs/findings/rfree.md)

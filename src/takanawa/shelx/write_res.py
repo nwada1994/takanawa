@@ -109,12 +109,13 @@ def wght_line(a, b):
 def input_wght_line(wght):
     """The WGHT of the run as SHELXL writes it before FVAR: a always, then the
     others up to the last that differs from its default (b = 0 is left out),
-    each %12.6f of the single-precision value."""
+    each %12.6f of the single-precision value.  An f of 0 counts as a trailing
+    zero too (SHELXL leaves it out, although it is not the default)."""
     values = list(wght) + list(_WGHT_DEFAULTS[len(wght):])
     n = 1
     for i in range(1, len(_WGHT_DEFAULTS)):
         tolerance = WGHT_F_TOLERANCE if i == 5 else 0.0
-        if abs(values[i] - _WGHT_DEFAULTS[i]) > tolerance:
+        if abs(values[i] - _WGHT_DEFAULTS[i]) > tolerance and not (i == 5 and values[i] == 0):
             n = i + 1
     return "WGHT" + "".join("%12.6f" % np.float32(v) for v in values[:n])
 

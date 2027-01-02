@@ -220,13 +220,11 @@ def test_steps_stay_finite_on_degenerate_data():
         weighting.suggest(fc_sq * 1.5, np.ones(500), fc_sq, 1.0, 10)
 
 
-@pytest.mark.parametrize("f, refused", [(0.33333, False), (0.3334, False),
-                                         (0.334, True), (0.3332, True)])
-def test_wght_f_away_from_one_third_is_refused(f, refused):
+@pytest.mark.parametrize("f", [0.33333, 0.3334, 0.334, 0.9, 0.0])
+def test_wght_with_any_f_is_taken(f):
     from takanawa.shelx import policy
     text = RES.replace("WGHT 0.05 1.2", "WGHT 0.05 1.2 0 0 0 %s" % f)
-    errors = policy.check(insfile.read(text)).errors
-    assert bool(errors) == refused, errors
+    assert policy.check(insfile.read(text)).errors == []
 
 
 def _refinement_with_wght(text, hkl_text):
@@ -239,17 +237,15 @@ def _refinement_with_wght(text, hkl_text):
 
 
 def test_f_within_the_tolerance_of_one_third_is_refined_with_one_third(tmp_path):
-    """The acceptance (policy) and the refinement take the same tolerance for f: an f within it
-    is the default and is refined with 1/3; one outside it stops (silent-input-audit-3.md, D32)."""
+    """An f within the tolerance is the default and is refined with 1/3; one outside it is used."""
     write_hkl(build.build(RES), tmp_path / "x.hkl")
     hkl = (tmp_path / "x.hkl").read_text()
     wr2 = _refinement_with_wght(RES, hkl).evaluate().wr2
     for f in ("0.33339", "0.33326"):
         within = RES.replace("WGHT 0.05 1.2", "WGHT 0.05 1.2 0 0 0 " + f)
         assert _refinement_with_wght(within, hkl).evaluate().wr2 == pytest.approx(wr2, rel=1e-12)
-    outside = RES.replace("WGHT 0.05 1.2", "WGHT 0.05 1.2 0 0 0 0.3335")
-    with pytest.raises(NotImplementedError):
-        _refinement_with_wght(outside, hkl)
+    outside = RES.replace("WGHT 0.05 1.2", "WGHT 0.05 1.2 0 0 0 0.9")
+    assert _refinement_with_wght(outside, hkl).evaluate().wr2 != pytest.approx(wr2, rel=1e-6)
 
 
 def test_the_grid_of_the_search_is_the_same_numbers_one_pair_at_a_time_or_as_one_array(monkeypatch):

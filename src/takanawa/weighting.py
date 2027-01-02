@@ -9,7 +9,9 @@ the details changed to what reproduces SHELXL's printed four decimals:
 
 - Fo^2 and sigma are divided by the scale factor (Fo^2 = K Fc^2, the
   least-squares K for the WGHT of the run, kept fixed during the search), so
-  that b is on the scale of Fc^2 as in SHELXL; P = (max(Fo^2, 0) + 2 Fc^2)/3;
+  that b is on the scale of Fc^2 as in SHELXL; P = f max(Fo^2, 0) + (1 - f) Fc^2
+  with the f of WGHT (1/3 by default); c, d and e of WGHT are not in the weights
+  of the search (docs/findings/reflections-weights-0-6.md);
 - the reflections are put into 10 groups by Fc/Fc(max), counted in cells of
   0.001: group i ends at the first cell by which at least 0.999 i n / 10
   reflections are counted (the first block of SHELXL's analysis of variance);
@@ -90,7 +92,7 @@ def fc_groups(fc_sq, n_groups=N_GROUPS):
 class _Groups:
     """Reflections sorted by group, for fast group sums."""
 
-    def __init__(self, group, fo_sq, sigma, fc_sq, n_parameters):
+    def __init__(self, group, fo_sq, sigma, fc_sq, n_parameters, f=1 / 3):
         order = np.argsort(group, kind="stable")
         g = group[order]
         self.starts = np.flatnonzero(np.concatenate([[True], g[1:] != g[:-1]]))
@@ -98,11 +100,18 @@ class _Groups:
         self.fo_sq = fo_sq[order]
         self.fc_sq = fc_sq[order]
         self.sigma_sq = sigma[order] ** 2
-        self.p = (np.maximum(self.fo_sq, 0.0) + 2 * self.fc_sq) / 3
+        self.f = f
+        self.p = self._partition(self.fo_sq)
         self.p_sq = self.p ** 2
         self.d_sq = (self.fo_sq - self.fc_sq) ** 2
         n = g.size
         self.factor = n / (n - n_parameters)
+
+    def _partition(self, fo_sq):
+        """P of the reflections; the default f = 1/3 as (max(Fo^2, 0) + 2 Fc^2)/3, which has the bits of the search as before."""
+        if self.f == 1 / 3:
+            return (np.maximum(fo_sq, 0.0) + 2 * self.fc_sq) / 3
+        return self.f * np.maximum(fo_sq, 0.0) + (1 - self.f) * self.fc_sq
 
     def goof_sq(self, a, b):
         """G^2 of every group, for every (a, b) of two arrays of one shape:
@@ -141,7 +150,7 @@ class _Groups:
         reflections read for takanawa, make it 0.1); should one come, it is
         left out of the sums that divide by sigma^2."""
         fo = np.maximum(self.fo_sq, 0.0)
-        p = (fo + 2 * self.fc_sq) / 3
+        p = self._partition(fo)
         p_sq = p * p
         ok = self.sigma_sq > 0
         x = np.sum(((fo - self.fc_sq) ** 2 - self.sigma_sq)[ok] * (p_sq[ok] / self.sigma_sq[ok]))
@@ -199,7 +208,7 @@ def search(groups: _Groups):
     return a, b, last[0], last[1]
 
 
-def _suggest_details(fo_sq, sigma, fc_sq, scale, n_parameters):
+def _suggest_details(fo_sq, sigma, fc_sq, scale, n_parameters, f=1 / 3):
     """((a, b), (a_step, b_step)): the next WGHT rounded to the four decimals
     SHELXL writes, and the steps of the last grid of the search.
 
@@ -214,7 +223,7 @@ def _suggest_details(fo_sq, sigma, fc_sq, scale, n_parameters):
     n = fo_sq.size
     if n <= n_parameters:
         raise ValueError("not more reflections than parameters")
-    groups = _Groups(fc_groups(fc_sq), fo_sq, sigma, fc_sq, n_parameters)
+    groups = _Groups(fc_groups(fc_sq), fo_sq, sigma, fc_sq, n_parameters, f)
     a, b, a_step, b_step = search(groups)
     limited = a > A_MAX
     if limited:
@@ -222,8 +231,8 @@ def _suggest_details(fo_sq, sigma, fc_sq, scale, n_parameters):
     return (round(a, 4), round(b, 4)), (a_step, b_step), limited
 
 
-def suggest_with_steps(fo_sq, sigma, fc_sq, scale, n_parameters):
-    suggestion, steps, _ = _suggest_details(fo_sq, sigma, fc_sq, scale, n_parameters)
+def suggest_with_steps(fo_sq, sigma, fc_sq, scale, n_parameters, f=1 / 3):
+    suggestion, steps, _ = _suggest_details(fo_sq, sigma, fc_sq, scale, n_parameters, f)
     return suggestion, steps
 
 
@@ -248,6 +257,12 @@ def _data(refinement):
     return fo_sq, sigma, fc_sq, ls.scale_factor(), refinement.n_parameters_counted
 
 
+def _partition_f(refinement):
+    """The f of WGHT, for P in the search."""
+    terms = getattr(refinement, "wght_terms", None)
+    return 1 / 3 if terms is None else terms.f
+
+
 def suggest_for(refinement):
     """The next WGHT of a Refinement whose last evaluate() was of the final
     model; the WGHT it was run with if there are too few reflections to
@@ -259,7 +274,7 @@ def suggest_for(refinement):
 def suggest_for_with_limit(refinement):
     """Return the suggestion and whether the unrounded search exceeded the limit."""
     try:
-        suggestion, _, limited = _suggest_details(*_data(refinement))
+        suggestion, _, limited = _suggest_details(*_data(refinement), f=_partition_f(refinement))
         return suggestion, limited
     except Exception as e:      # noqa: BLE001 - see above
         notes = getattr(getattr(refinement, "model", None), "notes", None)
@@ -272,4 +287,4 @@ def suggest_for_with_limit(refinement):
 def steps_for(refinement):
     """The steps of the last grid of the search for suggest_for (development
     tools: how far takanawa's suggestion may be from shelxl's)."""
-    return suggest_with_steps(*_data(refinement))[1]
+    return suggest_with_steps(*_data(refinement), f=_partition_f(refinement))[1]
