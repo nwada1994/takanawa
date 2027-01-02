@@ -27,7 +27,7 @@ from .write_res import WGHT_F_TOLERANCE
 # not supported yet and changing the result: keyword -> stage of spec §1.2
 NOT_YET = {
     "BUMP": 2,
-    "SPEC": 3, "MOVE": 3,
+    "SPEC": 3,
 }
 OUT_OF_SCOPE = {"NEUT", "NCSY", "ANSC", "ANSR", "WIGL", "PRIG", "STIR",
                 "LAUE", "BEDE", "LONE"}
@@ -135,6 +135,9 @@ def check(ins):
             _check_cycles(r, v)
         if kw == "DEFS" and len(r.words) >= 5 and _number(r.words[4]) != 1:
             v.errors.append("DEFS maxsof other than 1 is not supported yet (%s)" % _at(r))
+        if kw == "MOVE" and r.suffix is not None:
+            # shelxl stopped on MOVE_2 of a residue that a RESI line of the file defines later (ILLEGAL REFERENCE TO RESIDUE)
+            v.errors.append("takanawa does not support MOVE with a residue suffix (%s)" % _at(r))
         if kw in NOT_YET:
             v.errors.append("takanawa does not support %s yet (%s)" % (kw, _at(r)))
         elif kw in OUT_OF_SCOPE:

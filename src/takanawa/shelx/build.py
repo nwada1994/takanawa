@@ -33,7 +33,7 @@ from .model import (
 
 # Instructions read but not applied yet
 NOT_APPLIED = {
-    "NCSY", "BUMP", "MOVE", "SPEC",
+    "NCSY", "BUMP", "SPEC",
     "FRAG", "NEUT", "STIR", "ANSC", "ANSR",
     "WIGL", "PRIG", "LAUE",
 }

@@ -13,6 +13,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 - [`frag-lines.md`](frag-lines.md): Which instructions SHELXL rejects inside a FRAG ... FEND block, and how the block is kept in .res. (step 13)
 - [`sfac-long.md`](sfac-long.md): The long form of SFAC (coefficients of the scattering factor): how SHELXL reads it and where each number acts, what takanawa accepts, and EXTI at the wavelength of electrons (a column that D-50 had dropped; SHELXL's smaller steps and su); also lines with a = 0 or f(0) = 0, and a refinement with no atom parameter. (issue #11, D-167, D-170)
 - [`syntax.md`](syntax.md): How SHELXL reads instruction names, bracketed standard uncertainties and the number of values each instruction takes. (D-23)
+- [`move-omit-atoms.md`](move-omit-atoms.md): MOVE (which atoms it moves, codes, what stops it) and OMIT with atom names, plus four small differences: the CIF occupancy of riding H on a mirror, the special position constraint section of the .lst, the labels of CH2 H, and the boundary of OMIT s 2theta. (issue #11, D-167)
 - [`unit.md`](unit.md): The UNIT instruction: SHELXL's warnings for cell contents, the F(000) value, and the errors for missing or repeated UNIT.
 
 ## Model building, AFIX and hydrogens

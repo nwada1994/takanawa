@@ -416,8 +416,12 @@ _HKLF_NUMBERS = (1, 2, 10, 11, 12, 13, 14)
 _NUMBER_COUNTS = {
     "TEMP": (0, None), "LATT": (1, None), "SHEL": (2, 2), "SIZE": (3, 3),
     "DAMP": (0, 2), "MERG": (0, 1), "WGHT": (0, 6), "PART": (0, 2),
-    "L.S.": (0, 3), "CGLS": (0, 3), "OMIT": (1, 3), "TWST": (1, 1),
+    "L.S.": (0, 3), "CGLS": (0, 3), "OMIT": (1, 3), "TWST": (1, 1), "MOVE": (0, None),
 }
+
+# MOVE with sign 1 and a translation this small (the sum of |dx|, |dy|, |dz|) does nothing: SHELXL leaves the atoms as they are written
+# and does not refuse a free variable reference (docs/findings/move-omit-atoms.md; 0.0000999 does nothing and 0.0001 moves)
+_MOVE_SMALL = 1e-4 - 1e-9
 
 
 def _read_acta(record):
@@ -476,6 +480,34 @@ def _check_group_open(ins, state, record):
                          % record.keyword.upper())
 
 
+def _move(record, numbers):
+    """(dx, dy, dz, sign) of a MOVE (x' = dx + sign x, and so y and z), or None where it moves nothing.  The numbers after the fourth
+    are not read; a sign other than 1 or -1 is `PARAMETER OUT OF RANGE`, as SHELXL gives it (manual, MOVE;
+    docs/findings/move-omit-atoms.md)."""
+    dx, dy, dz, sign = (list(numbers[:4]) + [0.0, 0.0, 0.0, 1.0][len(numbers[:4]):])
+    if abs(abs(sign) - 1.0) > 1e-6:
+        raise ShelxError(record, "PARAMETER OUT OF RANGE")
+    sign = 1.0 if sign > 0 else -1.0
+    if sign > 0 and abs(dx) + abs(dy) + abs(dz) < _MOVE_SMALL:
+        return None
+    return dx, dy, dz, sign
+
+
+def _moved_site(record, site, move):
+    """The coordinates of an atom line under MOVE.  The move acts on the number that is written (10 + p keeps its 10: the fixed value
+    p moves), and what comes out is read as it stands: a free coordinate that a MOVE takes to 5 or more is a fixed one (10 + p)
+    afterwards, and so SHELXL holds it (docs/findings/move-omit-atoms.md).  A free variable reference in the coordinates cannot
+    be moved."""
+    if any(c.kind in ("fv", "fv_minus_1") for c in site):
+        raise ShelxError(record, "FREE VARIABLE REFERENCE PREVENTS MOVE")
+    *shift, sign = move
+    out = []
+    for c, d in zip(site, shift):
+        value = 10 + d + sign * (c.written - 10) if c.kind == "fixed" else d + sign * c.written
+        out.append(Coded(round(value, 10)))
+    return tuple(out)
+
+
 def _atom(ins, record, index, state):
     words = record.words
     for word in words:
@@ -498,6 +530,9 @@ def _atom(ins, record, index, state):
     if len(values) not in (3, 4, 5, 10):
         raise ShelxError(record, BAD_ATOM)
     site = tuple(Coded(v) for v in values[:3])
+    # the hydrogen atoms that HFIX makes are put where they belong to the moved parent: MOVE does not move them
+    if state["move"] is not None and not getattr(record, "generated", False):
+        site = _moved_site(record, site, state["move"])
     sof, sof_from = Coded(11.0), "default"
     if len(values) >= 4:
         sof, sof_from = Coded(values[3]), "atom"
@@ -751,7 +786,7 @@ def resolve(records, apply_shared=True):
         "part": 0, "part_sof": None, "residue": (0, None),
         "afix": 0, "afix_group": None, "afix_overrides": {}, "rigid_overrides": {},
         "open_rigid": None, "u_reference": None,
-        "rules": [], "all_rules": [], "names": {}, "anis_count": 0,
+        "rules": [], "all_rules": [], "names": {}, "anis_count": 0, "move": None,
     }
     unit = {"seen": False, "checked": False}
     scan = _atoms_in_order(records)
@@ -904,6 +939,8 @@ def resolve(records, apply_shared=True):
                         ins.omit_s = v[0]
                     if len(v) > 1:
                         ins.omit_two_theta = v[1]
+        elif kw == "MOVE":
+            state["move"] = _move(record, numbers)
         elif kw == "MERG":
             if numbers:
                 ins.merg = int(numbers[0])

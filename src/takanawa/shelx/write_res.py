@@ -308,8 +308,8 @@ def write(ins, xray_structure, fvar, tail=None, res_name=None, now=None, extinct
             continue
         elif record.kind == lexer.INSTRUCTION and record.keyword == "SWAT" and swat is not None:
             continue
-        elif record.kind == lexer.INSTRUCTION and record.keyword in ("HFIX", "ANIS"):
-            continue            # done: SHELXL writes the atoms they made, not the instructions
+        elif record.kind == lexer.INSTRUCTION and record.keyword in ("HFIX", "ANIS", "MOVE"):
+            continue            # done: SHELXL writes the atoms they made or moved, not the instructions
         elif record.kind == lexer.INSTRUCTION and record.keyword == "AFIX" \
                 and res_name is not None:
             out.append(afix_line(record))
