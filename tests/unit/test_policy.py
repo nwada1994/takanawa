@@ -29,7 +29,7 @@ def test_refused(line):
     assert len(v.errors) == 1, v.errors
 
 
-@pytest.mark.parametrize("line", ["WPDB", "CGLS 4"])
+@pytest.mark.parametrize("line", ["TIME 100", "CGLS 4"])
 def test_warned(line):
     v = verdict(with_line(line))
     assert v.errors == [] and len(v.warnings) == 1, v

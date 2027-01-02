@@ -312,6 +312,7 @@ class InsFile:
     cell: tuple[float, ...] | None = None
     cell_su: tuple[float, ...] | None = None
     z: float | None = None
+    wpdb: int = 0                   # the number of WPDB (0: no name.pdb)
     latt: int = 1
     symm: list[str] = field(default_factory=list)
     sfac: list[str] = field(default_factory=list)
@@ -415,7 +416,7 @@ _HKLF_NUMBERS = (1, 2, 10, 11, 12, 13, 14)
 # breaks the count of every instruction here except TEMP, LATT and OMIT h k l.
 _NUMBER_COUNTS = {
     "TEMP": (0, None), "LATT": (1, None), "SHEL": (2, 2), "SIZE": (3, 3),
-    "DAMP": (0, 2), "MERG": (0, 1), "WGHT": (0, 6), "PART": (0, 2),
+    "DAMP": (0, 2), "MERG": (0, 1), "WGHT": (0, 6), "PART": (0, 2), "WPDB": (0, 1),
     "L.S.": (0, 3), "CGLS": (0, 3), "OMIT": (1, 3), "TWST": (1, 1),
 }
 
@@ -917,6 +918,9 @@ def resolve(records, apply_shared=True):
             # the two numbers are the limits in either order (SHEL 0.9 999 is SHEL 999 0.9, docs/findings/cif-inputs.md): kept as
             # (low resolution, high resolution), d in Angstrom
             ins.shel = (max(numbers), min(numbers))
+        elif kw == "WPDB":
+            # `WPDB` alone is 2; 2.5 is read as 3 (0 writes no file)
+            ins.wpdb = int(math.floor(numbers[0] + .5)) if numbers else 2
         elif kw == "ACTA":
             # read like TWST: UNIT must be there (`UNIT MISSING`), a number is the 2 theta of the full data of the CIF
             # (at least 1), the word NOHKL once; only the last ACTA counts

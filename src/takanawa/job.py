@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import __version__, adp, atom_listing, blas, cellsummary, cycle_tables, fcf, fork_blocks, fourier, geometry_listing, gpu, grids, hydrogen_listing, listing, listing_values, native_rows, peaks_listing, reflections, restraint_summary, rfree, rms, variance, weighting
+from . import __version__, adp, atom_listing, blas, cellsummary, cycle_tables, fcf, fork_blocks, fourier, geometry_listing, gpu, grids, hydrogen_listing, listing, listing_values, native_rows, pdb_writer, peaks_listing, reflections, restraint_summary, rfree, rms, variance, weighting
 from . import swat as swat_module
 
 gl = geometry_listing       # the tables of the geometry (CONF, RTAB, MPLA, HTAB)
@@ -2687,6 +2687,14 @@ def run(name, threads=None, stream=None, flags=None):
             _final(out, result, tables)
         except Exception as e:      # noqa: BLE001 - as above
             out.stars("%s: %s" % (type(e).__name__, e))
+        wpdb = result.refinement.model.ins.wpdb
+        if wpdb:
+            try:
+                Path(name + ".pdb").write_text(pdb_writer.write(result.refinement, wpdb), encoding="latin-1")
+                out.stars("Warning: the B values of %s.pdb are %.3f times U(eq), as SHELXL writes them (8 pi^2 U is 6 %% "
+                          "smaller)" % (Path(name).name, pdb_writer.B_PER_U))
+            except Exception as e:      # noqa: BLE001 - reported as shelxl reports errors
+                out.stars("%s: %s" % (type(e).__name__, e))
         if result.refinement.model.ins.acta is not None:
             _write_cif(out, name, result, tables, ins_path, hkl_path, res_path)
         times = dict(result.timing or {})

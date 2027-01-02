@@ -34,7 +34,7 @@ OUT_OF_SCOPE = {"NEUT", "NCSY", "ANSC", "ANSR", "WIGL", "PRIG", "STIR",
 # output only, not produced; TIME, HOPE and MOLE are obsolete.  FMAP, PLAN and GRID
 # are read for the highest peak, the deepest hole and the Q peaks (_check_fourier); CONF, HTAB, MPLA
 # and RTAB write their tables of the geometry (geometry_listing.py, step L-6d)
-WARN = {"WPDB", "TIME", "HOPE", "MOLE"}
+WARN = {"TIME", "HOPE", "MOLE"}
 
 # AFIX m of groups whose shape SHELXL fits (n = 6, 9); takanawa keeps the
 # coordinates as they are (spec §6.4, stage 3)
