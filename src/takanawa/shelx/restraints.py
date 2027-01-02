@@ -270,19 +270,26 @@ class Resolver:
 
     def _select(self, token, instruction, residue):
         s = parse_selector(token, instruction.record)
-        if isinstance(s.residue, str):
-            # Experiments do not reproduce the manual's relative-residue behavior.
-            # Never silently reinterpret _+ as a successfully resolved _n.
+        relative = isinstance(s.residue, str)
+        if relative and not relative_allowed(instruction):
             raise insfile.ShelxError(instruction.record,
                 'INCORRECT USE OF + OR - SYMBOLS IN '+instruction.keyword+' INSTRUCTION')
         in_class = class_suffix(instruction)
         # whether the name is looked up in the residue that the line is at: a name with no number, `_0` on a class or
         # `*`, and any number there for the commands that do not use it
-        here = s.residue is None or in_class and (s.residue == 0 or number_unused(instruction))
+        here = s.residue is None or in_class and not relative and (s.residue == 0 or number_unused(instruction))
         number = residue if here else s.residue
+        if relative:
+            number = relative_residue(s.residue, residue)
         element_adp = s.name.startswith('$') and instruction.keyword in ADP_COMMANDS
-        if element_adp:
-            selected = self._element(s, instruction)
+        if relative and number < FIRST_RELATIVE_RESIDUE:
+            # as SHELXL 2025/1, which finds nothing by _+ or _- in a residue numbered below 10 (there is no chain ID;
+            # findings/macromolecules.md); the line leaves that residue out as it does for a name that is not there
+            if element_adp:
+                return ()
+            selected = []
+        elif element_adp:
+            selected = self._element(s, instruction, number if relative else None)
         elif (s.residue is None and s.name != 'LAST' and not s.name.startswith('$')
                 and _zero_suffix(instruction) and instruction.keyword in ZERO_SUFFIX_COMMANDS):
             # shelxl finds no atom by a plain name under a suffix _0, though the atoms of residue 0 are there
@@ -297,7 +304,7 @@ class Resolver:
         if not selected:
             if element_adp:
                 return ()       # an element that no atom in question has is no error (resolve)
-            if in_class and here:
+            if in_class and (here or relative):
                 return ()
             raise insfile.ShelxError(instruction.record,
                 'No match for %s in %s' % (token, instruction.keyword))
@@ -329,12 +336,14 @@ class Resolver:
         if s.name.startswith('$') and instruction.keyword in ADP_COMMANDS:
             elements.append(token)
             return
+        if isinstance(s.residue, str):
+            return          # the ends of a chain have no next or previous atom: nothing to say (SHELXL says nothing)
         number = residue if s.residue in (None, 0) or number_unused(instruction) else s.residue
         if not self._found(s, number):
             lacking.append('%s_%s%s%s' % (s.name, number, listing.part_mark(s.part or 0),
                                           '' if s.symmetry is None else '_$%d' % s.symmetry))
 
-    def _element(self, s, instruction):
+    def _element(self, s, instruction, relative_number=None):
         """The atoms of `$El` in DELU, SIMU, RIGU and ISOR, as shelxl takes them (docs/findings/restraint-names.md):
         without a suffix those of every residue, with a number suffix those of residue 0, with a class or `*`
         none; a residue number on the element selects in that residue."""
@@ -344,7 +353,7 @@ class Resolver:
                 'UNKNOWN ELEMENT %s IN %s INSTRUCTION' % (element, instruction.keyword))
         if instruction.suffix and not instruction.suffix.isdigit():
             return []
-        number = s.residue
+        number = s.residue if relative_number is None else relative_number
         if number is None and instruction.suffix:
             number = 0
         atoms = self.ins.atoms if number is None else self.by_residue.get(number, ())
@@ -412,18 +421,16 @@ class Resolver:
             # shelxl stops on a range in CHIV (INCORRECT USE OF > OR < SYMBOLS IN CHIV INSTRUCTION, with and without PART)
             raise insfile.ShelxError(r, 'INCORRECT USE OF > OR < SYMBOLS IN CHIV INSTRUCTION')
         if any(re.search(r'_(?:\+|\-)(?:_|$)', t) for t in tokens):
-            # Only the observed two-name DFIX form is supported. Do not extend
-            # its silent class/+ result to other commands, ranges or selectors.
-            bounded = (instruction.keyword == 'DFIX' and len(tokens) == 2
-                       and re.fullmatch(r'[A-Za-z][A-Za-z0-9]*', tokens[0])
-                       and re.fullmatch(r'[A-Za-z][A-Za-z0-9]*_[+-]', tokens[1]))
-            if (bounded and r.suffix and not r.suffix.isdigit()
-                    and tokens[1].endswith('_+')):
-                return ()
-            if bounded and r.suffix and r.suffix.isdigit():
-                raise insfile.ShelxError(r, 'ODD NUMBER OF ENTRIES FOR '+r.keyword+'_'+r.suffix)
-            raise insfile.ShelxError(r,
-                'INCORRECT USE OF + OR - SYMBOLS IN '+instruction.keyword+' INSTRUCTION')
+            # Relative residues are for the lines with a class or `*` (the ranges `>` were not tried with them).
+            if not relative_allowed(instruction):
+                if (instruction.keyword == 'DFIX' and len(tokens) == 2 and r.suffix and r.suffix.isdigit()
+                        and re.fullmatch(r'[A-Za-z][A-Za-z0-9]*', tokens[0])
+                        and re.fullmatch(r'[A-Za-z][A-Za-z0-9]*_[+-]', tokens[1])):
+                    raise insfile.ShelxError(r, 'ODD NUMBER OF ENTRIES FOR '+r.keyword+'_'+r.suffix)
+                raise insfile.ShelxError(r,
+                    'INCORRECT USE OF + OR - SYMBOLS IN '+instruction.keyword+' INSTRUCTION')
+            if any(t in ('>', '<') for t in tokens):
+                raise insfile.ShelxError(r, 'takanawa does not support a range > or < together with _+ or _-')
         # shelxl counts the names of DFIX and DANG first, and those of a SADI with a class or `*`
         if instruction.keyword in ('DFIX', 'DANG') and (not tokens or len(tokens) % 2):
             raise insfile.ShelxError(r, 'WRONG NUMBER OF ATOM NAMES')
@@ -599,6 +606,43 @@ class Resolver:
                                 instruction.keyword, instruction.suffix, ', '.join(numbered[:5]),
                                 ', ...' if len(numbered) > 5 else '', instruction.record.first_line))
                 raise error
+
+
+# the first residue that SHELXL 2025/1 finds by _+ and _- when the residues have no chain ID
+FIRST_RELATIVE_RESIDUE = 10
+
+
+def relative_allowed(instruction):
+    """Whether the names of the line may be `_+` or `_-` (a class or `*` suffix; SAME was not tried)."""
+    return class_suffix(instruction) and instruction.keyword != 'SAME'
+
+
+def relative_residue(sign, residue):
+    """The residue that `_+` or `_-` of a line at `residue` names."""
+    return residue + (1 if sign == '+' else -1)
+
+
+def skipped_relative(ins):
+    """[(instruction, residue numbers)] of the lines with `_+` or `_-` where SHELXL finds no atom only because the
+    residue is numbered below 10, although an atom of the name is there."""
+    resolver, out = None, []
+    for instruction in read_instructions(ins):
+        if not relative_allowed(instruction) or not any(
+                re.search(r'_[+-]', t) for t in instruction.tokens):
+            continue
+        resolver = resolver or Resolver(ins)
+        selectors = [parse_selector(t, instruction.record) for t in instruction.tokens if t not in ('>', '<')]
+        numbers = set()
+        for residue in resolver.residues(instruction):
+            for s in selectors:
+                if not isinstance(s.residue, str):
+                    continue
+                number = relative_residue(s.residue, residue)
+                if 0 <= number < FIRST_RELATIVE_RESIDUE and resolver._found(s, number):
+                    numbers.add(number)
+        if numbers:
+            out.append((instruction, tuple(sorted(numbers))))
+    return out
 
 
 def class_suffix(instruction):

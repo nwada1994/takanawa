@@ -217,6 +217,15 @@ def check(ins):
                 for r in ins.records[:instruction.position]):
             v.errors.append('DEFS with %s is not supported yet (%s)' %
                             (instruction.keyword, _at(instruction.record)))
+    skipped = restraints.skipped_relative(ins)
+    if skipped:
+        numbers = sorted({n for _, found in skipped for n in found})
+        v.warnings.append(
+            'Warning: SHELXL finds no atom by _+ or _- in a residue numbered below %d (residue%s %s), so the restraints '
+            'that would link to it are left out, as in SHELXL (first at %s); number the residues from %d or write the '
+            'atoms with their residue numbers'
+            % (restraints.FIRST_RELATIVE_RESIDUE, '' if len(numbers) == 1 else 's',
+               ', '.join(str(n) for n in numbers), _at(skipped[0][0].record), restraints.FIRST_RELATIVE_RESIDUE + 1))
     _check_extinction(ins, v, after_hklf)
     _check_swat(ins, v, after_hklf)
     _check_abin(ins, v, after_hklf)

@@ -188,10 +188,12 @@ def compile_chiv(ins, xs, notes):
                         raise insfile.ShelxError(instruction.record,
                             'Unverified CHIV special-position neighbour ' + labels)
                 names = [ins.atoms[n.index].name.upper() for n in neighbours]
-                if len(set(names)) != 3 or len({ins.atoms[n.index].residue_number for n in neighbours}) > 1:
+                # shelxl orders them by the name alone, whatever residue they are in; two of the same name stay in
+                # the order of its bond table, which is that of `graph` (findings/macromolecules.md).  Two images of one
+                # atom were not tried
+                if len({n.index for n in neighbours}) != 3:
                     raise insfile.ShelxError(instruction.record,
-                        'Unverified CHIV neighbour ordering for %s: the partners %s have the same name or are in different '
-                        'residues (shelxl orders them by name)' % (
+                        'Unverified CHIV neighbour ordering for %s: the partners %s include one atom twice' % (
                             insfile.display_name(ins.atoms[centre.index]), _chiv_names(ins, neighbours)))
                 neighbours = tuple(n for _, n in sorted(zip(names, neighbours), key=lambda t: t[0]))
                 if len(operations) == 1 and not explicit_eqiv:
@@ -232,6 +234,17 @@ class AdpPair:
     skip_zz: bool = False
 
 
+def _special_in_pairs(xs, graph, selected, n_orders):
+    """The atoms on special positions among `selected` that are in some 1,2, 1,3 (or 1,4) pair of a DELU or RIGU."""
+    special = [i for i in sorted(selected) if len(xs.site_symmetry_table().get(i).matrices()) != 1]
+    if not special:
+        return []
+    involved = {ref.index for order in range(1, n_orders + 1)
+                for pair in graph.pairs(order, selected=selected, identity_only=True, for_adp=True, include_shorter=True)
+                for ref in pair}
+    return [i for i in special if i in involved]
+
+
 def _note_isotropic(graph, ins, instruction, selections, used, isotropic):
     """Add the record of a DELU or RIGU line without pairs to `isotropic` when the atoms that it selects would
     have some if they were anisotropic."""
@@ -265,8 +278,8 @@ def compile_delu(ins, xs, used=None, isotropic=None):
                 raise insfile.ShelxError(instruction.record, 'Unverified DELU symmetry reference: ' + ', '.join(ins.atoms[r.index].label for r in refs if r.symmetry is not None))
             selected = {ref.index for ref in refs if not insfile._is_hydrogen(ins.atoms[ref.index])
                         and not ins.atoms[ref.index].is_isotropic}
-            special = [i for i in sorted(selected)
-                       if len(xs.site_symmetry_table().get(i).matrices()) != 1]
+            # (a special atom in no pair of the line, an isolated water for one, has no row and is not checked)
+            special = _special_in_pairs(xs, graph, selected, len(instruction.parameters))
             if special:
                 identity = (1., 0., 0., 0., 1., 0., 0., 0., 1.)
                 axis = (-1., 0., 0., 0., 1., 0., 0., 0., -1.)
@@ -355,8 +368,7 @@ def compile_rigu(ins, xs, used=None, isotropic=None):
                 raise insfile.ShelxError(instruction.record, 'Unverified RIGU symmetry reference: ' + ', '.join(ins.atoms[r.index].label for r in refs if r.symmetry is not None))
             selected = {ref.index for ref in refs if not insfile._is_hydrogen(ins.atoms[ref.index])
                         and not ins.atoms[ref.index].is_isotropic}
-            special = [i for i in sorted(selected)
-                       if len(xs.site_symmetry_table().get(i).matrices()) != 1]
+            special = _special_in_pairs(xs, graph, selected, len(instruction.parameters))
             if special:
                 identity = (1., 0., 0., 0., 1., 0., 0., 0., 1.)
                 axis = (-1., 0., 0., 0., 1., 0., 0., 0., -1.)
@@ -470,13 +482,24 @@ def compile_similar_adp(ins, xs, used=None, isotropic=None):
             # (what follows looks at the atoms other than isotropic H and D: these have no constraint of their U, and SIMU
             # with them next to a special atom was compared with shelxl on a centre and a two-fold axis)
             checked = [r for r in refs if not (insfile._is_hydrogen(ins.atoms[r.index]) and ins.atoms[r.index].is_isotropic)]
+            # a SIMU makes rows for the pairs of atoms within dmax only, so a special atom that is in none (an isolated
+            # water for one) has nothing to check
+            pairs = list(_pairs_within(xs, refs, cutoff + 1e-8)) if instruction.keyword == 'SIMU' else None
+            paired = None if pairs is None else {atom.index for pair in pairs for atom in pair}
             for ref in checked:
+                if paired is not None and ref.index not in paired:
+                    continue
                 operations = xs.site_symmetry_table().get(ref.index).matrices()
                 if len(operations) == 1:
                     continue
                 if instruction.keyword == 'ISOR' and ins.atoms[ref.index].is_isotropic:
                     # an isotropic atom has no ISOR row (it is skipped below), wherever it is and in whichever PART
                     # (docs/findings/cif-inputs.md)
+                    continue
+                if instruction.keyword == 'SIMU' and ins.atoms[ref.index].is_isotropic and not ref.part:
+                    # the site symmetry does not constrain an isotropic U, so a row with it is the same as for an atom
+                    # in a general position (compared with shelxl on a diagonal twofold axis with isotropic and
+                    # anisotropic partners, findings/macromolecules.md)
                     continue
                 rotations = frozenset(tuple(op.r().as_double()) for op in operations)
                 identity = (1., 0., 0., 0., 1., 0., 0., 0., 1.)
@@ -510,7 +533,7 @@ def compile_similar_adp(ins, xs, used=None, isotropic=None):
                         f'Unverified {instruction.keyword} special position for {atom}')
             if instruction.keyword == 'SIMU':
                 terminal = {}
-                for a, b in _pairs_within(xs, refs, cutoff + 1e-8):
+                for a, b in pairs:
                     for atom in (a.index, b.index):
                         if atom not in terminal:
                             terminal[atom] = graph.terminal(atom)
@@ -617,9 +640,6 @@ def compile_flat(ins, xs):
             resolved_groups = sorted(resolved_groups, key=lambda item: first.get(item.residue, len(ins.atoms)))
         for resolved in resolved_groups:
             everything = resolved.ordered_atoms or resolved.atoms
-            if len({ins.atoms[a.index].residue_number for a in everything}) > 1:
-                raise insfile.ShelxError(instruction.record, 'Unverified FLAT cross-residue selection: ' +
-                                         ', '.join(ins.atoms[a.index].label for a in everything))
             if any(a.symmetry is not None for a in everything) and any(a.part for a in everything):
                 raise insfile.ShelxError(instruction.record, 'Unverified FLAT PART expansion with a symmetry equivalent: ' +
                                          ', '.join(ins.atoms[a.index].label for a in everything if a.part))
