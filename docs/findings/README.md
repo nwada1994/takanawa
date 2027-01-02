@@ -74,6 +74,7 @@ issues, D-n and I-n to the tables of `docs/spec.md` §13.
 - [`i1-final-noise.md`](i1-final-noise.md): Last-digit differences in GooF and wR2, separated by same-model tests from the noise in SHELXL's final statistics. (I-1)
 - [`i1-final-statistics.md`](i1-final-statistics.md): A limited check of the final-statistics differences, using SHELXL's listing-4 values and the final FVAR. (I-1)
 - [`merging.md`](merging.md): How equivalent reflections are merged and sigma-floored like SHELXL, and the remaining differences.
+- [`reflections-weights-0-6.md`](reflections-weights-0-6.md): The forms of the reflections, weights, EXTI and BASF that published structures use and takanawa stopped at: LIST 0, bare LIST and LIST 1, MERG 0/1/4, WGHT with six numbers, EXTI with FMAP -2 and free variables, BASF. (issue #11)
 - [`omit.md`](omit.md): OMIT h k l: how the written index is matched against the representative index, and the warning when nothing is omitted. (D-24)
 - [`small-statistics.md`](small-statistics.md): Edge cases of R(int) and of the WGHT scale in L.S. 0, checked on small inputs. (I-1)
 

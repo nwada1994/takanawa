@@ -69,6 +69,16 @@ def test_list_4_row_columns():
     assert lines[-2] == " " * 48
 
 
+def test_list_1_has_one_line_of_words_and_numbers_and_no_header():
+    # docs/findings/reflections-weights-0-6.md: Fo, not Fo^2, and 0.00 for a negative Fo'^2
+    doc = fcf.Document(
+        name="x", title="x", list_code=1, f_calc_max=1.0, f000=1.0, d_high=1.0, symmetry=["x, y, z"],
+        reflections=[fcf.Reflection(hkl=(1, 0, 0), f_sq_meas=3607.17, f_sq_sigma=1.0, f_calc=59.9, phase=0.0),
+                     fcf.Reflection(hkl=(-1, 4, 14), f_sq_meas=-3.5, f_sq_sigma=1.0, f_calc=0.97, phase=180.0)])
+    assert fcf.write(doc) == ("index 1 0 0 fobs 60.06 fcalc 59.90 0.0\n"
+                              "index -1 4 14 fobs 0.00 fcalc 0.97 180.0\n")
+
+
 UNIT_TEXT = """TITL unit
 CELL 0.71073 8.0 9.0 10.0 90 100 90
 ZERR 1 0.001 0.001 0.001 0 0.01 0

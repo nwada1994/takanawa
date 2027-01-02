@@ -162,7 +162,7 @@ class Reflection:
 class Document:
     name: str                # data_<name>
     title: str               # TITL
-    list_code: int           # 4 or 6
+    list_code: int           # 1, 4 or 6
     f_calc_max: float
     f000: float
     d_high: float
@@ -182,6 +182,10 @@ def write(doc):
     """The text of the .fcf with LF line ends; job.py writes it in text mode, so the file has the line ends of the
     operating system (LF on Linux and macOS as shelxl's; CRLF on Windows, where SHELXL's own were not checked: the
     rule of spec §3 is to write the line ends as shelxl does)."""
+    if doc.list_code == 1:
+        # LIST 1 has the rows of LIST 6 with Fo instead of Fo^2 (a negative Fo'^2 is 0), and neither header nor last line
+        return "".join("index %d %d %d fobs %.2f fcalc %.2f %.1f\n" % (
+            r.hkl[0], r.hkl[1], r.hkl[2], math.sqrt(max(r.f_sq_meas, 0.0)), r.f_calc, r.phase) for r in doc.reflections)
     out = [
         "#",
         TITLE_LINES[doc.list_code],
@@ -486,7 +490,7 @@ def document(refinement, ins, name, list_code, vector_length=VECTOR_LENGTH):
     rows = []
     tied_rows = 0
     header_only = []        # the free reflections that LIST 6 leaves out (the resolution of the header has them)
-    if list_code == 6:
+    if list_code in (1, 6):
         data = refinement.fourier_data()
         reps_array, reps = representative_rows(data.indices, sg, friedel=True)
         if refinement.hklf5 is not None:
@@ -586,7 +590,7 @@ def document(refinement, ins, name, list_code, vector_length=VECTOR_LENGTH):
             # (the free reflections have their mixed intensity too: calculated_intensities)
             largest = max(largest, float(calculated_intensities(refinement, free.free, abin=False)[1].max()))
         magnitudes = [math.sqrt(largest)]
-    if refinement.hklf5 is None or list_code == 6:
+    if refinement.hklf5 is None or list_code in (1, 6):
         if any(r.order is not None for r in rows):
             arguments = ([r.order for r in rows], [r.hkl for r in rows], np.array([r.lines for r in rows]), vector_length)
             tied_rows = rows_under_one_index(*arguments)

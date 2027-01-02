@@ -21,7 +21,7 @@ def test_the_test_structure_passes():
 
 @pytest.mark.parametrize("line", [
     "SPEC .2",
-    "NEUT", "LIST 3",
+    "NEUT", "LIST 3", "LIST 2", "LIST 8",
     "OMIT O1", "MERG 4", "OMIT 2 50", "WGHT 0.1 0 0.5", "+extra.ins",
 ])
 def test_refused(line):
@@ -64,8 +64,8 @@ def test_a_q_peak_among_the_atoms_is_an_atom_one_after_end_is_not_read():
     assert verdict(RES.rstrip("\n") + "\n" + q + "\n").errors == []
 
 
-@pytest.mark.parametrize("line", ["LIST 4", "LIST 6"])
-def test_list_4_and_6_write_the_fcf_silently(line):
+@pytest.mark.parametrize("line", ["LIST 4", "LIST 6", "LIST 1", "LIST 0", "LIST"])
+def test_list_0_1_4_6_and_a_bare_list_write_the_fcf_silently(line):
     v = verdict(with_line(line))
     assert v.errors == [] and v.warnings == [], v
 

@@ -713,6 +713,12 @@ def test_a_run_with_a_riding_u_of_a_negative_stored_ueq_does_not_stop(tmp_path, 
     ("LIST 4\nHKLF 4\nLIST 6\nEND", 4),      # a LIST between HKLF and END is not read (O02)
     ("HKLF 4\nLIST 4\nEND", 6),              # shelxl's default when none is read
     ("HKLF 4\nEND", 6),
+    ("LIST\nHKLF 4\nEND", 4),                # a LIST without a number is LIST 4
+    ("LIST 6\nLIST\nHKLF 4\nEND", 4),
+    ("LIST 0\nHKLF 4\nEND", 6),              # LIST 0 is as no LIST
+    ("LIST 4\nLIST 0\nHKLF 4\nEND", 6),
+    ("ACTA\nLIST 6\nLIST 0\nHKLF 4\nEND", 4),
+    ("LIST 1\nHKLF 4\nEND", 1),
 ])
 def test_list_code_is_the_last_list_before_hklf(tail, code):
     text = RES.replace("HKLF 4\nEND", tail)

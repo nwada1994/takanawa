@@ -140,9 +140,10 @@ def check(ins):
         elif kw in OUT_OF_SCOPE:
             v.errors.append("takanawa does not support %s (%s)" % (kw, _at(r)))
         elif kw == "LIST":
-            # LIST 4 and 6 write the .fcf (spec §9.4); the other lists are not supported
-            n = r.words[0] if r.words else "0"
-            if not (insfile.is_number(n) and float(n) in (4.0, 6.0)):
+            # LIST 1, 4 and 6 write the .fcf (spec §9.4); LIST 0 is the default of the run and a LIST without a number LIST 4
+            # (job.list_code); the other lists are not supported
+            n = r.words[0] if r.words else "4"
+            if not (insfile.is_number(n) and float(n) in (0.0, 1.0, 4.0, 6.0)):
                 v.errors.append("takanawa does not support LIST %s (%s)" % (n, _at(r)))
             elif len(r.words) > 1 and insfile.is_number(r.words[1]):
                 # a number after the code is the multiplier of the .fcf, which takanawa does not

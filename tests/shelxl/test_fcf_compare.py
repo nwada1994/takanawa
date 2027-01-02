@@ -191,3 +191,42 @@ def test_cod_fcf_agrees_with_shelxl(cod_id, list_code, tmp_path):
     limit = known.get("fc2", fcf_check.FC2_LIMIT)
     assert rep.fo2_beyond_max < known.get("fo2", limit), fcf_check.format_report(rep)
     assert rep.sigma_beyond_max < known.get("sigma", limit), fcf_check.format_report(rep)
+
+
+# ---------------------------------------------------------------- LIST 0, a bare LIST and LIST 1
+
+def list_1_rows(text):
+    """[(hkl, Fo, Fc, phase)] of a .fcf of LIST 1 (`index h k l fobs Fo fcalc Fc phase`)."""
+    rows = []
+    for line in text.split("\n"):
+        if line:
+            words = line.split()
+            assert words[0] == "index" and words[4] == "fobs" and words[6] == "fcalc" and len(words) == 9, line
+            rows.append((tuple(int(w) for w in words[1:4]), float(words[5]), float(words[7]), float(words[8])))
+    return rows
+
+
+def test_probe_fcf_list1_agrees_with_shelxl(tmp_path):
+    """The rows of LIST 6 with Fo (not Fo^2, 0.00 where Fo'^2 is negative) and no header."""
+    ins = with_list(probe.ins_text(ls_cycles=10), 1)
+    out = listing_check.run_both(ins, probe.hkl_text(ins), tmp_path, "probe_fcf1")
+    theirs, ours = list_1_rows(out["shelxl_fcf"]), list_1_rows(out["takanawa_fcf"])
+    assert [r[0] for r in theirs] == [r[0] for r in ours]
+    for (hkl, fo, fc, phase), (_, our_fo, our_fc, our_phase) in zip(theirs, ours):
+        assert abs(fo - our_fo) <= 0.021 and abs(fc - our_fc) <= 0.021, hkl
+        if fc >= 1:
+            assert abs(phase - our_phase) <= 1.0 or abs(abs(phase - our_phase) - 360) <= 1.0, hkl
+
+
+@pytest.mark.parametrize("acta, lines, code", [
+    (False, ["LIST"], 4), (False, ["LIST 0"], 6), (False, ["LIST 6", "LIST"], 4), (False, ["LIST 4", "LIST 0"], 6),
+    (True, ["LIST 6", "LIST 0"], 4),
+])
+def test_bare_list_and_list_0_give_the_list_of_shelxl(tmp_path, acta, lines, code):
+    """A LIST without a number is LIST 4; LIST 0 is as no LIST (4 with ACTA, else 6)."""
+    ins = shelxl.edited(probe.ins_text(ls_cycles=4), drop={"LIST"})
+    add = (["ACTA"] if acta else []) + lines
+    ins = ins.replace("HKLF 4", "\n".join(add + ["HKLF 4"]))
+    out = listing_check.run_both(ins, probe.hkl_text(probe.ins_text(ls_cycles=4)), tmp_path, "probe_list")
+    for program in ("shelxl", "takanawa"):
+        assert "_shelx_refln_list_code          %d\n" % code in out[program + "_fcf"], program

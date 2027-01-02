@@ -2448,13 +2448,16 @@ def _principal_displacements(out, refinement, more0=False):
 
 
 def list_code(ins):
-    """The LIST the .fcf is written for: the last one before HKLF, LIST 6 when there is none (LIST 4 when there is an
-    ACTA before HKLF: docs/findings/acta.md), as shelxl writes it.  shelxl reads no LIST between HKLF and END
-    (findings O02), so one there is not used."""
+    """The LIST the .fcf is written for, as shelxl writes it: that of the last LIST before HKLF, where a LIST without a number is
+    LIST 4 and LIST 0 is the same as none; with none, LIST 6 (LIST 4 when there is an ACTA before HKLF: docs/findings/acta.md).
+    shelxl reads no LIST between HKLF and END (findings O02), so one there is not used."""
     after_hklf = {id(r) for r in ins.after_hklf}
-    lists = [r for r in ins.records
-             if r.keyword == "LIST" and r.words and id(r) not in after_hklf]
-    return int(float(lists[-1].words[0])) if lists else 4 if ins.acta is not None else 6
+    lists = [r for r in ins.records if r.keyword == "LIST" and id(r) not in after_hklf]
+    default = 4 if ins.acta is not None else 6
+    if not lists:
+        return default
+    words = lists[-1].words
+    return int(float(words[0])) or default if words else 4
 
 
 def note_message(note):
