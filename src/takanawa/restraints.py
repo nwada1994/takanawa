@@ -164,13 +164,11 @@ def compile_chiv(ins, xs, notes):
                     # and 4 or more in the volume as well; docs/findings/same.md)
                     continue
                 if len(neighbours) != 3:
-                    if len(neighbours) not in (2, 4) or any(n.part for n in neighbours) or centre.part:
+                    if len(neighbours) not in (2, 4):
                         raise insfile.ShelxError(instruction.record,
-                            'Unverified CHIV coordination number for %s: %d partners (%s)%s' % (
-                                insfile.display_name(ins.atoms[centre.index]), len(neighbours), _chiv_names(ins, neighbours),
-                                ', in the PART of the centre or the partners (only 3 partners in a PART are verified)'
-                                if any(n.part for n in neighbours) or centre.part else
-                                ' (only 3 partners, or 2 or 4 that shelxl ignores in PART 0, are verified)'))
+                            'Unverified CHIV coordination number for %s: %d partners (%s) (only 3 partners, or 2 or 4 that '
+                            'shelxl ignores, are verified)' % (
+                                insfile.display_name(ins.atoms[centre.index]), len(neighbours), _chiv_names(ins, neighbours)))
                     labels = ' '.join(ins.atoms[n.index].label for n in neighbours)
                     notes.append('** CHIV centre %s ignored; neighbours: %s **' % (ins.atoms[centre.index].label, labels))
                     bad += 1

@@ -938,6 +938,9 @@ def resolve(records, apply_shared=True):
             state["part"] = int(v[0]) if v else 0
             state["part_sof"] = v[1] if len(v) > 1 else None
         elif kw == "RESI":
+            if any(":" in w for w in words[:2]):
+                # (read as a class it would give residue 0 of the other word: `RESI A:1 ALA`)
+                raise ShelxError(record, "chain IDs of RESI (A:1) are not supported yet")
             number, cls = _residue_of(words)
             state["residue"] = (number, cls)
             ins.residues[number] = cls
@@ -1046,9 +1049,14 @@ def residues_of(ins, record):
         return [ins.residue_at.get(id(record), 0)]
     if suffix.isdigit():
         return [int(suffix)]
+    first = {}
+    for k, atom in enumerate(ins.atoms):
+        first.setdefault(atom.residue_number, k)
     if suffix == "*":
-        return sorted({atom.residue_number for atom in ins.atoms})
-    return sorted(n for n, cls in ins.residues.items() if cls == suffix.upper())
+        return list(first)
+    # in the order in which the residues stand in the file, as shelxl takes them (their rows are in that order)
+    return sorted((n for n, cls in ins.residues.items() if cls == suffix.upper()),
+                  key=lambda n: (first.get(n, len(ins.atoms)), n))
 
 
 def expand_ranges(ins, words, residue):

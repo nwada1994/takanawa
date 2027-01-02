@@ -102,8 +102,8 @@ def test_a_line_with_a_number_or_no_suffix_follows_the_numbers(line, expected):
     ('DFIX 1.5 C1_5 C2_1', 'No match for C1_5 in DFIX'), ('DFIX_1 1.5 C1_5 C2', 'No match for C1_5 in DFIX'),
     ('ISOR_2 C1_5', 'No match for C1_5 in ISOR'), ('SADI_1 C1_0 C2 C1 C2_2', 'Explicit _0 with this restraint'),
     ('SIMU_2 C1_0 C2', 'Explicit _0 with this restraint'),
-    # relative residues are as they were, and SAME uses the numbers
-    ('ISOR_LIG C1_+', 'INCORRECT USE OF'), ('SAME_LIG C1_7 C2', 'No match for C1_7 in SAME'),
+    # SAME uses the numbers
+    ('ISOR_2 C1_+', 'INCORRECT USE OF'), ('SAME_LIG C1_7 C2', 'No match for C1_7 in SAME'),
     ('SAME_LIG C1_0 C2', 'Explicit _0 with this restraint')])
 def test_the_lines_that_still_stop(line, message):
     with pytest.raises(insfile.ShelxError, match=message):

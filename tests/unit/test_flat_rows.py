@@ -62,7 +62,6 @@ def test_names_in_two_parts_make_two_planes_and_a_range_over_them_is_refused():
 
 
 @pytest.mark.parametrize('command,atoms,reason', [
-    ('FLAT C1_1 > C4_2', 'RESI 1 LIG\n{atoms}RESI 2 LIG\n{atoms}', 'cross-residue'),
     ('FLAT C1 C2 C3 C4_$1', 'PART 1\n{atoms}PART 2\n{atoms}', 'PART'),
     ('FLAT $C', '{atoms}', 'atom selector'),
 ])

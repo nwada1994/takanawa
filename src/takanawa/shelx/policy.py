@@ -225,7 +225,7 @@ def check(ins):
             'that would link to it are left out, as in SHELXL (first at %s); number the residues from %d or write the '
             'atoms with their residue numbers'
             % (restraints.FIRST_RELATIVE_RESIDUE, '' if len(numbers) == 1 else 's',
-               ', '.join(str(n) for n in numbers), _at(skipped[0][0].record), restraints.FIRST_RELATIVE_RESIDUE + 1))
+               ', '.join(str(n) for n in numbers), _at(skipped[0][0].record), restraints.FIRST_RELATIVE_RESIDUE))
     _check_extinction(ins, v, after_hklf)
     _check_swat(ins, v, after_hklf)
     _check_abin(ins, v, after_hklf)

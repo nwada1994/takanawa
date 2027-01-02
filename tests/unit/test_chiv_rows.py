@@ -99,8 +99,9 @@ def test_unverified_fvar_targets_are_rejected(target):
 
 
 @pytest.mark.parametrize('change', ['duplicate_name', 'different_residue'])
-def test_unverified_neighbour_ordering_is_rejected(change, monkeypatch):
-    from takanawa.shelx import connectivity, insfile
+def test_neighbours_are_ordered_by_name_alone(change, monkeypatch):
+    # as shelxl does: names only, whatever the residue, and two of the same name stay in the order of the bond table
+    from takanawa.shelx import connectivity
     original = connectivity.build
     def build(ins, xs):
         graph = original(ins, xs)
@@ -108,8 +109,11 @@ def test_unverified_neighbour_ordering_is_rejected(change, monkeypatch):
         if change == 'duplicate_name':
             ins.atoms[neighbours[0].index].name = ins.atoms[neighbours[1].index].name
         else:
-            ins.atoms[neighbours[0].index].residue_number = 1
+            ins.atoms[neighbours[0].index].residue_number = 12
         return graph
     monkeypatch.setattr(connectivity, 'build', build)
-    with pytest.raises(insfile.ShelxError, match='Unverified CHIV neighbour ordering'):
-        refinement('CHIV C3')
+    r = refinement('CHIV C3')
+    ins = r.model.ins
+    partners = [ref.index for ref in r.model.chiv_restraints[0].atoms[1:]]
+    table = [ref.index for ref in original(ins, r.model.xray_structure).neighbours(2)]
+    assert partners == sorted(table, key=lambda i: ins.atoms[i].name.upper())

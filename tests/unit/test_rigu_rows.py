@@ -223,5 +223,7 @@ def test_twofold_special_rigu_with_part_one_hydrogen_rejected():
             .replace('DISP C 0 0 0', 'DISP C 0 0 0\nDISP H 0 0 0')
             .replace('HKLF 4', 'PART 1\nH1 2 .3 .3 .3 11 .05\nPART 0\nHKLF 4'))
     text = re.sub(r'^(C1 1) \S+ \S+ \S+', r'\1 0 .133333333 0', text, flags=re.M)
+    # (C1 in a pair: C2 moved next to it)
+    text = re.sub(r'^(C2 1) \S+ \S+ \S+', r'\1 0.1 .133333333 0', text, flags=re.M)
     with pytest.raises(ShelxError, match='Unverified RIGU special position for C1'):
-        refinement('RIGU C1 H1', text=text)
+        refinement('RIGU C1 C2 H1', text=text)

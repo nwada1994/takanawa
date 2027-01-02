@@ -88,6 +88,23 @@ def test_isotropic_intermediate_removes_paths():
     assert r.ls.delu_rows.reported_count == 2
 
 
+def centred_on_c1(text):
+    """`text` with all its atoms moved so that C1 is on the centre of inversion, with the bonds as they were."""
+    import re
+    first = [float(v) for v in re.search(r'^C1 1 (\S+) (\S+) (\S+)', text, flags=re.M).groups()]
+
+    def move(match):
+        return '%s %s %s %s' % ((match.group(1),) + tuple('%.9f' % (float(v) - first[k])
+                                                          for k, v in enumerate(match.groups()[1:])))
+    return re.sub(r'^(C\d 1) (\S+) (\S+) (\S+)', move, text, flags=re.M)
+
+
+def test_a_special_atom_with_no_pair_is_no_obstacle():
+    import re
+    text = re.sub(r'^(C1 1) \S+ \S+ \S+', r'\1 0 0 0', probe.micro(), flags=re.M)
+    assert refinement('DELU C1 C2 C3', text=text).ls.delu_rows.reported_count == 1
+
+
 @pytest.mark.parametrize('form', ['eqiv', 'special', 'special in a PART'])
 def test_unverified_forms_rejected(form):
     import re
@@ -95,7 +112,7 @@ def test_unverified_forms_rejected(form):
     if form == 'eqiv':
         command, reason = 'EQIV $1 -X,-Y,-Z\nDELU C1 C2_$1', 'symmetry reference'
     else:
-        text = re.sub(r'^(C1 1) \S+ \S+ \S+', r'\1 0 0 0', text, flags=re.M)
+        text = centred_on_c1(text)
         command, reason = 'DELU C1 C2 C3', 'special position'
         if form.endswith('PART'):
             # two atoms with one on the centre are accepted in PART 0 only (what was compared)

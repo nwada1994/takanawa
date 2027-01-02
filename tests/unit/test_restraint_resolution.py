@@ -278,11 +278,12 @@ def test_relative_residue_bounded_observations_are_not_numeric_addition():
         resolved('DFIX 3 C1 C2_+\n',residue_atoms())
 
 
-@pytest.mark.parametrize('command', ['DANG_LIG 3 C1 C2_+',
-    'DFIX_LIG 3 C1 C2_-', 'DFIX_LIG 3 C1 C2_+ C3 C4',
-    'FLAT_* C1 > C2_+', 'DFIX_LIG 3 C1^a C2_+'])
-def test_unobserved_relative_forms_are_refused(command):
-    with pytest.raises(insfile.ShelxError, match='INCORRECT USE'):
+@pytest.mark.parametrize('command, message', [
+    ('DANG 3 C1 C2_+', 'INCORRECT USE'), ('FLAT_1 C1 C2_+ C3', 'INCORRECT USE'), ('SAME_LIG C1_+ C2', 'INCORRECT USE'),
+    ('FLAT_* C1 > C2_+', 'range > or < together with _\\+'),
+])
+def test_relative_forms_that_are_refused(command, message):
+    with pytest.raises(insfile.ShelxError, match=message):
         resolved(command+'\n', residue_atoms())
 
 
