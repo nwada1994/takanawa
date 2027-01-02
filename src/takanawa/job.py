@@ -157,7 +157,14 @@ class Listing:
     def early_stars(self, message):
         """A warning of the reading of the instructions: in name.lst at once, on the terminal after the line
         `Read instructions and data` (`flush_early`), where SHELXL's own warnings of the reading stand (all 2259
-        lines of its 6610 saved standard outputs; step L-6r)."""
+        lines of its 6610 saved standard outputs; step L-6r).  The names that OMIT does not find are in name.lst
+        alone, and a blank line stands between them and the count of them, as SHELXL has it."""
+        if message.startswith("Unknown atom "):
+            self.apart_from_lines_above()
+            self.lst_warning(listing.stars(message))
+            return
+        if message.startswith("Warning: no match for ") and self._last.startswith(" ** Unknown atom "):
+            self.lst_warning("")
         self.lst_warning(listing.stars(message))
         self._early.append(listing.stars(message))
 

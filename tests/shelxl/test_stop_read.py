@@ -110,7 +110,7 @@ def run_both(tmp_path, text, hkl=None):
                               # none: the f' and f'' taken for an element without DISP, what is not applied or read)
                               "Warning: no DISP for ", "coordinates tied to free variables are refined freely",
                               "geometry is not re-idealised", " is not applied (first at line",
-                              "include file at line", "OMIT of atoms at line", "after HKLF is ignored",
+                              "include file at line", "after HKLF is ignored",
                               "FRAG/FEND fragments are read but not fitted",
                               "U on AFIX not applied to an anisotropic atom", "Warning: CONN atom selector",
                               "no WGHT suggested (", "CHIV centre",

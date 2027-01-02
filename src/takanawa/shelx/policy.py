@@ -159,9 +159,11 @@ def check(ins):
             v.warnings.append("Warning: CGLS (%s): the iterations, the ratio of residuals and the maximum memory in the "
                               "lines of each cycle are those of takanawa's own conjugate gradients, not SHELXL's figures "
                               "(1, 0.00000 and 0 where takanawa solves the full matrix instead)" % _at(r))
-        elif kw == "OMIT" and r.words and not all(insfile.is_number(w) for w in r.words):
-            v.errors.append("takanawa does not support OMIT of atoms yet (%s)" % _at(r))
-        elif kw == "OMIT" and len(r.words) == 3 and not all(float(w).is_integer() for w in r.words):
+        elif kw == "OMIT" and not all(insfile.is_number(w) for w in r.words) and any(insfile.is_number(w) for w in r.words):
+            # SHELXL did nothing for `OMIT C1 0 0 1` and stopped on `OMIT 0 C1` (docs/findings/move-omit-atoms.md)
+            v.errors.append("takanawa does not support OMIT with both atom names and numbers (%s)" % _at(r))
+        elif kw == "OMIT" and len(r.words) == 3 and all(insfile.is_number(w) for w in r.words) \
+                and not all(float(w.replace("D", "E").replace("d", "e")).is_integer() for w in r.words):
             # insfile reads h k l as integers by truncation, which shelxl does not do
             # (silent-input-audit-3.md, R32)
             v.errors.append("takanawa does not support OMIT with h k l that are not integers yet (%s)"

@@ -870,6 +870,7 @@ class Writer:
                 if ref.index < i and not insfile._is_hydrogen(self.ins.atoms[ref.index]):
                     continue
                 value, su = measure.value((centre, ref), "distance")
+                su = None if su is None else min(su, 9.999)        # (SHELXL caps it, as in name.lst)
                 bonds.append(" ".join([self.label(i), self.label(ref.index), number(value, refined(su), 4),
                                        self.code(ref, "_geom_bond_site_symmetry_2"), "?"]))
             for j in range(1, len(refs)):
@@ -881,6 +882,7 @@ class Writer:
                     value, su = measure.value((refs[k], centre, refs[j]), "angle")
                     if value < 1e-7 or abs(value - 180) < 1e-7:
                         su = None
+                    su = None if su is None else min(su, 9.99)      # (SHELXL caps it, as in name.lst)
                     angles.append(" ".join([self.label(refs[k].index), self.label(i), self.label(refs[j].index),
                                             number(value, refined(su), 1, 3),
                                             self.code(refs[k], "_geom_angle_site_symmetry_1"),

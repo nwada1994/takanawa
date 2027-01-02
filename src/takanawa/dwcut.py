@@ -91,7 +91,7 @@ class Correction:
         f = factors[sc.scattering_type]
         if sc.flags.use_fp_fdp():
             f = f + complex(sc.fp, sc.fdp)
-        weight = sc.weight_without_occupancy()
+        weight = sc.weight_without_occupancy() if sc.flags.use() else 0.0     # (OMIT of atoms)
         total = np.zeros(len(h), dtype=complex)
         gradients = {key: np.zeros((len(h), sl.stop - sl.start), dtype=complex)
                      for key, sl in self.slices[i].items()} if derivatives else {}

@@ -143,7 +143,8 @@ class Structure:
         self.centric = int(group.is_centric())
         self.t_inv = np.array(group(0, 1, 0).t().as_double() if self.centric else (0, 0, 0), dtype=float)
         self.n_ltr = group.n_ltr()
-        self.weight = np.array([s.weight_without_occupancy() for s in xs.scatterers()])[self.order]
+        # the atoms of OMIT (the `use` flag off) weigh nothing: no part in F and in its derivatives
+        self.weight = np.array([s.weight_without_occupancy() if s.flags.use() else 0.0 for s in xs.scatterers()])[self.order]
 
 
 class FloatRange(Exception):
@@ -317,7 +318,7 @@ def structure_state(xs):
     form_factors = tuple(None if g is None else tuple(g.array_of_a()) + tuple(g.array_of_b()) + (g.c(), g.use_c())
                          for g in registry.unique_gaussians_as_list())
     scatterers = tuple((s.scattering_type, s.site, s.u_iso, s.u_star, s.occupancy, s.weight_without_occupancy(), s.fp, s.fdp,
-                        s.flags.use_u_iso(), s.flags.use_u_aniso(), s.flags.use_fp_fdp()) for s in xs.scatterers())
+                        s.flags.use_u_iso(), s.flags.use_u_aniso(), s.flags.use_fp_fdp(), s.flags.use()) for s in xs.scatterers())
     return (tuple(xs.unit_cell().parameters()), xs.space_group().type().hall_symbol(), form_factors, scatterers)
 
 

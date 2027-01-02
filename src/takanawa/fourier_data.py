@@ -148,7 +148,7 @@ class KeptFactors:
         raw = np.asarray(indices.as_vec3_double().as_double().as_numpy_array(), dtype=float)
         scatterers = tuple(
             (s.scattering_type, s.site, s.u_iso, s.u_star, s.occupancy, s.fp, s.fdp, s.flags.use_u_iso(),
-             s.flags.use_u_aniso(), s.flags.use_fp_fdp()) for s in xs.scatterers())
+             s.flags.use_u_aniso(), s.flags.use_fp_fdp(), s.flags.use()) for s in xs.scatterers())
         cells = tuple(tuple(c.unit_cell().parameters()) + (c.space_group().type().hall_symbol(),)
                       for c in (symmetry, xs))
         kept = None if held is None else tuple(sorted(held.items()))

@@ -378,9 +378,6 @@ def build(res_text, disp_defaults=None):
     refused = sfac.problems(ins)
     if refused:
         raise NotImplementedError("; ".join(refused))
-    for r in ins.by_keyword("OMIT"):
-        if r.words and not all(insfile.is_number(w) for w in r.words):
-            notes.append("OMIT of atoms at line %d is not applied" % r.first_line)
     for r in ins.after_hklf:
         if r.kind != lexer.COMMENT:
             notes.append("line %d after HKLF is ignored: %s" % (r.first_line, r.text.strip()))
@@ -586,6 +583,11 @@ def build(res_text, disp_defaults=None):
                  for label, values in ins.disp.items()})
     disp_sources = {}
     disp = apply_dispersion(xs, disp, disp_defaults, ins.wavelength, notes, disp_sources)
+
+    for i in ins.omitted:
+        # OMIT of atoms: they stay in the model, but the structure factors and the derivatives leave them out (native_rows.Structure,
+        # dwcut.Correction).  The `use` flag of the scatterer goes with a copy of the structure
+        xs.scatterers()[i].flags.set_use(False)
 
     a, b, c, d, e, f = ins.wght
     hklf_matrix = ins.hklf_matrix

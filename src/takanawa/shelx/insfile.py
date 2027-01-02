@@ -342,6 +342,8 @@ class InsFile:
     # DAMP damp limse, as the input writes them (the diagonal is multiplied by 1 + damp/1000;
     # SHELXL's defaults when the line is missing: docs/findings/damp.md)
     damp: tuple[float, float] = (0.7, 15.0)
+    # the indices of the atoms that OMIT names: they take no part in the structure factors and derivatives (shelx/omit.py)
+    omitted: frozenset = frozenset()
     atoms: list[Atom] = field(default_factory=list)
     afix_groups: list[AfixGroup] = field(default_factory=list)
     # the blocks of the BLOC instructions (shelx/bloc.py), None where there is none
@@ -1061,6 +1063,8 @@ def resolve(records, apply_shared=True):
     _drop_empty_afix_groups(ins)
     _check_free_variables(ins)
     _no_match_warnings(ins, state)
+    from . import omit
+    ins.omitted = omit.read(ins)
     if ins.nrf > 0:
         # L.S. n nrf with nrf > 0: ANIS acts only after nrf cycles (docs/findings/rfree.md); until then the atoms are
         # isotropic as written, and refine.Refinement makes them anisotropic then (anis_delayed)

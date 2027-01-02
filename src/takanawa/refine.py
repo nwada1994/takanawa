@@ -553,6 +553,9 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
                 exti_scale = (self.scale_factor() if self.is_finalised()
                               else self.initial_scale_factor)
             native = native_rows.usable(self)
+            if not native and _has_omitted(self.xray_structure):
+                # smtbx's own linearisation would take an omitted atom into F
+                raise NotImplementedError("OMIT of atoms needs takanawa's C++ kernel (scripts/build_native.sh)")
             if native and not objective_only:
                 _refuse_unsupported_corrections(self)
             try:
@@ -907,6 +910,11 @@ def _stable_least_squares(*args, defer_base=False, **kwargs):
     return ls
 
 
+def _has_omitted(xs):
+    """Are there atoms of OMIT (the `use` flag off)?"""
+    return not all(s.flags.use() for s in xs.scatterers())
+
+
 class Refinement:
     """`weighting_b` selects how WGHT b enters the weights:
 
@@ -922,6 +930,8 @@ class Refinement:
                  extinction=None, twin_components=(), swat=None, hklf5=None, basf=None, abin=None, free=None,
                  twin_law_rows=None):
         self.model = model
+        if native_rows.LIB is None and _has_omitted(model.xray_structure):
+            raise NotImplementedError("OMIT of atoms needs takanawa's C++ kernel (scripts/build_native.sh)")
         # R_free (rfree.FreeSet): `fo_sq` is the work set, and `free.free` the reflections left out of it
         self.free = free
         self._native = {}       # what native_rows keeps over the builds of this refinement

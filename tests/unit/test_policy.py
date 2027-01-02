@@ -22,7 +22,7 @@ def test_the_test_structure_passes():
 @pytest.mark.parametrize("line", [
     "SPEC .2",
     "NEUT", "LIST 3",
-    "OMIT O1", "MERG 4", "OMIT 2 50", "WGHT 0.1 0 0.5", "+extra.ins",
+    "OMIT O1 0 0 1", "MERG 4", "OMIT 2 50", "WGHT 0.1 0 0.5", "+extra.ins",
 ])
 def test_refused(line):
     v = verdict(with_line(line))
