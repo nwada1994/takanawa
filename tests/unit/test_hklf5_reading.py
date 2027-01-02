@@ -677,8 +677,8 @@ def test_policy_takes_every_merg_for_hklf5_and_no_other_value(synth):
     assert check(ins_with(synth, "MERG 5")).errors == ["takanawa does not support MERG 5 yet"]
 
 
-def test_policy_still_refuses_merg_0_with_hklf4_and_a_basf_without_a_twin(synth):
-    assert "takanawa does not support MERG 0 yet" in check(ins_with(synth, "MERG 0", hklf="HKLF 4", basf=None)).errors
+def test_policy_takes_merg_0_with_hklf4_and_still_refuses_a_basf_without_a_twin(synth):
+    assert check(ins_with(synth, "MERG 0", hklf="HKLF 4", basf=None)).errors == []
     assert "BASF without TWIN: batch scales are not supported" in check(ins_with(synth, hklf="HKLF 4")).errors
 
 

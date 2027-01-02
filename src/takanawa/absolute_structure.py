@@ -111,6 +111,29 @@ def parsons_fit(observed, sigmas, calculated, pairs):
     return float((1 - slope) / 2), float(su), n
 
 
+def unmerged_sides(fo, observed, sigmas, calculated):
+    """(Fo^2, sigma, Fc^2, pairs) of the unique indices of measurements that are not merged (MERG 0 and 1), for Parsons' method
+    (docs/findings/reflections-weights-0-6.md): each side of a Friedel pair is the measurements of it that have Fo^2 and Fc^2 of 3 sigma
+    or more (their own sigma), merged with the weights 1/sigma^2; a side without one has Fo^2 = 0, and its pair is not used."""
+    from cctbx import miller
+
+    from .reflections import miller_indices, unique_rows
+
+    cs = fo.crystal_symmetry()
+    rows, inverse = unique_rows(miller.set(cs, fo.indices(), anomalous_flag=True).map_to_asu().indices(), return_inverse=True)
+    n = len(rows)
+    observed, sigmas, calculated = (np.asarray(a, dtype=float) for a in (observed, sigmas, calculated))
+    used = (observed >= QUOTIENT_SIGMAS * sigmas) & (calculated >= QUOTIENT_SIGMAS * sigmas)
+    weight = np.where(used, 1 / sigmas ** 2, 0.0)
+    total = np.bincount(inverse, weights=weight, minlength=n)
+    some = total > 0
+    mean = np.where(some, np.bincount(inverse, weights=weight * observed, minlength=n) / np.where(some, total, 1.0), 0.0)
+    sigma = np.where(some, 1 / np.sqrt(np.where(some, total, 1.0)), 1.0)
+    calc = np.bincount(inverse, weights=calculated, minlength=n) / np.bincount(inverse, minlength=n)
+    pairs = miller.set(cs, miller_indices(rows), anomalous_flag=True).match_bijvoet_mates()[1].pairs()
+    return mean, sigma, calc, np.asarray(pairs, dtype=int).reshape(-1, 2)
+
+
 class Remarks(NamedTuple):
     """What shelxl says after the two values of x."""
     classical_preferred: bool
@@ -218,9 +241,17 @@ def ordinary(refinement):
     # the reflections; Parsons' method has the free reflections as well (docs/findings/rfree.md)
     free = getattr(refinement, 'free', None)
     all_data = fo if free is None else free.all
+    ins = refinement.model.ins
+    unmerged = ins is not None and ins.merg < 2
+    # the su of the classical fit counts the Friedel classes; with data that are not merged (MERG 0 and 1) the fit has every
+    # measurement, and the classes are those of the indices
+    if unmerged:
+        from .reflections import friedel_classes
+        classes = friedel_classes(all_data)
+    else:
+        classes = all_data.size() - all_data.n_bijvoet_pairs()
     classical = classical_fit(observed, corrected, inverted, weights,
-                              scale, all_data.size() - all_data.n_bijvoet_pairs(),
-                              refinement.n_parameters_counted)
+                              scale, classes, refinement.n_parameters_counted)
     if classical is None:
         return None
     if free is not None and free.n_free:
@@ -238,8 +269,12 @@ def ordinary(refinement):
         observed = laid(observed, np.asarray(free.free.data(), dtype=float))
         sigmas = laid(sigmas, np.asarray(free.free.sigmas(), dtype=float))
         corrected = laid(corrected, m_free * intensity)
-    pairs = np.asarray(all_data.match_bijvoet_mates()[1].pairs(), dtype=int).reshape(-1, 2)
-    parsons = parsons_fit(observed, sigmas, scale * np.asarray(corrected), pairs.T)
+    if unmerged:
+        observed, sigmas, corrected, pairs = unmerged_sides(fo, observed, sigmas, scale * np.asarray(corrected))
+        parsons = parsons_fit(observed, sigmas, corrected, pairs.T)
+    else:
+        pairs = np.asarray(all_data.match_bijvoet_mates()[1].pairs(), dtype=int).reshape(-1, 2)
+        parsons = parsons_fit(observed, sigmas, scale * np.asarray(corrected), pairs.T)
     return Result(classical, parsons, len(pairs))
 
 

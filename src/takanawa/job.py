@@ -651,7 +651,7 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
     for h in report.omit_hkl_not_found:
         # shelxl matches only the representative (spec §7, D-24); of HKLF 5 data only the index of a line as written
         message = ("Warning: OMIT %d %d %d removed no reflection (it must be the index of a line of the data as "
-                   "written)" % h if hklf5_set is not None else
+                   "written)" % h if hklf5_set is not None or parsed.merg == 0 else
                    "Warning: OMIT %d %d %d removed no reflection (it must be the "
                    "representative of its class, the largest (l, k, h), and the "
                    "class must be in the data)" % h)
@@ -666,7 +666,8 @@ def refine_files(ins_path, hkl_path=None, res_path=None, n_cycles=None,
                  report.twst_stop) = listing_values.hklf5_statistics_of(hklf5_set, ins, has_basf)
             else:
                 (report.statistics, report.statistics_heading,
-                 report.twst_stop) = listing_values.reflection_statistics_of(fo_all, ins)
+                 report.twst_stop) = listing_values.reflection_statistics_of(
+                     fo_all if report.unique is None else report.unique, ins)
         except Exception as e:      # noqa: BLE001 - a line of the listing only
             report.statistics_error = "%s: %s" % (type(e).__name__, e)
         on_data(report)
@@ -1417,14 +1418,14 @@ def _print_data(out, report, early_warnings=(), ins=None, floating_origin=False)
     merged = ins is not None and ins.acta is not None and listing_values.appears_merged(report)
     if merged:
         out.stdout_only(listing.stars(listing_values.MERGED_WARNING))
-    if not report.hklf5:
-        # HKLF 5 data are not merged, and SHELXL writes neither of these two lines for them (step T-1a)
+    if not (report.hklf5 or report.unmerged):
+        # data that are not merged (HKLF 5, MERG 0 and 1) have neither of these two lines in SHELXL (step T-1a)
         out.stdout_only(listing.data(report.n_merged, 0, report.r_int, report.r_sigma))
         out.stdout_only(listing.absences(report.n_absence_violations, report.n_inconsistent))
     _reflection_warnings(out, report, ins, more, floating_origin)
     _model_section(out, "Reflections read", lambda: _print_reflections_read(out, report, more, floating_origin, merged))
     out.gap(1)
-    if report.hklf5:
+    if report.hklf5 or report.unmerged:
         out.lst_only(listing.data_suppressed(0, report.r_sigma))
     else:
         # no reflection is suppressed (OMIT h k l counts as rejected, which SHELXL does not list
@@ -1436,12 +1437,12 @@ def _print_data(out, report, early_warnings=(), ins=None, floating_origin=False)
     out.gap(1)
     out.lst_only(listing.data_memory(peak_memory_kb(), 0))
     if report.statistics is not None:
-        out.gap(1 if report.hklf5 else 2)
+        out.gap(1 if report.hklf5 or report.unmerged else 2)
         for line in listing.reflection_statistics(report.statistics, report.statistics_heading):
             out.lst_only(line)
     elif report.twst_stop:
         # only the heading: the run stops after it (TwstStop)
-        out.gap(1 if report.hklf5 else 2)
+        out.gap(1 if report.hklf5 or report.unmerged else 2)
         out.lst_only(listing.statistics_heading(report.statistics_heading))
     elif report.statistics_error:
         out.stars("Reflection statistics: %s" % report.statistics_error)
@@ -1960,7 +1961,8 @@ def _final(out, result, tables=None):
                 listing_values.most_disagreeable_rows(listing_values.listing_level(ins)), with_free_flag=True):
             # the index is that of the .fcf: the largest (l, k, h) of the class; of HKLF 5 data the index of
             # the measurement as it is written (nothing is merged; step T-1a)
-            if refinement.hklf5 is None and getattr(refinement, "twin_law_rows", None) is None:
+            if (refinement.hklf5 is None and getattr(refinement, "twin_law_rows", None) is None
+                    and not (refinement.model.ins is not None and refinement.model.ins.merg == 0)):       # MERG 0: as written
                 hkl = fcf.representative(hkl, sg, friedel=friedel)
             out.lst_only(listing.worst_row(hkl, fo_sq, abs(fc_sq), error_esd, fc_rel, d, starred=fc_sq < 0 or is_free))
     # shelxl writes the BOND tables before the FMAP and GRID lines, and a failure of the tables

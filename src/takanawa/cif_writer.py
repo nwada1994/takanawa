@@ -384,6 +384,8 @@ class Writer:
                         break
             if values is None:          # no atom of the element and no DISP: what an atom would take, as SHELXL writes
                 values = disp_fallback(symbol, self.model.wavelength)[:2]
+            if self.ins.merg == 4:
+                values = (values[0], 0.0)           # MERG 4: f'' is zero, of an element without atoms too
             texts = ["%9.4f" % value for value in values]
             lines.append(" '%s'  '%s'%s%s" % (symbol, symbol, *texts))
             lines.append(" '%s'" % self.scattering_source(index in self.ins.sfac_long, label.upper() in written,
@@ -509,7 +511,7 @@ class Writer:
         lines.append(item("_diffrn_reflns_number", report.n_read - report.n_rejected))
         lines.append(item("_diffrn_reflns_av_unetI/netI", "%.4f" % report.r_sigma if report.r_sigma is not None
                           else self.cannot("_diffrn_reflns_av_unetI/netI", "the sum of the intensities is zero")))
-        if merged or report.r_int is None and report.hklf5:
+        if merged or report.r_int is None and (report.hklf5 or report.unmerged):
             r_int = UNKNOWN
         else:
             r_int = "%.4f" % report.r_int if report.r_int is not None else self.cannot(
@@ -573,6 +575,8 @@ class Writer:
         paragraphs = []
         if self.report.hklf5:
             paragraphs.append([" The reflections were not merged: each measurement of the file (HKLF 5) was used."])
+        elif self.report.unmerged:
+            paragraphs.append([" The reflections were not merged (MERG %d): each measurement of the file was used." % self.ins.merg])
         else:
             friedel = ", the two of a Friedel pair too," if self.ins.merg >= 3 else ""
             paragraphs.append([" takanawa averaged equivalent reflections in the crystal class%s before it used them" % friedel,

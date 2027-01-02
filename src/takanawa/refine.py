@@ -3327,6 +3327,13 @@ class Refinement:
             kept = self._bijvoet_pairs = (fo_sq, fo_sq.n_bijvoet_pairs())
         return kept[1]
 
+    def _friedel_classes_of(self, fo_sq):
+        """The number of Friedel classes of the measurements `fo_sq` of data that are not merged, made once for each set."""
+        kept = self._bijvoet_pairs
+        if kept is None or kept[0] is not fo_sq:
+            kept = self._bijvoet_pairs = (fo_sq, reflections.friedel_classes(fo_sq))
+        return kept[1]
+
     def _n_f_of_su(self):
         """n_F of `su_scale`: the number of the reflections that the su counts.  With R_free these are all the merged
         reflections, the free ones too (docs/findings/rfree.md)."""
@@ -3344,6 +3351,8 @@ class Refinement:
                 from . import hklf5 as hklf5_module         # (only HKLF 5 data come here: an ordinary run does not load it)
                 self._hklf5_n_f = hklf5_module.n_f(self.hklf5, fo_sq.crystal_symmetry(), component)
             n_f = self._hklf5_n_f
+        elif ins is not None and ins.merg < 2:
+            n_f = self._friedel_classes_of(fo_sq)       # MERG 0 and 1: the measurements are not merged
         else:
             n_f = n - self._bijvoet_pairs_of(fo_sq) if fo_sq.anomalous_flag() else n
             if self.twin_components and ins is not None and reflections.twin_laws(ins) is not None:

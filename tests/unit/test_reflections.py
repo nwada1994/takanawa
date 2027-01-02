@@ -191,3 +191,41 @@ def test_the_unique_rows_are_those_of_np_unique_with_axis_0(n):
     assert unique.shape == expected.shape and (unique == expected).all()
     assert (inverse == np.asarray(expected_inverse).reshape(-1)).all()
     assert (reflections.unique_rows(reflections.miller_indices(rows)) == expected).all()
+
+
+# MERG 0, 1 and 4 (docs/findings/reflections-weights-0-6.md): (1, 2, 3) and (-1, 2, -3) are equivalent in P2(1), (-1, -2, -3)
+# is the Friedel mate; (1, 2, 3) is the representative of its class
+MERG_ROWS = [((-1, 2, -3), 12, 1), ((1, 2, 3), 10, 1), ((-1, -2, -3), 20, 1), ((1, 2, 3), 11, 1), ((0, 1, 0), 9, 1)]
+
+
+def test_merg_0_keeps_every_measurement_under_its_own_index_in_the_order_of_the_file():
+    fo, report = reflections.prepare(array(P21, MERG_ROWS), 0.75, reflections.Options(merg=0))
+    assert report.unmerged and report.anomalous_flag
+    assert list(fo.indices()) == [(-1, 2, -3), (1, 2, 3), (-1, -2, -3), (1, 2, 3)]      # (0, 1, 0) is absent
+    assert list(fo.data()) == [12, 10, 20, 11]
+    assert report.n_merged == 4 and report.r_int is None and report.n_inconsistent == 0
+    assert report.unique.size() == 2            # (1, 2, 3) and its Friedel mate
+    assert reflections.friedel_classes(fo) == 1
+
+
+def test_merg_1_gives_every_measurement_the_representative_of_its_class():
+    fo, report = reflections.prepare(array(P21, MERG_ROWS), 0.75, reflections.Options(merg=1))
+    assert report.unmerged and report.anomalous_flag and report.n_merged == 4
+    assert list(fo.data()) == [12, 10, 20, 11]
+    assert list(fo.indices()) == [(1, 2, 3), (1, 2, 3), (1, -2, 3), (1, 2, 3)]
+
+
+def test_merg_0_omit_takes_the_measurements_of_the_index_as_written_and_merg_1_the_class():
+    raw = array(P21, MERG_ROWS)
+    fo, report = reflections.prepare(raw, 0.75, reflections.Options(merg=0, omit_hkl=[(1, 2, 3), (1, -2, 3)]))
+    assert list(fo.data()) == [12, 20]
+    assert report.n_omitted_measurements == 2 and report.omit_hkl_not_found == [(1, -2, 3)]
+    fo, report = reflections.prepare(raw, 0.75, reflections.Options(merg=1, omit_hkl=[(1, 2, 3), (-1, 2, -3)]))
+    assert list(fo.data()) == [20]              # the whole class of (1, 2, 3); the other index is not a representative
+    assert report.omit_hkl_not_found == [(-1, 2, -3)]
+
+
+def test_merg_4_merges_the_friedel_opposites_as_merg_3_does():
+    for merg in (3, 4):
+        fo, report = reflections.prepare(array(P21, MERG_ROWS), 0.75, reflections.Options(merg=merg))
+        assert not report.anomalous_flag and not report.unmerged and fo.size() == 1

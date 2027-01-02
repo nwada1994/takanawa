@@ -35,7 +35,7 @@ from cctbx import miller
 
 from . import swat as swat_module
 from .shelx import sfac
-from .reflections import representative, representative_rows, representative_tuples
+from .reflections import index_array, representative, representative_rows, representative_tuples
 
 # the centring vectors of LATT |n| in shelxl's order (the first is none)
 CENTRING = {
@@ -313,6 +313,12 @@ def without_absent_first_components(sg, reps, factors):
     return np.where(twin.absent_real(sg, np.array(reps, dtype=np.int64).reshape(-1, 3)), 0.0, factors)
 
 
+def merg_of(refinement):
+    """The MERG of the input of `refinement` (2 without one)."""
+    ins = refinement.model.ins
+    return 2 if ins is None else ins.merg
+
+
 def calculated_intensities(refinement, fo, abin=True):
     """(representatives, |F|^2, extinction multipliers, F, A) of the merged reflections `fo` (a miller array: those of the
     refinement, or the free ones) for the current model, as LIST 4 has them: the representatives are the indices the .fcf
@@ -327,7 +333,12 @@ def calculated_intensities(refinement, fo, abin=True):
     sg = cs.space_group()
     # the LIST 4 classes are the merged data: Friedel opposites are one class
     # only when they are merged (MERG 3; MERG 2 keeps them apart)
-    reps_array, reps = representative_rows(fo.indices(), sg, friedel=not fo.anomalous_flag())
+    if merg_of(refinement) == 0:
+        # MERG 0: the measurements are listed under their own indices (|F| is that of the index and of any equivalent)
+        reps_array = index_array(fo.indices())
+        reps = [tuple(row) for row in reps_array.tolist()]
+    else:
+        reps_array, reps = representative_rows(fo.indices(), sg, friedel=not fo.anomalous_flag())
     full, _ = fourier_data.structure_factors(reps_array, cs, xs, held=refinement._held, parts="F", abin=abin)
     components = getattr(refinement, "twin_components", ())
     mates = []
@@ -590,7 +601,13 @@ def document(refinement, ins, name, list_code, vector_length=VECTOR_LENGTH):
             # (the free reflections have their mixed intensity too: calculated_intensities)
             largest = max(largest, float(calculated_intensities(refinement, free.free, abin=False)[1].max()))
         magnitudes = [math.sqrt(largest)]
-    if refinement.hklf5 is None or list_code in (1, 6):
+    if list_code == 4 and refinement.hklf5 is None and merg_of(refinement) < 2:
+        # data that are not merged: MERG 0 keeps the order of the file, MERG 1 sorts each block of the file's order
+        # (docs/findings/reflections-weights-0-6.md; SHELXL's order of the measurements of one index under MERG 1 is not found)
+        if merg_of(refinement) == 1:
+            rows = [r for start in range(0, len(rows), vector_length)
+                    for r in sorted(rows[start:start + vector_length], key=lambda r: (r.hkl[2], r.hkl[1], r.hkl[0]))]
+    elif refinement.hklf5 is None or list_code in (1, 6):
         if any(r.order is not None for r in rows):
             arguments = ([r.order for r in rows], [r.hkl for r in rows], np.array([r.lines for r in rows]), vector_length)
             tied_rows = rows_under_one_index(*arguments)

@@ -170,6 +170,10 @@ class Report:
     # violations' (docs/findings/listing-basics.md)
     n_absence_violations: int = 0
     n_merged: int = 0
+    # MERG 0 and 1: nothing is merged (`n_merged` is then the number of the measurements that are used), and the unique reflections
+    # of the data, for `Reflection statistics`
+    unmerged: bool = False
+    unique: object = None
     # a general twin (reflections of the merged data before the ones whose every component is a systematic absence are left out, and
     # so the free reflections of R_free too): the lines that a matrix with numbers that are not integers makes in a way that is not verified
     # (twin.uncertain_lines) and those within twin.TIE_DISTANCE of a half (twin.noisy_ties)
@@ -396,6 +400,19 @@ def shelx_merge(array, inconsistent=None):
     return merged.set_observation_type_xray_intensity(), r_int
 
 
+def unique_set(array):
+    """The unique reflections (a miller set) of data that are not merged: the indices of the asymmetric unit, once each, the Friedel
+    opposites apart where `array` has them apart."""
+    rows = unique_rows(miller.set(array.crystal_symmetry(), array.indices(),
+                                  anomalous_flag=array.anomalous_flag()).map_to_asu().indices())
+    return miller.set(array.crystal_symmetry(), miller_indices(rows), anomalous_flag=array.anomalous_flag())
+
+
+def friedel_classes(array):
+    """The number of classes of the indices of `array` with the Friedel opposites in one class."""
+    return len(unique_rows(miller.set(array.crystal_symmetry(), array.indices(), anomalous_flag=False).map_to_asu().indices()))
+
+
 class NoData(ValueError):
     """The .hkl has no reflections: SHELXL stops with ' ** NO REFLECTION DATA **'."""
 
@@ -580,19 +597,26 @@ def prepare(raw, wavelength, options=None):
         d = array.d_spacings().data()
         report.max_two_theta = 2 * math.degrees(math.asin(min(1.0, wavelength / (2 * flex.min(d)))))
 
-    if options.merg not in (2, 3, 4):
+    if options.merg not in (0, 1, 2, 3, 4):
         raise NotImplementedError("MERG %d" % options.merg)
     centric = array.space_group().is_centric()
-    anomalous = options.merg == 2 and not centric
+    # MERG 0 and 1 merge nothing: the measurements stay as they are (MERG 0 under their own indices, MERG 1 under the representative
+    # of their class, Friedel opposites apart), MERG 2 merges the equivalents, MERG 3 and 4 the Friedel opposites as well
+    unmerged = options.merg < 2
+    anomalous = options.merg <= 2 and not centric
     report.anomalous_flag = anomalous
-    array = array.customized_copy(anomalous_flag=anomalous).map_to_asu()
+    report.unmerged = unmerged
+    array = array.customized_copy(anomalous_flag=anomalous)
+    if options.merg != 0:
+        array = array.map_to_asu()
     n = array.size()
     group = array.space_group()
     if not options.twin_composite:
         violations = _absence_violation_mask(array)
         report.n_absence_violations = int(np.count_nonzero(violations))
         report.violation_rows = [(int(position_of[row[0]]), *row[1:]) for row in _rows(
-            array, violations, hkl=lambda h: representative(h, group, friedel=not anomalous))]
+            array, violations, hkl=None if options.merg == 0 else
+            lambda h: representative(h, group, friedel=not anomalous))]
         array = array.remove_systematic_absences()
         report.n_systematic_absences = n - array.size()
 
@@ -602,7 +626,22 @@ def prepare(raw, wavelength, options=None):
     # SHEL cut).  shelxl matches the index as written only with the representative
     # of its class (the largest (l, k, h)); any other index removes nothing
     # (docs/findings/omit.md).
-    if options.omit_hkl:
+    if options.omit_hkl and options.merg == 0:
+        # MERG 0: the index of a measurement as it is written, and every measurement of that index
+        written = [tuple(int(v) for v in h) for h in options.omit_hkl]
+        indices = index_array(array.indices())
+        hit = np.zeros(array.size(), dtype=bool)
+        matched = set()
+        for h in written:
+            same = np.all(indices == h, axis=1)
+            if same.any():
+                matched.add(h)
+                hit |= same
+        report.n_omitted_hkl = len(matched)
+        report.n_omitted_measurements = int(hit.sum())
+        report.omit_hkl_not_found = [h for h in written if h not in matched]
+        array = array.select(flex.bool((~hit).tolist()))
+    elif options.omit_hkl:
         cs = array.crystal_symmetry()
         written = [tuple(int(v) for v in h) for h in options.omit_hkl]
         listed = [h for h in written
@@ -628,7 +667,12 @@ def prepare(raw, wavelength, options=None):
 
     if options.clip_before_merging:
         array, report.n_clipped = _clip(array, options.omit_s)
-    if options.merge_algorithm == "shelx":
+    if unmerged:
+        if options.merg == 1:
+            reps = representatives(index_array(array.indices()), array.space_group(), not anomalous)
+            array = array.customized_copy(indices=miller_indices(reps))
+        report.unique = unique_set(array)
+    elif options.merge_algorithm == "shelx":
         groups = []
         array, report.r_int = shelx_merge(array, inconsistent=groups)
         report.inconsistent = _inconsistent_rows(groups, array.space_group(), not anomalous)

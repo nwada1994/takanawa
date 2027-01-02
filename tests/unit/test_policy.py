@@ -22,7 +22,7 @@ def test_the_test_structure_passes():
 @pytest.mark.parametrize("line", [
     "SPEC .2",
     "NEUT", "LIST 3", "LIST 2", "LIST 8",
-    "OMIT O1", "MERG 4", "OMIT 2 50", "WGHT 0.1 0 0.5", "+extra.ins",
+    "OMIT O1", "MERG 5", "OMIT 2 50", "WGHT 0.1 0 0.5", "+extra.ins",
 ])
 def test_refused(line):
     v = verdict(with_line(line))
@@ -913,10 +913,17 @@ def test_extinction_rejects_partly_fixed_coordinates():
     assert not any('partly fixed' in e for e in verdict(base).errors)
 
 
-@pytest.mark.parametrize('merg', [0, 1])
-def test_merg_zero_and_one_remain_unsupported(merg):
-    assert any('does not support MERG %d' % merg in error
-               for error in verdict(with_line('MERG %d' % merg)).errors)
+@pytest.mark.parametrize('merg', [0, 1, 3, 4])
+def test_every_merg_of_shelxl_is_taken_without_a_warning(merg):
+    v = verdict(with_line('MERG %d' % merg))
+    assert v.errors == [] and v.warnings == [], v
+
+
+@pytest.mark.parametrize('merg', [0, 1, 4])
+def test_merg_zero_one_and_four_with_twin_or_abin_are_refused(merg):
+    for extra, name in (("TWIN\nBASF 0.3", "TWIN"), ("ABIN", "ABIN")):
+        errors = verdict(with_line("MERG %d\n%s" % (merg, extra))).errors
+        assert any(e.startswith("takanawa does not support MERG %d together with %s" % (merg, name)) for e in errors), errors
 
 
 @pytest.mark.parametrize("line", ["OMIT 1.5 0 0", "OMIT 0 2.5 0", "OMIT 0 0 -0.5"])
@@ -941,11 +948,6 @@ def test_hklf_scale_must_be_positive(hklf, refused):
     assert bool(v.errors) == refused, v
     if refused:
         assert v.errors == ["takanawa does not support HKLF with s <= 0"]
-
-
-def test_merg_3_is_accepted_with_an_unverified_warning():
-    v = verdict(with_line("MERG 3"))
-    assert v.errors == [] and v.warnings == ["Warning: MERG 3 is not verified against shelxl"], v
 
 
 def test_merg_2_is_not_warned():

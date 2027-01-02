@@ -586,6 +586,11 @@ def build(res_text, disp_defaults=None):
                  for label, values in ins.disp.items()})
     disp_sources = {}
     disp = apply_dispersion(xs, disp, disp_defaults, ins.wavelength, notes, disp_sources)
+    if ins.merg == 4:
+        # MERG 4 merges the Friedel opposites and takes f'' as zero (name.cif gives 0.0000; docs/findings/reflections-weights-0-6.md)
+        for scatterer in xs.scatterers():
+            scatterer.fdp = 0.0
+        disp = {label: (values[0], 0.0, *values[2:]) for label, values in disp.items()}
 
     a, b, c, d, e, f = ins.wght
     hklf_matrix = ins.hklf_matrix

@@ -850,18 +850,31 @@ def _check_nrf(ins, v):
         v.errors.append("takanawa does not support L.S./CGLS nrf < 0 (R_free) with HKLF 5 data yet")
 
 
+def _check_merg(ins, v):
+    """MERG of HKLF 4 data (docs/findings/reflections-weights-0-6.md).  0 and 1 merge nothing, 2 (the default) the equivalents,
+    3 and 4 the Friedel opposites too, and 4 sets f'' to zero.  What was not compared with shelxl together with them is refused."""
+    if ins.merg not in (0, 1, 2, 3, 4):
+        v.errors.append("takanawa does not support MERG %d yet" % ins.merg)
+        return
+    if ins.merg in (2, 3):
+        return
+    after_hklf = {id(r) for r in ins.after_hklf}
+    present = {r.keyword for r in ins.records if r.kind == lexer.INSTRUCTION and id(r) not in after_hklf}
+    others = [kw for kw in ("TWIN", "ABIN") if kw in present]
+    if ins.merg < 2 and ins.nrf < 0:
+        others.append("L.S./CGLS nrf < 0 (R_free)")
+    if others:
+        v.errors.append("takanawa does not support MERG %d together with %s yet" % (ins.merg, ", ".join(others)))
+
+
 def _check_settings(ins, v):
     v.errors.extend(sfac.problems(ins))
     if is_hklf5(ins):
         # MERG is read and changed to 0 for HKLF 5, as SHELXL does (reflections are never merged)
         if ins.merg not in (0, 1, 2, 3, 4):
             v.errors.append("takanawa does not support MERG %d yet" % ins.merg)
-    elif ins.merg not in (2, 3):
-        v.errors.append("takanawa does not support MERG %d yet" % ins.merg)
-    elif ins.merg == 3:
-        # MERG 3 is provisional in spec §5 (Friedel pairs averaged, not compared with shelxl yet);
-        # it is warned about as the other unverified items are (silent-input-audit-3.md, D34)
-        v.warnings.append("Warning: MERG 3 is not verified against shelxl")
+    else:
+        _check_merg(ins, v)
     if ins.omit_s > 0:
         v.errors.append("takanawa does not support OMIT s with s > 0 yet")
     # f within 1e-4 of 1/3 is the default for shelxl too (it leaves it out of

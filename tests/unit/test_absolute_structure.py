@@ -286,3 +286,26 @@ def test_the_su_of_the_classical_fit_is_that_of_the_refined_model():
     assert x == pytest.approx(1.0)
     information = np.sum(delta ** 2) - np.sum(delta * calc) ** 2 / np.sum(calc ** 2)
     assert su == pytest.approx(np.sqrt(np.sum(delta ** 2) / (100 * information)))
+
+
+def test_parsons_takes_the_strong_measurements_of_each_side_of_unmerged_data():
+    # MERG 0 and 1: each side of a Friedel pair is the mean (weights 1/sigma^2) of its measurements with Fo^2 and Fc^2 of 3 sigma
+    # or more; a side without one gives no quotient (docs/findings/reflections-weights-0-6.md)
+    from cctbx import crystal, miller
+    from cctbx.array_family import flex
+
+    from takanawa.absolute_structure import unmerged_sides
+
+    cs = crystal.symmetry(unit_cell=(10, 11, 12, 90, 90, 90), space_group_symbol="P 21 21 21")
+    indices = [(1, 2, 3), (-1, -2, 3), (1, 2, 3), (-1, -2, -3), (2, 2, 3), (-2, -2, -3)]
+    fo = miller.array(miller.set(cs, flex.miller_index(indices), anomalous_flag=True), data=flex.double(6, 1.0))
+    observed = [10.0, 14.0, 2.0, 20.0, 30.0, 2.0]
+    sigmas = [1.0, 2.0, 1.0, 1.0, 1.0, 1.0]
+    calculated = [11.0, 11.0, 11.0, 21.0, 31.0, 31.0]
+    mean, sigma, calc, pairs = unmerged_sides(fo, observed, sigmas, calculated)
+    assert len(pairs) == 2                          # (1, 2, 3) with its mate, and (2, 2, 3) with its mate
+    sides = {float(c): (float(m), float(s)) for m, s, c in zip(mean, sigma, calc)}
+    assert sides[11.0][0] == pytest.approx((10 + 14 / 4) / (1 + 1 / 4)) and sides[11.0][1] == pytest.approx(1 / (1.25 ** 0.5))
+    assert sides[21.0] == (20.0, 1.0)
+    weak = [i for i, c in enumerate(calc) if c == 31.0 and mean[i] == 0.0]
+    assert len(weak) == 1                           # the side of (-2, -2, -3) has no measurement of 3 sigma

@@ -24,3 +24,36 @@ takanawa が数の無い `LIST` を「LIST 0」と名指して止めていた。
 - COD 4035151、4342381（`LIST 1`）: .fcf の行と指数は一致し、F と Fc の差は最大 0.01（印字の 1 単位）。4033323、4128130（`LIST`）: LIST 4 の .fcf が `fcf_check` で一致。
 - `LIST 2、3、5、7、8、9` は止めたまま（issue #12）。`LIST 2` は `h k l Fo² σ 数` の見出しの無い形、`LIST 3` は別の見出しの CIF 形で、1 のように自然には出ない。
 - 調べの中で見た、この変更の前からある CIF の差（main でも同じ）: COD 4342381 の K–C の結合と角が SHELXL の CIF にあって takanawa に無い。4128130 の `_diffrn_reflns_theta_min` が 3.130 と 3.123。
+
+## 2. `MERG 0`、`1`、`3`、`4`
+
+P2(1)2(1)2(1) と P2(1)/c の合成データ（同じ指数を繰り返したもの、対称同価と Friedel 対を混ぜたもの、系統消滅、`OMIT`、`SHEL`）で SHELXL の出力から決めた。比べは `tests/shelxl/test_merg_compare.py`。
+
+### 何を平均するか
+- `MERG 0`: 何も平均しない。指数はファイルに書いてあるまま。系統消滅は除く（違反の表の指数も書いてあるまま）。
+- `MERG 1`: 何も平均しない。指数は同価の中の代表（(l, k, h) が最大のもの。非中心対称では Friedel 対は別）に置き換える。
+- `MERG 2`（既定）: 対称同価を平均。`MERG 3`: Friedel 対も平均（中心対称では `MERG 2` と同じ）。
+- `MERG 4`: `MERG 3` に加えて全元素の f'' を 0 にする。CIF の `_atom_type_scat_dispersion_imag` も 0.0000。.res の `DISP` は書いてあるまま。非中心対称で `ACTA` があると SHELXL は「ACTA requires MERG <3 ...」で止まる（takanawa も同じ）。
+
+### `OMIT h k l`
+- `MERG 0`: 書いた指数と同じ指数の測定だけを除く（同じ指数の測定はすべて）。
+- `MERG 1`: `MERG 2` と同じで、代表の指数を書いたときだけその同価の組を除く。
+
+### 数と表示（`MERG 0`、`1`）
+- 精密化、R1、wR2、GooF、`_reflns_number_total`、`_refine_ls_number_reflns` は測定の数。
+- su の n_F と古典的 Flack の su の自由度は、Friedel 対もまとめた独立反射の数（測定を 2 回書いても su は変わらない）。
+- `Reflection statistics`、完全度、`_reflns_Friedel_*` は独立反射の組で数える。
+- 標準出力の `Data:` の行と消滅の違反の行は無い。.lst は `Data suppressed, R(sigma)` だけで、R(int) と不一致の反射の表は無い。CIF の `_diffrn_reflns_av_R_equivalents` は `?`。
+- LIST 6 の .fcf と差フーリエは、他の MERG と同じく Friedel の組に平均する。
+- LIST 4 の .fcf は、`MERG 0` がファイルの順、`MERG 1` が代表の指数に置き換えたファイルの順を 623 行（ベクトル長）ごとに区切って、各区切りを (l, k, h) の順に並べたもの。
+
+### Flack（`MERG 0`、`1`）
+- 古典的な当てはめ: すべての測定を、それぞれ h と −h の |Fc|² と比べる。
+- Parsons: Friedel の片側ごとに、Fo² と Fc² がどちらも自分の σ の 3 倍以上の測定だけを重み 1/σ² で平均し（σ は (Σ1/σ²)^−1/2）、両側にそういう測定がある対の商を使う。`MERG 2` の併合の重みではない。
+
+### 残る違い
+- `MERG 1` の LIST 4 で、同じ指数の測定どうしの順が SHELXL と違うことがある（SHELXL の並べ替えは安定でなく、規則は分からない）。値の組は同じ。SHELXL の Fc² は、同じ指数でも測定ごとに最後の桁（0.01）が違うことがある。
+- 測定を 2 回書いた入力の 1 つで、収束後の GooF が 0.829（SHELXL は 0.830）。境目の丸めの違い。
+
+### 受けないもの
+`MERG 0`、`1`、`4` と `TWIN`、`ABIN`、`MERG 0`、`1` と R_free（`L.S. n -m`）は、比べていないので止める。HKLF 5 はこれまでどおり（併合しない）。

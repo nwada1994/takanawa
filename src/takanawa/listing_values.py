@@ -369,7 +369,7 @@ MERGED_WARNING = "WARNING: Input data appear to be merged: CIF file will be inco
 def appears_merged(report):
     """Whether the data read have no equivalents (as many reflections used as unique ones: SHELXL's own test is not known; one
     reflection that is a second of its class takes the line away)."""
-    return (not report.hklf5 and report.n_merged > 0
+    return (not report.hklf5 and not report.unmerged and report.n_merged > 0
             and report.n_read - report.n_rejected == report.n_merged)
 
 
@@ -404,7 +404,7 @@ def reflection_lines(report, more, floating=False, merged_warning=False):
     if report.index_range is not None:
         lines.append((1, listing.index_range(report.index_range, report.max_two_theta)))
     lines.append((1, listing.absence_violations(report.n_absence_violations)))
-    if report.hklf5:
+    if report.hklf5 or report.unmerged:
         # nothing is merged: no inconsistent equivalents (the `Data suppressed` line follows, job._print_data)
         return lines
     if merged_warning:
